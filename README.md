@@ -1,5 +1,7 @@
 # Find3r
 
+<img src="deploy/icon.svg" width="128" alt="The icon of Find3r: a 3 made of three folders">
+
 A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native macOS app.
 The [specification](plan/spec/finder/spec.md) defines the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
 [RULES.md](RULES.md) gives the reasons.
