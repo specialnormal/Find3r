@@ -1,6 +1,8 @@
-import { Data, Effect, Schedule } from "effect"
+import { Data, Effect, Option, Schedule, Stream } from "effect"
 
 import { EncodeKey } from "@/shared/dto/key.dto"
+
+import { ReadOpenUpload } from "./fence"
 
 export interface OriginSetting {
   readonly endpoint: string
@@ -16,6 +18,7 @@ export class OriginError extends Data.TaggedError("OriginError")<{
   readonly code?: string
 }> {}
 
+const codeOf = (text: string) => /<Code>([A-Za-z0-9.]{1,64})</.exec(text)?.[1]
 const hex = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex")
 const mac = (key: string | Uint8Array, text: string) => new Bun.CryptoHasher("sha256", key).update(text).digest()
 
@@ -83,7 +86,7 @@ export const MakeOrigin = ({ accessKeyId, endpoint, region, secretAccessKey, ses
     Effect.flatMap(send(...argument), (answer) => {
       if (answer.status < 300) return Effect.succeed(answer)
       const text = new TextDecoder().decode(answer.body)
-      const code = /<Code>([A-Za-z0-9.]{1,64})</.exec(text)?.[1]
+      const code = codeOf(text)
       return Effect.fail(
         new OriginError({
           status: answer.status,
@@ -92,6 +95,21 @@ export const MakeOrigin = ({ accessKeyId, endpoint, region, secretAccessKey, ses
         })
       )
     })
+  /** Every multipart upload below a prefix that is neither finished nor aborted. */
+  const openUpload = (bucket: string, prefix: string) =>
+    Stream.paginate({ key: "", uploadId: "" }, (marker) =>
+      demand("GET", bucket, {
+        query: {
+          uploads: "",
+          "encoding-type": "url",
+          prefix,
+          ...(marker.key === "" ? {} : { "key-marker": marker.key, "upload-id-marker": marker.uploadId })
+        }
+      }).pipe(
+        Effect.flatMap(({ body }) => ReadOpenUpload(new TextDecoder().decode(body))),
+        Effect.map(({ next, upload }) => [upload, Option.fromUndefinedOr(next)] as const)
+      )
+    ).pipe(Stream.runCollect)
   return {
     /** Waits until the server answers at all. */
     ready: send("GET", "").pipe(
@@ -115,11 +133,12 @@ export const MakeOrigin = ({ accessKeyId, endpoint, region, secretAccessKey, ses
     remove: (bucket: string, key: string) => demand("DELETE", `${bucket}/${key}`),
     removeVersion: (bucket: string, key: string, versionId: string) =>
       demand("DELETE", `${bucket}/${key}`, { query: { versionId } }),
-    /** Whether the bucket keeps, or once kept, old versions. Undefined when the provider does not say. */
+    /** The provider's answer about old versions, whatever it is. */
     versioned: (bucket: string) =>
-      Effect.map(send("GET", bucket, { query: { versioning: "" } }), ({ body, status }) =>
-        status === 200 ? /<Status>/.test(new TextDecoder().decode(body)) : undefined
-      ),
+      Effect.map(send("GET", bucket, { query: { versioning: "" } }), ({ body, status }) => {
+        const text = new TextDecoder().decode(body)
+        return { status, code: codeOf(text), body: text }
+      }),
     /** The SHA-256 of an object of any size, read as a stream. */
     digest: (bucket: string, key: string) =>
       Effect.flatMap(open("GET", `${bucket}/${key}`), (response) =>
@@ -144,11 +163,10 @@ export const MakeOrigin = ({ accessKeyId, endpoint, region, secretAccessKey, ses
           decodeURIComponent(key.replaceAll("+", "%20"))
         ).sort()
       ),
+    openUpload,
     /** Keys of multipart uploads nobody finished. */
     unfinished: (bucket: string, prefix: string) =>
-      Effect.map(demand("GET", bucket, { query: { uploads: "", prefix } }), ({ body }) =>
-        Array.from(new TextDecoder().decode(body).matchAll(/<Upload>.*?<Key>([^<]*)</gs), ([, key = ""]) => key)
-      )
+      Effect.map(openUpload(bucket, prefix), (found) => found.map(({ key }) => key))
   }
 }
 export type Origin = ReturnType<typeof MakeOrigin>

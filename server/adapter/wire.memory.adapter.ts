@@ -217,8 +217,9 @@ export const WireMemoryLayer = (credential: Credential) =>
             return xml("CompleteMultipartUploadResult", tag("ETag", escape(etag)))
           }
           const range = rangeOf(headers["x-amz-copy-source-range"])
-          if (range) {
-            const part = yield* s3.copyPart(connection, { ...copy(), target: upload, number, range })
+          if (headers["x-amz-copy-source"] !== undefined) {
+            const wanted = range ? { range } : { range: { start: 0, end: 0 }, whole: true as const }
+            const part = yield* s3.copyPart(connection, { ...copy(), target: upload, number, ...wanted })
             return xml("CopyPartResult", tag("ETag", escape(part.etag)))
           }
           const part = yield* s3.uploadPart(connection, { ...upload, number, byte: sent })

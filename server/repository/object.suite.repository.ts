@@ -195,7 +195,8 @@ export const ObjectSuite = <E>(
     it.effect("completes a multipart copy into an empty place", () =>
       Effect.gen(function* () {
         const object = yield* ObjectRepository
-        yield* object.write(connection, create)
+        // Only a source above 5 MB may be copied by range.
+        yield* object.write(connection, { ...create, byte: new Uint8Array(5 * 1024 * 1024 + 1) })
         const version = yield* versionOf(a)
         const upload = yield* object.createUpload(connection, { ...b, header: { metadata: {} } })
         const input = { source: a, target: upload, number: 1, range: { start: 0, end: 2 } }

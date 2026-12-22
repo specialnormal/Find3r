@@ -242,11 +242,17 @@ them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/f
 Two checks are too slow or need an account, so a person runs them:
 
 - [`large.sh`](deploy/large.sh) crosses the 5 GB limit of a single copy for real. The part count in the new ETag proves
-  that the server copied the parts itself. It stops when the disk runs low.
+  that the server copied the parts itself. On a Mac, Docker keeps its volumes on a disk of its own, so the script measures
+  that one and the one of the work folder, and stops when either runs low or cannot be measured.
 - [`live.sh`](deploy/live.sh) runs the app's own layers against somebody's bucket. [`fence.ts`](cmd/fence.ts) sits between
   the repositories and the S3 adapter and makes a random prefix look like the whole bucket. That is why even the guard
   probe, which writes at the root, stays inside. It notes a key before the write, since the answer may be lost, and removes
-  only what it noted. Everything printed goes through one filter, and a provider's own message is never printed.
+  only what it noted. An upload whose id never arrived is found by listing, so a list that cannot be read is a failed
+  clean-up. Beginning an upload changes no object, so its key counts as ours only from the completion on. What was below
+  the prefix before is refused to every write. Job workers write on their own, so [`run.ts`](cmd/run.ts) ends them before
+  the clean-up. [`run.test.ts`](cmd/run.test.ts) stops a run at every request. Nothing is written unless the provider
+  clearly says that the bucket never kept versions. Only R2 may answer that it does not know the question. Everything
+  printed goes through one filter, and a provider's own message is never printed.
 
 ## Time
 
@@ -271,7 +277,8 @@ speaks to Git and GitHub, and the workflows only call it and the scripts in `dep
   that was checked is therefore the very commit that gets the tag. Main and the tag move in one atomic push, and the
   release stays a draft until its last file is uploaded.
 - **A second try looks before each step.** A tag was pushed by an earlier try when its parent is the commit the run began
-  at and its `package.json` holds the planned version. The files are then built from the tagged commit, never from a new one. Any other tag with that name is an error.
+  at and its `package.json` holds the planned version. The files are then built from the tagged commit, never from a
+  new one. Any other tag with that name is an error.
 - **Main may move during a build.** The push is then refused and nothing is published. The newer run holds the same
   changesets. Up to 100 runs wait in line instead of replacing each other, or a rerun of an old one could cancel the
   only run that would release the newest work.
@@ -282,12 +289,16 @@ speaks to Git and GitHub, and the workflows only call it and the scripts in `dep
   crate stays at 0.0.0 because nothing shows it.
 - **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real
   bundle and from the crates linked for the Mac, and the build fails for a package without a text or with a licence that is
-  not on its list. A choice (`OR`) needs one allowed side, a sum (`AND`) all of them. An exception (`WITH`) needs a decision.
-  `cargo-about` was not chosen: it is one more binary on every Mac, and it does not read the npm side.
+  not on its list. Only a licence file at the top of the package counts, since deeper ones and third-party notices speak
+  for copied code, and only a complete text: `notice.ts` holds the SHA-256 of the words of each wording that somebody read.
+  When a new wording fails the build, read it against the standard text before adding it. A choice (`OR`) needs one
+  allowed side, a sum (`AND`) all of them. An exception (`WITH`) needs a decision. `cargo-about` was not chosen: it is
+  one more binary on every Mac, and it does not read the npm side.
 - [`deploy/notice/`](deploy/notice) holds what no package brings along: texts for crates published without one, and one
   file for each Bun version. For a new Bun, copy the file under the new version, replace `LICENSE.md` with that of its
-  commit, add the texts of new libraries, and set the commits of WebKit and TinyCC from Bun's `scripts/build/deps`. The
-  build fails until the file exists. Both libraries are LGPL and linked statically, so the file must name them, carry the
-  licence, and say where their source is and how to put a changed copy into Find3r.
+  commit, add the texts of new libraries, and set the commits of WebKit and TinyCC from Bun's `scripts/build/deps`. Then
+  read it and put its version and SHA-256 into `BunNotice` in `notice.ts`. The build fails for any other file. Both
+  libraries are LGPL and linked statically, so the file must name them, carry the licence, and say where their source
+  is and how to put a changed copy into Find3r.
 - The repository uses SHA-256 object names. `actions/checkout` handles them from 6.0.3 on; no other action used here
   touches Git.

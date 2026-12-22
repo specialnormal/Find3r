@@ -112,7 +112,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run smoke` | Checks a real image against Garage and Versity in about a minute. Needs Docker. Evidence goes to `.eval/smoke`. |
 | `bun run smoke:page` | Uses the image's page in WebKit and takes pictures. Needs the image and the test servers. |
 | `bun run smoke:gpui` | Plays a script in the real Mac app and takes pictures in `.eval/gpui`. Needs `build:gpui` and the test servers. |
-| `bun run check:large` | Takes a 6 GiB file through every kind of transfer on Garage and Versity, with the Mac helper. Needs macOS, Docker, 55 GB free and ten minutes. Evidence goes to `.eval/large`. |
+| `bun run check:large` | Takes a 6 GiB file through every kind of transfer on Garage and Versity, with the Mac helper. Needs macOS, Docker, ten minutes, 55 GB free on the Mac and 45 GB inside Docker. Evidence goes to `.eval/large`. |
 | `bun run check:live` | Checks real accounts at Amazon S3 and Cloudflare R2. See [below](#check-a-real-provider). |
 
 Every pull request needs a changeset, or its check fails: `bun changeset add`, `minor` for a feature and `patch` for a
@@ -125,9 +125,10 @@ FIND3R_LIVE_AWS=~/aws.txt FIND3R_LIVE_R2=~/r2.txt bun run check:live   # or only
 ```
 
 Each file holds `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key` and, if there is one,
-`session_token`, one `name=value` to a line. Run `chmod 600` on it. The bucket must exist and keep no versions.
+`session_token`, one `name=value` to a line. Run `chmod 600` on it. The bucket must exist and must never have kept versions.
 [live.sh](deploy/live.sh) lists the permissions the key needs. The check works below a new random prefix, touches nothing
-outside it, and removes what it made, also after a failure or Ctrl+C. Only `kill -9` leaves something behind, below the
+outside it, and removes what it made, also after a failure or Ctrl+C. It writes nothing until the provider has said that
+the bucket keeps no versions and has listed the objects and open uploads below the prefix. Only `kill -9` leaves something behind, below the
 prefix that the first line names. It ends with a table of the conditions the provider enforces.
 
 ### Release

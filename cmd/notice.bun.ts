@@ -1,9 +1,9 @@
-import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Console, Data, Effect, FileSystem, Path, Schema, Stream } from "effect"
+import { BunCrypto, BunRuntime, BunServices } from "@effect/platform-bun"
+import { Console, Data, Effect, FileSystem, Layer, Path, Schema, Stream } from "effect"
 import { Argument, Command } from "effect/cli"
 import { ChildProcess } from "effect/process"
 
-import { CrateOf, FolderOf, LicenseProblem, NoticeOf, TextOf, type Package } from "./notice"
+import { BunProblem, CrateOf, FolderOf, IsOwnText, LicenseProblem, NoticeOf, TextOf, type Package } from "./notice"
 
 /**
  * Writes the licence and copyright texts of everything one download contains, and fails when one is missing.
@@ -86,7 +86,13 @@ const readText = Effect.fnUntraced(function* (folder: string) {
   const kept = name.filter(
     (one) => !/(^|\/)(node_modules|target|scripts|examples?|benches|[^/]*tests?)\/|\.(rs|js|ts|map|json|py)$/.test(one)
   )
-  return yield* Effect.forEach(kept.sort(), (one) => file.readFileString(path.join(folder, one)))
+  const read = (wanted: ReadonlyArray<string>) =>
+    Effect.forEach(wanted, (one) => file.readFileString(path.join(folder, one)))
+  const sorted = kept.sort()
+  return {
+    text: yield* read(sorted.filter(IsOwnText)),
+    other: yield* read(sorted.filter((one) => !IsOwnText(one)))
+  }
 })
 
 const readNpm = Effect.fnUntraced(function* (entry: ReadonlyArray<string>) {
@@ -111,7 +117,7 @@ const readNpm = Effect.fnUntraced(function* (entry: ReadonlyArray<string>) {
       if (!lock.includes(`["${name}@${version}"`)) {
         return yield* new NoticeError({ message: `${name} ${version} is not the version in bun.lock.` })
       }
-      return { name, version, license, text: yield* readText(one) }
+      return { name, version, license, ...(yield* readText(one)) }
     })
   )
 })
@@ -150,9 +156,9 @@ const readCrate = Effect.gen(function* () {
       Effect.gen(function* () {
         const source = folder.get(`${one.name} ${one.version}`)
         if (!source) return yield* new NoticeError({ message: `Cargo has no folder for ${one.name}.` })
-        const own = { ...one, text: yield* readText(source) }
+        const own = { ...one, ...(yield* readText(source)) }
         const extra = supplement.get(one.name)
-        if (!extra || !LicenseProblem(own)) return own
+        if (!extra || !(yield* LicenseProblem(own))) return own
         return { ...own, text: [...own.text, yield* file.readFileString(path.join(Crate.SUPPLEMENT, extra))] }
       }),
     { concurrency: 16 }
@@ -161,7 +167,7 @@ const readCrate = Effect.gen(function* () {
 
 /** Refuses packages with a problem, all in one message. */
 const write = Effect.fnUntraced(function* (title: string, list: ReadonlyArray<Package>) {
-  const problem = list.flatMap((one) => LicenseProblem(one) ?? [])
+  const problem = (yield* Effect.forEach(list, LicenseProblem)).filter((one) => one !== undefined)
   if (problem.length > 0) return yield* new NoticeError({ message: problem.join("\n") })
   return NoticeOf(title, list)
 })
@@ -172,7 +178,10 @@ const readBun = Effect.gen(function* () {
   if (!(yield* file.exists(name))) {
     return yield* new NoticeError({ message: `${name} is missing. RULES.md says how to make it for a new Bun.` })
   }
-  return yield* file.readFileString(name)
+  const text = yield* file.readFileString(name)
+  const problem = yield* BunProblem(Bun.version, text)
+  if (problem) return yield* new NoticeError({ message: `${problem} RULES.md says what to do.` })
+  return text
 })
 
 const readRust = Effect.gen(function* () {
@@ -204,4 +213,8 @@ const Notice = Command.make(
   })
 )
 
-Notice.pipe(Command.run({ version: "0" }), Effect.provide(BunServices.layer), BunRuntime.runMain)
+Notice.pipe(
+  Command.run({ version: "0" }),
+  Effect.provide(Layer.merge(BunServices.layer, BunCrypto.layer)),
+  BunRuntime.runMain
+)

@@ -48,6 +48,8 @@ export interface S3MemorySetting {
   readonly readIfMatch: boolean
   readonly copyLimit: number
   readonly partMinimum: number
+  /** A range is copied only from a source larger than this. */
+  readonly rangeMinimum: number
 }
 
 export interface S3Call {
@@ -155,7 +157,8 @@ const strict: S3MemorySetting = {
   shortBody: false,
   readIfMatch: true,
   copyLimit: TransferLimit.COPY_SINGLE,
-  partMinimum: TransferLimit.PART_MINIMUM
+  partMinimum: TransferLimit.PART_MINIMUM,
+  rangeMinimum: TransferLimit.PART_MINIMUM
 }
 
 const chunkSize = 64 * 1024
@@ -442,12 +445,18 @@ const make = Effect.sync(() => {
         upload.part.set(number, { ...part, content })
         return part
       }),
-    copyPart: (connection, { number, range, source, sourceIfMatch, target }) =>
+    copyPart: (connection, { number, range: asked, source, sourceIfMatch, target, whole }) =>
       request("copyPart", connection, target.key, (server, _, fail) => {
         const upload = server.upload.get(target.uploadId)
         const found = objectOf(server, source.bucket)?.get(source.key)
         if (!upload) return fail(ProviderReason.NO_SUCH_UPLOAD)
         if (!found) return fail(ProviderReason.NO_SUCH_KEY)
+        const range = whole ? { start: 0, end: found.size - 1 } : asked
+        if (!whole && found.size <= server.setting.rangeMinimum) {
+          // Amazon's `InvalidRequest`, which a request with a condition cannot tell from a refused header.
+          const conditional = sourceIfMatch !== undefined
+          return failure("copyPart", conditional ? ProviderReason.CONDITION_UNSUPPORTED : ProviderReason.INTERNAL, 400)
+        }
         if (range.end >= found.size || range.end < range.start) return fail(ProviderReason.INVALID_RANGE)
         const match = server.setting.sourceIfMatch
         const stop = blocked("copyPart", server, match, sourceIfMatch !== undefined, sourceIfMatch === found.etag)

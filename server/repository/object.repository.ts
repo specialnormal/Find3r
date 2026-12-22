@@ -360,7 +360,8 @@ const make = Effect.gen(function* () {
       Effect.fnUntraced(function* (upload) {
         const part = yield* s3.uploadPart(connection, { ...upload, number: 1, byte: content.byte })
         const range = { start: 0, end: content.byte.length - 1 }
-        const copy = { source, target: upload, number: 2, range, sourceIfMatch: falseEtag }
+        // Amazon refuses a range of so small a source, whatever the condition says.
+        const copy = { source, target: upload, number: 2, range, whole: true, sourceIfMatch: falseEtag } as const
         yield* prove(connection, bucket, "copyPart", s3.copyPart(connection, copy))
         const complete = s3.completeUpload(connection, { ...upload, part: [part], ifNoneMatch: true })
         yield* prove(connection, bucket, "completeUpload", complete)

@@ -38,7 +38,9 @@ const Setting = Config.all({
   helper: Config.String("LARGE_HELPER"),
   work: Config.String("LARGE_WORK"),
   size: Config.Int("LARGE_SIZE"),
-  evidence: Config.String("LARGE_EVIDENCE")
+  evidence: Config.String("LARGE_EVIDENCE"),
+  garage: Config.String("LARGE_GARAGE").pipe(Config.withDefault("")),
+  versity: Config.String("LARGE_VERSITY").pipe(Config.withDefault(""))
 })
 
 const chunk = 16 * 1024 * 1024
@@ -52,7 +54,6 @@ const server = {
   garage: {
     id: RemoteId.make("6f0c1c5e-0000-4000-8000-000000000001"),
     provider: Provider.GARAGE,
-    endpoint: "http://127.0.0.1:13900",
     region: "garage",
     accessKeyId: "GKf1ad3ef1ad3ef1ad3ef1ad3e",
     secretAccessKey: "f1ad3e00".repeat(8)
@@ -60,7 +61,6 @@ const server = {
   versity: {
     id: RemoteId.make("6f0c1c5e-0000-4000-8000-000000000002"),
     provider: Provider.CUSTOM,
-    endpoint: "http://127.0.0.1:17070",
     region: "us-east-1",
     accessKeyId: "find3r-local-test",
     secretAccessKey: "find3r-local-test-secret"
@@ -69,9 +69,16 @@ const server = {
 type ServerName = keyof typeof server
 type Server = (typeof server)[ServerName] & {
   readonly name: ServerName
+  /** Docker chooses the port. */
+  readonly endpoint: string
   readonly origin: ReturnType<typeof MakeOrigin>
 }
-const serverOf = (name: ServerName): Server => ({ ...server[name], name, origin: MakeOrigin(server[name]) })
+const serverOf = (name: ServerName, endpoint: string): Server => ({
+  ...server[name],
+  name,
+  endpoint,
+  origin: MakeOrigin({ ...server[name], endpoint })
+})
 
 const digestFile = (path: string) =>
   attempt(path, async () => {
@@ -197,6 +204,22 @@ const Large = Effect.gen(function* () {
     yield* same(`${at.name} open uploads`, yield* at.origin.unfinished(bucket, ""), [])
   })
 
+  const single = Effect.fnUntraced(function* (at: Server, key: string, folder: string, hash: string) {
+    const target = `${folder}/${basename(key)}`
+    yield* check(
+      `${at.name}: copy inside in one request`,
+      Effect.scoped(
+        Effect.gen(function* () {
+          const app = yield* helper
+          const request = JobRequest.cases.Copy.make(transfer(at, key, at, folder))
+          yield* succeed(app, yield* begin(app, (jobId) => app.JobPlan({ jobId, request })))
+        })
+      )
+    )
+    yield* check(`${at.name}: copy inside: same SHA-256`, holds(at, target, hash))
+    return target
+  })
+
   /** Copies one object three times over: cancelled midway, killed midway and resumed, and then compared. */
   const copy = Effect.fnUntraced(function* (from: Server, key: string, to: Server, folder: string, hash: string) {
     const what = from.id === to.id ? `${from.name}: copy inside` : `${from.name} to ${to.name}: copy`
@@ -291,7 +314,9 @@ const Large = Effect.gen(function* () {
       )
     )
     yield* check(`${at.name}: uploaded with the same SHA-256`, holds(at, "large.bin", hash))
-    const copied = yield* copy(at, "large.bin", at, "copy", hash)
+    // Only a copy in parts can be stopped midway.
+    const inside = setting.size > TransferLimit.COPY_SINGLE
+    const copied = yield* inside ? copy(at, "large.bin", at, "copy", hash) : single(at, "large.bin", "copy", hash)
     yield* at.origin.remove(bucket, "large.bin")
     const moved = yield* move(at, copied, at, "moved", hash)
     yield* check(
@@ -324,13 +349,15 @@ const Large = Effect.gen(function* () {
   }
   const hash = yield* attempt(hashFile, () => Bun.file(hashFile).text())
   yield* same("source file", (yield* attempt(source, () => stat(source))).size, setting.size)
-  const [garage, versity] = [serverOf("garage"), serverOf("versity")]
+  const [garage, versity] = [serverOf("garage", setting.garage), serverOf("versity", setting.versity)]
   if (stage === "garage") {
     yield* garage.origin.remove(bucket, yield* alone(garage, hash))
   } else if (stage === "versity") {
     yield* alone(versity, hash)
   } else if (stage === "cross") {
     yield* garage.origin.ready
+    // Garage came back on another port.
+    yield* Effect.scoped(Effect.flatMap(helper, (app) => save(app, garage)))
     const copied = yield* copy(versity, "moved/large.bin", garage, "cross", hash)
     yield* versity.origin.remove(bucket, "moved/large.bin")
     yield* versity.origin.remove(bucket, yield* move(garage, copied, versity, "back", hash))

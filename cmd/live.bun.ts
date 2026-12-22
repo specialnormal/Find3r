@@ -2,7 +2,20 @@ import { appendFileSync } from "node:fs"
 import { stat } from "node:fs/promises"
 
 import { BunCrypto, BunRuntime } from "@effect/platform-bun"
-import { Cause, Clock, Config, DateTime, Effect, Exit, Layer, Logger, Option, Redacted, Stream } from "effect"
+import {
+  Cause,
+  Clock,
+  Config,
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Option,
+  Redacted,
+  Stream,
+  type Duration
+} from "effect"
 
 import { S3, S3Layer, type S3Error } from "@/server/adapter/s3.adapter"
 import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
@@ -12,14 +25,13 @@ import { JobMemoryFrom } from "@/server/repository/job.memory.repository"
 import { Expectation, ObjectLayer, ObjectRepository } from "@/server/repository/object.repository"
 import { PathAbsentLayer } from "@/server/repository/path.repository"
 import { RemoteMemoryFrom } from "@/server/repository/remote.memory.repository"
-import { JobUsecase, JobUsecaseLayer } from "@/server/usecase/job.usecase"
+import { JobUsecaseLayer } from "@/server/usecase/job.usecase"
 import { ListingUsecase, ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { RemoteUsecase, RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
 import { ProviderReason } from "@/shared/config/error.config"
-import { JobState } from "@/shared/config/job.config"
 import { SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
-import { ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
+import { TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
 import { CompareKey, EncodeKey, EntryName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingTarget } from "@/shared/dto/listing.dto"
@@ -35,12 +47,14 @@ import {
   LiveError,
   OtherRegion,
   ReadSetting,
+  RequireNoVersion,
   Scrub,
   SecretOf,
   type GuardLine,
   type LiveSetting
 } from "./live"
 import { MakeOrigin } from "./origin.bun"
+import { PerformJob, RunThen } from "./run"
 import { Pattern, Sample } from "./sample.bun"
 
 /**
@@ -145,21 +159,46 @@ const Live = Effect.gen(function* () {
       console.log(safe)
       appendFileSync(path.evidence, `${safe}\n`)
     })
-  let failed = 0
+  /** Failed checks by side, so that one provider never stops the other. */
+  const failure = new Map<string, number>()
+  const total = () => Array.from(failure.values()).reduce((sum, count) => sum + count, 0)
   /** Records a failure and lets the other checks go on. */
-  const check = <A, E, R>(at: string, name: string, work: Effect.Effect<A, E, R>) =>
+  const check = <A, E, R>(
+    at: string,
+    name: string,
+    work: Effect.Effect<A, E, R>,
+    limit: Duration.Input = "2 minutes"
+  ) =>
     Effect.gen(function* () {
       const start = yield* Clock.currentTimeMillis
-      const exit = yield* Effect.exit(Effect.timeout(work, "2 minutes"))
+      const exit = yield* Effect.exit(Effect.timeout(work, limit))
       const took = `${String((yield* Clock.currentTimeMillis) - start).padStart(6)} ms`
       const ok = Exit.isSuccess(exit)
-      if (!ok) failed++
+      if (!ok) failure.set(at, (failure.get(at) ?? 0) + 1)
       const note = ok && typeof exit.value === "string" ? `: ${exit.value}` : ""
       yield* say(`${ok ? "ok  " : "FAIL"} ${took}  ${at.padEnd(5)}  ${name}${note}`)
       if (Exit.isFailure(exit)) yield* say(`       ${Describe(Cause.squash(exit.cause)).slice(0, 900)}`)
     })
 
-  const world = Layer.mergeAll(JobUsecaseLayer, RemoteUsecaseLayer).pipe(
+  /** What the clean-up needs. It outlives the services below it. */
+  const base = FenceFrom({
+    prefix,
+    bucket: new Map(
+      side.flatMap(({ bucket, connection, elsewhere }) =>
+        [connection.endpoint, ...(elsewhere ? [elsewhere] : [])].map((endpoint) => [endpoint, bucket] as const)
+      )
+    ),
+    listUpload: ({ endpoint }, bucket, below) =>
+      side.find(({ connection }) => connection.endpoint === endpoint)?.origin.openUpload(bucket, below) ??
+      fail("Only the two given servers can list uploads."),
+    settle: "5 seconds"
+  }).pipe(
+    Layer.provide(S3Layer),
+    Layer.provide(S3HttpLayer),
+    Layer.provideMerge(Layer.mergeAll(BunCrypto.layer, DateTime.layerCurrentZoneLocal))
+  )
+  /** The app. Its workers write, so it ends before the clean-up begins. */
+  const service = Layer.mergeAll(JobUsecaseLayer, RemoteUsecaseLayer).pipe(
     Layer.provideMerge(ListingUsecaseLayer),
     Layer.provideMerge(
       Layer.mergeAll(
@@ -168,36 +207,32 @@ const Live = Effect.gen(function* () {
         PathAbsentLayer,
         ObjectLayer
       )
-    ),
-    Layer.provideMerge(
-      FenceFrom(
-        prefix,
-        new Map(
-          side.flatMap(({ bucket, connection, elsewhere }) =>
-            [connection.endpoint, ...(elsewhere ? [elsewhere] : [])].map((endpoint) => [endpoint, bucket] as const)
-          )
-        )
-      )
-    ),
-    Layer.provide(S3Layer),
-    Layer.provide(S3HttpLayer),
-    Layer.provideMerge(Layer.mergeAll(BunCrypto.layer, DateTime.layerCurrentZoneLocal))
+    )
   )
 
   yield* say(`Everything stays below ${prefix}`)
-  yield* Effect.gen(function* () {
+  /** The sides on which something may have been written. */
+  const used: Side[] = []
+  /** Runs after a failure and after Ctrl+C too. A list that cannot be read is a failure, since it proves nothing. */
+  const clean = Effect.fnUntraced(function* ({ bucket, connection, origin }: Side) {
+    yield* same("the fence finds", yield* Effect.flatMap(Fence, (fence) => fence.sweep(connection)), [])
+    yield* same("objects for the second client", yield* origin.list(bucket, prefix), [])
+    yield* same("uploads for the second client", yield* origin.unfinished(bucket, prefix), [])
+    return "no object and no open upload left"
+  })
+
+  const work = Effect.gen(function* () {
     const s3 = yield* S3
     const fence = yield* Fence
     const object = yield* ObjectRepository
     const remote = yield* RemoteUsecase
     const listing = yield* ListingUsecase
-    const job = yield* JobUsecase
 
     const put = ({ bucket, connection }: Side, key: ObjectKey, byte: Uint8Array, header: ObjectHeader = nothing) =>
       s3.putObject(connection, { bucket, key, byte, header })
     /** Writes with the second client. */
     const plant = ({ bucket, connection, origin }: Side, key: ObjectKey, byte: Uint8Array<ArrayBuffer>) =>
-      Effect.andThen(fence.note(connection, key), origin.put(bucket, wire(key), byte))
+      fence.write(connection, key, origin.put(bucket, wire(key), byte))
     const readAll = (connection: Connection, { bucket }: Side, key: ObjectKey) =>
       Effect.scoped(
         Effect.flatMap(s3.getObject(connection, { bucket, key }), ({ body }) =>
@@ -217,20 +252,7 @@ const Live = Effect.gen(function* () {
           .pipe(Effect.map((page) => [page.object.map(({ key }) => key), page.cursor] as const))
       ).pipe(Stream.runCollect)
 
-    const perform = Effect.fnUntraced(function* (request: JobRequest) {
-      const jobId = JobId.make(crypto.randomUUID())
-      const event = yield* Stream.runLast(job.plan({ jobId, request })).pipe(Effect.flatMap(Effect.fromOption))
-      if (event._tag !== "Ready") return yield* fail("the plan never became ready")
-      yield* job.start({ jobId, count: event.plan.count, conflict: ConflictPolicy.ASK })
-      const { detail, failedCount, state } = yield* job
-        .watch({ jobId })
-        .pipe(Stream.runLast, Effect.flatMap(Effect.fromOption))
-      if (state !== JobState.SUCCEEDED) {
-        const { item } = yield* job.report({ jobId, offset: 0 })
-        return yield* fail(`the job ended as ${state}, ${failedCount} failed: ${detail ?? ""} ${Bun.inspect(item)}`)
-      }
-      yield* job.dismiss({ jobId })
-    })
+    const perform = (request: JobRequest) => PerformJob(JobId.make(crypto.randomUUID()), request)
     const pick = ({ bucket, connection }: Side, ...key: ReadonlyArray<ObjectKey>) => ({
       remoteId: connection.remoteId,
       bucket,
@@ -242,20 +264,22 @@ const Live = Effect.gen(function* () {
       prefix: FolderPrefix.make(folder)
     })
 
-    /** Stops here when deleting would leave old versions behind, because the check could not clean up after itself. */
-    const versionless = Effect.fnUntraced(function* ({ bucket, connection, origin }: Side) {
-      const refusal = "The bucket keeps old versions, so nothing could be removed for good. Use one without versioning."
-      const answer = yield* origin.versioned(bucket)
-      if (answer === true) return yield* fail(refusal)
+    /** Asks everything that must be certain before the first write. */
+    const safe = Effect.fnUntraced(function* (at: Side) {
+      yield* RequireNoVersion(at.path.setting.provider, yield* at.origin.versioned(at.bucket))
+      const found = yield* fence.open(at.connection)
+      yield* same("already below the new prefix", found, [])
+      used.push(at)
+    })
+
+    /** A second look at versions, in case the provider's answer was wrong. */
+    const single = Effect.fnUntraced(function* (at: Side) {
       const key = keyOf("first.txt")
-      yield* fence.note(connection, key)
-      yield* origin.put(bucket, wire(key), "first")
-      const { header } = yield* origin.head(bucket, wire(key))
-      const versionId = header.get("x-amz-version-id")
-      if (versionId !== null && versionId !== "null") {
-        yield* origin.removeVersion(bucket, wire(key), versionId)
-        return yield* fail(refusal)
-      }
+      yield* plant(at, key, Buffer.from("first"))
+      const versionId = (yield* at.origin.head(at.bucket, wire(key))).header.get("x-amz-version-id")
+      if (versionId === null || versionId === "null") return
+      yield* at.origin.removeVersion(at.bucket, wire(key), versionId)
+      return yield* fail("The bucket keeps old versions although the provider denied it. Use one without versioning.")
     })
 
     const login = Effect.fnUntraced(function* ({ path: draft }: Side) {
@@ -370,12 +394,11 @@ const Live = Effect.gen(function* () {
       yield* listing.close({ listingId })
 
       const double = keyOf("slash/a//b.txt")
-      const made = yield* Effect.result(plant(at, double, Buffer.from("double")))
+      // Some servers store another key instead, which then has to go as well.
+      const made = yield* Effect.result(
+        fence.write(connection, keyOf("slash/a/b.txt"), plant(at, double, Buffer.from("double")))
+      )
       const kept = made._tag === "Success" && (yield* listAll(at, "slash/", 10)).includes(double)
-      if (!kept) {
-        // Such a server stores another key, which has to go as well.
-        yield* fence.note(connection, keyOf("slash/a/b.txt"))
-      }
       return `${key.length} keys; an empty segment (a//b) is ${kept ? "kept" : "not kept by this provider"}`
     })
 
@@ -621,28 +644,14 @@ const Live = Effect.gen(function* () {
       return `${file.length} objects there and back, same SHA-256 and headers`
     })
 
-    /** Runs after a failure and after Ctrl+C too. */
-    const clean = Effect.fnUntraced(function* ({ bucket, connection, origin }: Side) {
-      const left = yield* fence.sweep(connection)
-      yield* same("the fence finds", left, [])
-      yield* same("the second client finds", yield* origin.list(bucket, prefix), [])
-      const open = yield* Effect.result(origin.unfinished(bucket, prefix))
-      if (open._tag === "Failure")
-        return "no object left; this key may not list open uploads, so each was asked for by name"
-      yield* same("open uploads", open.success, [])
-      return "no object and no open upload left"
-    })
-
-    /** Before its login works, nothing is written at a provider. */
-    const used: Side[] = []
     const all = Effect.fnUntraced(function* (at: Side) {
-      const run = <A, E, R>(name: string, work: (at: Side) => Effect.Effect<A, E, R>) => check(at.name, name, work(at))
-      const before = failed
-      yield* run("login check", login)
-      if (failed > before) return
-      used.push(at)
-      yield* run("bucket without versions", versionless)
-      if (failed > before) return
+      /** Answers whether this side may go on. */
+      const run = <A, E, R>(name: string, step: (at: Side) => Effect.Effect<A, E, R>) =>
+        Effect.map(check(at.name, name, step(at)), () => !failure.has(at.name))
+      // Nothing is written before the first two pass.
+      if (!(yield* run("login check", login))) return
+      if (!(yield* run("no versions, and an empty prefix that can be listed", safe))) return
+      if (!(yield* run("first object", single))) return
       yield* run("region", region)
       yield* run("addressing", addressing)
       yield* run("odd and Thai keys", oddName)
@@ -653,19 +662,22 @@ const Live = Effect.gen(function* () {
       yield* run("copy, move, rename and delete", folder)
     })
 
-    yield* Effect.gen(function* () {
-      yield* Effect.forEach(side, all, { concurrency: 2, discard: true })
-      if (second && failed === 0) yield* check("both", "move across", cross(first, second))
-      else if (second) yield* say("skip  move across, because an earlier check failed")
-    }).pipe(
-      Effect.ensuring(
-        Effect.suspend(() =>
-          Effect.forEach(used, (at) => check(at.name, "clean up", clean(at)), { concurrency: 2, discard: true })
-        )
-      )
+    yield* Effect.forEach(side, all, { concurrency: 2, discard: true })
+    if (second && total() === 0) yield* check("both", "move across", cross(first, second))
+    else if (second) yield* say("skip  move across, because an earlier check failed")
+  })
+
+  yield* RunThen(
+    work,
+    service,
+    Effect.suspend(() =>
+      Effect.forEach(used, (at) => check(at.name, "clean up", clean(at), "10 minutes"), {
+        concurrency: 2,
+        discard: true
+      })
     )
-  }).pipe(Effect.provide(world), Effect.scoped)
-  if (failed > 0) return yield* fail(`${failed} ${failed === 1 ? "check" : "checks"} failed.`)
+  ).pipe(Effect.provide(base))
+  if (total() > 0) return yield* fail(`${total()} ${total() === 1 ? "check" : "checks"} failed.`)
 })
 
 // Only a `LiveError` is known to be safe to print. Whatever else goes wrong here is named without its text.

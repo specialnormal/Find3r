@@ -94,7 +94,10 @@ export interface CopyPartInput {
   readonly source: ObjectAddress
   readonly target: UploadAddress
   readonly number: number
+  /** Amazon takes a range only from a source above 5 MB. */
   readonly range: ByteRange
+  /** The range is the whole source, whatever its size, and is not sent. */
+  readonly whole?: true
   readonly sourceIfMatch?: string
 }
 
@@ -681,14 +684,14 @@ const makeS3 = Effect.gen(function* () {
         Effect.flatMap(header(connection, call), ({ headers, status }) => stored(call, headers, status))
       ).pipe(Effect.map(({ etag }) => ({ number, etag, size: byte.length })))
     },
-    copyPart: (connection, { number, range, source, sourceIfMatch, target }) => {
+    copyPart: (connection, { number, range, source, sourceIfMatch, target, whole }) => {
       const base = uploadCall("copyPart", "PUT", Repeat.REFUSED, target)
       const call: Call = {
         ...base,
         query: [["partNumber", `${number}`], ...base.query],
         header: {
           ...copySource(source, sourceIfMatch),
-          "x-amz-copy-source-range": `bytes=${range.start}-${range.end}`
+          ...(whole ? {} : { "x-amz-copy-source-range": `bytes=${range.start}-${range.end}` })
         },
         conditional: sourceIfMatch !== undefined
       }

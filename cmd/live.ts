@@ -1,10 +1,14 @@
-import { Data, Effect, Predicate, Redacted, Result, Schema } from "effect"
+import { Data, Effect, Option, Predicate, Redacted, Result, Schema } from "effect"
 
+import { ReadXml } from "@/server/adapter/xml.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
-import type { GuardState } from "@/shared/config/remote.config"
+import { Provider, type GuardState } from "@/shared/config/remote.config"
 import type { ValueOf } from "@/shared/config/value.config"
 import { BucketName } from "@/shared/dto/key.dto"
 import { Endpoint } from "@/shared/dto/remote.dto"
+
+import { FenceError } from "./fence"
+import { RunError } from "./run"
 
 /** The message is safe to print. */
 export class LiveError extends Data.TaggedError("LiveError")<{ readonly message: string }> {}
@@ -64,6 +68,37 @@ export const Scrub = (secret: ReadonlyArray<string>) => {
   return (text: string) => form.reduce((rest, one) => rest.replaceAll(one, "***"), text)
 }
 
+/** What a provider said about the versions of a bucket. */
+export interface VersionAnswer {
+  readonly status: number
+  readonly code: string | undefined
+  readonly body: string
+}
+
+/**
+ * Stops before the first write unless the bucket certainly never kept versions. A suspended bucket counts as one that
+ * does, because a delete leaves a marker there.
+ */
+export const RequireNoVersion = Effect.fnUntraced(function* (
+  provider: Provider,
+  { body, code, status }: VersionAnswer
+) {
+  // R2 keeps no versions and lists this request as not implemented.
+  if (provider === Provider.CLOUDFLARE_R2 && (status === 501 || code === "NotImplemented")) return
+  const root = status === 200 ? Option.getOrUndefined(yield* Effect.option(ReadXml(body))) : undefined
+  if (root?.name !== "VersioningConfiguration") {
+    return yield* new LiveError({
+      message: `The provider does not say whether the bucket keeps old versions (${[status, ...(code ? [code] : [])].join(" ")}). Nothing was written. Allow the key s3:GetBucketVersioning on this bucket.`
+    })
+  }
+  if (root.child.some(({ name }) => name === "Status")) {
+    return yield* new LiveError({
+      message:
+        "The bucket keeps old versions, or once did, so nothing could be removed for good. Nothing was written. Use a bucket that never had versioning."
+    })
+  }
+})
+
 const Answer = { ENFORCED: "enforced", IGNORED: "ignored", REFUSED: "refused" } as const
 /** What a provider does with a condition that is false. */
 export const ConditionAnswer = {
@@ -115,7 +150,7 @@ export const OtherRegion = (endpoint: string, region: string): string | undefine
 
 /** A failure in words that are safe to print. A provider's message may quote the request or an account, so it is left out. */
 export const Describe = (error: unknown): string => {
-  if (error instanceof LiveError) return error.message
+  if (error instanceof LiveError || error instanceof FenceError || error instanceof RunError) return error.message
   if (error instanceof Error && !Predicate.hasProperty(error, "_tag")) return error.name
   const fact = ["_tag", "reason", "status", "code", "detail"].flatMap((name) =>
     Predicate.hasProperty(error, name) && (Predicate.isString(error[name]) || Predicate.isNumber(error[name]))

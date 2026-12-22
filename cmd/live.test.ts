@@ -2,8 +2,9 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Redacted } from "effect"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { GuardState } from "@/shared/config/remote.config"
+import { GuardState, Provider } from "@/shared/config/remote.config"
 
+import { FenceError } from "./fence"
 import {
   ConditionAnswer,
   Describe,
@@ -12,9 +13,11 @@ import {
   LiveError,
   OtherRegion,
   ReadSetting,
+  RequireNoVersion,
   Scrub,
   SecretOf
 } from "./live"
+import { RunError } from "./run"
 
 const file = `# Amazon
 endpoint = https://s3.eu-west-1.amazonaws.com
@@ -108,6 +111,35 @@ it("describes a failure by its facts, and quotes nothing that a provider wrote",
     "OriginError 403 Denied"
   )
   expect(Describe(new LiveError({ message: "keys: expected 1" }))).toBe("keys: expected 1")
+  expect(Describe(new FenceError({ message: "The key cannot list objects." }))).toBe("The key cannot list objects.")
+  expect(Describe(new RunError({ message: "the job ended as failed" }))).toBe("the job ended as failed")
   expect(Describe(new TypeError("secret"))).toBe("TypeError")
   expect(Describe("secret")).toBe("something unexpected")
 })
+
+it.effect("goes on only when the bucket certainly never kept versions", () =>
+  Effect.gen(function* () {
+    const page = (inner: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?>\n<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${inner}</VersioningConfiguration>`
+    const answer = (status: number, body: string, code?: string) => ({ status, body, code })
+    const ask = (provider: Provider, given: ReturnType<typeof answer>) =>
+      Effect.match(RequireNoVersion(provider, given), { onFailure: ({ message }) => message, onSuccess: () => "go on" })
+
+    for (const provider of [Provider.AWS, Provider.CLOUDFLARE_R2]) {
+      expect(yield* ask(provider, answer(200, page("")))).toBe("go on")
+      expect(yield* ask(provider, answer(200, "<VersioningConfiguration/>"))).toBe("go on")
+      expect(yield* ask(provider, answer(200, page("<Status>Enabled</Status>")))).toContain("keeps old versions")
+      expect(yield* ask(provider, answer(200, page("<Status>Suspended</Status>")))).toContain("keeps old versions")
+      expect(yield* ask(provider, answer(403, "", "AccessDenied"))).toMatch(/403 AccessDenied.*s3:GetBucketVersioning/)
+      expect(yield* ask(provider, answer(200, "<html>Sign in</html>"))).toContain("Nothing was written")
+      expect(yield* ask(provider, answer(200, ""))).toContain("Nothing was written")
+      expect(yield* ask(provider, answer(204, page("")))).toContain("Nothing was written")
+      expect(yield* ask(provider, answer(500, page("")))).toContain("Nothing was written")
+    }
+    // R2 has no versions, and says that it does not know the question.
+    expect(yield* ask(Provider.CLOUDFLARE_R2, answer(501, "", "NotImplemented"))).toBe("go on")
+    expect(yield* ask(Provider.CLOUDFLARE_R2, answer(501, ""))).toBe("go on")
+    expect(yield* ask(Provider.CLOUDFLARE_R2, answer(400, "", "NotImplemented"))).toBe("go on")
+    expect(yield* ask(Provider.AWS, answer(501, "", "NotImplemented"))).toContain("Nothing was written")
+  })
+)
