@@ -142,10 +142,7 @@ const make = Effect.gen(function* () {
             // After a lost answer the marker is ours, and an empty one is the same whoever wrote it.
             Effect.flatMap(
               item.attempted ? Steady(object.head(connection, { bucket, key })) : Effect.succeedNone,
-              (found) =>
-                Option.isSome(found) && found.value.size === 0
-                  ? registry.write(record, [JournalEntry.cases.Answered.make({ item: 0, target: ref })])
-                  : Effect.fail(error)
+              (found) => (Option.isSome(found) && found.value.size === 0 ? Effect.void : Effect.fail(error))
             )
           )
         )

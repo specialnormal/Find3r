@@ -14,13 +14,20 @@ import type { Connection } from "../entity/connection.entity"
 import { DiskReason, type DiskFile } from "../entity/disk.entity"
 import { JournalEntry, type Place } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
-import { IsVersion, type ObjectHead, type ObjectHeader, type UploadedPart, type Version } from "../entity/object.entity"
+import {
+  IsVersion,
+  type ObjectAddress,
+  type ObjectHead,
+  type ObjectHeader,
+  type UploadedPart,
+  type Version
+} from "../entity/object.entity"
 import { Expectation, ObjectRepository, type Attempt } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { ByteBudget } from "./budget.usecase"
 import {
-  IsLate,
+  IsHeld,
   IsOpen,
   IsPlanned,
   ItemName,
@@ -38,6 +45,8 @@ import {
   Carries,
   Cut,
   End,
+  IsRefusal,
+  IsSameHeader,
   IsTransient,
   MakeReader,
   OnRecord,
@@ -80,6 +89,8 @@ interface Found extends Version {
 type Landing =
   | {
       readonly etag: string | null
+      /** What a remote has there now. Seen before anybody else here had a turn. */
+      readonly now?: Found | undefined
       /** Compares the copy with its source, where the answer of the provider does not prove it. */
       readonly confirm?: (copy: Version) => Effect.Effect<void, StepFailed>
     }
@@ -91,6 +102,8 @@ export type Binding = ReadonlyMap<RemoteId, Result.Result<Connection, StepFailed
 /** What a request that was left behind has to know. */
 interface Ticket {
   left: boolean
+  /** The request itself went out, after every check before it. */
+  sent: boolean
 }
 
 interface Run {
@@ -157,10 +170,6 @@ export const MakeWorker = Effect.gen(function* () {
   const claim = (run: Run, ref: ObjectRef) =>
     Effect.flatMap(reserved(run, ref), (busy) => (busy === undefined ? Effect.void : failed(busy)))
 
-  /** Notes that an open request has done its work, when a look at the object proves it. */
-  const landed = (run: Run, { entry: { item } }: ItemState, target: ObjectRef) =>
-    IsOpen(run.record.fold, item, target) ? write(run, JournalEntry.cases.Answered.make({ item, target })) : Effect.void
-
   /** The record of the one request that puts this item in place, or deletes its source. */
   const attemptOf =
     (
@@ -170,9 +179,14 @@ export const MakeWorker = Effect.gen(function* () {
       step: JournalStep = JournalStep.TRANSFER
     ): Attempt<Halted | StepFailed> =>
     (request) => {
-      const { target } = item.entry
-      const free = step === JournalStep.TRANSFER && target?._tag === "Remote" ? claim(run, target.ref) : Effect.void
-      const sent = OnRecord(item, (line) => write(run, line), request, { step, isLeft: () => ticket.left })
+      const { source, target } = item.entry
+      const place = step === JournalStep.DELETE ? source : target
+      const free = place?._tag === "Remote" ? claim(run, place.ref) : Effect.void
+      const going = Effect.andThen(
+        Effect.sync(() => (ticket.sent = true)),
+        request
+      )
+      const sent = OnRecord(item, (line) => write(run, line), going, { step, isLeft: () => ticket.left })
       return Effect.uninterruptible(Effect.andThen(free, sent))
     }
 
@@ -198,7 +212,7 @@ export const MakeWorker = Effect.gen(function* () {
   ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const ticket: Ticket = { left: false }
+        const ticket: Ticket = { left: false, sent: false }
         const fiber = yield* Effect.forkDetach(Effect.interruptible(work(ticket)), { startImmediately: true })
         const leave = Effect.gen(function* () {
           fiber.interruptUnsafe()
@@ -230,7 +244,11 @@ export const MakeWorker = Effect.gen(function* () {
           )
           yield* Effect.forkDetach(settle)
         })
-        return yield* restore(Fiber.join(fiber)).pipe(Effect.onInterrupt(() => leave))
+        return yield* restore(Fiber.join(fiber)).pipe(
+          Effect.onInterrupt(() => leave),
+          // However it ended, the provider may have changed something that a listing has to show.
+          Effect.ensuring(Effect.sync(() => change && touched(run, change.ref)))
+        )
       })
     )
 
@@ -334,11 +352,14 @@ export const MakeWorker = Effect.gen(function* () {
     return header
   })
 
-  /** Whether an object that appeared after an unknown outcome is our copy: the same bytes with the same metadata. */
+  /**
+   * Whether an object that appeared after an unknown outcome is our copy: the same bytes with the same metadata. That
+   * can be told only while nobody else may write there, so under the lock of the request or while it is reserved.
+   */
   const isOurs = Effect.fnUntraced(function* (run: Run, item: ItemState, place: Place, found: Found) {
     const { entry } = item
     if (found.folder || found.size !== entry.size) return false
-    if (found.header && !Carries(yield* headerFor(run, item), found.header)) return false
+    if (found.header && !IsSameHeader(yield* headerFor(run, item), found.header)) return false
     if (entry.size === 0) return true
     if (sameRemote(entry) && found.etag === entry.etag) return true
     const [left, right] = [yield* sourceEnd(run, item), yield* targetEnd(run, place, found)]
@@ -355,12 +376,12 @@ export const MakeWorker = Effect.gen(function* () {
     item: ItemState,
     place: Place,
     old: Found | undefined,
-    send: Effect.Effect<{ readonly etag: string | null }, StepCause | StepFailed | Halted>
+    send: Effect.Effect<NonNullable<Landing>, StepCause | StepFailed | Halted>
   ): Effect.Effect<Landing, StepFailed | Halted> =>
     Effect.gen(function* () {
       for (let attempt = 0; ; attempt++) {
         const sent = yield* Effect.result(send)
-        if (Result.isSuccess(sent)) return { etag: sent.success.etag }
+        if (Result.isSuccess(sent)) return sent.success
         const error = sent.failure
         if (error._tag === "Halted") return yield* error
         const taken =
@@ -370,9 +391,9 @@ export const MakeWorker = Effect.gen(function* () {
         if (item.attempted) {
           const found = yield* look(run, place)
           if (Option.isSome(found) && !matches(old, found.value)) {
-            if (!(yield* isOurs(run, item, place, found.value))) return undefined
-            if (place._tag === "Remote") yield* landed(run, item, place.ref)
-            return { etag: found.value.etag }
+            // For a remote `under` has looked already, when nobody else could have come in between.
+            const ours = place._tag === "Disk" && (yield* isOurs(run, item, place, found.value))
+            return ours ? { etag: found.value.etag } : undefined
           }
         }
         if (taken) {
@@ -384,6 +405,37 @@ export const MakeWorker = Effect.gen(function* () {
         yield* Pause(attempt)
       }
     })
+
+  /**
+   * Holds these objects for one write and for the look at what it left, so that what is found there is ours. After an
+   * unclear answer that needs more: this very request was sent, right after a look that found the name free, or the
+   * name has been reserved for us since. An equal object found otherwise may be anyone's.
+   */
+  const under = <E extends StepCause | StepFailed | Halted>(
+    run: Run,
+    item: ItemState,
+    place: Extract<Place, { readonly _tag: "Remote" }>,
+    old: Found | undefined,
+    ticket: Ticket,
+    held: ReadonlyArray<ObjectAddress>,
+    write: Effect.Effect<{ readonly etag: string | null }, E>
+  ) =>
+    registry.alone(
+      held,
+      Effect.gen(function* () {
+        const sent = yield* Effect.result(write)
+        if (Result.isSuccess(sent)) {
+          return { etag: sent.success.etag, now: Option.getOrUndefined(yield* look(run, place)) }
+        }
+        const error = sent.failure
+        if (error._tag === "Halted" || error._tag === "StepFailed") return yield* error
+        const kept = IsHeld(run.record.fold, item.entry.item, place.ref, yield* Clock.currentTimeMillis)
+        if (!item.attempted || !(kept || (ticket.sent && !IsRefusal(error)))) return yield* error
+        const now = Option.getOrUndefined(yield* look(run, place))
+        const ours = now && !matches(old, now) && (yield* isOurs(run, item, place, now))
+        return ours ? { etag: now.etag, now } : yield* error
+      })
+    )
 
   const headSource = Effect.fnUntraced(function* (run: Run, { entry }: ItemState) {
     const { source } = entry
@@ -492,7 +544,12 @@ export const MakeWorker = Effect.gen(function* () {
     if (inside && size <= TransferLimit.COPY_SINGLE) {
       const input = { source: source.address, version: source.version, target: ref, expect }
       const copy = (ticket: Ticket) =>
-        registry.alone(
+        under(
+          run,
+          item,
+          place,
+          old,
+          ticket,
           [source.address, ref],
           object.copy(connection, { ...input, attempt: attemptOf(run, item, ticket) })
         )
@@ -523,7 +580,9 @@ export const MakeWorker = Effect.gen(function* () {
         item,
         place,
         old,
-        patient(run, (ticket) => registry.alone([ref], budget.within(size, copy(ticket))), { change })
+        patient(run, (ticket) => under(run, item, place, old, ticket, [ref], budget.within(size, copy(ticket))), {
+          change
+        })
       )
       return checked(run, item, place, source, landing, known, TransferLimit.PART)
     }
@@ -568,7 +627,12 @@ export const MakeWorker = Effect.gen(function* () {
     }
     const ordered = Array.from(part.values()).sort((left, right) => left.number - right.number)
     const complete = (ticket: Ticket) =>
-      registry.alone(
+      under(
+        run,
+        item,
+        place,
+        old,
+        ticket,
         [ref],
         object.completeUpload(connection, {
           ...address,
@@ -728,11 +792,12 @@ export const MakeWorker = Effect.gen(function* () {
         })
 
       if (seen) {
-        // The provider may have finished what an earlier attempt could not confirm.
+        // The provider may have finished what an earlier attempt could not confirm. Once the name was free for others,
+        // an equal object may be theirs, and only the user can tell.
         const old = matches(entry.existing, seen)
-        if (item.attempted && !old && (yield* isOurs(run, item, target, seen))) {
+        const held = target._tag === "Disk" || IsHeld(fold, entry.item, target.ref, yield* Clock.currentTimeMillis)
+        if (item.attempted && held && !old && (yield* isOurs(run, item, target, seen))) {
           yield* abort(run, item)
-          if (target._tag === "Remote") yield* landed(run, item, target.ref)
           return yield* land(seen)
         }
         // Two folders of one name become one, so an existing marker is as good as ours.
@@ -772,15 +837,11 @@ export const MakeWorker = Effect.gen(function* () {
         target._tag === "Remote" ? yield* upload(run, item, target, seen) : yield* download(run, item, target, seen)
       if (!landing) continue
       if (target._tag === "Disk") return yield* land(null)
-      const now = Option.getOrUndefined(yield* look(run, target))
+      const { now } = landing
       if (now?.etag !== landing.etag || now.size !== entry.size) {
-        // The request was answered. What is wrong is what stands there now.
-        yield* landed(run, item, target.ref)
         return yield* failed("The copy could not be verified.")
       }
-      if (landing.confirm) {
-        yield* landing.confirm(now).pipe(Effect.tapError(() => landed(run, item, target.ref)))
-      }
+      if (landing.confirm) yield* landing.confirm(now)
       return yield* land(now)
     }
     return yield* failed("The destination kept changing.")
@@ -798,11 +859,10 @@ export const MakeWorker = Effect.gen(function* () {
     }
     const copy = yield* Effect.mapError(Steady(object.head(to, target.ref)), ToStepFailed)
     if (Option.isNone(copy)) return yield* failed("The copy is no longer there.")
-    const { etag, size } = transfer.version
-    // An earlier request of this very item may have written the same copy once more, which only makes it younger.
-    const again =
-      IsLate(run.record.fold, entry.item, target.ref) && copy.value.etag === etag && copy.value.size === size
-    if (!again && !IsVersion(transfer.version, copy.value)) return yield* failed("The copy has changed.")
+    // Also when it looks like our own copy, written once more by a request that was late. Nobody can tell.
+    if (!IsVersion(transfer.version, copy.value)) {
+      return yield* failed("The copy has changed since it was verified, so the original stays.")
+    }
     yield* claim(run, target.ref)
     return copy.value
   })
@@ -833,10 +893,10 @@ export const MakeWorker = Effect.gen(function* () {
     if (source?._tag !== "Remote") return yield* failed("The item has no source object.")
     const { ref } = source
     const connection = yield* connect(run, ref.remoteId)
-    const gone = Effect.gen(function* () {
+    // A missing object is no answer to an earlier delete, which may still remove what comes there next.
+    const gone = Effect.suspend(() => {
       touched(run, ref)
-      yield* landed(run, item, ref)
-      return yield* finish(run, item, JournalStep.DELETE, fine(null))
+      return finish(run, item, JournalStep.DELETE, fine(null))
     })
     const { target } = entry
     // Nobody here can replace either end between the checks and the delete. Both are checked again for every try,
@@ -851,6 +911,10 @@ export const MakeWorker = Effect.gen(function* () {
               object.remove(connection, { ...plain, accept: (own) => accept(item, copy, own) })
             )
           )
+    }
+    // Asked here already, because a request without an answer may hold its turn for minutes.
+    for (const place of kind === JobKind.DELETE ? [source] : [source, target]) {
+      if (place?._tag === "Remote") yield* claim(run, place.ref)
     }
     for (let attempt = 0; ; attempt++) {
       const removed = yield* Effect.result(patient(run, removal, { change: { item, ref } }))

@@ -144,6 +144,11 @@ const attempt = Effect.fnUntraced(function* (target: RemoteId, fault: S3Fault, n
     if (first.state === JobState.SUCCEEDED) return
     const job = yield* JobUsecase
     yield* job.resume({ jobId })
+    // Once the provider has answered, the name is free for everyone, so a copy that was never verified is a question.
+    if ((yield* settle).state === JobState.WAITING) {
+      const question = (yield* job.list())[0]?.conflict
+      if (question) yield* job.resolve(reply(question, ConflictChoice.REPLACE, true))
+    }
     const second = yield* settle
     expect(second, `${note}, resumed`).toMatchObject({ state: JobState.SUCCEEDED, doneCount: 5 })
   }).pipe(Effect.provide(program(store)))

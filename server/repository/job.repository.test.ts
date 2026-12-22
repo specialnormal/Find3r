@@ -34,10 +34,10 @@ it.effect("drops a last line cut at any byte, and only that line", () =>
     const start = text.lastIndexOf("\n", text.length - 2) + 1
     for (let end = start + 1; end < text.length; end++) {
       yield* memory.plant(name, text.slice(0, end))
-      expect(yield* job.read(jobId)).toEqual({ entry: [sealed, state], torn: true, damaged: false })
+      expect(yield* job.read(jobId)).toMatchObject({ entry: [sealed, state], torn: true, damaged: false })
     }
     yield* memory.plant(name, text.slice(0, start))
-    expect(yield* job.read(jobId)).toEqual({ entry: [sealed, state], torn: false, damaged: false })
+    expect(yield* job.read(jobId)).toMatchObject({ entry: [sealed, state], torn: false, damaged: false })
   }).pipe(Effect.provide(layer))
 )
 
@@ -73,7 +73,7 @@ it.effect("repairs a torn end before it writes behind it, after a restart", () =
     yield* Effect.gen(function* () {
       const job = yield* JobRepository
       yield* job.append(jobId, [phase])
-      expect(yield* job.read(jobId)).toEqual({ entry: [sealed, state, phase], torn: false, damaged: false })
+      expect(yield* job.read(jobId)).toMatchObject({ entry: [sealed, state, phase], torn: false, damaged: false })
     }).pipe(Effect.provide(run()))
   })
 })

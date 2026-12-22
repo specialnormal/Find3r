@@ -149,6 +149,12 @@ export const Carries = (wanted: ObjectHeader, found: ObjectHeader): boolean => {
   )
 }
 
+/** Whether two objects have the same metadata. Where no type was chosen, the provider adds its own. */
+export const IsSameHeader = (wanted: ObjectHeader, found: ObjectHeader): boolean => {
+  const { contentType: _, ...plain } = found
+  return Carries(wanted, found) && Carries(wanted.contentType === undefined ? plain : found, wanted)
+}
+
 /** The pause before try number `attempt + 1`. */
 export const Pause = (attempt: number) => Effect.sleep(RetryConfig.DELAY_MILLIS * 2 ** attempt)
 

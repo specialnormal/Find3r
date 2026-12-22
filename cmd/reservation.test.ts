@@ -6,6 +6,7 @@ import { TestClock } from "effect/testing"
 import { S3, S3Error } from "@/server/adapter/s3.adapter"
 import { ConditionMode, S3Memory, type S3Operation, type S3Seed } from "@/server/adapter/s3.memory.adapter"
 import type { Journal } from "@/server/entity/job.entity"
+import { DecodeJournal, EncodeLine } from "@/server/repository/job.mapper"
 import { JobMemory, JobMemoryFrom } from "@/server/repository/job.memory.repository"
 import { ObjectMemoryLayer } from "@/server/repository/object.memory.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
@@ -382,9 +383,11 @@ within("a new folder does not take a name that an unanswered copy may still fill
     expect(yield* Effect.flip(createFolder("to/", "a"))).toMatchObject(reserved)
     yield* release
     yield* breathe
+    // The answer freed the name, so what stands there may be anyone's.
     yield* Effect.flatMap(JobUsecase, (job) => job.resume({ jobId }))
-    yield* until(jobId, JobState.SUCCEEDED)
+    yield* until(jobId, JobState.WAITING)
     expect(Option.getOrThrow(yield* memory.object(endpoint, { bucket, key: ObjectKey.make("to/a/") })).size).toBe(3)
+    expect(Option.isSome(yield* memory.object(endpoint, { bucket, key: ObjectKey.make("a/") }))).toBe(true)
     expect(
       yield* memory.call.pipe(Effect.map((call) => call.filter(({ operation }) => operation === "putObject")))
     ).toEqual([])
@@ -482,5 +485,202 @@ within("a name stays reserved when the disk refuses the note that no answer came
     yield* memory.heal
     yield* Effect.ignore(cancel)
     expect(yield* Effect.flip(plan(copy("b/a", "to/"), later))).toMatchObject(reserved)
+  })
+)
+
+check("a delete that comes late cannot remove the only copy of a new file, whatever was missing meanwhile", (store) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const memory = yield* S3Memory
+      yield* memory.configure(endpoint, { ifMatch: ConditionMode.IGNORED })
+      const server = yield* S3
+      const scope = yield* Scope.Scope
+      const received = yield* Deferred.make<void>(),
+        elapsed = yield* Deferred.make<void>(),
+        work = yield* Deferred.make<void>(),
+        applied = yield* Deferred.make<void>()
+      let first = true
+      const wire = Layer.succeed(
+        S3,
+        S3.of({
+          ...server,
+          deleteObject: (c, input) =>
+            Effect.gen(function* () {
+              if (!first) return yield* server.deleteObject(c, input)
+              first = false
+              yield* Effect.forkIn(
+                Effect.andThen(Deferred.await(work), server.deleteObject(c, input)).pipe(
+                  Effect.andThen(Deferred.succeed(applied, undefined))
+                ),
+                scope
+              )
+              yield* Deferred.succeed(received, undefined)
+              yield* Deferred.await(elapsed)
+              return yield* new S3Error({
+                operation: "deleteObject",
+                reason: ProviderReason.TIMEOUT,
+                detail: "no reply"
+              })
+            })
+        })
+      )
+      const app = () => Layer.fresh(program(store).pipe(Layer.provide(ObjectLayer.pipe(Layer.provide(wire)))))
+      yield* seed({ a: 1, "b/a": 2 })
+      yield* Effect.gen(function* () {
+        yield* start(erase("a"))
+        yield* Deferred.await(received)
+        const canceling = yield* Effect.forkChild((yield* JobUsecase).cancel({ jobId }), { startImmediately: true })
+        yield* TestClock.adjust(20000)
+        yield* Deferred.succeed(elapsed, undefined)
+        yield* Fiber.join(canceling)
+        yield* breathe
+        // Nobody else may delete it either: what is missing then would look like an answer.
+        expect(yield* Effect.flip(plan(erase("a"), later))).toMatchObject(reserved)
+        expect(yield* Effect.flip(plan(move("a", "to/"), later))).toMatchObject(reserved)
+        expect(yield* Effect.flip(plan(rename("a", "c"), later))).toMatchObject(reserved)
+        // The job itself may try again. That it succeeds says nothing about the first request.
+        yield* (yield* JobUsecase).resume({ jobId })
+        yield* until(jobId, JobState.SUCCEEDED)
+        expect(yield* content).toEqual({ "b/a": 2 })
+        expect(yield* Effect.flip(plan(move("b/a", ""), third))).toMatchObject(reserved)
+        yield* Deferred.succeed(work, undefined)
+        yield* Deferred.await(applied)
+        expect(yield* content).toEqual({ "b/a": 2 })
+      }).pipe(Effect.provide(app()))
+    })
+  )
+)
+within("a move that goes on keeps the source when someone else has replaced its copy meanwhile", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed({ a: 1 })
+    yield* memory.seed(endpoint, bucket, [
+      {
+        key: ObjectKey.make("b/a"),
+        byte: Uint8Array.of(1),
+        header: { metadata: { owner: "other" }, contentEncoding: "gzip" }
+      }
+    ])
+    yield* memory.configure(endpoint, { denied: ["deleteObject"] })
+    yield* memory.fail({ after: 0, operation: ["copyObject"], count: 1, reason: ProviderReason.TIMEOUT })
+    yield* start(move("a", "to/"))
+    yield* until(jobId, JobState.FAILED)
+    yield* memory.configure(endpoint, { denied: [] })
+    yield* TestClock.adjust(7200000)
+    yield* start(copy("b/a", "to/"), later, ConflictPolicy.REPLACE)
+    yield* until(later, JobState.SUCCEEDED)
+    yield* (yield* JobUsecase).resume({ jobId })
+    expect(yield* until(jobId, JobState.SUCCEEDED, JobState.FAILED)).toMatchObject({ keptCount: 1 })
+    expect(yield* content).toEqual({ a: 1, "to/a": 1, "b/a": 1 })
+  })
+)
+check("a note that was cut short still leaves the name reserved after a restart", (store) =>
+  Effect.gen(function* () {
+    yield* seed({ a: 1, "b/a": 2 })
+    yield* Effect.gen(function* () {
+      const next = yield* hold("copyObject")
+      yield* start(copy("a", "to/"))
+      yield* next.reached
+      yield* cancel
+    }).pipe(Effect.provide(program(store)))
+    const journal = store.get(jobId)
+    if (!journal) return yield* Effect.die("missing journal")
+    const text = EncodeLine(journal.entry.slice(0, 7)),
+      last = EncodeLine(journal.entry.slice(7, 8))
+    const torn = yield* DecodeJournal(text + last.slice(0, Math.floor(last.length / 2)))
+    expect(torn.torn).toBe(true)
+    store.set(jobId, torn)
+    yield* Effect.gen(function* () {
+      expect(yield* Effect.flip(plan(copy("b/a", "to/"), later))).toMatchObject(reserved)
+      yield* (yield* JobUsecase).dismiss({ jobId })
+    }).pipe(Effect.provide(program(store)))
+    yield* Effect.gen(function* () {
+      expect(yield* Effect.flip(plan(copy("b/a", "to/"), later))).toMatchObject(reserved)
+      yield* TestClock.adjust(HOUR + TransferLimit.WRITE_MILLIS)
+      yield* plan(copy("b/a", "to/"), later)
+    }).pipe(Effect.provide(program(store)))
+  })
+)
+within("a folder stays reserved when the disk refuses the note that no answer came", () =>
+  Effect.gen(function* () {
+    yield* seed({ "b/a/": 0 })
+    const s = yield* S3Memory
+    const disk = yield* JobMemory
+    yield* s.fail({ operation: ["putObject"], after: 0, reason: ProviderReason.TIMEOUT, count: 1 })
+    yield* disk.failAfter(1)
+    const result = yield* Effect.result(createFolder("to/", "a"))
+    expect(result._tag).toBe("Failure")
+    yield* disk.heal
+    yield* s.heal
+    const planned = yield* Effect.result(plan(move("b/a/", "to/"), later))
+    expect(planned._tag).toBe("Failure")
+  })
+)
+check("a request in a record of version 0.1.0, which has no time, reserves its name as well", (store) =>
+  Effect.gen(function* () {
+    yield* seed({ a: 1, "b/a": 2 })
+    yield* TestClock.adjust(80 * 60000)
+    const snap = yield* DecodeJournal(
+      '{"seq":0,"_tag":"Header","version":1,"jobId":"11111111-1111-4111-8111-111111111111","kind":"copy","request":{"_tag":"Copy","source":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","selection":{"_tag":"Pick","key":["a"]}},"target":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":"to/"}},"label":"a","target":"photo/to/","notice":["race"],"address":[{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","endpoint":"https://one.test","region":"us-east-1","addressing":"path"}],"epoch":0}\n{"seq":1,"_tag":"Item","item":0,"source":{"_tag":"Remote","ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"a"}},"target":{"_tag":"Remote","ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"to/a"}},"size":1,"etag":"\\"040c5b8c\\"","modifiedEpoch":0,"marker":false,"existing":null}\n{"seq":2,"_tag":"Sealed","count":1,"size":1}\n{"seq":3,"_tag":"Started","conflict":"ask","epoch":0}\n{"seq":4,"_tag":"State","state":"queued","detail":null,"epoch":0}\n{"seq":5,"_tag":"State","state":"running","detail":null,"epoch":0}\n{"seq":6,"_tag":"Intent","item":0,"step":"transfer"}\n'
+    )
+    store.set(jobId, snap)
+    yield* Effect.gen(function* () {
+      const ready = yield* Effect.result(plan(move("b/a", "to/"), later))
+      expect(ready._tag).toBe("Failure")
+    }).pipe(Effect.provide(program(store)))
+  })
+)
+within("a job that goes on after the reservation asks about an equal file, which may be another job's", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed({ a: 1, "b/a": 1 })
+    yield* memory.fail({ after: 0, operation: ["copyObject"], reason: ProviderReason.TIMEOUT })
+    yield* start(move("a", "to/"))
+    yield* until(jobId, JobState.FAILED)
+    yield* memory.heal
+    yield* TestClock.adjust(7200000)
+    yield* start(copy("b/a", "to/"), later)
+    yield* until(later, JobState.SUCCEEDED)
+    yield* (yield* JobUsecase).resume({ jobId })
+    const result = yield* until(jobId, JobState.SUCCEEDED, JobState.FAILED, JobState.WAITING)
+    expect(result.state).toBe(JobState.WAITING)
+    expect(yield* content).toEqual({ a: 1, "b/a": 1, "to/a": 1 })
+  })
+)
+
+within("a move keeps the source when its own late copy came after the one it verified", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed({ a: 1 })
+    yield* memory.configure(endpoint, { denied: ["deleteObject"] })
+    yield* memory.fail({ after: 0, operation: ["copyObject"], count: 1, reason: ProviderReason.TIMEOUT })
+    yield* start(move("a", "to/"))
+    yield* until(jobId, JobState.FAILED)
+    yield* memory.configure(endpoint, { denied: [] })
+    // The first request does its work now, with the same bytes.
+    yield* TestClock.adjust(60_000)
+    yield* seed({ "to/a": 1 })
+    const job = yield* JobUsecase
+    yield* job.resume({ jobId })
+    expect(yield* until(jobId, JobState.SUCCEEDED, JobState.FAILED)).toMatchObject({ keptCount: 1 })
+    expect((yield* job.report({ jobId, offset: 0 })).item).toMatchObject([
+      { detail: "The copy has changed since it was verified, so the original stays." }
+    ])
+    expect(yield* content).toEqual({ a: 1, "to/a": 1 })
+  })
+)
+
+within("a delete that was planned before a name was reserved does not run", () =>
+  Effect.gen(function* () {
+    yield* seed({ a: 1, "to/a": 2 })
+    const { count } = yield* plan(erase("to/a"), later)
+    const { reached } = yield* hold("copyObject")
+    yield* start(copy("a", "to/"), jobId, ConflictPolicy.REPLACE)
+    yield* reached
+    yield* cancel
+    const job = yield* JobUsecase
+    yield* job.start({ jobId: later, count, conflict: ConflictPolicy.ASK })
+    yield* until(later, JobState.FAILED)
+    expect(yield* content).toEqual({ a: 1, "to/a": 2 })
   })
 )

@@ -156,7 +156,14 @@ planner, uploads, new folders and Keep Both ask `reserved` in
   provider states a limit, so no number is certain.
 - It covers one key in one bucket, with all its spellings, never a folder. Like the lock it goes by the bucket's name
   alone, since two remotes may be one server. The same name on another server is then reserved for nothing.
-- The job itself may go on. It looks first, and takes a late copy for its own only when bytes and metadata agree.
+- A delete is refused like a write, for the same names, or a late one could remove a file that came since. That an
+  object is missing, or that an equal one is there, never counts as the answer.
+- The job itself may go on. An equal object with the same metadata is its own copy only while the name is reserved, or
+  under the very lock of the request that wrote it (`under` in the worker). Otherwise it is a conflict and the user is
+  asked. So resuming after a cancel can ask about the few files that were on their way.
+- A source is deleted only when the copy is exactly the version that was verified. A late second write by the same job
+  changes that, so the source stays.
+- Lines of version 0.1.0 have no time. The last change of the journal's file stands in for it.
 - Dismissing such a job hides it and keeps its record until the hour is over. A damaged record cannot be marked, so it
   cannot be dismissed before. A new folder gets a hidden record of its own, for the same purpose.
 - A cancel of a browser's upload still waits for the part or the finish on its way.

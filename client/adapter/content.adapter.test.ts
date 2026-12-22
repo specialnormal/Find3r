@@ -106,3 +106,16 @@ it.effect("builds a same-origin address that keeps the key's exact bytes", () =>
     expect(new URLSearchParams(url.split("?")[1]).get("key")).toBe(key)
   }).pipe(Effect.provide(serve(() => undefined)))
 )
+it.effect("an upload refused because of a reservation shows the key and release time", () =>
+  Effect.gen(function* () {
+    const failure = yield* Effect.flip((yield* Content).uploadPart(uploadId, 1, new Blob(["a"])))
+    const detail = "to/a is free again after 1 Jan 1970, 08:00."
+    expect(failure).toMatchObject({ _tag: "ContentError", reason: ContentReason.REJECTED, detail })
+  }).pipe(
+    Effect.provide(
+      serve(() =>
+        json({ _tag: "UploadRejected", reason: "reserved", detail: "to/a is free again after 1 Jan 1970, 08:00." }, 422)
+      )
+    )
+  )
+)

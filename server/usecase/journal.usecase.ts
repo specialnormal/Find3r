@@ -87,20 +87,24 @@ export const IsOpen = ({ hold }: JobFold, item: number, ref: ObjectRef): boolean
 export const PendingOf = ({ hold }: JobFold): ReadonlyArray<{ readonly item: number; readonly ref: ObjectRef }> =>
   Array.from(hold.values()).flatMap(({ item, open, ref }) => (open && !open.lost ? [{ item, ref }] : []))
 
-/** Whether an earlier write of this item to this object may still arrive and write the same again. */
-export const IsLate = ({ hold }: JobFold, item: number, ref: ObjectRef): boolean => {
+/** Whether this item keeps this object from everyone else, so that nobody but it can have written there. */
+export const IsHeld = ({ hold }: JobFold, item: number, ref: ObjectRef, now: number): boolean => {
   const found = hold.get(holdName(item, ref))
-  return found !== undefined && (found.late > 0 || found.open?.lost === true)
+  return found !== undefined && Math.max(found.late, found.open?.until ?? 0) > now
 }
 
-/** The objects that this job keeps from everyone else, with the time when each is free. */
+/**
+ * The objects that this job keeps from everyone else, with the time when each is free. `ended` when nobody waits for
+ * its requests any more, whatever its record could still be told.
+ */
 export const ReservedBy = (
   fold: JobFold,
-  now: number
+  now: number,
+  ended = !IsActive(fold)
 ): ReadonlyArray<{ readonly ref: ObjectRef; readonly until: number }> =>
   Array.from(fold.hold.values()).flatMap(({ late, open, ref }) => {
     // While a job works, its open request is an ordinary one, and whoever wants the object waits its turn.
-    const until = Math.max(late, open && (open.lost || !IsActive(fold)) ? open.until : 0)
+    const until = Math.max(late, open && (open.lost || ended) ? open.until : 0)
     return until > now ? [{ ref, until }] : []
   })
 
@@ -120,6 +124,8 @@ export interface JobFold {
   detail: string | null
   updated: number
   damaged: boolean
+  /** When the record itself was last changed, for lines of an older version that carry no time. */
+  modified: number
   /** By item and object. Only what is not settled is in it. */
   readonly hold: Map<string, Hold>
   dismissed: boolean
@@ -139,6 +145,7 @@ export const EmptyFold = (jobId: JobId): JobFold => ({
   detail: null,
   updated: 0,
   damaged: false,
+  modified: 0,
   hold: new Map(),
   dismissed: false,
   tally: { done: 0, skipped: 0, failed: 0, kept: 0, size: 0 }
@@ -268,7 +275,8 @@ export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
         if (!ref) return
         const name = holdName(line.item, ref)
         const { late = 0, open } = fold.hold.get(name) ?? {}
-        const until = (line.epoch ?? fold.updated) + TransferLimit.WRITE_MILLIS + TransferLimit.LATE_MILLIS
+        const until =
+          (line.epoch ?? Math.max(fold.updated, fold.modified)) + TransferLimit.WRITE_MILLIS + TransferLimit.LATE_MILLIS
         // Another one is sent, so the one before it never got its answer.
         fold.hold.set(name, {
           item: line.item,
@@ -376,8 +384,9 @@ const follows = (fold: JobFold, line: JournalLine): boolean => {
 }
 
 /** What an earlier run of the program left behind. A job it was running is interrupted and waits for the user. */
-export const ReadJournal = (jobId: JobId, { damaged, entry }: Journal): JobFold => {
+export const ReadJournal = (jobId: JobId, { damaged, entry, modifiedEpoch }: Journal): JobFold => {
   const fold = EmptyFold(jobId)
+  fold.modified = modifiedEpoch ?? 0
   const gap = entry.findIndex((line) => {
     if (!follows(fold, line)) return true
     ApplyEntry(fold, line)

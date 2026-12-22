@@ -113,7 +113,9 @@ export const JobLayer = Layer.effect(
         )
       }),
       read: Effect.fn("JobRepository.read")(function* (jobId) {
-        return yield* DecodeJournal(yield* text(jobId))
+        const journal = yield* DecodeJournal(yield* text(jobId))
+        const modified = yield* Effect.mapError(file.modified(JobFile(jobId)), FileToState)
+        return { ...journal, ...(Option.isSome(modified) ? { modifiedEpoch: modified.value } : {}) }
       }),
       list: Effect.map(Effect.mapError(file.list(DataPath.JOB), FileToState), (name) =>
         name.flatMap((value) => Option.toArray(FileJob(value))).filter((jobId) => !held.get(jobId)?.pending)

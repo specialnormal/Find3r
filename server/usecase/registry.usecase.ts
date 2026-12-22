@@ -135,8 +135,8 @@ const make = Effect.gen(function* () {
 
   const forgetIn = Effect.fnUntraced(function* (record: Iterable<JobRecord>) {
     const now = yield* Clock.currentTimeMillis
-    for (const { fold } of Array.from(record)) {
-      if (!fold.dismissed || IsActive(fold) || ReservedBy(fold, now).length > 0) continue
+    for (const { fold, mute } of Array.from(record)) {
+      if (!fold.dismissed || (IsActive(fold) && !mute) || ReservedBy(fold, now, true).length > 0) continue
       yield* job.remove(fold.jobId)
       held.delete(fold.jobId)
     }
@@ -231,9 +231,9 @@ const make = Effect.gen(function* () {
       yield* load
       const now = yield* Clock.currentTimeMillis
       const taken = new Map<string, number>()
-      for (const { fold } of held.values()) {
+      for (const { fold, mute } of held.values()) {
         if (fold.hold.size === 0 || fold.jobId === own) continue
-        for (const { ref, until } of ReservedBy(fold, now)) {
+        for (const { ref, until } of ReservedBy(fold, now, mute || !IsActive(fold))) {
           taken.set(ObjectName(ref), Math.max(until, taken.get(ObjectName(ref)) ?? 0))
         }
       }
@@ -297,7 +297,7 @@ const make = Effect.gen(function* () {
         const { fold } = record
         const settled = fold.damaged ? [] : answered(record)
         if (settled.length > 0) yield* write(record, settled)
-        const [first] = ReservedBy(fold, yield* Clock.currentTimeMillis)
+        const [first] = ReservedBy(fold, yield* Clock.currentTimeMillis, true)
         if (first && !fold.damaged) {
           const epoch = yield* Clock.currentTimeMillis
           return yield* write(record, [

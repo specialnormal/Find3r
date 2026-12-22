@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option } from "effect"
+import { Clock, Context, Effect, Layer, Option } from "effect"
 
 import { File, FileError, FileReason } from "./file.adapter"
 
@@ -42,6 +42,11 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
           () => Effect.sync(() => holder.delete(store))
         ),
         read: (name) => inside(name, () => Option.fromUndefinedOr(store.get(name))),
+        // It keeps no times. A file that changed just now is the case in which most care is needed.
+        modified: (name) =>
+          Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            inside(name, () => (store.has(name) ? Option.some(now) : Option.none<number>()))
+          ),
         write: (name, content) => change(name, () => void store.set(name, content)),
         create: (name, content) =>
           change(name, () => (store.has(name) ? failure(FileReason.EXISTS, name) : void store.set(name, content))),

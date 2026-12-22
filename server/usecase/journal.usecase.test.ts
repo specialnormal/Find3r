@@ -11,7 +11,7 @@ import {
   ActionOf,
   ApplyEntry,
   EmptyFold,
-  IsLate,
+  IsHeld,
   ItemName,
   PendingOf,
   ReadJournal,
@@ -290,7 +290,12 @@ it("a request reserves its object until it is answered, or for an hour after nob
   expect(until(500 + LATE_MILLIS, sent(100), silent(500))).toEqual([])
   // The answer to a second request says nothing about the first.
   expect(until(0, sent(100), silent(500), sent(600), answered)).toEqual([["to/0", 500 + LATE_MILLIS]])
-  expect(IsLate(read(...running, sent(100), silent(500), sent(600), answered), 0, target)).toBe(true)
+  const late = read(...running, sent(100), silent(500), sent(600), answered)
+  expect([499, 500].map((passed) => IsHeld(late, 0, target, passed + LATE_MILLIS))).toEqual([true, false])
+  // Written by version 0.1.0, which kept no time. The record's own last change has to do.
+  const old = [...manifest, ...running, entry.Intent.make({ item: 0, step: JournalStep.TRANSFER })]
+  const journal = { entry: ToLine(old), torn: false, damaged: false, modifiedEpoch: 7_000 }
+  expect(ReservedBy(ReadJournal(jobId, journal), 0)).toMatchObject([{ until: 7_000 + WRITE_MILLIS + LATE_MILLIS }])
 
   // While a job runs, whoever wants the object waits for its turn instead.
   const fold = EmptyFold(jobId)

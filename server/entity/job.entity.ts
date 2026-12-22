@@ -120,4 +120,6 @@ export interface Journal {
   readonly torn: boolean
   /** Some other line was unreadable. `entry` stops before it and the job must not resume. */
   readonly damaged: boolean
+  /** When the file was last changed. */
+  readonly modifiedEpoch?: number
 }

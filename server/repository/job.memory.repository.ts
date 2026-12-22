@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Stream } from "effect"
+import { Clock, Context, Effect, Layer, Stream } from "effect"
 
 import { StateReason } from "@/shared/config/error.config"
 import { JobNotFound, StateError } from "@/shared/dto/error.dto"
@@ -29,20 +29,30 @@ export const JobMemoryFrom = (store: Map<JobId, Journal>) =>
       const read = (jobId: JobId) =>
         Effect.suspend(() => {
           const found = store.get(jobId)
-          return found ? Effect.succeed(found) : new JobNotFound({ jobId })
+          if (!found) return new JobNotFound({ jobId })
+          return Effect.map(Clock.currentTimeMillis, (modifiedEpoch) => ({ modifiedEpoch, ...found }))
         })
       const job = JobRepository.of({
         create: (jobId, entry) =>
           Effect.gen(function* () {
             if (store.has(jobId)) return yield* failure("The journal exists.")
             const collected: ReadonlyArray<JournalLine> = yield* Stream.runCollect(entry)
-            store.set(jobId, { entry: collected, torn: false, damaged: false })
+            store.set(jobId, {
+              entry: collected,
+              torn: false,
+              damaged: false,
+              modifiedEpoch: yield* Clock.currentTimeMillis
+            })
           }),
         append: (jobId, entry) =>
           Effect.gen(function* () {
             const found = yield* read(jobId)
             if (budget-- <= 0) return yield* failure("The disk is full.")
-            store.set(jobId, { ...found, entry: [...found.entry, ...entry] })
+            store.set(jobId, {
+              ...found,
+              entry: [...found.entry, ...entry],
+              modifiedEpoch: yield* Clock.currentTimeMillis
+            })
           }),
         read,
         list: Effect.sync(() => Array.from(store.keys()).sort()),

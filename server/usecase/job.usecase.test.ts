@@ -302,7 +302,7 @@ within("a cancel does not wait for a provider that never answers a copy, and kee
   })
 )
 
-within("a canceled move that is resumed takes a late copy for its own", (store) =>
+within("a canceled move that is resumed asks about a copy whose answer came late, and copies nothing twice", (store) =>
   Effect.gen(function* () {
     yield* seed("a")
     const job = yield* JobUsecase
@@ -315,10 +315,11 @@ within("a canceled move that is resumed takes a late copy for its own", (store) 
     expect(yield* keys).toEqual(["a"])
     yield* TestClock.adjust(60_000)
     yield* release
-    yield* until(jobId, JobState.SUCCEEDED)
-    expect(yield* keys).toEqual(["to/a"])
+    // The answer freed the name for everyone, so the equal file may be anyone's, and the source stays.
+    expect(yield* until(jobId, JobState.WAITING)).toMatchObject({ conflict: { name: "to/a" } })
+    expect(yield* keys).toEqual(["a", "to/a"])
     expect(yield* calls("copyObject")).toEqual(["to/a"])
-    expect(store.get(jobId)?.entry.filter(({ _tag }) => _tag === "Done")).toHaveLength(2)
+    expect(store.get(jobId)?.entry.some(({ _tag }) => _tag === "Done")).toBe(false)
   })
 )
 
@@ -692,5 +693,33 @@ within("parts on the old server are not looked for on the new one", (store) =>
     expect((yield* memory.call).length).toBe(before)
     yield* job.dismiss({ jobId })
     expect(store.size).toBe(0)
+  })
+)
+
+within("a copy that lands while a cancel still waits shows up in an open listing", () =>
+  Effect.gen(function* () {
+    yield* seed("a")
+    const listing = yield* ListingUsecase
+    const { listingId } = yield* listing.open({
+      target: ListingTarget.cases.Folder.make({ location: copy("a", "to/").target }),
+      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+    })
+    let row = 0
+    const watching = yield* Effect.forkChild(
+      Stream.runForEach(listing.watch({ listingId }), ({ rowCount }) => Effect.sync(() => void (row = rowCount)))
+    )
+    yield* breathe
+    const { reached, release } = yield* hold("copyObject")
+    yield* start(move("a", "to/"))
+    yield* reached
+    const canceling = yield* Effect.forkChild((yield* JobUsecase).cancel({ jobId }), { startImmediately: true })
+    yield* TestClock.adjust(100)
+    expect(row).toBe(0)
+    yield* release
+    yield* Fiber.join(canceling)
+    yield* TestClock.adjust(60_000)
+    yield* breathe
+    yield* Fiber.interrupt(watching)
+    expect(row).toBe(1)
   })
 )

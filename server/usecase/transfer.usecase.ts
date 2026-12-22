@@ -30,7 +30,7 @@ import { IsVersion, type ByteRange, type ObjectHead, type ObjectHeader, type Ver
 import { Expectation, ObjectRepository, type Attempt, type Receipt } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { ByteBudget, ByteBudgetLayer } from "./budget.usecase"
-import { IsOpen, IsPlanned, type OpenUpload } from "./journal.usecase"
+import { IsPlanned, type OpenUpload } from "./journal.usecase"
 import { ListingUsecase } from "./listing.usecase"
 import { AlternateName, ContentTypeOf, Disposition, InlineTypeOf } from "./media.usecase"
 import { SameRequest } from "./plan.usecase"
@@ -193,12 +193,6 @@ const make = Effect.gen(function* () {
     const busy = yield* registry.reserved([ref], own)
     if (busy !== undefined) return yield* reject(UploadReason.RESERVED, busy)
   })
-  /** Notes that an open request has been answered, when a look proves it and no Done will say so. */
-  const landed = ({ record, ref }: Upload) =>
-    IsOpen(record.fold, 0, ref)
-      ? registry.write(record, [JournalEntry.cases.Answered.make({ item: 0, target: ref })])
-      : Effect.void
-
   /** The server that this upload began with. After an edit of the remote the same key is another object. */
   const connect = Effect.fnUntraced(function* ({ record, ref: { remoteId } }: Upload) {
     const connection = yield* remote.connect(remoteId)
@@ -358,11 +352,7 @@ const make = Effect.gen(function* () {
         OnRecord(item, (line) => registry.write(record, [line]), one)
       )
     )
-    const find = Effect.gen(function* () {
-      const found = item.attempted ? yield* recover(upload, connection, same) : undefined
-      if (found) yield* landed(upload)
-      return found
-    })
+    const find = Effect.suspend(() => (item.attempted ? recover(upload, connection, same) : Effect.undefined))
     const before = yield* find
     if (before) return before.etag
     for (let attempt = 0; ; attempt++) {
@@ -380,7 +370,6 @@ const make = Effect.gen(function* () {
     const { record, ref, request } = upload
     const found = Option.getOrUndefined(yield* Steady(object.head(connection, ref)))
     if (found?.etag !== etag || found.size !== request.size) {
-      yield* landed(upload)
       return yield* reject(UploadReason.SIZE_MISMATCH, "The stored object is not the file that was sent.")
     }
     const { modifiedEpoch, size } = found
@@ -408,10 +397,7 @@ const make = Effect.gen(function* () {
       // The provider may have completed it although its answer never came.
       const attempted = !single && (record.fold.item[0]?.attempted ?? false)
       const found = attempted ? yield* recover(upload, connection, hasPart) : undefined
-      if (found) {
-        yield* landed(upload)
-        return yield* settle(upload, connection, found.etag)
-      }
+      if (found) return yield* settle(upload, connection, found.etag)
       yield* openParts(upload, connection)
     }
     yield* registry.enter(record, JobState.RUNNING)

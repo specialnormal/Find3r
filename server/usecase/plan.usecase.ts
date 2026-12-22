@@ -641,7 +641,11 @@ export const MakePlanner = Effect.gen(function* () {
             return found ? Effect.succeed(found) : new RemoteNotFound({ remoteId })
           }
           const { draft, kind, label, notice, target } = yield* make(server, progress)
-          const wanted = draft.flatMap((one) => (one.target?._tag === "Remote" ? [one.target.ref] : []))
+          // What is written, and what is deleted: a late write must not be lost either, nor a late delete hit a new file.
+          const deletes = kind === JobKind.DELETE || kind === JobKind.MOVE || kind === JobKind.RENAME
+          const wanted = draft.flatMap(({ source, target }) =>
+            [target, ...(deletes ? [source] : [])].flatMap((place) => (place?._tag === "Remote" ? [place.ref] : []))
+          )
           const busy = yield* registry.reserved(wanted)
           if (busy !== undefined) return yield* reject(JobReason.RESERVED, busy)
           const plain = draft.filter(({ marker }) => !marker)
