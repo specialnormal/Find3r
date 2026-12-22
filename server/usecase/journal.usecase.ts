@@ -12,6 +12,8 @@ import { Place, type Journal, type JournalEntry, type JournalLine } from "../ent
 import { IsVersion, type ObjectAddress, type UploadedPart, type Version } from "../entity/object.entity"
 import { IsSameAddress } from "./address.usecase"
 
+const { LATE_MILLIS, WRITE_MILLIS } = TransferLimit
+
 type EntryOf<Tag extends JournalEntry["_tag"]> = Extract<JournalEntry, { readonly _tag: Tag }>
 export type HeaderEntry = EntryOf<"Header">
 export type ItemEntry = EntryOf<"Item">
@@ -62,8 +64,8 @@ export interface Tally {
 export interface Hold {
   readonly item: number
   readonly ref: ObjectRef
-  /** `lost` when nobody waits for the answer any more. */
-  readonly open: { readonly until: number; readonly lost: boolean } | undefined
+  /** `lost` when nobody waits for the answer any more, and `noted` when the journal says so. */
+  readonly open: { readonly until: number; readonly lost: boolean; readonly noted: boolean } | undefined
   /** When the last of the earlier requests counts as gone. 0 without one. */
   readonly late: number
 }
@@ -76,10 +78,6 @@ export const ObjectName = ({ bucket, key }: ObjectAddress): string => `${bucket}
 
 const holdName = (item: number, ref: ObjectRef) => `${item} ${ObjectName(ref)}`
 
-/** Whether a request of this item for this object was sent and has no answer on record. */
-export const IsOpen = ({ hold }: JobFold, item: number, ref: ObjectRef): boolean =>
-  hold.get(holdName(item, ref))?.open !== undefined
-
 /**
  * The requests of this job that somebody still waits for. When its work has ended, nobody does, so they were answered:
  * one without an answer is on record as such.
@@ -87,10 +85,27 @@ export const IsOpen = ({ hold }: JobFold, item: number, ref: ObjectRef): boolean
 export const PendingOf = ({ hold }: JobFold): ReadonlyArray<{ readonly item: number; readonly ref: ObjectRef }> =>
   Array.from(hold.values()).flatMap(({ item, open, ref }) => (open && !open.lost ? [{ item, ref }] : []))
 
-/** Whether this item keeps this object from everyone else, so that nobody but it can have written there. */
+/**
+ * The lines that the journal still owes: a request was lost, but the disk refused to say so or the program stopped
+ * first. They go before whatever is written next, or a later Done would look like the answer, and an end that was only
+ * inferred would move.
+ */
+export const OwedBy = ({ hold }: JobFold): ReadonlyArray<JournalEntry> =>
+  Array.from(hold.values()).flatMap(({ item, open, ref }) =>
+    open?.lost && !open.noted ? [{ _tag: "Unanswered", item, target: ref, epoch: open.until - LATE_MILLIS }] : []
+  )
+
+/** A request of this job got no answer, and the disk refused to note it. */
+export const Lose = (fold: JobFold, { epoch, item, target }: EntryOf<"Unanswered">): void =>
+  settle(fold, item, target, (open) => open && { until: epoch + LATE_MILLIS, lost: true, noted: false })
+
+/**
+ * Whether this item keeps this object from everyone else, so that nobody but it can have written there. The request
+ * that somebody waits for keeps nobody out once its lock is released.
+ */
 export const IsHeld = ({ hold }: JobFold, item: number, ref: ObjectRef, now: number): boolean => {
   const found = hold.get(holdName(item, ref))
-  return found !== undefined && Math.max(found.late, found.open?.until ?? 0) > now
+  return found !== undefined && Math.max(found.late, found.open?.lost ? found.open.until : 0) > now
 }
 
 /**
@@ -275,13 +290,12 @@ export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
         if (!ref) return
         const name = holdName(line.item, ref)
         const { late = 0, open } = fold.hold.get(name) ?? {}
-        const until =
-          (line.epoch ?? Math.max(fold.updated, fold.modified)) + TransferLimit.WRITE_MILLIS + TransferLimit.LATE_MILLIS
+        const until = (line.epoch ?? Math.max(fold.updated, fold.modified)) + WRITE_MILLIS + LATE_MILLIS
         // Another one is sent, so the one before it never got its answer.
         fold.hold.set(name, {
           item: line.item,
           ref,
-          open: { until, lost: false },
+          open: { until, lost: false, noted: false },
           late: Math.max(late, open?.until ?? 0)
         })
       }
@@ -292,11 +306,14 @@ export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
       if (!line.target || isSameObject(placeOf(item.entry, JournalStep.TRANSFER), line.target)) item.attempted = false
       settle(fold, line.item, line.target ?? placeOf(item.entry, JournalStep.TRANSFER), () => undefined)
       return
-    case "Unanswered":
-      settle(fold, line.item, line.target, (open) =>
-        open ? { until: line.epoch + TransferLimit.LATE_MILLIS, lost: true } : undefined
-      )
+    case "Unanswered": {
+      const until = line.epoch + LATE_MILLIS
+      settle(fold, line.item, line.target, (open) => open && { until, lost: true, noted: true })
+      // Those before it were given up earlier, whatever a line without a time made of them.
+      const found = fold.hold.get(holdName(line.item, line.target))
+      if (found) fold.hold.set(holdName(line.item, line.target), { ...found, late: Math.min(found.late, until) })
       return
+    }
     case "Answered":
       settle(fold, line.item, line.target, () => undefined)
       return
@@ -316,7 +333,8 @@ export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
         if (line.step === JournalStep.DELETE) item.removal = { detail, outcome, version }
         else item.transfer = { detail, outcome, version }
       })
-      // It ended well, so the request on its way has been answered. One that was given up is another matter.
+      // It ended well, so the request that somebody waited for has been answered. One that was lost has not: only the
+      // provider or the time ends its reservation. `OwedBy` makes sure that the journal knows which it is.
       if (outcome === ItemOutcome.DONE) {
         settle(fold, line.item, placeOf(item.entry, line.step), (open) => (open?.lost ? open : undefined))
       }

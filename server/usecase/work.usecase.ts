@@ -28,7 +28,6 @@ import { RemoteRepository } from "../repository/remote.repository"
 import { ByteBudget } from "./budget.usecase"
 import {
   IsHeld,
-  IsOpen,
   IsPlanned,
   ItemName,
   PendingOf,
@@ -217,23 +216,22 @@ export const MakeWorker = Effect.gen(function* () {
         const leave = Effect.gen(function* () {
           fiber.interruptUnsafe()
           const ended = yield* Effect.interruptible(Fiber.await(fiber)).pipe(Effect.timeoutOption(grace))
+          // Not one of an earlier run: its hour must not begin again.
+          const pending = PendingOf(run.record.fold).find(
+            ({ item, ref }) => item === change?.item.entry.item && isSameObject(ref, change.ref)
+          )
           if (Option.isSome(ended)) {
             // Nobody else is left to say so, and after a restart it would look as if no answer had come.
-            const pending = PendingOf(run.record.fold).find(
-              ({ item, ref }) => item === change?.item.entry.item && isSameObject(ref, change.ref)
-            )
-            if (!pending || run.record.mute) return
+            if (!pending) return
             const line = JournalEntry.cases.Answered.make({ item: pending.item, target: pending.ref })
             return yield* Effect.ignore(write(run, line))
           }
           ticket.left = true
           run.record.silent++
-          if (change) {
-            const { item, ref } = change
+          if (pending) {
             const epoch = yield* Clock.currentTimeMillis
-            const line = JournalEntry.cases.Unanswered.make({ item: item.entry.item, target: ref, epoch })
-            // Without this line the Intent alone reserves the object, and for a little longer.
-            if (IsOpen(run.record.fold, item.entry.item, ref)) yield* Effect.ignore(write(run, line))
+            const line = JournalEntry.cases.Unanswered.make({ item: pending.item, target: pending.ref, epoch })
+            yield* Effect.ignore(write(run, line))
           }
           const settle = Fiber.await(fiber).pipe(
             Effect.andThen(late),
@@ -383,7 +381,9 @@ export const MakeWorker = Effect.gen(function* () {
         const sent = yield* Effect.result(send)
         if (Result.isSuccess(sent)) return sent.success
         const error = sent.failure
-        if (error._tag === "Halted") return yield* error
+        // Also a look that failed under the lock of the write. It has been tried again there, and now that the lock is
+        // released, an equal object may be anyone's.
+        if (error._tag === "Halted" || error._tag === "StepFailed") return yield* error
         const taken =
           error._tag === "ObjectConflict" ||
           error._tag === "ObjectChanged" ||

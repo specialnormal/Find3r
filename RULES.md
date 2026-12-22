@@ -151,6 +151,9 @@ planner, uploads, new folders and Keep Both ask `reserved` in
   shorten it before the lock is released, and a restart reads the same lines (`ReservedBy` in
   [`journal.usecase.ts`](server/usecase/journal.usecase.ts)). An Intent alone lasts as long as a request may take and
   an hour more.
+- **Only an answer or the time ends it, never a Done**, which may rest on a look alone. The journal therefore owes an
+  `Unanswered` for every request that nobody waits for any more, also when the disk refused that line or the program
+  stopped first. `write` puts what is owed before any other line (`OwedBy`), and until then it counts in memory.
 - It ends when the provider answers, or `TransferLimit.LATE_MILLIS` (one hour) after nobody waits any more. **The
   remaining risk:** a provider that carries out a request later than that can still replace or delete what is there. No
   provider states a limit, so no number is certain.
@@ -160,10 +163,12 @@ planner, uploads, new folders and Keep Both ask `reserved` in
   object is missing, or that an equal one is there, never counts as the answer.
 - The job itself may go on. An equal object with the same metadata is its own copy only while the name is reserved, or
   under the very lock of the request that wrote it (`under` in the worker). Otherwise it is a conflict and the user is
-  asked. So resuming after a cancel can ask about the few files that were on their way.
+  asked. So resuming after a cancel can ask about the few files that were on their way. The look right after a write is
+  retried under its lock; when it still fails the item fails, because a later look proves nothing.
 - A source is deleted only when the copy is exactly the version that was verified. A late second write by the same job
   changes that, so the source stays.
-- Lines of version 0.1.0 have no time. The last change of the journal's file stands in for it.
+- Lines of version 0.1.0 have no time. The last change of the journal's file stands in for it, and the first line
+  written after them records that end, since writing changes the file.
 - Dismissing such a job hides it and keeps its record until the hour is over. A damaged record cannot be marked, so it
   cannot be dismissed before. A new folder gets a hidden record of its own, for the same purpose.
 - A cancel of a browser's upload still waits for the part or the finish on its way.

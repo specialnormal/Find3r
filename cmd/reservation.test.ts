@@ -17,7 +17,7 @@ import { ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { ObjectUsecase, ObjectUsecaseLayer } from "@/server/usecase/object.usecase"
 import { TransferUsecase, TransferUsecaseLayer } from "@/server/usecase/transfer.usecase"
 import { JobReason, ProviderReason, UploadReason } from "@/shared/config/error.config"
-import { JobPhase, JobState } from "@/shared/config/job.config"
+import { JobKind, JobPhase, JobState } from "@/shared/config/job.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
@@ -684,3 +684,310 @@ within("a delete that was planned before a name was reserved does not run", () =
     expect(yield* content).toEqual({ a: 1, "to/a": 2 })
   })
 )
+
+within("a failed verification HEAD followed by another upload must preserve the source", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed({ a: 1 })
+    const reached = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    yield* memory.before(
+      "copyObject",
+      memory.before(
+        "headObject",
+        Effect.gen(function* () {
+          yield* memory.fail({ after: 0, operation: ["headObject"], reason: ProviderReason.ACCESS_DENIED, count: 1 })
+          yield* memory.before(
+            "headObject",
+            Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(release))
+          )
+        })
+      )
+    )
+    yield* start(move("a", "to/"))
+    yield* breathe
+    const job = yield* JobUsecase
+    const state = (yield* job.list()).find((one) => one.jobId === jobId)?.state
+    if (state !== JobState.FAILED) yield* Deferred.await(reached)
+    else yield* Deferred.succeed(release, undefined)
+    yield* TestClock.adjust(5000)
+    const err = yield* Effect.flip(upload("to/", "a"))
+    if (err._tag !== "ObjectConflict" || !err.question) return yield* Effect.die(err)
+    const transfer = yield* TransferUsecase
+    yield* transfer.startUpload({
+      uploadId: third,
+      location: place("to/"),
+      folder: [],
+      name: EntryName.make("a"),
+      size: 1,
+      contentType: "image/png",
+      conflict: ConflictPolicy.REPLACE,
+      replace: err.question.questionId
+    })
+    yield* transfer.receivePart({ id: third, part: 1 }, 1, Stream.make(Uint8Array.of(1)))
+    yield* transfer.finishUpload({ uploadId: third })
+    yield* Deferred.succeed(release, undefined)
+    yield* until(jobId, JobState.WAITING, JobState.FAILED, JobState.SUCCEEDED)
+    expect(yield* content).toEqual({ a: 1, "to/a": 1 })
+  })
+)
+
+check("expired legacy reservation stays expired after a stop on a conflict", (store) =>
+  Effect.gen(function* () {
+    yield* seed({ a: 1, "b/a": 1 })
+    const snap = yield* DecodeJournal(
+      '{"seq":0,"_tag":"Header","version":1,"jobId":"11111111-1111-4111-8111-111111111111","kind":"move","request":{"_tag":"Move","source":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","selection":{"_tag":"Pick","key":["a"]}},"target":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":"to/"}},"label":"a","target":"photo/to/","notice":["race"],"address":[{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","endpoint":"https://one.test","region":"us-east-1","addressing":"path"}],"epoch":0}\n{"seq":1,"_tag":"Item","item":0,"source":{"_tag":"Remote","ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"a"}},"target":{"_tag":"Remote","ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"to/a"}},"size":1,"etag":"\\"040c5b8c\\"","modifiedEpoch":0,"marker":false,"existing":null}\n{"seq":2,"_tag":"Sealed","count":1,"size":1}\n{"seq":3,"_tag":"Started","conflict":"ask","epoch":0}\n{"seq":4,"_tag":"State","state":"queued","detail":null,"epoch":0}\n{"seq":5,"_tag":"State","state":"running","detail":null,"epoch":0}\n{"seq":6,"_tag":"Intent","item":0,"step":"transfer"}\n'
+    )
+
+    store.set(jobId, { ...snap, modifiedEpoch: 0 })
+    yield* TestClock.adjust(7200000)
+    yield* Effect.gen(function* () {
+      yield* start(copy("b/a", "to/"), later)
+      yield* until(later, JobState.SUCCEEDED)
+      yield* (yield* JobUsecase).resume({ jobId })
+      yield* until(jobId, JobState.WAITING)
+      yield* cancel
+    }).pipe(Effect.provide(program(store)))
+    yield* Effect.gen(function* () {
+      yield* (yield* JobUsecase).resume({ jobId })
+      const result = yield* until(jobId, JobState.WAITING, JobState.FAILED, JobState.SUCCEEDED)
+      expect(result.state).toBe(JobState.WAITING)
+    }).pipe(Effect.provide(program(store)))
+  })
+)
+check("a crash after Intent and two restarts keep an unanswered delete", (store) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const memory = yield* S3Memory
+      yield* memory.configure(endpoint, { ifMatch: ConditionMode.IGNORED })
+      const server = yield* S3
+      const scope = yield* Scope.Scope
+      const received = yield* Deferred.make<void>(),
+        elapsed = yield* Deferred.make<void>(),
+        work = yield* Deferred.make<void>(),
+        applied = yield* Deferred.make<void>()
+      let first = true
+      let eraseOutside: Effect.Effect<void> = Effect.void
+      const wire = Layer.succeed(
+        S3,
+        S3.of({
+          ...server,
+          deleteObject: (c, input) =>
+            Effect.gen(function* () {
+              if (!first) return yield* server.deleteObject(c, input)
+              first = false
+              eraseOutside = Effect.orDie(Effect.asVoid(server.deleteObject(c, input)))
+              yield* Effect.forkIn(
+                Effect.andThen(Deferred.await(work), server.deleteObject(c, input)).pipe(
+                  Effect.andThen(Deferred.succeed(applied, undefined))
+                ),
+                scope
+              )
+              yield* Deferred.succeed(received, undefined)
+              yield* Deferred.await(elapsed)
+              return yield* new S3Error({
+                operation: "deleteObject",
+                reason: ProviderReason.TIMEOUT,
+                detail: "no reply"
+              })
+            })
+        })
+      )
+      const app = () => Layer.fresh(program(store).pipe(Layer.provide(ObjectLayer.pipe(Layer.provide(wire)))))
+      yield* seed({ a: 1, "b/a": 2 })
+      yield* Effect.gen(function* () {
+        yield* start(erase("a"))
+        yield* Deferred.await(received)
+        const canceling = yield* Effect.forkChild((yield* JobUsecase).cancel({ jobId }), { startImmediately: true })
+        yield* TestClock.adjust(20000)
+        yield* Deferred.succeed(elapsed, undefined)
+        yield* Fiber.join(canceling)
+        yield* breathe
+      }).pipe(Effect.provide(app()))
+      const saved = store.get(jobId)
+      if (!saved) return yield* Effect.die("missing")
+      // A hard stop after Intent and before Unanswered.
+      store.set(jobId, { ...saved, entry: saved.entry.slice(0, 7) })
+      yield* eraseOutside
+      yield* Effect.gen(function* () {
+        yield* (yield* JobUsecase).resume({ jobId })
+        yield* until(jobId, JobState.SUCCEEDED)
+        expect(yield* Effect.flip(plan(move("b/a", ""), third))).toMatchObject(reserved)
+      }).pipe(Effect.provide(app()))
+      yield* Effect.gen(function* () {
+        const moved = yield* Effect.result(start(move("b/a", ""), third))
+        if (moved._tag === "Failure") return expect(moved.failure).toMatchObject(reserved)
+        yield* until(third, JobState.SUCCEEDED)
+        yield* Deferred.succeed(work, undefined)
+        yield* Deferred.await(applied)
+        expect(yield* content).toEqual({ a: 2 })
+      }).pipe(Effect.provide(app()))
+    })
+  )
+)
+
+within("a failed Unanswered append followed by Resume must retain the hold", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const disk = yield* JobMemory
+    yield* seed({ a: 1, "b/a": 2 })
+    yield* memory.before("copyObject", disk.failAfter(0))
+    yield* memory.fail({ operation: ["copyObject"], reason: ProviderReason.TIMEOUT, after: 0, count: 1, applied: true })
+    yield* start(copy("a", "to/"))
+    yield* until(jobId, JobState.FAILED)
+    yield* disk.heal
+    expect(yield* Effect.flip(plan(move("b/a", "to/"), later))).toMatchObject(reserved)
+    yield* (yield* JobUsecase).resume({ jobId })
+    yield* until(jobId, JobState.SUCCEEDED)
+    const next = yield* Effect.result(plan(move("b/a", "to/"), later))
+    expect(next).toMatchObject({ _tag: "Failure", failure: reserved })
+  })
+)
+
+within("a look after a copy is tried again at once, and a job whose look was refused can go on", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const job = yield* JobUsecase
+    yield* seed({ a: 1, b: 2 })
+    /** Fails the look that follows the next copy. */
+    const blind = (reason: ProviderReason) =>
+      memory.before(
+        "copyObject",
+        memory.before("headObject", memory.fail({ after: 0, operation: ["headObject"], reason, count: 1 }))
+      )
+    yield* blind(ProviderReason.UNREACHABLE)
+    yield* start(move("a", "to/"), later)
+    yield* until(later, JobState.SUCCEEDED)
+    expect(yield* content).toEqual({ b: 2, "to/a": 1 })
+
+    yield* blind(ProviderReason.ACCESS_DENIED)
+    yield* start(move("b", "to/"))
+    yield* until(jobId, JobState.FAILED)
+    expect(yield* content).toEqual({ b: 2, "to/a": 1, "to/b": 2 })
+    // Nobody can tell any more whose copy that is.
+    yield* job.resume({ jobId })
+    const { conflict } = yield* until(jobId, JobState.WAITING)
+    if (!conflict) return yield* Effect.die("The job asks nothing.")
+    const { questionId } = conflict
+    yield* job.resolve({ jobId, resolution: { questionId, choice: ConflictPolicy.REPLACE, everyItem: false } })
+    yield* until(jobId, JobState.SUCCEEDED)
+    expect(yield* content).toEqual({ "to/a": 1, "to/b": 2 })
+  })
+)
+
+within("a copy whose end the disk refused is not taken for our own after others could write there", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const disk = yield* JobMemory
+    yield* seed({ a: 1 })
+    yield* memory.before("copyObject", disk.failAfter(0))
+    yield* start(move("a", "to/"))
+    yield* until(jobId, JobState.FAILED)
+    yield* disk.heal
+    yield* (yield* JobUsecase).resume({ jobId })
+    // The provider did answer, so the name was free from the moment the job went on.
+    yield* until(jobId, JobState.WAITING)
+    expect(yield* content).toEqual({ a: 1, "to/a": 1 })
+  })
+)
+
+/** Who sends a request that is never answered: how it starts, goes on, and who else wants the name. */
+interface Sender {
+  readonly operation: S3Operation
+  readonly begin: Effect.Effect<void, unknown, World | Program>
+  readonly rival: Effect.Effect<void, unknown, World | Program>
+}
+const sender = {
+  copy: {
+    operation: "copyObject",
+    begin: Effect.asVoid(Effect.andThen(start(copy("a", "to/")), until(jobId, JobState.FAILED, JobState.SUCCEEDED))),
+    rival: Effect.asVoid(plan(copy("b/a", "to/"), later))
+  },
+  delete: {
+    operation: "deleteObject",
+    begin: Effect.asVoid(Effect.andThen(start(erase("a")), until(jobId, JobState.FAILED, JobState.SUCCEEDED))),
+    rival: Effect.asVoid(plan(copy("b/a", ""), later))
+  },
+  folder: {
+    operation: "putObject",
+    begin: Effect.asVoid(createFolder("", "new")),
+    rival: Effect.asVoid(createFolder("", "new"))
+  },
+  upload: {
+    operation: "putObject",
+    begin: Effect.gen(function* () {
+      const transfer = yield* TransferUsecase
+      yield* upload("to/", "a", ConflictPolicy.REPLACE, jobId)
+      yield* transfer.receivePart({ id: jobId, part: 1 }, 1, Stream.make(Uint8Array.of(1)))
+      yield* patient(transfer.finishUpload({ uploadId: jobId }))
+    }),
+    rival: Effect.asVoid(plan(copy("b/a", "to/"), later))
+  }
+} as const satisfies Record<string, Sender>
+const again = Effect.gen(function* () {
+  const job = yield* JobUsecase
+  const known = (yield* job.list()).find((one) => one.jobId === jobId)
+  // A folder is not a job to go on with, and what has succeeded has nothing left to do.
+  if (!known || known.state === JobState.SUCCEEDED) return
+  if (known.kind === JobKind.UPLOAD) return yield* sender.upload.begin
+  yield* job.resume({ jobId })
+  yield* until(jobId, JobState.SUCCEEDED)
+})
+
+for (const [kind, { begin, operation, rival }] of Object.entries<Sender>(sender)) {
+  for (const way of ["cancel", "crash", "failed append"] as const) {
+    check(`only an answer or the time frees a name: ${kind}, ${way}`, (store) =>
+      Effect.gen(function* () {
+        const memory = yield* S3Memory
+        yield* seed({ a: 1, "b/a": 2 })
+        const stays = Effect.fnUntraced(function* (step: string) {
+          expect(yield* Effect.result(rival), step).toMatchObject({ _tag: "Failure", failure: reserved })
+        })
+        const run = <E>(body: Effect.Effect<void, E, World | Program>) => Effect.provide(body, program(store))
+
+        yield* run(
+          Effect.gen(function* () {
+            const disk = yield* JobMemory
+            if (way === "cancel" && (kind === "copy" || kind === "delete")) {
+              yield* abandon(kind === "copy" ? copy("a", "to/") : erase("a"), operation)
+            } else {
+              if (way === "failed append") yield* memory.before(operation, disk.failAfter(0))
+              const reason = ProviderReason.TIMEOUT
+              yield* memory.fail({ operation: [operation], reason, after: 0, count: 1, applied: true })
+              yield* Effect.exit(begin)
+            }
+            yield* stays("after the request")
+            if (way !== "failed append") return
+            yield* disk.heal
+            yield* stays("after the disk works again")
+            yield* again
+            yield* stays("after going on")
+          })
+        )
+        const saved = Array.from(store).find(([, { entry }]) => entry.some(({ _tag }) => _tag === "Intent"))
+        if (!saved) return yield* Effect.die("There is no record.")
+        if (way === "crash") {
+          // The program stopped before it could note anything about the request.
+          const [id, journal] = saved
+          const sent = journal.entry.findIndex(({ _tag }) => _tag === "Intent")
+          store.set(id, { ...journal, entry: journal.entry.slice(0, sent + 1) })
+        }
+        for (const turn of ["first", "second", "third"]) {
+          yield* run(
+            Effect.gen(function* () {
+              yield* stays(`after the ${turn} restart`)
+              yield* again
+              yield* stays(`after going on, ${turn} restart`)
+            })
+          )
+        }
+        yield* TestClock.adjust(HOUR + TransferLimit.WRITE_MILLIS)
+        yield* run(
+          Effect.gen(function* () {
+            expect(yield* Effect.result(rival)).not.toMatchObject({ failure: reserved })
+          })
+        )
+      })
+    )
+  }
+}

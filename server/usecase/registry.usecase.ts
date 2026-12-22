@@ -16,7 +16,9 @@ import {
   ApplyEntry,
   EmptyFold,
   IsActive,
+  Lose,
   ObjectName,
+  OwedBy,
   PendingOf,
   ReadJournal,
   ReservedBy,
@@ -45,8 +47,6 @@ export interface JobRecord {
   warned: boolean
   /** Requests that a cancel left behind because the provider did not answer them. */
   silent: number
-  /** The disk refused the note about a request without an answer. From then on no request counts as answered. */
-  mute: boolean
 }
 
 export interface JobRegistryInterface {
@@ -57,7 +57,10 @@ export interface JobRegistryInterface {
   readonly has: (jobId: JobId) => Effect.Effect<boolean, StateError>
   /** Writes a complete journal, then shows the job. An interrupted or failed write leaves nothing. */
   readonly create: (jobId: JobId, entry: ReadonlyArray<JournalEntry>) => Effect.Effect<JobRecord, StateError>
-  /** Makes lines durable and only then applies them, so memory never runs ahead of the disk. */
+  /**
+   * Makes lines durable and only then applies them, so memory never runs ahead of the disk. Only that a request got no
+   * answer counts even when the disk refuses it, and is written with the next lines.
+   */
   readonly write: (record: JobRecord, entry: ReadonlyArray<JournalEntry>) => Effect.Effect<void, StateError>
   /** Changes the state. Once a job has ended, each request that is still open counts as answered. */
   readonly enter: (record: JobRecord, state: JobState, detail?: string) => Effect.Effect<void, StateError>
@@ -126,8 +129,7 @@ const make = Effect.gen(function* () {
         gate: Semaphore.makeUnsafe(1),
         heard: undefined,
         warned: false,
-        silent: 0,
-        mute: false
+        silent: 0
       }
       held.set(fold.jobId, record)
       return record
@@ -135,8 +137,10 @@ const make = Effect.gen(function* () {
 
   const forgetIn = Effect.fnUntraced(function* (record: Iterable<JobRecord>) {
     const now = yield* Clock.currentTimeMillis
-    for (const { fold, mute } of Array.from(record)) {
-      if (!fold.dismissed || (IsActive(fold) && !mute) || ReservedBy(fold, now, true).length > 0) continue
+    for (const { fold } of Array.from(record)) {
+      // A folder whose end the disk refused still looks active.
+      const alive = IsActive(fold) && OwedBy(fold).length === 0
+      if (!fold.dismissed || alive || ReservedBy(fold, now, true).length > 0) continue
       yield* job.remove(fold.jobId)
       held.delete(fold.jobId)
     }
@@ -161,8 +165,9 @@ const make = Effect.gen(function* () {
   const touch = (record: JobRecord) => Effect.andThen(record.signal.bump, signal.bump)
 
   const write = (record: JobRecord, entry: ReadonlyArray<JournalEntry>) =>
-    Effect.suspend(() =>
-      record.fold.damaged || closed
+    Effect.suspend(() => {
+      const line = [...OwedBy(record.fold), ...entry]
+      return record.fold.damaged || closed
         ? // What the damage hides is not known, so nothing may be written behind it.
           Effect.fail(
             new StateError({
@@ -170,20 +175,18 @@ const make = Effect.gen(function* () {
               detail: closed ? "Find3r is stopping." : "The job's record is damaged."
             })
           )
-        : job.append(record.fold.jobId, ToLine(entry, record.fold.seq))
-    ).pipe(
+        : Effect.as(job.append(record.fold.jobId, ToLine(line, record.fold.seq)), line)
+    }).pipe(
       Effect.catchTag("JobNotFound", () =>
         Effect.fail(new StateError({ reason: StateReason.WRITE, detail: "The job's record is missing." }))
       ),
-      Effect.andThen(
-        Effect.suspend(() => {
-          for (const line of entry) ApplyEntry(record.fold, line)
-          return touch(record)
-        })
-      ),
+      Effect.flatMap((written) => {
+        for (const line of written) ApplyEntry(record.fold, line)
+        return touch(record)
+      }),
       Effect.tapError(() =>
         Effect.sync(() => {
-          if (entry.some(({ _tag }) => _tag === "Unanswered")) record.mute = true
+          for (const line of entry) if (line._tag === "Unanswered") Lose(record.fold, line)
         })
       ),
       record.gate.withPermit,
@@ -191,8 +194,8 @@ const make = Effect.gen(function* () {
     )
 
   /** What a job that has ended has to say about its requests. */
-  const answered = ({ fold, mute }: JobRecord) =>
-    mute ? [] : PendingOf(fold).map(({ item, ref }) => JournalEntry.cases.Answered.make({ item, target: ref }))
+  const answered = ({ fold }: JobRecord) =>
+    PendingOf(fold).map(({ item, ref }) => JournalEntry.cases.Answered.make({ item, target: ref }))
 
   const view = (record: JobRecord): Effect.Effect<Job> =>
     Effect.gen(function* () {
@@ -231,9 +234,9 @@ const make = Effect.gen(function* () {
       yield* load
       const now = yield* Clock.currentTimeMillis
       const taken = new Map<string, number>()
-      for (const { fold, mute } of held.values()) {
+      for (const { fold } of held.values()) {
         if (fold.hold.size === 0 || fold.jobId === own) continue
-        for (const { ref, until } of ReservedBy(fold, now, mute || !IsActive(fold))) {
+        for (const { ref, until } of ReservedBy(fold, now)) {
           taken.set(ObjectName(ref), Math.max(until, taken.get(ObjectName(ref)) ?? 0))
         }
       }
