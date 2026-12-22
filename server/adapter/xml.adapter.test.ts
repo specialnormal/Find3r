@@ -57,6 +57,7 @@ it.effect("reads keys literally when the provider ignored encoding-type", () =>
 it.effect("refuses a listing that would silently end early or lose an entry", () =>
   Effect.gen(function* () {
     expect(yield* detail(list("<IsTruncated>true</IsTruncated>"))).toContain("cursor")
+    expect(yield* detail(list("<IsTruncated>unknown</IsTruncated>"))).toContain("IsTruncated")
     expect(yield* detail(list("<Contents><Key>a</Key></Contents>"))).toBeTruthy()
     expect(yield* detail(list(""))).toBeTruthy()
     expect(yield* detail(Effect.flatMap(ReadXml("<Other/>"), DecodeObjectList))).toContain("ListBucketResult")

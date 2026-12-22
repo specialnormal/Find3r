@@ -5,7 +5,7 @@ import { ProviderReason } from "@/shared/config/error.config"
 import { JobLimit } from "@/shared/config/job.config"
 import { ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ListingExpired, ManifestExpired, ProviderError, RevisionStale } from "@/shared/dto/error.dto"
-import { DisplayName, IsAddressable, KeyPrefix, type ObjectKey } from "@/shared/dto/key.dto"
+import { DisplayName, IsAddressable, KeyPrefix, NormalKey, type ObjectKey } from "@/shared/dto/key.dto"
 import {
   ListingId,
   ManifestId,
@@ -734,12 +734,14 @@ const make = Effect.fnUntraced(function* (cache: number) {
       return found.key.filter((key) => !except.has(key))
     }),
 
-    invalidate: ({ bucket, prefix, remoteId }) =>
+    invalidate: ({ bucket, remoteId, ...location }) =>
       Effect.sync(() => {
+        // A listing may be open under another spelling of the folder. Reading one again for nothing does no harm.
+        const prefix = NormalKey(location.prefix)
         for (const source of held.values()) {
-          const { location } = source.target
-          if (location.remoteId !== remoteId || location.bucket !== bucket) continue
-          const own = prefixOf(source.target)
+          const { location: held } = source.target
+          if (held.remoteId !== remoteId || held.bucket !== bucket) continue
+          const own = NormalKey(prefixOf(source.target))
           const inside = prefix.startsWith(own)
           if (!inside && !(source.target._tag === "Search" && own.startsWith(prefix))) continue
           source.change++

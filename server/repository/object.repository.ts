@@ -8,7 +8,7 @@ import { ObjectKey, type BucketName, type KeyPrefix } from "@/shared/dto/key.dto
 import type { Guard } from "@/shared/dto/remote.dto"
 
 import { S3, type S3Error, type S3Interface } from "../adapter/s3.adapter"
-import type { Connection } from "../entity/connection.entity"
+import { KeyIdentity, type Connection, type ServerKind } from "../entity/connection.entity"
 import {
   IsVersion,
   type ByteRange,
@@ -138,6 +138,7 @@ export interface ObjectRepositoryInterface {
     input: ObjectAddress & {
       readonly version: Version
       readonly accept?: (head: ObjectHead) => Effect.Effect<void, E>
+      readonly attempt?: Attempt<E>
     }
   ) => Effect.Effect<{ readonly guarded: boolean }, ProviderError | ObjectChanged | E>
   readonly createUpload: (
@@ -178,10 +179,10 @@ export interface ObjectRepositoryInterface {
   /** Proves each header with a false condition on a temporary object, which it always deletes again. */
   readonly probe: (connection: Connection, bucket: BucketName) => Effect.Effect<Guard, ProviderError>
   /**
-   * The object's address with scheme, host, port, bucket and key normalized. Equal text means the same object,
+   * The object's address with scheme, host, port, bucket and key normalized, the key by `KeyIdentity`. Equal text means the same object,
    * even through two remotes. Different text does not prove two objects.
    */
-  readonly locate: (connection: Pick<Connection, "endpoint">, address: ObjectAddress) => string
+  readonly locate: (server: ServerKind, address: ObjectAddress) => string
 }
 
 export class ObjectRepository extends Context.Service<ObjectRepository, ObjectRepositoryInterface>()(
@@ -360,7 +361,8 @@ const make = Effect.gen(function* () {
       Effect.fnUntraced(function* (upload) {
         const part = yield* s3.uploadPart(connection, { ...upload, number: 1, byte: content.byte })
         const range = { start: 0, end: content.byte.length - 1 }
-        const copy = { source, target: upload, number: 2, range, sourceIfMatch: falseEtag }
+        // Amazon refuses a range of so small a source, whatever the condition says.
+        const copy = { source, target: upload, number: 2, range, whole: true, sourceIfMatch: falseEtag } as const
         yield* prove(connection, bucket, "copyPart", s3.copyPart(connection, copy))
         const complete = s3.completeUpload(connection, { ...upload, part: [part], ifNoneMatch: true })
         yield* prove(connection, bucket, "completeUpload", complete)
@@ -431,13 +433,13 @@ const make = Effect.gen(function* () {
         (conditional) =>
           s3.copyObject(connection, { source, target, ...(conditional ? { sourceIfMatch: etagOf(version) } : {}) })
       ).pipe(Effect.map(({ guarded: proven, result }) => ({ ...result, guarded: proven }))),
-    remove: (connection, { accept, version, ...address }) => {
+    remove: (connection, { accept, attempt, version, ...address }) => {
       const changed = new ObjectChanged({ key: address.key })
       // An object that is already gone stops here as a success, since there is nothing left to protect.
       const check = Effect.flatMap(sourceCheck(connection, address, version), (found) =>
         accept ? accept(found) : Effect.void
       )
-      return guarded(connection, address.bucket, "deleteObject", check, changed, plainly, (conditional) =>
+      return guarded(connection, address.bucket, "deleteObject", check, changed, attempt ?? plainly, (conditional) =>
         s3.deleteObject(connection, { ...address, ...(conditional ? { ifMatch: etagOf(version) } : {}) })
       ).pipe(
         Effect.map(({ guarded: proven }) => ({ guarded: proven })),
@@ -465,9 +467,9 @@ const make = Effect.gen(function* () {
     abortUpload: (connection, upload) => Effect.mapError(s3.abortUpload(connection, upload), ToProviderError),
     guard: (connection, bucket) => Effect.sync(() => guard(connection, bucket)),
     probe: (connection, bucket) => Effect.mapError(probe(connection, bucket), ToProviderError),
-    locate: ({ endpoint }, { bucket, key }) => {
-      const { origin, pathname } = new URL(endpoint)
-      return `${origin}${pathname.replace(/\/+$/, "")}/${bucket}/${key}`
+    locate: (server, { bucket, key }) => {
+      const { origin, pathname } = new URL(server.endpoint)
+      return `${origin}${pathname.replace(/\/+$/, "")}/${bucket}/${KeyIdentity(server)(key)}`
     }
   })
 })

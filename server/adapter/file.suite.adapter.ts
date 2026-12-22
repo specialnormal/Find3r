@@ -21,6 +21,8 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
         expect(yield* file.read("remote/a.json")).toEqual(Option.some("2"))
         expect(yield* file.read("remote/b.json")).toEqual(Option.some("ก"))
         expect(yield* file.read("job/a.ndjson")).toEqual(Option.some("x\ny\n"))
+        expect(yield* file.modified("absent")).toEqual(Option.none())
+        expect(Option.isSome(yield* file.modified("remote/a.json"))).toBe(true)
         yield* file.remove("remote/a.json")
         yield* file.remove("remote/a.json")
         expect(yield* file.list("remote")).toEqual(["b.json"])

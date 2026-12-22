@@ -23,6 +23,8 @@ window=$!
 bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
   "$helper" --outfile "$next/Resources/find3r-service" >"$work/helper.log" 2>&1 &
 service=$!
+bun --no-env-file cmd/notice.bun.ts mac "$next/Resources/THIRD-PARTY-NOTICES.txt" >"$work/notice.log" 2>&1 &
+notice=$!
 set_icon() {
   local icon="$work/Find3r.iconset" size
   mkdir "$icon"
@@ -36,6 +38,7 @@ set_icon() {
 set_icon >/dev/null
 wait "$service" || { cat "$work/helper.log" >&2; exit 1; }
 wait "$window"
+wait "$notice" || { cat "$work/notice.log" >&2; exit 1; }
 cp "$CARGO_TARGET_DIR/release/find3r-gpui" "$next/MacOS/Find3r"
 
 version=$(bun --print 'require("./package.json").version')

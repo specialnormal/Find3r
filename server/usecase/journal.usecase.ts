@@ -1,16 +1,18 @@
 import { Schema } from "effect"
 
 import { ItemOutcome, JobAction, JobKind, JobPhase, JobState, JournalStep } from "@/shared/config/job.config"
-import type { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
+import { TransferLimit, type ConflictChoice, type ConflictPolicy } from "@/shared/config/transfer.config"
 import type { JobId } from "@/shared/dto/job.dto"
-import { DisplayKey } from "@/shared/dto/key.dto"
-import type { ObjectRef } from "@/shared/dto/object.dto"
+import { DisplayKey, NormalKey } from "@/shared/dto/key.dto"
+import { ObjectRef } from "@/shared/dto/object.dto"
 import type { RemoteId } from "@/shared/dto/remote.dto"
 
 import type { Connection } from "../entity/connection.entity"
 import { Place, type Journal, type JournalEntry, type JournalLine } from "../entity/job.entity"
-import { IsVersion, type UploadedPart, type Version } from "../entity/object.entity"
+import { IsVersion, type ObjectAddress, type UploadedPart, type Version } from "../entity/object.entity"
 import { IsSameAddress } from "./address.usecase"
+
+const { LATE_MILLIS, WRITE_MILLIS } = TransferLimit
 
 type EntryOf<Tag extends JournalEntry["_tag"]> = Extract<JournalEntry, { readonly _tag: Tag }>
 export type HeaderEntry = EntryOf<"Header">
@@ -55,6 +57,74 @@ export interface Tally {
   size: number
 }
 
+/**
+ * An object that a request of this job may still change, although nobody waits for its answer. Requests for one object
+ * run one at a time, so at most one is open. Those before it that never got an answer are in `late`.
+ */
+export interface Hold {
+  readonly item: number
+  readonly ref: ObjectRef
+  /** `lost` when nobody waits for the answer any more, and `noted` when the journal says so. */
+  readonly open: { readonly until: number; readonly lost: boolean; readonly noted: boolean } | undefined
+  /** When the last of the earlier requests counts as gone. 0 without one. */
+  readonly late: number
+  /** The time of one of them is a guess, since version 0.1.0 wrote none. It may have been free for others already. */
+  readonly guessed: boolean
+}
+
+/**
+ * The name under which changes of one object take turns and are reserved. A bucket goes by its name alone, since two
+ * remotes may be one server, and a key by its normal form, since that may be one object.
+ */
+export const ObjectName = ({ bucket, key }: ObjectAddress): string => `${bucket}/${NormalKey(key)}`
+
+const holdName = (item: number, ref: ObjectRef) => `${item} ${ObjectName(ref)}`
+
+/**
+ * The requests of this job that somebody still waits for. When its work has ended, nobody does, so they were answered:
+ * one without an answer is on record as such.
+ */
+export const PendingOf = ({ hold }: JobFold): ReadonlyArray<{ readonly item: number; readonly ref: ObjectRef }> =>
+  Array.from(hold.values()).flatMap(({ item, open, ref }) => (open && !open.lost ? [{ item, ref }] : []))
+
+/**
+ * The lines that the journal still owes: a request was lost, but the disk refused to say so or the program stopped
+ * first. They go before whatever is written next, or a later Done would look like the answer, and an end that was only
+ * inferred would move.
+ */
+export const OwedBy = ({ hold }: JobFold): ReadonlyArray<JournalEntry> =>
+  Array.from(hold.values()).flatMap(({ item, open, ref }) =>
+    open?.lost && !open.noted ? [{ _tag: "Unanswered", item, target: ref, epoch: open.until - LATE_MILLIS }] : []
+  )
+
+/** A request of this job got no answer, and the disk refused to note it. */
+export const Lose = (fold: JobFold, { epoch, item, target }: EntryOf<"Unanswered">): void =>
+  settle(fold, item, target, (open) => open && { until: epoch + LATE_MILLIS, lost: true, noted: false })
+
+/**
+ * Whether this item keeps this object from everyone else, so that nobody but it can have written there. The request
+ * that somebody waits for keeps nobody out once its lock is released.
+ */
+export const IsHeld = ({ hold }: JobFold, item: number, ref: ObjectRef, now: number): boolean => {
+  const found = hold.get(holdName(item, ref))
+  return found !== undefined && !found.guessed && Math.max(found.late, found.open?.lost ? found.open.until : 0) > now
+}
+
+/**
+ * The objects that this job keeps from everyone else, with the time when each is free. `ended` when nobody waits for
+ * its requests any more, whatever its record could still be told.
+ */
+export const ReservedBy = (
+  fold: JobFold,
+  now: number,
+  ended = !IsActive(fold)
+): ReadonlyArray<{ readonly ref: ObjectRef; readonly until: number }> =>
+  Array.from(fold.hold.values()).flatMap(({ late, open, ref }) => {
+    // While a job works, its open request is an ordinary one, and whoever wants the object waits its turn.
+    const until = Math.max(late, open && (open.lost || ended) ? open.until : 0)
+    return until > now ? [{ ref, until }] : []
+  })
+
 /** Everything a journal says about a job. */
 export interface JobFold {
   readonly jobId: JobId
@@ -71,6 +141,11 @@ export interface JobFold {
   detail: string | null
   updated: number
   damaged: boolean
+  /** When the record itself was last changed, for lines of an older version that carry no time. */
+  modified: number
+  /** By item and object. Only what is not settled is in it. */
+  readonly hold: Map<string, Hold>
+  dismissed: boolean
   readonly tally: Tally
 }
 
@@ -87,6 +162,9 @@ export const EmptyFold = (jobId: JobId): JobFold => ({
   detail: null,
   updated: 0,
   damaged: false,
+  modified: 0,
+  hold: new Map(),
+  dismissed: false,
   tally: { done: 0, skipped: 0, failed: 0, kept: 0, size: 0 }
 })
 
@@ -106,6 +184,8 @@ export const RemoteOf = (request: HeaderEntry["request"]): ReadonlyArray<RemoteI
       return [request.target.remoteId]
     case "Upload":
       return [request.upload.location.remoteId]
+    case "Folder":
+      return [request.ref.remoteId]
   }
 }
 
@@ -138,10 +218,32 @@ const change = (fold: JobFold, item: ItemState, edit: () => void) => {
   count(fold, item, 1)
 }
 
+const isSameObject = Schema.toEquivalence(Schema.UndefinedOr(ObjectRef))
 const isSamePlace = Schema.toEquivalence(Schema.NullOr(Place))
 /** Whether two lines of an item are about the same source version and the same destination. */
 const isSameWork = (left: ItemEntry, right: ItemEntry) =>
   isSamePlace(left.source, right.source) && isSamePlace(left.target, right.target) && IsVersion(left, right)
+
+const placeOf = ({ source, target }: ItemEntry, step: JournalStep): ObjectRef | undefined => {
+  const place = step === JournalStep.DELETE ? source : target
+  return place?._tag === "Remote" ? place.ref : undefined
+}
+
+/** Changes what is known about one object. An entry that says nothing any more goes. */
+const settle = (
+  { hold }: JobFold,
+  item: number,
+  ref: ObjectRef | undefined,
+  edit: (open: Hold["open"]) => Hold["open"]
+) => {
+  if (!ref) return
+  const name = holdName(item, ref)
+  const found = hold.get(name)
+  if (!found) return
+  const open = edit(found.open)
+  if (open || found.late > 0) hold.set(name, { ...found, open })
+  else hold.delete(name)
+}
 
 /** Adds one journal line. Replaying a file and running a job both go through here, so they cannot disagree. */
 export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
@@ -184,10 +286,42 @@ export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
       if (line.everyItem) fold.blanket = line.choice
       return
     case "Intent":
-      if (item && line.step === JournalStep.TRANSFER) item.attempted = true
+      if (item) {
+        if (line.step === JournalStep.TRANSFER) item.attempted = true
+        const ref = placeOf(item.entry, line.step)
+        if (!ref) return
+        const name = holdName(line.item, ref)
+        const { guessed = false, late = 0, open } = fold.hold.get(name) ?? {}
+        const until = (line.epoch ?? Math.max(fold.updated, fold.modified)) + WRITE_MILLIS + LATE_MILLIS
+        // Another one is sent, so the one before it never got its answer.
+        fold.hold.set(name, {
+          item: line.item,
+          ref,
+          open: { until, lost: false, noted: false },
+          late: Math.max(late, open?.until ?? 0),
+          guessed: guessed || line.epoch === undefined
+        })
+      }
       return
     case "Refused":
-      if (item) item.attempted = false
+      if (!item) return
+      // A request that was left behind may be refused when the item has another destination by now.
+      if (!line.target || isSameObject(placeOf(item.entry, JournalStep.TRANSFER), line.target)) item.attempted = false
+      settle(fold, line.item, line.target ?? placeOf(item.entry, JournalStep.TRANSFER), () => undefined)
+      return
+    case "Unanswered": {
+      const until = line.epoch + LATE_MILLIS
+      settle(fold, line.item, line.target, (open) => open && { until, lost: true, noted: true })
+      // Those before it were given up earlier, whatever a line without a time made of them.
+      const found = fold.hold.get(holdName(line.item, line.target))
+      if (found) fold.hold.set(holdName(line.item, line.target), { ...found, late: Math.min(found.late, until) })
+      return
+    }
+    case "Answered":
+      settle(fold, line.item, line.target, () => undefined)
+      return
+    case "Dismissed":
+      fold.dismissed = true
       return
     case "Multipart":
       if (item) item.upload = { ...line, part: new Map() }
@@ -202,6 +336,11 @@ export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
         if (line.step === JournalStep.DELETE) item.removal = { detail, outcome, version }
         else item.transfer = { detail, outcome, version }
       })
+      // It ended well, so the request that somebody waited for has been answered. One that was lost has not: only the
+      // provider or the time ends its reservation. `OwedBy` makes sure that the journal knows which it is.
+      if (outcome === ItemOutcome.DONE) {
+        settle(fold, line.item, placeOf(item.entry, line.step), (open) => (open?.lost ? open : undefined))
+      }
       // After a failure the provider may still hold a late copy, so the next attempt must look first.
       if (line.step === JournalStep.TRANSFER && outcome !== ItemOutcome.FAILED) {
         item.attempted = false
@@ -248,6 +387,7 @@ const follows = (fold: JobFold, line: JournalLine): boolean => {
     case "Sealed":
       return false
     case "State":
+    case "Dismissed":
       return true
     case "Phase": {
       const moves = header.kind === JobKind.MOVE || header.kind === JobKind.RENAME
@@ -265,13 +405,18 @@ const follows = (fold: JobFold, line: JournalLine): boolean => {
 }
 
 /** What an earlier run of the program left behind. A job it was running is interrupted and waits for the user. */
-export const ReadJournal = (jobId: JobId, { damaged, entry }: Journal): JobFold => {
+export const ReadJournal = (jobId: JobId, { damaged, entry, modifiedEpoch }: Journal): JobFold => {
   const fold = EmptyFold(jobId)
+  fold.modified = modifiedEpoch ?? 0
   const gap = entry.findIndex((line) => {
     if (!follows(fold, line)) return true
     ApplyEntry(fold, line)
     return false
   })
+  // Whatever was on its way then has nobody left who waits for it.
+  for (const [name, found] of fold.hold) {
+    if (found.open) fold.hold.set(name, { ...found, open: { ...found.open, lost: true } })
+  }
   fold.damaged = damaged || gap >= 0 || fold.header === undefined
   if (fold.damaged) {
     if (fold.state === JobState.PLANNED || IsActive(fold)) fold.state = JobState.INTERRUPTED

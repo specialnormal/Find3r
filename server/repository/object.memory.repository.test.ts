@@ -1,6 +1,6 @@
 import { Effect, Layer, Redacted } from "effect"
 
-import { Addressing } from "@/shared/config/remote.config"
+import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
@@ -17,6 +17,7 @@ ObjectSuite("memory", {
   ),
   connection: {
     remoteId: RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"),
+    provider: Provider.CUSTOM,
     endpoint,
     region: "us-east-1",
     addressing: Addressing.PATH,

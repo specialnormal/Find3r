@@ -19,6 +19,8 @@ export type Place = typeof Place.Type
 /** Which server a remote led to when the job was planned. */
 export const RemoteAddress = Schema.Struct({
   remoteId: RemoteId,
+  /** An older version did not record it. */
+  provider: Schema.optionalKey(RemoteSetting.fields.provider),
   endpoint: RemoteSetting.fields.endpoint,
   region: RemoteSetting.fields.region,
   addressing: RemoteSetting.fields.addressing
@@ -35,13 +37,22 @@ const State = Schema.Struct({ etag: Schema.NullOr(Schema.String), size: Count, m
  * Intent right before the request that puts an item in place, and not for the looks before it, and a Multipart before
  * the first part. A Refused takes an Intent back when the request certainly did nothing. A Done ends a step. The
  * Phase line for `delete` exists only when every item was verified.
+ *
+ * An Intent also reserves the object until the provider has answered, see `Hold`. An Unanswered says that nobody waits
+ * for the answer any more, and an Answered that it came after all.
  */
 export const JournalEntry = Schema.TaggedUnion({
   Header: {
     version: Schema.tag(1),
     jobId: JobId,
     kind: Schema.Enum(JobKind),
-    request: Schema.Union([JobRequest, PathRequest, Schema.TaggedStruct("Upload", { upload: UploadRequest })]),
+    request: Schema.Union([
+      JobRequest,
+      PathRequest,
+      Schema.TaggedStruct("Upload", { upload: UploadRequest }),
+      /** A new folder. It is no job of the user, but its one write needs a record like any other. */
+      Schema.TaggedStruct("Folder", { ref: ObjectRef })
+    ]),
     label: Schema.String,
     target: Schema.NullOr(Schema.String),
     notice: Schema.Array(Schema.Enum(JobNotice)),
@@ -68,8 +79,12 @@ export const JournalEntry = Schema.TaggedUnion({
   Started: { conflict: Schema.Enum(ConflictPolicy), epoch: Schema.Int },
   Phase: { phase: Schema.Enum(JobPhase) },
   Choice: { item: Count, choice: Schema.Enum(ConflictChoice), everyItem: Schema.Boolean },
-  Intent: { item: Count, step: Schema.Enum(JournalStep) },
-  Refused: { item: Count },
+  /** Written for every request. An older version recorded no time. */
+  Intent: { item: Count, step: Schema.Enum(JournalStep), epoch: Schema.optionalKey(Schema.Int) },
+  /** `target` is missing for a file on disk and in lines of an older version. */
+  Refused: { item: Count, target: Schema.optionalKey(ObjectRef) },
+  Unanswered: { item: Count, target: ObjectRef, epoch: Schema.Int },
+  Answered: { item: Count, target: ObjectRef },
   Multipart: { item: Count, uploadId: Schema.String, target: ObjectRef, partSize: Count },
   Part: {
     item: Count,
@@ -87,7 +102,9 @@ export const JournalEntry = Schema.TaggedUnion({
     version: Schema.NullOr(State),
     detail: Schema.String
   },
-  State: { state: Schema.Enum(JobState), detail: Schema.NullOr(Schema.String), epoch: Schema.Int }
+  State: { state: Schema.Enum(JobState), detail: Schema.NullOr(Schema.String), epoch: Schema.Int },
+  /** The user is done with this job. Its record stays, unseen, while it still reserves an object. */
+  Dismissed: {}
 })
 export type JournalEntry = typeof JournalEntry.Type
 
@@ -103,4 +120,6 @@ export interface Journal {
   readonly torn: boolean
   /** Some other line was unreadable. `entry` stops before it and the job must not resume. */
   readonly damaged: boolean
+  /** When the file was last changed. */
+  readonly modifiedEpoch?: number
 }

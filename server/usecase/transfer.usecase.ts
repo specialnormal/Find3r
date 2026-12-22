@@ -46,7 +46,8 @@ import {
   Pause,
   RangeSize,
   RetryConfig,
-  Steady
+  Steady,
+  StillWanted
 } from "./step.usecase"
 
 /** Everything the HTTP controller needs for a safe response. It adds only fixed headers such as `nosniff`. */
@@ -188,6 +189,11 @@ const make = Effect.gen(function* () {
   })
   const heldBy = ({ record }: Upload) => record.fold.item[0]?.upload
 
+  /** Refuses an object that a request without an answer may still change. An upload does not stand in its own way. */
+  const claim = Effect.fnUntraced(function* (ref: ObjectRef, own?: JobId) {
+    const busy = yield* registry.reserved([ref], own)
+    if (busy !== undefined) return yield* reject(UploadReason.RESERVED, busy)
+  })
   /** The server that this upload began with. After an edit of the remote the same key is another object. */
   const connect = Effect.fnUntraced(function* ({ record, ref: { remoteId } }: Upload) {
     const connection = yield* remote.connect(remoteId)
@@ -247,6 +253,7 @@ const make = Effect.gen(function* () {
   const openParts = Effect.fnUntraced(function* (upload: Upload, connection: Connection) {
     const { partSize, record, ref, request, single } = upload
     if (single) return
+    yield* StillWanted
     const { uploadId } = yield* object.createUpload(connection, { ...ref, header: headerOf(request) })
     const line = JournalEntry.cases.Multipart.make({ item: 0, uploadId, target: ref, partSize })
     yield* registry
@@ -334,25 +341,28 @@ const make = Effect.gen(function* () {
     upload: Upload,
     connection: Connection,
     send: (
-      attempt: Attempt<StateError>
-    ) => Effect.Effect<Receipt, ProviderError | ObjectConflict | ObjectChanged | StateError>,
-    same: Same
+      attempt: Attempt<StateError | UploadRejected>
+    ) => Effect.Effect<Receipt, ProviderError | ObjectConflict | ObjectChanged | StateError | UploadRejected>,
+    same: Same,
+    stays = false
   ) {
-    const { record, request } = upload
+    const { record, ref, request } = upload
     const [item] = record.fold.item
     if (!item) return yield* new UploadNotFound({ uploadId: request.uploadId })
-    const sending = send((one) => OnRecord(item, (line) => registry.write(record, [line]), one))
-    if (item.attempted) {
-      const found = yield* recover(upload, connection, same)
-      if (found) return found.etag
-    }
+    const sending = send((one) =>
+      Effect.andThen(
+        claim(ref, record.fold.jobId),
+        OnRecord(item, (line) => registry.write(record, [line]), one, { stays })
+      )
+    )
+    const find = Effect.suspend(() => (item.attempted ? recover(upload, connection, same) : Effect.undefined))
+    const before = yield* find
+    if (before) return before.etag
     for (let attempt = 0; ; attempt++) {
       const sent = yield* Effect.result(sending)
       if (sent._tag === "Success") return sent.success.etag
-      if (item.attempted) {
-        const found = yield* recover(upload, connection, same)
-        if (found) return found.etag
-      }
+      const found = yield* find
+      if (found) return found.etag
       if (!IsTransient(sent.failure) || attempt >= RetryConfig.TIMES) return yield* sent.failure
       yield* Pause(attempt)
     }
@@ -415,11 +425,13 @@ const make = Effect.gen(function* () {
         if (its) busy.add(object.locate(its, target.ref))
       }
       const isFree = (ref: ObjectRef) => !busy.has(object.locate(connection, ref))
-      if (!found && isFree(wanted)) return { ref: wanted, existing: null }
+      const late = yield* registry.reserved([wanted])
+      if (!found && late === undefined && isFree(wanted)) return { ref: wanted, existing: null }
       for (let serial = 2; serial < UploadConfig.ALTERNATE; serial++) {
         const key = Schema.decodeOption(ObjectKey)(AlternateName(wanted.key, serial))
         if (Option.isNone(key)) break
         const ref = { ...wanted, key: key.value }
+        if ((yield* registry.reserved([ref])) !== undefined) continue
         if (isFree(ref) && Option.isNone(yield* object.head(connection, ref))) return { ref, existing: null }
       }
       return yield* reject(UploadReason.NAME, "No free name was found.")
@@ -444,13 +456,15 @@ const make = Effect.gen(function* () {
     if (Option.isNone(key)) return yield* reject(UploadReason.NAME, "The name is too long.")
     if (!IsAddressable(key.value)) return yield* new ObjectUnaddressable({ key: key.value })
     const connection = yield* remote.connect(location.remoteId)
-    const { addressing, endpoint, region } = connection
+    const { addressing, endpoint, provider, region } = connection
     const wanted: ObjectRef = { remoteId: location.remoteId, bucket: location.bucket, key: key.value }
 
     // Two uploads of one name must not both find it free.
     const record = yield* naming.run(
       object.locate(connection, wanted),
       Effect.gen(function* () {
+        // Asked before the user is, who could not have it anyway. Keep Both looks at each name by itself.
+        if (conflict !== ConflictPolicy.KEEP_BOTH) yield* claim(wanted)
         const target = yield* settleTarget(connection, wanted, request)
         if (!target) return undefined
         const epoch = yield* Clock.currentTimeMillis
@@ -464,7 +478,7 @@ const make = Effect.gen(function* () {
             label: name,
             target: `${location.bucket}/${DisplayKey(ParentPrefix(key.value))}`,
             notice: [],
-            address: [{ remoteId: location.remoteId, endpoint, region, addressing }],
+            address: [{ remoteId: location.remoteId, provider, endpoint, region, addressing }],
             epoch
           }),
           JournalEntry.cases.Item.make({
@@ -486,7 +500,7 @@ const make = Effect.gen(function* () {
     if (!record) return undefined
     const upload = yield* find(uploadId)
     if (!upload) return yield* new UploadNotFound({ uploadId })
-    yield* openParts(upload, connection).pipe(Effect.tapError(() => Effect.ignore(registry.drop(record))))
+    yield* openParts(upload, connection).pipe(Effect.onError(() => Effect.ignore(registry.drop(record))))
     return upload
   }, Effect.uninterruptible)
 
@@ -496,7 +510,10 @@ const make = Effect.gen(function* () {
       uploadId,
       Effect.gen(function* () {
         const known = yield* registry.find(uploadId)
+        const taken = reject(UploadReason.ID_REUSED, "This id already belongs to another upload.")
         if (!known) {
+          // A dismissed upload may still reserve its name under this id.
+          if (yield* registry.has(uploadId)) return yield* taken
           const upload = yield* create(request)
           return upload ? ticketOf(upload) : { _tag: "Skip" as const, uploadId }
         }
@@ -505,7 +522,7 @@ const make = Effect.gen(function* () {
           upload && SameRequest({ _tag: "Upload", upload: upload.request }, { _tag: "Upload", upload: request })
         const { state } = known.fold
         if (!upload || !same || known.fold.damaged || state === JobState.CANCELED) {
-          return yield* reject(UploadReason.ID_REUSED, "This id already belongs to another upload.")
+          return yield* taken
         }
         yield* hear(known)
         if (state !== JobState.RUNNING && state !== JobState.SUCCEEDED) yield* reopen(upload)
@@ -570,7 +587,9 @@ const make = Effect.gen(function* () {
       // The upload may have ended while the bytes came in.
       if (record.fold.state !== JobState.RUNNING || !held) return yield* missing
       const address = { ...ref, uploadId: held.uploadId }
-      const stored = yield* Steady(object.uploadPart(connection, { ...address, number: part, byte }))
+      const stored = yield* Steady(
+        Effect.andThen(StillWanted, object.uploadPart(connection, { ...address, number: part, byte }))
+      )
       const line = JournalEntry.cases.Part.make({ item: 0, ...stored, digest: yield* digestOf(byte) })
       yield* registry.write(record, [line])
       // A copy of this part that waits behind it may be of no use any more.
@@ -610,11 +629,12 @@ const make = Effect.gen(function* () {
       return yield* reject(UploadReason.SIZE_MISMATCH, "The parts do not add up to the size of the file.")
     }
     const empty = { byte: new Uint8Array(), header: headerOf(request) }
-    const send = (attempt: Attempt<StateError>) =>
+    const send = (attempt: Attempt<StateError | UploadRejected>) =>
       held
         ? object.completeUpload(connection, { ...ref, uploadId: held.uploadId, part, expect, attempt })
         : object.write(connection, { ...ref, ...empty, expect, attempt })
-    return yield* registry.alone([ref], place(upload, connection, send, hasPart))
+    // A browser that leaves now still gets its file.
+    return yield* registry.alone([ref], place(upload, connection, send, hasPart, true))
   })
 
   /** Announces a command on an upload before it waits its turn, so that no slow request can hold it up. */

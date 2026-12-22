@@ -63,6 +63,8 @@ export const JobReason = {
   ID_REUSED: "id-reused",
   /** The action does not apply to the job's current state. */
   WRONG_STATE: "wrong-state",
+  /** An earlier write to a destination got no answer and may still arrive there. */
+  RESERVED: "reserved",
   /** A remote of this job points at another server than when it was planned. Only Dismiss is possible. */
   REMOTE_CHANGED: "remote-changed",
   /** The journal is damaged beyond a torn last line. Only Dismiss is possible. */
@@ -79,6 +81,8 @@ export const UploadReason = {
   SIZE_MISMATCH: "size-mismatch",
   /** The provider's answer was lost and what is there now cannot be proven to be this file. */
   UNCERTAIN: "uncertain",
+  /** An earlier write to the destination got no answer and may still arrive there. */
+  RESERVED: "reserved",
   ID_REUSED: "id-reused"
 } as const
 export type UploadReason = ValueOf<typeof UploadReason>

@@ -91,7 +91,9 @@ export const DecodeObjectList = Effect.fnUntraced(function* (root: XmlNode) {
   const { EncodingType, IsTruncated, NextContinuationToken } = yield* decode(listField, root)
   // Without the echo the provider ignored `encoding-type`, and a `%` in a key is just a character.
   const canonical = EncodingType === "url" ? CanonicalKey : EncodeKey
-  if (IsTruncated === undefined) return yield* new XmlFault({ detail: "a listing without IsTruncated" })
+  if (IsTruncated !== "true" && IsTruncated !== "false") {
+    return yield* new XmlFault({ detail: "a listing without a clear IsTruncated" })
+  }
   if (IsTruncated === "true" && NextContinuationToken === undefined) {
     return yield* new XmlFault({ detail: "a truncated listing without a cursor" })
   }

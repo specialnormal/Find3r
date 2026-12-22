@@ -75,6 +75,15 @@ const read = async (path: string) => {
   }
 }
 
+const modified = async (path: string) => {
+  try {
+    return Option.some(Math.trunc((await fs.stat(path)).mtimeMs))
+  } catch (error) {
+    if (CodeOf(error) === "ENOENT") return Option.none<number>()
+    throw error
+  }
+}
+
 const list = async (path: string) => {
   try {
     const entry = await fs.readdir(path, { withFileTypes: true })
@@ -162,6 +171,7 @@ export const FileBunFrom = (directory: string) =>
           })
       ).pipe(Effect.asVoid),
       read: (name) => at(name, FileReason.READ, read),
+      modified: (name) => at(name, FileReason.READ, modified),
       write: (name, content) =>
         at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => fs.rename(temporary, path))),
       create: (name, content) =>

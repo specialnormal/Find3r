@@ -11,6 +11,7 @@ import { ListingTarget } from "@/shared/dto/listing.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Fault } from "../adapter/s3.memory.adapter"
+import { JobMemoryLayer } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { ObjectRepository } from "../repository/object.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
@@ -37,6 +38,7 @@ const layer = ObjectUsecaseLayer.pipe(
     Layer.mergeAll(
       RemoteMemoryFrom({ remote: [{ setting, credential }] }),
       ObjectMemoryLayer,
+      JobMemoryLayer,
       SecureRandom.layerWebCrypto,
       DateTime.layerCurrentZoneNamed("Asia/Bangkok")
     )

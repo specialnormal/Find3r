@@ -118,7 +118,8 @@ export const S3Suite = <E>(
       Effect.gen(function* () {
         const s3 = yield* S3
         const key = ObjectKey.make("multipart/a")
-        yield* put("multipart/source", "tail")
+        const long = new Uint8Array(5 * 1024 * 1024 + 4).fill(1)
+        yield* s3.putObject(connection, { bucket, key: ObjectKey.make("multipart/source"), byte: long, header: plain })
         const upload = yield* s3.createUpload(connection, { bucket, key, header: { metadata: { a: "1" } } })
         const large = new Uint8Array(5 * 1024 * 1024).fill(7)
         const first = yield* s3.uploadPart(connection, { ...upload, number: 1, byte: large })
@@ -140,6 +141,22 @@ export const S3Suite = <E>(
         yield* s3.abortUpload(connection, dropped)
         yield* s3.abortUpload(connection, dropped)
         expect((yield* Effect.flip(s3.listPart(connection, dropped))).reason).toBe(ProviderReason.NO_SUCH_UPLOAD)
+      }).pipe(Effect.provide(layer))
+    )
+
+    it.effect("copies a small source as a part only when it is whole", () =>
+      Effect.gen(function* () {
+        const s3 = yield* S3
+        const source = { bucket, key: ObjectKey.make("whole/source") }
+        const { etag } = yield* put(source.key, "small")
+        const target = yield* s3.createUpload(connection, { bucket, key: ObjectKey.make("whole/a"), header: plain })
+        const copy = { source, target, number: 1, range: { start: 0, end: 4 } }
+        yield* Effect.flip(s3.copyPart(connection, copy))
+        const stale = yield* Effect.flip(s3.copyPart(connection, { ...copy, whole: true, sourceIfMatch: '"no"' }))
+        expect(stale.reason).toBe(ProviderReason.PRECONDITION_FAILED)
+        const part = yield* s3.copyPart(connection, { ...copy, whole: true, sourceIfMatch: etag })
+        expect(yield* s3.listPart(connection, target)).toEqual([part])
+        yield* s3.abortUpload(connection, target)
       }).pipe(Effect.provide(layer))
     )
 

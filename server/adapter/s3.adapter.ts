@@ -4,10 +4,11 @@ import { HttpBody, HttpClient, HttpClientRequest, type HttpClientResponse } from
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { Addressing } from "@/shared/config/remote.config"
+import { TransferLimit } from "@/shared/config/transfer.config"
 import type { ValueOf } from "@/shared/config/value.config"
 import { IsAddressable, type BucketName, type KeyPrefix, type ObjectKey } from "@/shared/dto/key.dto"
 
-import type { Connection } from "../entity/connection.entity"
+import { WordFormOf, type Connection } from "../entity/connection.entity"
 import type {
   ByteRange,
   ObjectAddress,
@@ -18,7 +19,15 @@ import type {
   UploadedPart
 } from "../entity/object.entity"
 import { IsUnopened, ReasonOf } from "./fault.adapter"
-import { EncodeQuery, EncodeQueryText, HeaderText, HeaderWire, Sign, UnsignedPayload } from "./sigv4.adapter"
+import {
+  EncodeQuery,
+  EncodeQueryText,
+  HeaderText,
+  HeaderWire,
+  MetadataText,
+  Sign,
+  UnsignedPayload
+} from "./sigv4.adapter"
 import {
   DecodeBucketList,
   DecodeFailure,
@@ -94,7 +103,10 @@ export interface CopyPartInput {
   readonly source: ObjectAddress
   readonly target: UploadAddress
   readonly number: number
+  /** Amazon takes a range only from a source above 5 MB. */
   readonly range: ByteRange
+  /** The range is the whole source, whatever its size, and is not sent. */
+  readonly whole?: true
   readonly sourceIfMatch?: string
 }
 
@@ -186,8 +198,7 @@ const S3Limit = {
   RETRY: 3,
   BACKOFF: "200 millis",
   READ_DEADLINE: "30 seconds",
-  /** Copying 5 GB or completing 10,000 parts can take minutes on the provider's side. */
-  WRITE_DEADLINE: "15 minutes",
+  WRITE_DEADLINE: TransferLimit.WRITE_MILLIS,
   BODY_IDLE: "1 minute",
   /** Characters in a control response. A full page of 1,024-byte keys needs a third of this. */
   DOCUMENT: 16 * 1024 * 1024,
@@ -256,13 +267,19 @@ type HeaderMap = Readonly<Record<string, string | undefined>>
 const countOf = (text: string | undefined) => (text !== undefined && /^\d+$/.test(text) ? Number(text) : undefined)
 
 /** None when the response lacks a fact that every object has. */
-const headOf = (key: ObjectKey, header: HeaderMap, size: number | undefined): Option.Option<ObjectHead> => {
+const headOf = (
+  connection: Connection,
+  key: ObjectKey,
+  header: HeaderMap,
+  size: number | undefined
+): Option.Option<ObjectHead> => {
   const etag = header["etag"]
   const modifiedEpoch = Date.parse(header["last-modified"] ?? "")
   if (size === undefined || etag === undefined || Number.isNaN(modifiedEpoch)) return Option.none()
+  const form = WordFormOf(connection)
   const metadata = Object.entries(header).flatMap(([name, value]) =>
     name.startsWith(metadataPrefix) && value !== undefined
-      ? [[name.slice(metadataPrefix.length), HeaderText(value)]]
+      ? [[name.slice(metadataPrefix.length), MetadataText(value, form)]]
       : []
   )
   const named = headerPair.flatMap(([name, field]) => {
@@ -552,7 +569,7 @@ const makeS3 = Effect.gen(function* () {
       return Effect.gen(function* () {
         yield* check(call, address)
         const { headers, status } = yield* header(connection, call)
-        const head = headOf(address.key, headers, countOf(headers["content-length"]))
+        const head = headOf(connection, address.key, headers, countOf(headers["content-length"]))
         return Option.isSome(head)
           ? head.value
           : yield* fault(call, ProviderReason.PROTOCOL, "incomplete object headers", { status })
@@ -579,7 +596,7 @@ const makeS3 = Effect.gen(function* () {
         const declared = countOf(headers["content-length"])
         const [, start, end, total] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(headers["content-range"] ?? "") ?? []
         const size = status === 206 ? countOf(total) : declared
-        const found = headOf(key, headers, size)
+        const found = headOf(connection, key, headers, size)
         if (Option.isNone(found) || size === undefined) return yield* protocol("incomplete object headers")
         const first = range?.start ?? 0
         const last = Math.min(range?.end ?? size - 1, size - 1)
@@ -681,14 +698,14 @@ const makeS3 = Effect.gen(function* () {
         Effect.flatMap(header(connection, call), ({ headers, status }) => stored(call, headers, status))
       ).pipe(Effect.map(({ etag }) => ({ number, etag, size: byte.length })))
     },
-    copyPart: (connection, { number, range, source, sourceIfMatch, target }) => {
+    copyPart: (connection, { number, range, source, sourceIfMatch, target, whole }) => {
       const base = uploadCall("copyPart", "PUT", Repeat.REFUSED, target)
       const call: Call = {
         ...base,
         query: [["partNumber", `${number}`], ...base.query],
         header: {
           ...copySource(source, sourceIfMatch),
-          "x-amz-copy-source-range": `bytes=${range.start}-${range.end}`
+          ...(whole ? {} : { "x-amz-copy-source-range": `bytes=${range.start}-${range.end}` })
         },
         conditional: sourceIfMatch !== undefined
       }

@@ -14,6 +14,13 @@ export const TransferLimit = {
   COPY_SINGLE: 5 * gibibyte,
   /** S3's largest object. */
   OBJECT: 5 * 1024 * gibibyte,
+  /** Longest wait for the answer to a write. Copying 5 GB or completing 10,000 parts can take minutes. */
+  WRITE_MILLIS: 15 * 60 * 1_000,
+  /**
+   * How long a write without an answer keeps its destination reserved, from the moment nobody waited for it any more.
+   * No answer can ever settle it, so this is a guess at how late a provider may still act.
+   */
+  LATE_MILLIS: 60 * 60 * 1_000,
   /** S3 keys are at most 1,024 UTF-8 bytes. */
   KEY_BYTE: 1_024
 } as const

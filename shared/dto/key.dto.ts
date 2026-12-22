@@ -85,6 +85,18 @@ export const EncodeKey = (text: string): string => toWire(encoder.encode(text))
  */
 export const CanonicalKey = (wire: string): string => toWire(toByte(wire.replaceAll("+", "%20")))
 
+/**
+ * The key with its text in Unicode's composed form (NFC), so that two spellings of one name become equal. Only some
+ * servers take them for one object: see `KeyIdentity`. A key that is not UTF-8 stays as it is.
+ */
+export const NormalKey = (wire: string): string => {
+  if (!wire.includes("%")) return wire
+  const text = DisplayKey(wire)
+  const normal = text.normalize("NFC")
+  // Bytes that are not UTF-8 do not survive the way through text.
+  return normal === text || EncodeKey(text) !== wire ? wire : EncodeKey(normal)
+}
+
 /** Readable text for a key or prefix. Bytes that are not UTF-8 show as U+FFFD, so this is never identity. */
 export const DisplayKey = (wire: string): string => decoder.decode(toByte(wire))
 

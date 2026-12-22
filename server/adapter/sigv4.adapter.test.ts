@@ -2,9 +2,11 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
 import { Digest, Mac, SecureRandom } from "effect/crypto"
 
+import { Provider } from "@/shared/config/remote.config"
 import { EncodeKey } from "@/shared/dto/key.dto"
 
-import { EncodeQuery, HashPayload, HeaderText, HeaderWire, Sign, UnsignedPayload } from "./sigv4.adapter"
+import { WordForm, WordFormOf } from "../entity/connection.entity"
+import { EncodeQuery, HashPayload, HeaderText, HeaderWire, MetadataText, Sign, UnsignedPayload } from "./sigv4.adapter"
 
 const layer = Layer.merge(Digest.layerWebCrypto, Mac.layerWebCrypto).pipe(Layer.provide(SecureRandom.layerWebCrypto))
 
@@ -131,4 +133,74 @@ it("carries readable text in headers as UTF-8 bytes and reads it back", () => {
   expect(HeaderText(HeaderWire("ก.txt"))).toBe("ก.txt")
   expect(HeaderText("caf\u00e9")).toBe("café")
   expect(HeaderText("plain")).toBe("plain")
+  // A replacement character may be real text, for example of a name that was broken long ago.
+  expect(HeaderText(HeaderWire("ก\ufffd"))).toBe("ก\ufffd")
+})
+
+it("reads metadata as Cloudflare R2 answers it", () => {
+  const thai =
+    "=?utf-8?Q?=E0=B8=AA=E0=B8=A7=E0=B8=B1=E0=B8=AA=E0=B8=94=E0=B8=B5?= =?utf-8?Q?_=E0=B8=8A=E0=B8=B2=E0=B8=A7=E0=B9=82=E0=B8=A5=E0=B8=81?="
+  for (const strict of [WordForm.TEXT, WordForm.LATIN]) {
+    expect(MetadataText(thai, strict)).toBe("สวัสดี ชาวโลก")
+    expect(MetadataText("=?utf-8?Q?caf=C3=A9?=", strict)).toBe("café")
+  }
+  // This text is also what Amazon makes of an é, and only R2 is known not to do that.
+  expect(MetadataText("=?utf-8?Q?=C3=83=C2=A9?=", WordForm.TEXT)).toBe("Ã©")
+  expect(MetadataText("=?utf-8?Q?=C3=83=C2=A9?=", WordForm.LATIN)).toBe("é")
+})
+
+it("reads metadata as Amazon S3 answers it, which took our UTF-8 for Latin-1", () => {
+  const thai =
+    "=?UTF-8?B?w6DCuMKqw6DCuMKnw6DCuMKxw6DCuMKqw6DCuMKUw6DCuMK1?= =?UTF-8?B?IMOgwrjCisOgwrjCssOgwrjCp8OgwrnCgsOgwrjCpcOgwrjCgQ==?="
+  expect(MetadataText(thai, WordForm.LATIN)).toBe("สวัสดี ชาวโลก")
+  // Written by a program that encoded it, so Amazon had the right text.
+  expect(MetadataText("=?UTF-8?B?4Liq4Lin4Lix4Liq4LiU4Li1?=", WordForm.LATIN)).toBe("สวัสดี")
+})
+
+it("joins encoded words before it reads them, and leaves alone what it does not understand", () => {
+  const read = (text: string) => MetadataText(text, WordForm.LATIN)
+  expect(read("=?utf-8?q?caf=c3?= \t =?UTF-8?B?qQ==?=")).toBe("café")
+  expect(read("a =?utf-8?Q?=E0=B8=81?= b")).toBe("a ก b")
+  expect(read("=?utf-8?Q?=E0=B8=81?= x =?utf-8?Q?=E0=B8=82?=")).toBe("ก x ข")
+  expect(read("=?utf-8*th?Q?=E0=B8=81?=")).toBe("ก")
+  for (const same of [
+    "plain",
+    "ก",
+    "=?utf-8?Q?=E0=B8?=",
+    "=?utf-8?Q?=E0=B8=81?= =?utf-8?Q?=E0?=",
+    "=?utf-8?Q?=G1?=",
+    "=?utf-8?B?4LiB*?=",
+    // Missing padding, and bits that no encoder leaves behind.
+    "=?utf-8?B?w6k?=",
+    "=?utf-8?B?w6l=?=",
+    "=?utf-8?X?abc?=",
+    "=?iso-8859-1?Q?caf=E9?=",
+    "=?utf-8?Q?=E0=B8=81",
+    "x=?utf-8?Q?=E0=B8=81?=",
+    "=?utf-8?Q?=E0=B8=81=0D=0Ax?=",
+    // Nobody encodes plain ASCII, so somebody wrote this text as it stands.
+    "=?utf-8?Q?plain?="
+  ]) {
+    expect(read(same)).toBe(same)
+  }
+})
+
+it("takes an encoded word for the user's own text where no provider writes one", () => {
+  for (const text of ["=?utf-8?Q?caf=C3=A9?=", "=?UTF-8?B?w6k=?=", "ก", "ก\ufffd"]) {
+    expect(MetadataText(HeaderWire(text), WordForm.NONE)).toBe(text)
+  }
+  expect(MetadataText("=?utf-8?Q?=E0=B8=81=EF=BF=BD?=", WordForm.TEXT)).toBe("ก\ufffd")
+})
+
+it("knows who writes encoded words by the official host first, and then by the setting", () => {
+  const r2 = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
+  const of = (endpoint: string, provider: Provider) => WordFormOf({ endpoint, provider })
+  expect(of(r2, Provider.CUSTOM)).toBe(WordForm.TEXT)
+  expect(of(r2, Provider.AWS)).toBe(WordForm.TEXT)
+  expect(of("https://proxy.test", Provider.CLOUDFLARE_R2)).toBe(WordForm.TEXT)
+  expect(of("https://s3.eu-west-1.amazonaws.com", Provider.CUSTOM)).toBe(WordForm.LATIN)
+  expect(of("https://s3.cn-north-1.amazonaws.com.cn", Provider.CLOUDFLARE_R2)).toBe(WordForm.LATIN)
+  expect(of("https://proxy.test", Provider.AWS)).toBe(WordForm.LATIN)
+  expect(of("https://amazonaws.com.evil.test", Provider.CUSTOM)).toBe(WordForm.NONE)
+  expect(of("https://garage.test", Provider.GARAGE)).toBe(WordForm.NONE)
 })

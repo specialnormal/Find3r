@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 
 import { HttpHeader, HttpRoute } from "@/shared/config/transfer.config"
-import { LoginLimited, LoginRefused, SessionExpired, UploadNotFound } from "@/shared/dto/error.dto"
+import { LoginLimited, LoginRefused, SessionExpired, UploadNotFound, UploadRejected } from "@/shared/dto/error.dto"
 import type { ObjectQuery } from "@/shared/dto/object.dto"
 import { LoginRequest, SessionState } from "@/shared/dto/session.dto"
 import type { UploadId } from "@/shared/dto/upload.dto"
@@ -41,6 +41,7 @@ export class Content extends Context.Service<Content, ContentInterface>()("find3
 
 const lost = () => new ContentError({ reason: ContentReason.NETWORK, detail: "The server did not answer." })
 const refusal = Schema.Union([LoginRefused, LoginLimited, SessionExpired, UploadNotFound])
+const answered = Schema.Union([...refusal.members, UploadRejected])
 
 /** `Content` over the browser's own fetch, so the session cookie goes along by itself. */
 export const ContentLayer = Layer.effect(
@@ -54,7 +55,7 @@ export const ContentLayer = Layer.effect(
           ({ status }) => status < 400,
           (response) =>
             // The body names the failure when Find3r itself answered. A proxy's error page has only a status.
-            HttpClientResponse.schemaBodyJson(refusal)(response).pipe(
+            HttpClientResponse.schemaBodyJson(answered)(response).pipe(
               Effect.orElseSucceed(
                 () =>
                   new ContentError({
@@ -62,7 +63,13 @@ export const ContentLayer = Layer.effect(
                     detail: `The server answered with status ${response.status}.`
                   })
               ),
-              Effect.flatMap(Effect.fail)
+              Effect.flatMap((error) =>
+                Effect.fail(
+                  error._tag === "UploadRejected"
+                    ? new ContentError({ reason: ContentReason.REJECTED, detail: error.detail })
+                    : error
+                )
+              )
             )
         )
       )

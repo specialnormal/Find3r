@@ -16,7 +16,7 @@ it.effect("hands a damaged journal to the next run", () =>
     const layer = JobMemoryFrom(new Map())
     yield* Effect.flatMap(JobMemory, (memory) => memory.plant(jobId, { damaged: true })).pipe(Effect.provide(layer))
     const journal = yield* Effect.flatMap(JobRepository, (job) => job.read(jobId)).pipe(Effect.provide(layer))
-    expect(journal).toEqual({ entry: [], torn: false, damaged: true })
+    expect(journal).toMatchObject({ entry: [], torn: false, damaged: true })
   })
 )
 

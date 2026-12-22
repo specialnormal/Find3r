@@ -26,6 +26,8 @@ export interface FileInterface {
   /** Holds the data directory for this process until the scope closes. Fails with `locked` at once, no waiting. */
   readonly lock: Effect.Effect<void, FileError, Scope.Scope>
   readonly read: (name: string) => Effect.Effect<Option.Option<string>, FileError>
+  /** When the content last changed, as an epoch in milliseconds. */
+  readonly modified: (name: string) => Effect.Effect<Option.Option<number>, FileError>
   /** Replaces the whole file or leaves the old one: temp file, fsync, rename, folder fsync. */
   readonly write: (name: string, content: string) => Effect.Effect<void, FileError>
   /** Like `write`, but fails with `exists` rather than replace. */

@@ -1,4 +1,4 @@
-import { Data, Effect, Schedule, Schema, Stream } from "effect"
+import { Clock, Data, Effect, Schedule, Schema, Stream } from "effect"
 import { Digest } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
@@ -83,26 +83,65 @@ export const IsRefusal = (error: Problem): boolean =>
   error.reason === ProviderReason.UNREACHABLE ||
   !(IsTransient(error) || error.reason === ProviderReason.PROTOCOL)
 
+/** Whether the provider never answered. It may still do the work, however late. */
+export const IsSilent = ({ _tag, reason }: Problem): boolean =>
+  _tag === "ProviderError" && reason === ProviderReason.TIMEOUT
+
 /**
- * Runs the one request that would put an item in place. An Intent is on record before it leaves, and is taken back
- * when the request certainly did nothing. So `attempted` always means that our copy may be there. Whatever fails before
- * the request says nothing about a copy and must stay outside.
+ * Goes right before a request that writes or deletes, where everything around it is uninterruptible. It ends here when
+ * whoever asked for the request has gone meanwhile, for instance while a slow disk took the Intent.
+ */
+export const StillWanted = Effect.interruptible(Effect.void)
+
+/**
+ * Runs the one request that would put an item in place, or delete its source. An Intent is on record before it leaves,
+ * and is taken back when the request certainly did nothing. So `attempted` always means that our copy may be there.
+ * Whatever fails before the request says nothing about a copy and must stay outside.
+ *
+ * The Intent also reserves the object, and what becomes of the request is on record before anybody else gets its turn.
+ * Nothing is sent once nobody waits, and then the Intent is taken back.
  */
 export const OnRecord = <A, E extends Problem, R, E2>(
   item: ItemState,
   write: (line: JournalEntry) => Effect.Effect<void, E2>,
   request: Effect.Effect<A, E, R>,
-  isRefusal: (error: E) => boolean = IsRefusal
+  {
+    isLeft = () => false,
+    isRefusal = IsRefusal,
+    stays = false,
+    step = JournalStep.TRANSFER
+  }: {
+    readonly step?: JournalStep
+    readonly isRefusal?: (error: E) => boolean
+    /** Whether nobody waits for this request any more, so that no Done will follow. */
+    readonly isLeft?: () => boolean
+    /** Sends it also for a caller that has gone. Only for one whose fiber sees it through to its end. */
+    readonly stays?: boolean
+  } = {}
 ): Effect.Effect<A, E | E2, R> =>
-  Effect.suspend(() => {
+  Effect.gen(function* () {
     const { attempted, entry } = item
+    const place = step === JournalStep.DELETE ? entry.source : entry.target
+    const target = place?._tag === "Remote" ? place.ref : undefined
+    if (!target && attempted) return yield* request
+    const { item: number } = entry
+    yield* write(JournalEntry.cases.Intent.make({ item: number, step, epoch: yield* Clock.currentTimeMillis }))
+    const answered = target ? write(JournalEntry.cases.Answered.make({ item: number, target })) : Effect.void
     // An earlier request may have worked after all, and nothing that happens to this one can disprove it.
-    if (attempted) return request
-    const intent = JournalEntry.cases.Intent.make({ item: entry.item, step: JournalStep.TRANSFER })
-    const refused = JournalEntry.cases.Refused.make({ item: entry.item })
-    return Effect.andThen(
-      write(intent),
-      Effect.tapError(request, (error) => (isRefusal(error) ? write(refused) : Effect.void))
+    const undone =
+      !attempted && step === JournalStep.TRANSFER
+        ? write(JournalEntry.cases.Refused.make({ item: number, ...(target ? { target } : {}) }))
+        : answered
+    if (!stays) yield* Effect.onInterrupt(StillWanted, () => Effect.ignore(undone))
+    return yield* request.pipe(
+      Effect.tapError((error) => {
+        if (isRefusal(error)) return undone
+        if (!target || !IsSilent(error)) return answered
+        return Effect.flatMap(Clock.currentTimeMillis, (epoch) =>
+          write(JournalEntry.cases.Unanswered.make({ item: number, target, epoch }))
+        )
+      }),
+      Effect.tap(() => (isLeft() ? answered : Effect.void))
     )
   })
 
@@ -121,6 +160,12 @@ export const Carries = (wanted: ObjectHeader, found: ObjectHeader): boolean => {
     named.every((name) => wanted[name] === undefined || wanted[name] === found[name]) &&
     Object.entries(wanted.metadata).every(([name, value]) => metadata.get(name.toLowerCase()) === value)
   )
+}
+
+/** Whether two objects have the same metadata. Where no type was chosen, the provider adds its own. */
+export const IsSameHeader = (wanted: ObjectHeader, found: ObjectHeader): boolean => {
+  const { contentType: _, ...plain } = found
+  return Carries(wanted, found) && Carries(wanted.contentType === undefined ? plain : found, wanted)
 }
 
 /** The pause before try number `attempt + 1`. */

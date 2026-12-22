@@ -5,13 +5,13 @@ import { HttpClient, HttpClientError, HttpClientResponse, type HttpClientRequest
 import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { Addressing } from "@/shared/config/remote.config"
+import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import type { Connection } from "../entity/connection.entity"
 import { S3, S3Layer, type S3Error } from "./s3.adapter"
-import { S3Memory, S3MemoryLayer } from "./s3.memory.adapter"
+import { MetadataForm, S3Memory, S3MemoryLayer } from "./s3.memory.adapter"
 import { S3Suite } from "./s3.suite.adapter"
 import { WireMemoryLayer } from "./wire.memory.adapter"
 
@@ -24,6 +24,7 @@ const credential = {
 }
 const connection: Connection = {
   remoteId: RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"),
+  provider: Provider.CUSTOM,
   endpoint,
   region: "us-east-1",
   addressing: Addressing.PATH,
@@ -551,3 +552,32 @@ it.effect("leaks no credential into errors, logs or spans", () => {
     expect(show([span.map(({ attributes, name, status }) => [name, attributes, status]), line])).not.toMatch(secret)
   }).pipe(Effect.provide(logger), Effect.withTracer(tracer))
 })
+
+it.effect("the memory server answers metadata exactly as Amazon S3 and Cloudflare R2 did", () =>
+  Effect.gen(function* () {
+    const [memory, s3, client] = [yield* S3Memory, yield* S3, yield* HttpClient.HttpClient]
+    let raw: string | undefined
+    const listen = HttpClient.transformResponse(
+      client,
+      Effect.tap((response) => Effect.sync(() => void (raw = response.headers["x-amz-meta-note"])))
+    )
+    const watched = Layer.fresh(S3Layer).pipe(
+      Layer.provide(Layer.succeed(HttpClient.HttpClient, listen)),
+      Layer.provide(crypto)
+    )
+    const answer = Effect.fnUntraced(function* (metadata: MetadataForm, note: string) {
+      yield* memory.configure(endpoint, { metadata })
+      yield* s3.putObject(connection, { ...a, byte: new Uint8Array(1), header: { metadata: { note } } })
+      yield* Effect.flatMap(S3, (other) => other.headObject(connection, a)).pipe(Effect.provide(watched))
+      return raw
+    })
+    expect(yield* answer(MetadataForm.WORD_B, "สวัสดี ชาวโลก")).toBe(
+      "=?UTF-8?B?w6DCuMKqw6DCuMKnw6DCuMKxw6DCuMKqw6DCuMKUw6DCuMK1?= =?UTF-8?B?IMOgwrjCisOgwrjCssOgwrjCp8OgwrnCgsOgwrjCpcOgwrjCgQ==?="
+    )
+    expect(yield* answer(MetadataForm.WORD_Q, "สวัสดี ชาวโลก")).toBe(
+      "=?utf-8?Q?=E0=B8=AA=E0=B8=A7=E0=B8=B1=E0=B8=AA=E0=B8=94=E0=B8=B5?= =?utf-8?Q?_=E0=B8=8A=E0=B8=B2=E0=B8=A7=E0=B9=82=E0=B8=A5=E0=B8=81?="
+    )
+    expect(yield* answer(MetadataForm.WORD_Q, "café")).toBe("=?utf-8?Q?caf=C3=A9?=")
+    expect(yield* answer(MetadataForm.RAW, "plain")).toBe("plain")
+  }).pipe(Effect.provide(Layer.fresh(seeded)))
+)

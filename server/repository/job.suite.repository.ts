@@ -22,7 +22,7 @@ export const JobSuite = <E>(name: string, layer: Layer.Layer<JobRepository, E>) 
         const job = yield* JobRepository
         yield* job.create(jobId, Stream.make(sealed))
         yield* job.append(jobId, [state, phase])
-        expect(yield* job.read(jobId)).toEqual({ entry: [sealed, state, phase], torn: false, damaged: false })
+        expect(yield* job.read(jobId)).toMatchObject({ entry: [sealed, state, phase], torn: false, damaged: false })
         expect(yield* job.list).toEqual([jobId])
         yield* job.remove(jobId)
         yield* job.remove(jobId)

@@ -47,4 +47,10 @@ export SMOKE_URL=http://127.0.0.1:$port
 FIND3R_PASSWORD=$SMOKE_PASSWORD docker run --detach --name "$container" --network find3r-remote \
   --publish "127.0.0.1:$port:8080" --env FIND3R_PASSWORD --env TZ=Asia/Bangkok \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true "$SMOKE_IMAGE" >/dev/null
+for part in "JAVASCRIPT PACKAGES" "BUN RUNTIME"; do
+  docker exec "$container" grep -qx "$part" /opt/find3r/THIRD-PARTY-NOTICES.txt \
+    || { echo "The image has no notices for: $part" >&2; exit 1; }
+done
+docker exec "$container" test -s /opt/find3r/LICENSE
+echo "ok   the image carries the licences"
 bun --no-env-file cmd/smoke.bun.ts

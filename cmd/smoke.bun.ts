@@ -26,6 +26,7 @@ import { SessionState } from "@/shared/dto/session.dto"
 
 import { MakeOrigin, type Origin } from "./origin.bun"
 import { Pattern, Sample } from "./sample.bun"
+import { UntilCopied } from "./wait"
 
 /**
  * Drives the real container over HTTP and WebSocket against both servers of `deploy/remote.compose.yaml`, through the
@@ -562,7 +563,9 @@ const Smoke = Effect.gen(function* () {
     other: RemoteId,
     enforced: boolean
   ) => {
-    const base = `guard-${run}/`
+    // The app runs jobs on the same names of equal buckets one after another, also on two servers. With one folder for
+    // both, a move here would wait for the whole move of the other check.
+    const base = `guard-${run}-${name}/`
     const target = (remote: RemoteId, folder: string) => ({
       remoteId: remote,
       bucket: photo,
@@ -659,12 +662,10 @@ const Smoke = Effect.gen(function* () {
                   target: target(other, name)
                 })
               )
-              yield* to.head("photo", `${base}${name}/during/a.txt`).pipe(
-                Effect.filterOrFail(
-                  ({ status }) => status === 200,
-                  () => new SmokeError({ message: "not copied yet" })
-                ),
-                Effect.retry(Schedule.max([Schedule.spaced("5 millis"), Schedule.recurs(1_000)]))
+              yield* UntilCopied(
+                app.rpc.JobWatch({ jobId }),
+                Effect.map(to.head("photo", `${base}${name}/during/a.txt`), ({ status }) => status === 200),
+                "40 seconds"
               )
               yield* Effect.sleep("60 millis")
               yield* write("archive", "during/a.txt", "new")
