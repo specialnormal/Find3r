@@ -261,10 +261,12 @@ speaks to Git and GitHub, and the workflows only call it and the scripts in `dep
   commit is made first, travels to the build jobs as a Git bundle, and is pushed only when all of them pass. The commit
   that was checked is therefore the very commit that gets the tag. Main and the tag move in one atomic push, and the
   release stays a draft until its last file is uploaded.
-- **A second try looks before each step.** A tag whose parent is the commit the run began at was pushed by an earlier
-  try. The files are then built from the tagged commit, never from a new one. Any other tag with that name is an error.
+- **A second try looks before each step.** A tag was pushed by an earlier try when its parent is the commit the run began
+  at and its `package.json` holds the planned version. The files are then built from the tagged commit, never from a new one. Any other tag with that name is an error.
 - **Main may move during a build.** The push is then refused and nothing is published. The newer run holds the same
-  changesets. This is also why a waiting run may be replaced, but a running one is never cancelled.
+  changesets. Up to 100 runs wait in line instead of replacing each other, or a rerun of an old one could cancel the
+  only run that would release the newest work.
+- **An older version recovered late is not marked as the latest**, because the download link follows that mark.
 - **A pull request runs all of it except publishing**, on a trial version commit, through the same
   [`build.yml`](.github/workflows/build.yml). Only the publishing job can write to the repository, and it builds nothing.
 - `package.json` holds the only version. `Info.plist` and `AppStatus` read it, and `deploy/mac.sh` compares them. The Rust

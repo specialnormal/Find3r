@@ -59,6 +59,8 @@ const run = Effect.fnUntraced(
 )
 const git = (...argument: ReadonlyArray<string>) => run("git", ...argument)
 
+const Package = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
+
 /** One list for each page. */
 const Listed = Schema.fromJsonString(
   Schema.Array(Schema.Array(Schema.Struct({ id: Schema.Int, tag_name: Schema.String, draft: Schema.Boolean })))
@@ -80,21 +82,20 @@ const ForgeLayer = Layer.effect(
             const ref = `refs/tags/${name}`
             if ((yield* remote(ref)) === "") return Option.none()
             yield* git(...Credential, "fetch", "--quiet", "--no-tags", "origin", ref)
-            const [commit = "", parent = ""] = (yield* git("rev-parse", "FETCH_HEAD^{commit}", "FETCH_HEAD^1")).split(
-              "\n"
-            )
-            return Option.some({ commit, parent })
-          })
-        ),
-      // The list, because asking for one release by its tag cannot tell a draft from nothing at all.
-      release: (tag) =>
-        own(
-          Effect.gen(function* () {
-            const text = yield* run("gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100")
-            const list = yield* Schema.decodeEffect(Listed)(text)
-            return list.flat().flatMap(({ draft, id, tag_name }) => (tag_name === tag ? [{ id, tag, draft }] : []))
+            const commit = yield* git("rev-parse", "FETCH_HEAD^{commit}")
+            const parent = yield* git("rev-parse", `${commit}^1`)
+            const { version } = yield* Schema.decodeEffect(Package)(yield* git("show", `${commit}:package.json`))
+            return Option.some({ commit, parent, version })
           }).pipe(Effect.catchTag("SchemaError", (cause) => new ReleaseError({ message: cause.message })))
         ),
+      // The list, because asking for one release by its tag cannot tell a draft from nothing at all.
+      release: own(
+        Effect.gen(function* () {
+          const text = yield* run("gh", "api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100")
+          const list = yield* Schema.decodeEffect(Listed)(text)
+          return list.flat().map(({ draft, id, tag_name }) => ({ id, tag: tag_name, draft }))
+        }).pipe(Effect.catchTag("SchemaError", (cause) => new ReleaseError({ message: cause.message })))
+      ),
       push: ({ commit, tag }) =>
         own(
           git(...Credential, "push", "--atomic", "origin", `${commit}:refs/heads/main`, `${commit}:refs/tags/${tag}`)
@@ -109,7 +110,7 @@ const ForgeLayer = Layer.effect(
       discard: (id) =>
         Effect.asVoid(own(run("gh", "api", "--method", "DELETE", `repos/{owner}/{repo}/releases/${id}`))),
       // gh uploads every file to a draft and publishes it last.
-      publish: ({ file, note, tag }) =>
+      publish: ({ file, latest, note, tag }) =>
         Effect.asVoid(
           own(
             run(
@@ -118,6 +119,7 @@ const ForgeLayer = Layer.effect(
               "create",
               tag,
               "--verify-tag",
+              `--latest=${latest}`,
               "--title",
               `Find3r ${tag}`,
               "--notes-file",
@@ -131,7 +133,6 @@ const ForgeLayer = Layer.effect(
   })
 )
 
-const Package = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
 const readVersion = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
   const { version } = yield* Schema.decodeEffect(Package)(yield* file.readFileString("package.json"))

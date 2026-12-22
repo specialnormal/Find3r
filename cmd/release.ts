@@ -14,6 +14,8 @@ export interface Tagged {
   readonly commit: string
   /** The commit whose changesets became this version. */
   readonly parent: string
+  /** What the commit's own package.json says. */
+  readonly version: string
 }
 export interface Draft {
   readonly id: number
@@ -25,8 +27,8 @@ export interface ForgeInterface {
   /** Where the remote's main is now. */
   readonly main: Effect.Effect<string, ReleaseError>
   readonly tag: (name: string) => Effect.Effect<Option.Option<Tagged>, ReleaseError>
-  /** Every release for the tag. Drafts are visible only to a token that may write. */
-  readonly release: (tag: string) => Effect.Effect<ReadonlyArray<Draft>, ReleaseError>
+  /** Every release. Drafts are visible only to a token that may write. */
+  readonly release: Effect.Effect<ReadonlyArray<Draft>, ReleaseError>
   /** Moves main and creates the tag together, or neither. */
   readonly push: (target: { readonly commit: string; readonly tag: string }) => Effect.Effect<void, ReleaseError>
   readonly discard: (id: number) => Effect.Effect<void, ReleaseError>
@@ -35,6 +37,8 @@ export interface ForgeInterface {
     readonly tag: string
     readonly note: string
     readonly file: ReadonlyArray<string>
+    /** Whether GitHub shows it as the newest one. */
+    readonly latest: boolean
   }) => Effect.Effect<void, ReleaseError>
 }
 
@@ -42,6 +46,11 @@ export interface ForgeInterface {
 export class Forge extends Context.Service<Forge, ForgeInterface>()("find3r/Forge") {}
 
 const tagOf = (version: string) => `v${version}`
+
+const isAbove = (tag: string, version: string) => {
+  if (!/^v\d+\.\d+\.\d+$/.test(tag)) return false
+  return tag.slice(1).localeCompare(version, "en", { numeric: true }) > 0
+}
 
 /**
  * What a run that began at `base` must do. A commit means that an earlier try has already pushed the version, so the
@@ -57,10 +66,10 @@ export const Plan = Effect.fn("Release.plan")(function* (from: {
   const tag = tagOf(from.next.value)
   const found = yield* forge.tag(tag)
   if (Option.isSome(found)) {
-    if (found.value.parent !== from.base) {
+    if (found.value.parent !== from.base || found.value.version !== from.next.value) {
       return yield* new ReleaseError({ message: `${tag} already exists and was made from other work.` })
     }
-    if ((yield* forge.release(tag)).some(({ draft }) => !draft)) return nothing
+    if ((yield* forge.release).some((one) => one.tag === tag && !one.draft)) return nothing
     return { action: ReleaseAction.BUILD, commit: Option.some(found.value.commit) }
   }
   if ((yield* forge.main) !== from.base) {
@@ -83,10 +92,13 @@ export const Publish = Effect.fn("Release.publish")(function* (release: {
   else if (found.value.commit !== release.commit) {
     return yield* new ReleaseError({ message: `${tag} names another commit than these files were built from.` })
   }
-  const old = yield* forge.release(tag)
+  const all = yield* forge.release
+  const old = all.filter((one) => one.tag === tag)
   if (old.some(({ draft }) => !draft)) return
   yield* Effect.forEach(old, ({ id }) => forge.discard(id), { discard: true })
-  yield* forge.publish({ tag, note: release.note, file: release.file })
+  // A version recovered late must not replace a newer one on the front page.
+  const latest = !all.some((one) => !one.draft && isAbove(one.tag, release.version))
+  yield* forge.publish({ tag, note: release.note, file: release.file, latest })
 })
 
 export const ArchiveProblem = (version: string, name: ReadonlyArray<string>): string | undefined => {

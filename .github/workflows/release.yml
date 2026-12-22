@@ -8,9 +8,10 @@ on:
 permissions:
   contents: read
 
-# One at a time, and never cancelled halfway. A waiting run gives way to a newer one, which holds its changesets too.
+# One at a time, and never cancelled. Without `max`, rerunning an old run would cancel the newest one while it waits.
 concurrency:
   group: release
+  queue: max
   cancel-in-progress: false
 
 jobs:

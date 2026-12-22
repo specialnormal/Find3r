@@ -35,17 +35,23 @@ const make = (start: Partial<Remote>, broken?: string) => {
     Forge.of({
       main: Effect.map(Ref.get(state), ({ main }) => main),
       tag: (name) => Effect.map(Ref.get(state), ({ tag }) => Option.fromNullishOr(tag[name])),
-      release: (name) => Effect.map(Ref.get(state), ({ release }) => release.filter(({ tag }) => tag === name)),
+      release: Effect.map(Ref.get(state), ({ release }) => release),
       push: ({ commit, tag }) =>
-        act("push", (remote) => ({ main: commit, tag: { ...remote.tag, [tag]: { commit, parent: remote.main } } })),
+        act("push", (remote) => ({
+          main: commit,
+          tag: { ...remote.tag, [tag]: { commit, parent: remote.main, version: tag.slice(1) } }
+        })),
       discard: (id) => act("discard", ({ release }) => ({ release: release.filter((one) => one.id !== id) })),
-      publish: ({ tag }) => act("publish", ({ release }) => ({ release: [...release, { id: 9, tag, draft: false }] }))
+      publish: ({ latest, tag }) =>
+        act(latest ? "publish" : "publish as older", ({ release }) => ({
+          release: [...release, { id: 9, tag, draft: false }]
+        }))
     })
   )
   return { layer, state: Ref.get(state) }
 }
 
-const tagged = { "v0.1.0": { commit: "made", parent: "base" } }
+const tagged = { "v0.1.0": { commit: "made", parent: "base", version: "0.1.0" } }
 const done = [{ id: 1, tag: "v0.1.0", draft: false }]
 const plan = (start: Partial<Remote>, next: string | undefined) =>
   Plan({ base: "base", next: Option.fromNullishOr(next) }).pipe(Effect.provide(make(start).layer))
@@ -89,7 +95,9 @@ it.effect("a rerun of a finished release does nothing", () =>
 
 it.effect("refuses a version whose tag was made from other work", () =>
   Effect.gen(function* () {
-    const error = yield* Effect.flip(plan({ tag: { "v0.1.0": { commit: "other", parent: "older" } } }, "0.1.0"))
+    const error = yield* Effect.flip(
+      plan({ tag: { "v0.1.0": { commit: "other", parent: "older", version: "0.1.0" } } }, "0.1.0")
+    )
     expect(error.message).toContain("v0.1.0 already exists")
   })
 )
@@ -131,9 +139,36 @@ it.effect("a second try continues after the push and removes the draft an earlie
   })
 )
 
+it.effect("refuses a tag whose commit holds another version", () =>
+  Effect.gen(function* () {
+    const wrong = { "v0.1.0": { commit: "made", parent: "base", version: "0.0.9" } }
+    const error = yield* Effect.flip(plan({ main: "made", tag: wrong }, "0.1.0"))
+    expect(error.message).toContain("v0.1.0 already exists")
+  })
+)
+
+it.effect("an older release recovered late does not become the latest", () =>
+  Effect.gen(function* () {
+    const recover = (...other: ReadonlyArray<Draft>) => {
+      const { layer, state } = make({ main: "later", tag: tagged, release: other })
+      return Publish(release).pipe(
+        Effect.provide(layer),
+        Effect.andThen(state),
+        Effect.map(({ log }) => log)
+      )
+    }
+    expect(yield* recover({ id: 3, tag: "v0.2.0", draft: false })).toEqual(["publish as older"])
+    // Compared as numbers: 0.10.0 is above 0.1.0 and 0.0.10 is below it.
+    expect(yield* recover({ id: 3, tag: "v0.10.0", draft: false })).toEqual(["publish as older"])
+    expect(yield* recover({ id: 3, tag: "v0.0.10", draft: false })).toEqual(["publish"])
+    expect(yield* recover({ id: 3, tag: "v0.2.0", draft: true })).toEqual(["publish"])
+    expect(yield* recover({ id: 3, tag: "nightly", draft: false })).toEqual(["publish"])
+  })
+)
+
 it.effect("never publishes files that were built from another commit than the tag's", () =>
   Effect.gen(function* () {
-    const { layer, state } = make({ tag: { "v0.1.0": { commit: "other", parent: "base" } } })
+    const { layer, state } = make({ tag: { "v0.1.0": { commit: "other", parent: "base", version: "0.1.0" } } })
     const error = yield* Effect.flip(Publish(release).pipe(Effect.provide(layer)))
     expect(error.message).toContain("another commit")
     expect((yield* state).log).toEqual([])
