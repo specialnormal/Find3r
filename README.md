@@ -131,7 +131,8 @@ exist and must never have kept versions. [live.sh](deploy/live.sh) lists the per
 works below a new random prefix, touches nothing outside it, and removes what it made, also after a failure or Ctrl+C.
 It writes nothing until the provider has said that the bucket keeps no versions and has listed the objects and open
 uploads below the prefix. Only `kill -9` leaves something behind, below the prefix that the first line names. It ends
-with a table of the conditions the provider enforces.
+with what did not pass, and lists checks that the provider did not answer apart from failed ones. The exit code is 1 for
+both. A table shows which conditions the provider enforces.
 
 ### Release
 

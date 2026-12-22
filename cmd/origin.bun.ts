@@ -3,6 +3,7 @@ import { Data, Effect, Option, Schedule, Stream } from "effect"
 import { EncodeKey } from "@/shared/dto/key.dto"
 
 import { ReadOpenUpload } from "./fence"
+import { ReadKeyList } from "./origin"
 
 export interface OriginSetting {
   readonly endpoint: string
@@ -159,9 +160,7 @@ export const MakeOrigin = ({ accessKeyId, endpoint, region, secretAccessKey, ses
     /** Up to 1,000 readable keys below a prefix. */
     list: (bucket: string, prefix: string) =>
       Effect.map(demand("GET", bucket, { query: { "list-type": "2", "encoding-type": "url", prefix } }), ({ body }) =>
-        Array.from(new TextDecoder().decode(body).matchAll(/<Key>([^<]*)<\/Key>/g), ([, key = ""]) =>
-          decodeURIComponent(key.replaceAll("+", "%20"))
-        ).sort()
+        ReadKeyList(new TextDecoder().decode(body))
       ),
     openUpload,
     /** Keys of multipart uploads nobody finished. */

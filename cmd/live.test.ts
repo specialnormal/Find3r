@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Redacted } from "effect"
+import { Cause, Effect, Redacted } from "effect"
 
 import { S3Error } from "@/server/adapter/s3.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
@@ -12,12 +12,14 @@ import {
   Difference,
   GuardProblem,
   GuardTable,
+  IsSilent,
   LiveError,
   OtherRegion,
   ReadSetting,
   RequireNoVersion,
   Scrub,
   SecretOf,
+  Summary,
   Unanswered
 } from "./live"
 import { RunError } from "./run"
@@ -220,4 +222,35 @@ it("names the silence of a provider and the size of the copy", () => {
   )
   const other = error(ProviderReason.ACCESS_DENIED)
   expect(Unanswered(size)(other)).toBe(other)
+})
+
+it("tells a provider that never answers from a check that fails", () => {
+  const error = (reason: ProviderReason) =>
+    new S3Error({ operation: "copyObject", reason, detail: "copyObject failed" })
+  expect(IsSilent(error(ProviderReason.TIMEOUT))).toBe(true)
+  expect(IsSilent(Unanswered(1024)(error(ProviderReason.TIMEOUT)))).toBe(true)
+  // The time limit of a whole check may as well mean that the app hangs.
+  for (const other of [
+    error(ProviderReason.UNREACHABLE),
+    new LiveError({ message: "keys: missing a" }),
+    new Cause.TimeoutError(),
+    undefined
+  ]) {
+    expect(IsSilent(other)).toBe(false)
+  }
+})
+
+it("lists checks without an answer apart from failed ones, and counts both", () => {
+  expect(Summary([])).toBeUndefined()
+  expect(Summary([{ name: "aws region", silent: false }])).toBe("1 check did not pass.\n  failed: aws region")
+  expect(
+    Summary([
+      { name: "r2 guards", silent: true },
+      { name: "aws region", silent: false },
+      { name: "r2 multipart and abort", silent: true }
+    ])
+  ).toBe("3 checks did not pass.\n  failed: aws region\n  provider did not answer: r2 guards, r2 multipart and abort")
+  expect(Summary([{ name: "r2 guards", silent: true }])).toBe(
+    "1 check did not pass.\n  provider did not answer: r2 guards"
+  )
 })

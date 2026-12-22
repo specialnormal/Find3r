@@ -285,7 +285,9 @@ Two checks are too slow or need an account, so a person runs them:
   (403 `AccessDenied`) or not know it, so its key file must lead to `r2.cloudflarestorage.com`. The check assumes that
   nobody else writes below the prefix meanwhile, which is a random UUID that nobody else knows. Everything printed
   goes through one filter, and a provider's own message is never printed. Two spellings of one name must be one object
-  on R2 and two elsewhere, which is how a change of that behaviour would show.
+  on R2 and two elsewhere, which is how a change of that behaviour would show. A request without an answer is counted
+  apart from a failed check, because it may be the provider's trouble alone. The time limit of a whole check is a
+  failure, since the app itself may hang, and so is a clean-up without an answer, since something may be left.
 
 ## Time
 

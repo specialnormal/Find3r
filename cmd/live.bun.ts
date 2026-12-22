@@ -45,14 +45,17 @@ import {
   Difference,
   GuardProblem,
   GuardTable,
+  IsSilent,
   LiveError,
   OtherRegion,
   ReadSetting,
   RequireNoVersion,
   Scrub,
   SecretOf,
+  Summary,
   Unanswered,
   type GuardLine,
+  type LiveFailure,
   type LiveSetting
 } from "./live"
 import { MakeOrigin } from "./origin.bun"
@@ -167,10 +170,8 @@ const Live = Effect.gen(function* () {
       console.log(safe)
       appendFileSync(path.evidence, `${safe}\n`)
     })
-  /** Failed checks by side, so that one provider never stops the other. */
-  const failure = new Map<string, number>()
-  const total = () => Array.from(failure.values()).reduce((sum, count) => sum + count, 0)
-  /** Records a failure and lets the other checks go on. */
+  const failure: LiveFailure[] = []
+  /** Records a failure and lets the other checks go on. Answers whether this one passed. */
   const check = <A, E, R>(
     at: string,
     name: string,
@@ -182,10 +183,14 @@ const Live = Effect.gen(function* () {
       const exit = yield* Effect.exit(Effect.timeout(work, limit))
       const took = `${String((yield* Clock.currentTimeMillis) - start).padStart(6)} ms`
       const ok = Exit.isSuccess(exit)
-      if (!ok) failure.set(at, (failure.get(at) ?? 0) + 1)
       const note = ok && typeof exit.value === "string" ? `: ${exit.value}` : ""
       yield* say(`${ok ? "ok  " : "FAIL"} ${took}  ${at.padEnd(5)}  ${name}${note}`)
-      if (Exit.isFailure(exit)) yield* say(`       ${Describe(Cause.squash(exit.cause)).slice(0, 900)}`)
+      if (Exit.isFailure(exit)) {
+        const error = Cause.squash(exit.cause)
+        failure.push({ name: `${at} ${name}`, silent: IsSilent(error) })
+        yield* say(`       ${Describe(error).slice(0, 900)}`)
+      }
+      return ok
     })
 
   /** What the clean-up needs. It outlives the services below it. */
@@ -221,13 +226,19 @@ const Live = Effect.gen(function* () {
   yield* say(`Everything stays below ${prefix}`)
   /** The sides on which something may have been written. */
   const used: Side[] = []
+  /** The sides that passed every check before the others: login, no versions and the first object. */
+  const ready = new Set<Side>()
   /** Runs after a failure and after Ctrl+C too. A list that cannot be read is a failure, since it proves nothing. */
-  const clean = Effect.fnUntraced(function* ({ bucket, connection, origin }: Side) {
-    yield* same("the fence finds", yield* Effect.flatMap(Fence, (fence) => fence.sweep(connection)), [])
-    yield* same("objects for the second client", yield* origin.list(bucket, prefix), [])
-    yield* same("uploads for the second client", yield* origin.unfinished(bucket, prefix), [])
-    return "no object and no open upload left"
-  })
+  const clean = Effect.fnUntraced(
+    function* ({ bucket, connection, origin }: Side) {
+      yield* same("the fence finds", yield* Effect.flatMap(Fence, (fence) => fence.sweep(connection)), [])
+      yield* same("objects for the second client", yield* origin.list(bucket, prefix), [])
+      yield* same("uploads for the second client", yield* origin.unfinished(bucket, prefix), [])
+      return "no object and no open upload left"
+    },
+    // Something may be left, so this always counts as failed, even when the provider was only silent.
+    Effect.mapError((error) => new LiveError({ message: Describe(error) }))
+  )
 
   const work = Effect.gen(function* () {
     const s3 = yield* S3
@@ -668,13 +679,12 @@ const Live = Effect.gen(function* () {
     })
 
     const all = Effect.fnUntraced(function* (at: Side) {
-      /** Answers whether this side may go on. */
-      const run = <A, E, R>(name: string, step: (at: Side) => Effect.Effect<A, E, R>) =>
-        Effect.map(check(at.name, name, step(at)), () => !failure.has(at.name))
+      const run = <A, E, R>(name: string, step: (at: Side) => Effect.Effect<A, E, R>) => check(at.name, name, step(at))
       // Nothing is written before the first two pass.
       if (!(yield* run("login check", login))) return
       if (!(yield* run("no versions, and an empty prefix that can be listed", safe))) return
       if (!(yield* run("first object", single))) return
+      ready.add(at)
       yield* run("region", region)
       yield* run("addressing", addressing)
       yield* run("odd and Thai keys", oddName)
@@ -686,8 +696,10 @@ const Live = Effect.gen(function* () {
     })
 
     yield* Effect.forEach(side, all, { concurrency: 2, discard: true })
-    if (second && total() === 0) yield* check("both", "move across", cross(first, second))
-    else if (second) yield* say("skip  move across, because an earlier check failed")
+    if (!second) return
+    // It streams through the app, so what a provider does with its own copies says nothing about it.
+    if (ready.has(first) && ready.has(second)) yield* check("both", "move across", cross(first, second))
+    else yield* say("skip  move across, because a provider did not pass the checks up to the first object")
   })
 
   yield* RunThen(
@@ -700,7 +712,11 @@ const Live = Effect.gen(function* () {
       })
     )
   ).pipe(Effect.provide(base))
-  if (total() > 0) return yield* fail(`${total()} ${total() === 1 ? "check" : "checks"} failed.`)
+  const summary = Summary(failure)
+  if (summary === undefined) return
+  yield* say(`\n${summary}`)
+  // The exit code is 1 in either case, since a check without an answer has proven nothing.
+  return yield* fail("The check is not complete.")
 })
 
 // Only a `LiveError` is known to be safe to print. Whatever else goes wrong here is named without its text.

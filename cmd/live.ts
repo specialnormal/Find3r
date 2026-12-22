@@ -12,7 +12,11 @@ import { FenceError } from "./fence"
 import { RunError } from "./run"
 
 /** The message is safe to print. */
-export class LiveError extends Data.TaggedError("LiveError")<{ readonly message: string }> {}
+export class LiveError extends Data.TaggedError("LiveError")<{
+  readonly message: string
+  /** The provider never answered, see `IsSilent`. */
+  readonly silent?: true
+}> {}
 
 const Secret = Schema.RedactedFromValue(Schema.String.check(Schema.isPattern(/^[\x21-\x7e]+$/)))
 const field = {
@@ -219,6 +223,35 @@ export const Unanswered =
   (error: S3Error): S3Error | LiveError =>
     error.reason === ProviderReason.TIMEOUT
       ? new LiveError({
+          silent: true,
           message: `The provider did not answer a copy of ${size / 1024 ** 2} MB. Smaller copies may still work. Look at its status page and try again later.`
         })
       : error
+
+/**
+ * Whether a request got no answer, which may be the provider's trouble and no defect. The time limit of a whole check
+ * does not count, because the app itself may hang.
+ */
+export const IsSilent = (error: unknown): boolean =>
+  error instanceof LiveError
+    ? error.silent === true
+    : Predicate.hasProperty(error, "reason") && error.reason === ProviderReason.TIMEOUT
+
+export interface LiveFailure {
+  readonly name: string
+  readonly silent: boolean
+}
+
+/** Every check that did not pass, those without an answer apart. Undefined when all passed. */
+export const Summary = (failure: ReadonlyArray<LiveFailure>): string | undefined => {
+  if (failure.length === 0) return
+  const row = (title: string, silent: boolean) => {
+    const name = failure.flatMap((one) => (one.silent === silent ? [one.name] : []))
+    return name.length > 0 ? [`  ${title}: ${name.join(", ")}`] : []
+  }
+  return [
+    `${failure.length} ${failure.length === 1 ? "check" : "checks"} did not pass.`,
+    ...row("failed", false),
+    ...row("provider did not answer", true)
+  ].join("\n")
+}
