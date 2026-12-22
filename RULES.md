@@ -239,6 +239,15 @@ A memory layer and the real implementation pass the same `.suite` file; otherwis
 stand-in only. Bun files cannot load in Vitest, so coverage leaves them out and `deploy/smoke.sh` must exercise
 them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/finder/spec.md#tests).
 
+Two checks are too slow or need an account, so a person runs them:
+
+- [`large.sh`](deploy/large.sh) crosses the 5 GB limit of a single copy for real. The part count in the new ETag proves
+  that the server copied the parts itself. It stops when the disk runs low.
+- [`live.sh`](deploy/live.sh) runs the app's own layers against somebody's bucket. [`fence.ts`](cmd/fence.ts) sits between
+  the repositories and the S3 adapter and makes a random prefix look like the whole bucket. That is why even the guard
+  probe, which writes at the root, stays inside. It notes a key before the write, since the answer may be lost, and removes
+  only what it noted. Everything printed goes through one filter, and a provider's own message is never printed.
+
 ## Time
 
 [`ToMoment`](server/entity/moment.entity.ts) is the only place a date becomes text, in the zone the entrypoint reads
@@ -271,5 +280,14 @@ speaks to Git and GitHub, and the workflows only call it and the scripts in `dep
   [`build.yml`](.github/workflows/build.yml). Only the publishing job can write to the repository, and it builds nothing.
 - `package.json` holds the only version. `Info.plist` and `AppStatus` read it, and `deploy/mac.sh` compares them. The Rust
   crate stays at 0.0.0 because nothing shows it.
+- **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real
+  bundle and from the crates linked for the Mac, and the build fails for a package without a text or with a licence that is
+  not on its list. A choice (`OR`) needs one allowed side, a sum (`AND`) all of them. An exception (`WITH`) needs a decision.
+  `cargo-about` was not chosen: it is one more binary on every Mac, and it does not read the npm side.
+- [`deploy/notice/`](deploy/notice) holds what no package brings along: texts for crates published without one, and one
+  file for each Bun version. For a new Bun, copy the file under the new version, replace `LICENSE.md` with that of its
+  commit, add the texts of new libraries, and set the commits of WebKit and TinyCC from Bun's `scripts/build/deps`. The
+  build fails until the file exists. Both libraries are LGPL and linked statically, so the file must name them, carry the
+  licence, and say where their source is and how to put a changed copy into Find3r.
 - The repository uses SHA-256 object names. `actions/checkout` handles them from 6.0.3 on; no other action used here
   touches Git.

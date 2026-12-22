@@ -1,0 +1,683 @@
+import { appendFileSync } from "node:fs"
+import { stat } from "node:fs/promises"
+
+import { BunCrypto, BunRuntime } from "@effect/platform-bun"
+import { Cause, Clock, Config, DateTime, Effect, Exit, Layer, Logger, Option, Redacted, Stream } from "effect"
+
+import { S3, S3Layer, type S3Error } from "@/server/adapter/s3.adapter"
+import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
+import type { Connection } from "@/server/entity/connection.entity"
+import type { ObjectHeader, UploadAddress } from "@/server/entity/object.entity"
+import { JobMemoryFrom } from "@/server/repository/job.memory.repository"
+import { Expectation, ObjectLayer, ObjectRepository } from "@/server/repository/object.repository"
+import { PathAbsentLayer } from "@/server/repository/path.repository"
+import { RemoteMemoryFrom } from "@/server/repository/remote.memory.repository"
+import { JobUsecase, JobUsecaseLayer } from "@/server/usecase/job.usecase"
+import { ListingUsecase, ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
+import { RemoteUsecase, RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
+import { ProviderReason } from "@/shared/config/error.config"
+import { JobState } from "@/shared/config/job.config"
+import { SortField, SortOrder } from "@/shared/config/listing.config"
+import { Addressing, Provider } from "@/shared/config/remote.config"
+import { ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
+import { JobId, JobRequest } from "@/shared/dto/job.dto"
+import { CompareKey, EncodeKey, EntryName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { ListingTarget } from "@/shared/dto/listing.dto"
+import { Selection } from "@/shared/dto/object.dto"
+import { RemoteId } from "@/shared/dto/remote.dto"
+
+import { Fence, FenceFrom } from "./fence"
+import {
+  ConditionAnswer,
+  Describe,
+  GuardProblem,
+  GuardTable,
+  LiveError,
+  OtherRegion,
+  ReadSetting,
+  Scrub,
+  SecretOf,
+  type GuardLine,
+  type LiveSetting
+} from "./live"
+import { MakeOrigin } from "./origin.bun"
+import { Pattern, Sample } from "./sample.bun"
+
+/**
+ * Runs the app's own adapter, repositories and usecases against real accounts. `deploy/live.sh` describes the files.
+ * Everything happens below one random prefix: the app's part goes through `FenceFrom`, and the second client, which
+ * checks what the app did, gets its keys from `wire` alone. Nothing is saved, and every line is scrubbed.
+ */
+
+const Setting = Config.all({
+  aws: Config.option(Config.String("FIND3R_LIVE_AWS")),
+  r2: Config.option(Config.String("FIND3R_LIVE_R2")),
+  evidence: Config.String("LIVE_EVIDENCE")
+})
+
+const prefix = FolderPrefix.make(`find3r-live-${crypto.randomUUID()}/`)
+const falseEtag = `"${"0".repeat(32)}"`
+const mebibyte = 1024 * 1024
+const keyOf = (text: string) => ObjectKey.make(EncodeKey(text))
+const nothing = { metadata: {} }
+
+const fail = (message: string) => Effect.fail(new LiveError({ message }))
+const same = (what: string, actual: unknown, expected: unknown) =>
+  Bun.deepEquals(actual, expected, true)
+    ? Effect.void
+    : fail(`${what}: expected ${Bun.inspect(expected)}, got ${Bun.inspect(actual)}`.slice(0, 900))
+const sha256 = (byte: Uint8Array) => new Bun.CryptoHasher("sha256").update(byte).digest("hex")
+
+const readFile = Effect.fnUntraced(function* (variable: string, path: string) {
+  const unreadable = () => new LiveError({ message: `The file named by ${variable} cannot be read.` })
+  const { mode, size } = yield* Effect.tryPromise({ try: () => stat(path), catch: unreadable })
+  if ((mode & 0o077) !== 0) return yield* fail(`Others may read the file named by ${variable}. Run chmod 600 on it.`)
+  if (size > 64 * 1024) return yield* fail(`The file named by ${variable} is too long.`)
+  const text = yield* Effect.tryPromise({ try: () => Bun.file(path).text(), catch: unreadable })
+  return yield* Effect.mapError(
+    ReadSetting(text),
+    ({ message }) => new LiveError({ message: `${variable}: ${message}` })
+  )
+})
+
+const makeSide = (name: string, provider: Provider, setting: LiveSetting) => {
+  const { access_key_id, bucket, region, secret_access_key, session_token } = setting
+  const endpoint = setting.endpoint.replace(/\/+$/, "")
+  const credential = {
+    accessKeyId: access_key_id,
+    secretAccessKey: secret_access_key,
+    ...(session_token ? { sessionToken: session_token } : {})
+  }
+  const variant = (addressing: Addressing) => ({
+    setting: { id: RemoteId.make(crypto.randomUUID()), name, provider, endpoint, region, addressing, bucket: [bucket] },
+    credential
+  })
+  const [path, virtual] = [variant(Addressing.PATH), variant(Addressing.VIRTUAL_HOST)]
+  const toConnection = ({ setting: { addressing, id } }: typeof path): Connection => ({
+    remoteId: id,
+    endpoint,
+    region,
+    addressing,
+    credential
+  })
+  return {
+    name,
+    bucket,
+    path,
+    virtual,
+    connection: toConnection(path),
+    hosted: toConnection(virtual),
+    elsewhere: OtherRegion(endpoint, region),
+    origin: MakeOrigin({
+      endpoint,
+      region,
+      accessKeyId: Redacted.value(access_key_id),
+      secretAccessKey: Redacted.value(secret_access_key),
+      ...(session_token ? { sessionToken: Redacted.value(session_token) } : {})
+    })
+  }
+}
+type Side = ReturnType<typeof makeSide>
+
+/** A key as the second client sends it. */
+const wire = (key: ObjectKey) => `${prefix}${key}`
+
+const Live = Effect.gen(function* () {
+  const path = yield* Setting
+  const read = (variable: string, name: string, provider: Provider, file: Option.Option<string>) =>
+    Effect.map(
+      Effect.forEach(Option.toArray(file), (one) => readFile(variable, one)),
+      (found) => found.map((setting) => ({ setting, side: makeSide(name, provider, setting) }))
+    )
+  const given = [
+    ...(yield* read("FIND3R_LIVE_AWS", "aws", Provider.AWS, path.aws)),
+    ...(yield* read("FIND3R_LIVE_R2", "r2", Provider.CLOUDFLARE_R2, path.r2))
+  ]
+  const side = given.map((one) => one.side)
+  const [first, second] = side
+  if (!first) return yield* fail("Set FIND3R_LIVE_AWS, FIND3R_LIVE_R2 or both to the path of a file.")
+  if (first.connection.endpoint === second?.connection.endpoint) return yield* fail("Both files name one endpoint.")
+
+  const scrub = Scrub(given.flatMap(({ setting }) => SecretOf(setting)))
+  const say = (text: string) =>
+    Effect.sync(() => {
+      const safe = scrub(text)
+      console.log(safe)
+      appendFileSync(path.evidence, `${safe}\n`)
+    })
+  let failed = 0
+  /** Records a failure and lets the other checks go on. */
+  const check = <A, E, R>(at: string, name: string, work: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const start = yield* Clock.currentTimeMillis
+      const exit = yield* Effect.exit(Effect.timeout(work, "2 minutes"))
+      const took = `${String((yield* Clock.currentTimeMillis) - start).padStart(6)} ms`
+      const ok = Exit.isSuccess(exit)
+      if (!ok) failed++
+      const note = ok && typeof exit.value === "string" ? `: ${exit.value}` : ""
+      yield* say(`${ok ? "ok  " : "FAIL"} ${took}  ${at.padEnd(5)}  ${name}${note}`)
+      if (Exit.isFailure(exit)) yield* say(`       ${Describe(Cause.squash(exit.cause)).slice(0, 900)}`)
+    })
+
+  const world = Layer.mergeAll(JobUsecaseLayer, RemoteUsecaseLayer).pipe(
+    Layer.provideMerge(ListingUsecaseLayer),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        RemoteMemoryFrom({ remote: side.flatMap((one) => [one.path, one.virtual]) }),
+        JobMemoryFrom(new Map()),
+        PathAbsentLayer,
+        ObjectLayer
+      )
+    ),
+    Layer.provideMerge(
+      FenceFrom(
+        prefix,
+        new Map(
+          side.flatMap(({ bucket, connection, elsewhere }) =>
+            [connection.endpoint, ...(elsewhere ? [elsewhere] : [])].map((endpoint) => [endpoint, bucket] as const)
+          )
+        )
+      )
+    ),
+    Layer.provide(S3Layer),
+    Layer.provide(S3HttpLayer),
+    Layer.provideMerge(Layer.mergeAll(BunCrypto.layer, DateTime.layerCurrentZoneLocal))
+  )
+
+  yield* say(`Everything stays below ${prefix}`)
+  yield* Effect.gen(function* () {
+    const s3 = yield* S3
+    const fence = yield* Fence
+    const object = yield* ObjectRepository
+    const remote = yield* RemoteUsecase
+    const listing = yield* ListingUsecase
+    const job = yield* JobUsecase
+
+    const put = ({ bucket, connection }: Side, key: ObjectKey, byte: Uint8Array, header: ObjectHeader = nothing) =>
+      s3.putObject(connection, { bucket, key, byte, header })
+    /** Writes with the second client. */
+    const plant = ({ bucket, connection, origin }: Side, key: ObjectKey, byte: Uint8Array<ArrayBuffer>) =>
+      Effect.andThen(fence.note(connection, key), origin.put(bucket, wire(key), byte))
+    const readAll = (connection: Connection, { bucket }: Side, key: ObjectKey) =>
+      Effect.scoped(
+        Effect.flatMap(s3.getObject(connection, { bucket, key }), ({ body }) =>
+          Effect.map(Stream.runCollect(body), (chunk) => Buffer.concat(chunk))
+        )
+      )
+    const listAll = ({ bucket, connection }: Side, folder: string, limit: number) =>
+      Stream.paginate(undefined, (cursor: string | undefined) =>
+        s3
+          .listObject(connection, {
+            bucket,
+            prefix: KeyPrefix.make(folder),
+            delimiter: false,
+            limit,
+            ...(cursor === undefined ? {} : { cursor })
+          })
+          .pipe(Effect.map((page) => [page.object.map(({ key }) => key), page.cursor] as const))
+      ).pipe(Stream.runCollect)
+
+    const perform = Effect.fnUntraced(function* (request: JobRequest) {
+      const jobId = JobId.make(crypto.randomUUID())
+      const event = yield* Stream.runLast(job.plan({ jobId, request })).pipe(Effect.flatMap(Effect.fromOption))
+      if (event._tag !== "Ready") return yield* fail("the plan never became ready")
+      yield* job.start({ jobId, count: event.plan.count, conflict: ConflictPolicy.ASK })
+      const { detail, failedCount, state } = yield* job
+        .watch({ jobId })
+        .pipe(Stream.runLast, Effect.flatMap(Effect.fromOption))
+      if (state !== JobState.SUCCEEDED) {
+        const { item } = yield* job.report({ jobId, offset: 0 })
+        return yield* fail(`the job ended as ${state}, ${failedCount} failed: ${detail ?? ""} ${Bun.inspect(item)}`)
+      }
+      yield* job.dismiss({ jobId })
+    })
+    const pick = ({ bucket, connection }: Side, ...key: ReadonlyArray<ObjectKey>) => ({
+      remoteId: connection.remoteId,
+      bucket,
+      selection: Selection.cases.Pick.make({ key })
+    })
+    const place = ({ bucket, connection }: Side, folder: string) => ({
+      remoteId: connection.remoteId,
+      bucket,
+      prefix: FolderPrefix.make(folder)
+    })
+
+    /** Stops here when deleting would leave old versions behind, because the check could not clean up after itself. */
+    const versionless = Effect.fnUntraced(function* ({ bucket, connection, origin }: Side) {
+      const refusal = "The bucket keeps old versions, so nothing could be removed for good. Use one without versioning."
+      const answer = yield* origin.versioned(bucket)
+      if (answer === true) return yield* fail(refusal)
+      const key = keyOf("first.txt")
+      yield* fence.note(connection, key)
+      yield* origin.put(bucket, wire(key), "first")
+      const { header } = yield* origin.head(bucket, wire(key))
+      const versionId = header.get("x-amz-version-id")
+      if (versionId !== null && versionId !== "null") {
+        yield* origin.removeVersion(bucket, wire(key), versionId)
+        return yield* fail(refusal)
+      }
+    })
+
+    const login = Effect.fnUntraced(function* ({ path: draft }: Side) {
+      const { region, warning } = yield* remote.test(draft)
+      const wrong = { ...draft.credential, secretAccessKey: Redacted.make("0".repeat(40)) }
+      const { _tag, ...error } = yield* Effect.flip(remote.test({ ...draft, credential: wrong }))
+      const reason = "reason" in error ? error.reason : _tag
+      if (reason !== ProviderReason.INVALID_CREDENTIAL && reason !== ProviderReason.ACCESS_DENIED) {
+        return yield* fail(`a wrong secret answers ${reason}`)
+      }
+      return `region ${region ?? "as given"}, warnings ${warning.length}, a wrong secret is ${reason}`
+    })
+
+    const region = Effect.fnUntraced(function* ({ bucket, connection, elsewhere }: Side) {
+      const page = { bucket, prefix: KeyPrefix.make(""), delimiter: true, limit: 10 }
+      const attempt = Effect.fnUntraced(function* (change: Partial<Connection>) {
+        const wrong = { ...connection, ...change, remoteId: RemoteId.make(crypto.randomUUID()) }
+        const found = yield* Effect.result(Effect.andThen(s3.listObject(wrong, page), s3.headBucket(wrong, bucket)))
+        if (found._tag === "Success") return `works, and says ${found.success.region}`
+        if (found.failure.reason === ProviderReason.WRONG_REGION) return "is refused as the wrong region"
+        return yield* found.failure
+      })
+      const other = connection.region === "us-east-1" ? "eu-west-1" : "us-east-1"
+      const signed = `a wrong region ${yield* attempt({ region: other })}`
+      return elsewhere === undefined
+        ? signed
+        : `${signed}; a host of another region ${yield* attempt({ region: other, endpoint: elsewhere })}`
+    })
+
+    const addressing = Effect.fnUntraced(function* (at: Side) {
+      const { bucket, hosted, origin } = at
+      const key = keyOf("address/สวัสดี a+b.txt")
+      const target = { bucket, key: keyOf("address/copy.txt") }
+      const written = yield* Effect.result(
+        s3.putObject(hosted, { bucket, key, byte: Buffer.from("hosted"), header: nothing })
+      )
+      if (written._tag === "Failure") {
+        if (written.failure.reason !== ProviderReason.UNREACHABLE) return yield* written.failure
+        return "path style only, since the bucket's own host name does not answer"
+      }
+      yield* s3.copyObject(hosted, { source: { bucket, key }, target })
+      yield* same("read by path", (yield* readAll(at.connection, at, target.key)).toString(), "hosted")
+      yield* same("read by host", (yield* readAll(hosted, at, key)).toString(), "hosted")
+      const { body } = yield* origin.get(bucket, wire(key))
+      yield* same("read by the second client", Buffer.from(body).toString(), "hosted")
+      const listed = yield* s3.listObject(hosted, {
+        bucket,
+        prefix: KeyPrefix.make("address/"),
+        delimiter: false,
+        limit: 9
+      })
+      yield* same("listed by host", listed.object.length, 2)
+      return new URL(at.connection.endpoint).hostname.match(/^[\d.]+$/)
+        ? "path style only, for an address"
+        : "both styles"
+    })
+
+    const oddKey = [
+      ...Sample.file
+        .map(({ key }) => key)
+        .filter((key) => /^(odd|trip|marker|document)\//.test(key) && !key.includes("//")),
+      "odd/back\\slash.txt",
+      "odd/all ~!@$&*()_=[]{}|^`;:',.txt",
+      "odd/%2F.txt",
+      "odd/น้ำ/กำลัง ำ.txt",
+      "odd/plus+plus/a b/"
+    ]
+    const oddName = Effect.fnUntraced(function* (at: Side) {
+      const { bucket, connection, origin } = at
+      const key = oddKey.map((text) => keyOf(`key/${text}`))
+      const byte = (one: ObjectKey) => (one.endsWith("/") ? Buffer.alloc(0) : Buffer.from(one))
+      // Half of them come from each client, and each reads what the other wrote.
+      yield* Effect.forEach(
+        key.entries(),
+        Effect.fnUntraced(function* ([index, one]) {
+          if (index % 2 === 0) yield* plant(at, one, byte(one))
+          else yield* put(at, one, byte(one))
+        }),
+        { concurrency: 6, discard: true }
+      )
+      const sorted = [...key].sort(CompareKey)
+      yield* same("keys, 7 to a page", yield* listAll(at, "key/", 7), sorted)
+      yield* same(
+        "keys of the second client",
+        yield* origin.list(bucket, `${prefix}key/`),
+        oddKey.map((text) => `${prefix}key/${text}`).sort()
+      )
+      yield* Effect.forEach(
+        key,
+        Effect.fnUntraced(function* (one) {
+          yield* same(one, (yield* s3.headObject(connection, { bucket, key: one })).size, byte(one).length)
+          yield* same(one, Buffer.compare(yield* readAll(connection, at, one), byte(one)), 0)
+          yield* same(one, Buffer.compare((yield* origin.get(bucket, wire(one))).body, byte(one)), 0)
+        }),
+        { concurrency: 6, discard: true }
+      )
+      const target = ListingTarget.cases.Folder.make({ location: place(at, "key/odd/") })
+      const arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+      const { listingId } = yield* listing.open({ target, arrangement })
+      const { revision, rowCount } = yield* listing.watch({ listingId }).pipe(
+        Stream.takeUntil(({ complete }) => complete),
+        Stream.runLast,
+        Effect.flatMap(Effect.fromOption)
+      )
+      const { row } = yield* listing.window({ listingId, revision, offset: 0, limit: 100 })
+      const child = sorted.flatMap((one) => /^key\/odd\/[^/]+\/?/.exec(one)?.[0] ?? [])
+      yield* same(
+        "rows of the folder",
+        [rowCount, row.map((one) => `${one.key}`).sort()],
+        [new Set(child).size, [...new Set(child)].sort()]
+      )
+      yield* listing.close({ listingId })
+
+      const double = keyOf("slash/a//b.txt")
+      const made = yield* Effect.result(plant(at, double, Buffer.from("double")))
+      const kept = made._tag === "Success" && (yield* listAll(at, "slash/", 10)).includes(double)
+      if (!kept) {
+        // Such a server stores another key, which has to go as well.
+        yield* fence.note(connection, keyOf("slash/a/b.txt"))
+      }
+      return `${key.length} keys; an empty segment (a//b) is ${kept ? "kept" : "not kept by this provider"}`
+    })
+
+    const header = {
+      contentType: "text/plain; charset=utf-8",
+      contentDisposition: `attachment; filename="a b.txt"`,
+      contentLanguage: "th",
+      cacheControl: "max-age=60",
+      metadata: { owner: "me", note: "สวัสดี ชาวโลก" }
+    }
+    const content = Effect.fnUntraced(function* (at: Side) {
+      const { bucket, connection, origin } = at
+      const [key, copied, zipped] = [keyOf("content/a.txt"), keyOf("content/b.txt"), keyOf("content/log.gz")]
+      const headerOf = (one: ObjectKey) =>
+        Effect.map(s3.headObject(connection, { bucket, key: one }), (head) => head.header)
+      yield* put(at, key, Buffer.from("0123456789"), header)
+      yield* same("headers", yield* headerOf(key), header)
+      const { etag } = yield* s3.headObject(connection, { bucket, key })
+      yield* s3.copyObject(connection, {
+        source: { bucket, key },
+        target: { bucket, key: copied },
+        sourceIfMatch: etag
+      })
+      yield* same("headers of the copy", yield* headerOf(copied), header)
+      const part = yield* Effect.scoped(
+        Effect.flatMap(
+          s3.getObject(connection, { bucket, key, range: { start: 2, end: 4 }, ifMatch: etag }),
+          ({ body }) => Stream.mkString(Stream.decodeText(body))
+        )
+      )
+      yield* same("range", part, "234")
+
+      const packed = Bun.gzipSync(Sample.GZIP.plain)
+      yield* put(at, zipped, packed, { ...nothing, contentType: "text/plain", contentEncoding: "gzip" })
+      yield* same("gzip object", Buffer.compare(yield* readAll(connection, at, zipped), packed), 0)
+      const stored = yield* origin.get(bucket, wire(zipped))
+      yield* same(
+        "gzip object for the second client",
+        [Buffer.compare(stored.body, packed), stored.header.get("content-encoding")],
+        [0, "gzip"]
+      )
+      return `gzip stays ${packed.length} bytes, headers and Thai metadata survive a copy`
+    })
+
+    const guard = Effect.fnUntraced(function* (at: Side) {
+      const { bucket, connection } = at
+      const source = { bucket, key: keyOf("guard/source") }
+      const target = { bucket, key: keyOf("guard/target") }
+      // Amazon copies a range only from an object above 5 MB.
+      const { etag } = yield* put(at, source.key, Pattern(6 * mebibyte))
+      const kept = yield* put(at, target.key, Buffer.from("kept"))
+      const other = { byte: Buffer.from("other"), header: nothing }
+
+      /** Sends a condition that does not hold, and tells what the provider makes of it. */
+      const ask = Effect.fnUntraced(function* (request: string, name: string, work: Effect.Effect<unknown, S3Error>) {
+        const result = yield* Effect.result(work)
+        const failure = result._tag === "Failure" ? result.failure : undefined
+        const answer = ConditionAnswer.of(failure?.reason)
+        if (failure && !answer) return yield* failure
+        return {
+          request,
+          header: name,
+          status: failure?.status ?? 200,
+          code: failure?.code,
+          answer: answer ?? ConditionAnswer.IGNORED
+        }
+      })
+      const inUpload = <A>(key: ObjectKey, work: (upload: UploadAddress) => Effect.Effect<A, S3Error>) =>
+        Effect.acquireUseRelease(s3.createUpload(connection, { bucket, key, header: nothing }), work, (upload) =>
+          Effect.ignore(s3.abortUpload(connection, upload))
+        )
+
+      const written = [
+        yield* ask("PutObject", "if-none-match", s3.putObject(connection, { ...target, ...other, ifNoneMatch: true })),
+        yield* inUpload(target.key, (upload) =>
+          Effect.flatMap(s3.uploadPart(connection, { ...upload, number: 1, byte: other.byte }), (part) =>
+            ask(
+              "CompleteMultipartUpload",
+              "if-none-match",
+              s3.completeUpload(connection, { ...upload, part: [part], ifNoneMatch: true })
+            )
+          )
+        )
+      ]
+      const copied = [
+        yield* ask(
+          "CopyObject",
+          "x-amz-copy-source-if-match",
+          s3.copyObject(connection, { source, target: { bucket, key: keyOf("guard/copy") }, sourceIfMatch: falseEtag })
+        ),
+        yield* inUpload(keyOf("guard/part"), (upload) =>
+          ask(
+            "UploadPartCopy",
+            "x-amz-copy-source-if-match",
+            s3.copyPart(connection, {
+              source,
+              target: upload,
+              number: 1,
+              range: { start: 0, end: 5 * mebibyte - 1 },
+              sourceIfMatch: falseEtag
+            })
+          )
+        )
+      ]
+      if (written.every(({ answer }) => answer === ConditionAnswer.ENFORCED)) {
+        yield* same("the refused writes", (yield* s3.headObject(connection, target)).etag, kept.etag)
+      }
+      const removed = [
+        yield* ask("DeleteObject", "if-match", s3.deleteObject(connection, { ...target, ifMatch: falseEtag }))
+      ]
+
+      // A condition that holds must let the request through wherever the provider looks at it.
+      const enforced = (line: GuardLine | undefined) => line?.answer === ConditionAnswer.ENFORCED
+      const fresh = { bucket, key: keyOf("guard/fresh") }
+      const created = yield* s3.putObject(connection, {
+        ...fresh,
+        ...other,
+        ...(enforced(written[0]) ? { ifNoneMatch: true } : {})
+      })
+      const again = { source, target: { bucket, key: keyOf("guard/again") } }
+      yield* s3.copyObject(connection, { ...again, ...(enforced(copied[0]) ? { sourceIfMatch: etag } : {}) })
+      yield* s3.deleteObject(connection, { ...fresh, ...(enforced(removed[0]) ? { ifMatch: created.etag } : {}) })
+
+      const found = yield* remote.probe({ remoteId: connection.remoteId, bucket })
+      const group = [
+        { line: written, guard: found.putIfNoneMatch },
+        { line: copied, guard: found.copySourceIfMatch },
+        { line: removed, guard: found.deleteIfMatch }
+      ]
+      yield* say(
+        `\nGuards of ${at.name}\n${GuardTable(group.flatMap(({ guard: state, line }) => line.map((one) => ({ ...one, guard: state }))))}\n`
+      )
+      const problem = group.flatMap(({ guard: state, line }) => GuardProblem(line, state) ?? [])
+      if (problem.length > 0) return yield* fail(problem.join(" "))
+    })
+
+    /** Whatever the provider does with conditions, the app itself refuses what the user did not agree to. */
+    const refusal = Effect.fnUntraced(function* (at: Side) {
+      const { bucket, connection } = at
+      const source = { bucket, key: keyOf("refuse/source") }
+      const target = { bucket, key: keyOf("refuse/target") }
+      const content = { byte: Buffer.from("one"), header: nothing }
+      const expect = Expectation.Absent()
+      const { guarded: put } = yield* object.write(connection, { ...source, ...content, expect })
+      const version = yield* Effect.flatMap(object.head(connection, source), Effect.fromOption)
+      const stale = { ...version, etag: falseEtag }
+      const tagOf = <A, E extends { readonly _tag: string }>(work: Effect.Effect<A, E>) =>
+        Effect.map(Effect.flip(work), ({ _tag }) => _tag)
+      const { guarded: copy } = yield* object.copy(connection, { source, target, version, expect })
+      yield* same(
+        "refusals",
+        [
+          yield* tagOf(object.write(connection, { ...target, ...content, expect })),
+          yield* tagOf(object.copy(connection, { source, target, version, expect })),
+          yield* tagOf(
+            object.copy(connection, { source, target: { bucket, key: keyOf("refuse/new") }, version: stale, expect })
+          ),
+          yield* tagOf(object.remove(connection, { ...source, version: stale }))
+        ],
+        ["ObjectConflict", "ObjectConflict", "ObjectChanged", "ObjectChanged"]
+      )
+      const { guarded: remove } = yield* object.remove(connection, { ...source, version })
+      yield* same("left", yield* listAll(at, "refuse/", 10), [target.key])
+      return `enforced by the provider: put ${put}, copy ${copy}, delete ${remove}`
+    })
+
+    const multipart = Effect.fnUntraced(function* (at: Side) {
+      const { bucket, connection, origin } = at
+      const [source, key] = [keyOf("multipart/source"), keyOf("multipart/whole.bin")]
+      const [large, tail] = [Pattern(6 * mebibyte), Pattern(1000, 7)]
+      const size = 5 * mebibyte
+      yield* put(at, source, large)
+      const upload = yield* s3.createUpload(connection, { bucket, key, header })
+      const part = [
+        yield* s3.uploadPart(connection, { ...upload, number: 1, byte: Pattern(size, 3) }),
+        yield* s3.copyPart(connection, {
+          source: { bucket, key: source },
+          target: upload,
+          number: 2,
+          range: { start: 0, end: size - 1 }
+        }),
+        yield* s3.uploadPart(connection, { ...upload, number: 3, byte: tail })
+      ]
+      yield* same("listed parts", yield* s3.listPart(connection, upload), part)
+      const { etag } = yield* s3.completeUpload(connection, { ...upload, part })
+      yield* same("parts in the ETag", etag.replace(/^.*-|"$/g, ""), "3")
+      const expected = sha256(Buffer.concat([Pattern(size, 3), large.subarray(0, size), tail]))
+      yield* same("content", yield* origin.digest(bucket, wire(key)), expected)
+      yield* same("headers", (yield* s3.headObject(connection, { bucket, key })).header, header)
+
+      const dropped = yield* s3.createUpload(connection, { bucket, key: keyOf("multipart/dropped"), header: nothing })
+      yield* s3.uploadPart(connection, { ...dropped, number: 1, byte: tail })
+      yield* s3.abortUpload(connection, dropped)
+      const gone = yield* Effect.flip(s3.listPart(connection, dropped))
+      yield* same("an aborted upload", gone.reason, ProviderReason.NO_SUCH_UPLOAD)
+      yield* same("keys", yield* listAll(at, "multipart/", 10), [source, key])
+    })
+
+    const folder = Effect.fnUntraced(function* (at: Side) {
+      const { bucket, connection } = at
+      const name = ["job/กระเป๋า 1.txt", "job/deep/100%.txt", "job/deep/b.txt"]
+      yield* Effect.forEach(name, (one) => put(at, keyOf(one), Buffer.from(one), header), { concurrency: 3 })
+      yield* perform(JobRequest.cases.Copy.make({ source: pick(at, keyOf("job/")), target: place(at, "copy/") }))
+      yield* perform(JobRequest.cases.Move.make({ source: pick(at, keyOf("job/")), target: place(at, "moved/") }))
+      yield* same("source", yield* listAll(at, "job/", 10), [])
+      const source = { remoteId: connection.remoteId, bucket, key: keyOf("moved/job/deep/") }
+      yield* perform(JobRequest.cases.Rename.make({ source, name: EntryName.make("ลึก") }))
+      const kept = ["moved/job/กระเป๋า 1.txt", "moved/job/ลึก/100%.txt", "moved/job/ลึก/b.txt"].map(keyOf)
+      yield* same("moved", yield* listAll(at, "moved/", 10), kept.sort(CompareKey))
+      yield* perform(JobRequest.cases.Delete.make({ source: pick(at, keyOf("copy/")) }))
+      yield* same("deleted", yield* listAll(at, "copy/", 10), [])
+    })
+
+    /** One file above a single part, one compressed and one with a Thai name. */
+    const cross = Effect.fnUntraced(function* (from: Side, to: Side) {
+      const large = Pattern(TransferLimit.PART + 3 * mebibyte + 5, 11)
+      const packed = Bun.gzipSync(Sample.GZIP.plain)
+      const file = [
+        { key: keyOf("cross/large.bin"), byte: large, header },
+        { key: keyOf("cross/log.gz"), byte: packed, header: { ...header, contentEncoding: "gzip" } },
+        { key: keyOf("cross/ข้าม ฝั่ง.txt"), byte: Buffer.from("ข้าม"), header }
+      ]
+      const holds = Effect.fnUntraced(function* (at: Side, place: string, other: Side) {
+        yield* Effect.forEach(
+          file,
+          Effect.fnUntraced(function* (one) {
+            const key = ObjectKey.make(`${place}${one.key}`)
+            yield* same(key, yield* at.origin.digest(at.bucket, wire(key)), sha256(one.byte))
+            const head = yield* s3.headObject(at.connection, { bucket: at.bucket, key })
+            yield* same(`headers of ${key}`, head.header, one.header)
+          }),
+          { concurrency: 3, discard: true }
+        )
+        yield* same(`left on ${other.name}`, yield* listAll(other, "cross/", 10), [])
+      })
+      yield* Effect.forEach(file, (one) => put(from, one.key, one.byte, one.header), { concurrency: 3 })
+      yield* perform(JobRequest.cases.Move.make({ source: pick(from, keyOf("cross/")), target: place(to, "there/") }))
+      yield* holds(to, "there/", from)
+      yield* perform(
+        JobRequest.cases.Move.make({ source: pick(to, keyOf("there/cross/")), target: place(from, "back/") })
+      )
+      yield* holds(from, "back/", to)
+      return `${file.length} objects there and back, same SHA-256 and headers`
+    })
+
+    /** Runs after a failure and after Ctrl+C too. */
+    const clean = Effect.fnUntraced(function* ({ bucket, connection, origin }: Side) {
+      const left = yield* fence.sweep(connection)
+      yield* same("the fence finds", left, [])
+      yield* same("the second client finds", yield* origin.list(bucket, prefix), [])
+      const open = yield* Effect.result(origin.unfinished(bucket, prefix))
+      if (open._tag === "Failure")
+        return "no object left; this key may not list open uploads, so each was asked for by name"
+      yield* same("open uploads", open.success, [])
+      return "no object and no open upload left"
+    })
+
+    /** Before its login works, nothing is written at a provider. */
+    const used: Side[] = []
+    const all = Effect.fnUntraced(function* (at: Side) {
+      const run = <A, E, R>(name: string, work: (at: Side) => Effect.Effect<A, E, R>) => check(at.name, name, work(at))
+      const before = failed
+      yield* run("login check", login)
+      if (failed > before) return
+      used.push(at)
+      yield* run("bucket without versions", versionless)
+      if (failed > before) return
+      yield* run("region", region)
+      yield* run("addressing", addressing)
+      yield* run("odd and Thai keys", oddName)
+      yield* run("content and metadata", content)
+      yield* run("guards", guard)
+      yield* run("the app's own refusals", refusal)
+      yield* run("multipart and abort", multipart)
+      yield* run("copy, move, rename and delete", folder)
+    })
+
+    yield* Effect.gen(function* () {
+      yield* Effect.forEach(side, all, { concurrency: 2, discard: true })
+      if (second && failed === 0) yield* check("both", "move across", cross(first, second))
+      else if (second) yield* say("skip  move across, because an earlier check failed")
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() =>
+          Effect.forEach(used, (at) => check(at.name, "clean up", clean(at)), { concurrency: 2, discard: true })
+        )
+      )
+    )
+  }).pipe(Effect.provide(world), Effect.scoped)
+  if (failed > 0) return yield* fail(`${failed} ${failed === 1 ? "check" : "checks"} failed.`)
+})
+
+// Only a `LiveError` is known to be safe to print. Whatever else goes wrong here is named without its text.
+Live.pipe(
+  Effect.catchCause((cause) => {
+    const error = Option.getOrUndefined(Cause.findErrorOption(cause))
+    const text = error instanceof LiveError ? error.message : `The check stopped early: ${Describe(error)}.`
+    return Effect.andThen(
+      Effect.sync(() => console.error(text)),
+      Effect.failCause(cause)
+    )
+  }),
+  Effect.provide(Logger.layer([])),
+  BunRuntime.runMain({ disableErrorReporting: true })
+)

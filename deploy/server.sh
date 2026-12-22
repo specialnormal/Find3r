@@ -30,11 +30,16 @@ bun build --compile --minify --keep-names --no-compile-autoload-dotenv --no-comp
   app/api/main.bun.ts --outfile "$work/$name/find3r-server"
 cp -r .build/web "$work/$name/web"
 cp LICENSE "$work/$name/LICENSE"
+bun --no-env-file cmd/notice.bun.ts server "$work/$name/THIRD-PARTY-NOTICES.txt"
 tar --create --gzip --owner=0 --group=0 --numeric-owner --file "$work/$name.tar.gz" --directory "$work" "$name"
 
 # From another folder, so nothing of this checkout can help it.
 mkdir "$work/run" "$work/data"
 tar --extract --gzip --file "$work/$name.tar.gz" --directory "$work/run"
+[[ -s $work/run/$name/LICENSE ]] || { echo "The archive has no LICENSE." >&2; exit 1; }
+for part in "JAVASCRIPT PACKAGES" "BUN RUNTIME"; do
+  grep -qx "$part" "$work/run/$name/THIRD-PARTY-NOTICES.txt" || { echo "The archive has no notices for: $part" >&2; exit 1; }
+done
 port=$(bun --print 'const server = Bun.serve({ port: 0, fetch: () => new Response() }); const { port } = server; server.stop(true); port')
 (cd / && FIND3R_DATA_DIR=$work/data FIND3R_PORT=$port exec "$work/run/$name/find3r-server") >"$work/server.log" 2>&1 &
 server=$!

@@ -112,9 +112,23 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run smoke` | Checks a real image against Garage and Versity in about a minute. Needs Docker. Evidence goes to `.eval/smoke`. |
 | `bun run smoke:page` | Uses the image's page in WebKit and takes pictures. Needs the image and the test servers. |
 | `bun run smoke:gpui` | Plays a script in the real Mac app and takes pictures in `.eval/gpui`. Needs `build:gpui` and the test servers. |
+| `bun run check:large` | Takes a 6 GiB file through every kind of transfer on Garage and Versity, with the Mac helper. Needs macOS, Docker, 55 GB free and ten minutes. Evidence goes to `.eval/large`. |
+| `bun run check:live` | Checks real accounts at Amazon S3 and Cloudflare R2. See [below](#check-a-real-provider). |
 
 Every pull request needs a changeset, or its check fails: `bun changeset add`, `minor` for a feature and `patch` for a
 fix. A change that no user can notice takes an empty one, `bun changeset add --empty`. Its text becomes the release notes.
+
+### Check a real provider
+
+```sh
+FIND3R_LIVE_AWS=~/aws.txt FIND3R_LIVE_R2=~/r2.txt bun run check:live   # or only one of them
+```
+
+Each file holds `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key` and, if there is one,
+`session_token`, one `name=value` to a line. Run `chmod 600` on it. The bucket must exist and keep no versions.
+[live.sh](deploy/live.sh) lists the permissions the key needs. The check works below a new random prefix, touches nothing
+outside it, and removes what it made, also after a failure or Ctrl+C. Only `kill -9` leaves something behind, below the
+prefix that the first line names. It ends with a table of the conditions the provider enforces.
 
 ### Release
 
@@ -183,6 +197,9 @@ products. There is no warranty.
   enough. Every download already holds it: beside `find3r-server`, in `Find3r.app/Contents/Resources`, and in the image
   at `/opt/find3r`.
 - **If you contribute**, your change is under the same license.
-- **Libraries keep their own licenses.** `package.json` and `app/desktop/gpui/Cargo.toml` list them. Before adding one,
+- **Libraries keep their own licenses.** `THIRD-PARTY-NOTICES.txt`, beside `LICENSE` in every download, holds their texts.
+  Keep it along too. The build fails when one is missing or not allowed. Two parts of Bun, WebKit and TinyCC, are under
+  the LGPL; the file says how to put in your own version of them.
+  Before adding one,
   check that it allows use in an MIT program: MIT, Apache-2.0, BSD, ISC and Zlib do, GPL and AGPL do not fit the
   downloads.

@@ -18,7 +18,9 @@
     "build:docker": "docker build --file deploy/Dockerfile --tag find3r:local .",
     "smoke": "bash deploy/smoke.sh",
     "smoke:page": "bash deploy/page.sh",
-    "smoke:gpui": "bash deploy/drive.sh"
+    "smoke:gpui": "bash deploy/drive.sh",
+    "check:large": "bash deploy/large.sh",
+    "check:live": "bash deploy/live.sh"
   },
   "dependencies": {
     "@effect/platform-bun": "4.2.1",

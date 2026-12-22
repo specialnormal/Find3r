@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs .build/gpui/Find3r.app, which deploy/gpui.sh made, into .build/release/Find3r-<version>-macos-<arch>.zip and
-# checks what a person unpacks: the signature, the version and an answer from the helper.
+# checks what a person unpacks: the signature, the licences, the version and an answer from the helper.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/share/bun-1.5/bin:$PATH"
@@ -18,6 +18,11 @@ ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$work/$name"
 unzip -q "$work/$name" -d "$work/run"
 contents=$work/run/Find3r.app/Contents
 codesign --verify --deep --strict "$work/run/Find3r.app"
+
+[[ -s $contents/Resources/LICENSE ]] || { echo "The app has no LICENSE." >&2; exit 1; }
+for part in "JAVASCRIPT PACKAGES" "RUST CRATES" "RUST STANDARD LIBRARY" "BUN RUNTIME"; do
+  grep -qx "$part" "$contents/Resources/THIRD-PARTY-NOTICES.txt" || { echo "The app has no notices for: $part" >&2; exit 1; }
+done
 
 shown=$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")
 [[ $shown == "$version" ]] || { echo "The app says $shown, package.json says $version. Build it again." >&2; exit 1; }
