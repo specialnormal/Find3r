@@ -83,14 +83,14 @@ const same = (what: string, actual: unknown, expected: unknown) =>
     : fail(`${what}: expected ${Bun.inspect(expected)}, got ${Bun.inspect(actual)}`.slice(0, 900))
 const sha256 = (byte: Uint8Array) => new Bun.CryptoHasher("sha256").update(byte).digest("hex")
 
-const readFile = Effect.fnUntraced(function* (variable: string, path: string) {
+const readFile = Effect.fnUntraced(function* (variable: string, provider: Provider, path: string) {
   const unreadable = () => new LiveError({ message: `The file named by ${variable} cannot be read.` })
   const { mode, size } = yield* Effect.tryPromise({ try: () => stat(path), catch: unreadable })
   if ((mode & 0o077) !== 0) return yield* fail(`Others may read the file named by ${variable}. Run chmod 600 on it.`)
   if (size > 64 * 1024) return yield* fail(`The file named by ${variable} is too long.`)
   const text = yield* Effect.tryPromise({ try: () => Bun.file(path).text(), catch: unreadable })
   return yield* Effect.mapError(
-    ReadSetting(text),
+    ReadSetting(provider, text),
     ({ message }) => new LiveError({ message: `${variable}: ${message}` })
   )
 })
@@ -141,7 +141,7 @@ const Live = Effect.gen(function* () {
   const path = yield* Setting
   const read = (variable: string, name: string, provider: Provider, file: Option.Option<string>) =>
     Effect.map(
-      Effect.forEach(Option.toArray(file), (one) => readFile(variable, one)),
+      Effect.forEach(Option.toArray(file), (one) => readFile(variable, provider, one)),
       (found) => found.map((setting) => ({ setting, side: makeSide(name, provider, setting) }))
     )
   const given = [

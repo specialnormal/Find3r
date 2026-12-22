@@ -251,9 +251,10 @@ Two checks are too slow or need an account, so a person runs them:
   failed clean-up. Beginning an upload changes no object, so its key counts as ours only from the completion on. What
   was below the prefix before is refused to every write. Job workers write on their own, so [`run.ts`](cmd/run.ts)
   ends them before the clean-up. [`run.test.ts`](cmd/run.test.ts) stops a run at every request. Nothing is written
-  unless the provider clearly says that the bucket never kept versions. Only R2 may answer that it does not know the
-  question. The check assumes that nobody else writes below the prefix meanwhile, which is a random UUID that nobody else
-  knows. Everything printed goes through one filter, and a provider's own message is never printed.
+  unless the provider clearly says that the bucket never kept versions. R2 has no versions and may refuse the question
+  (403 `AccessDenied`) or not know it, so its key file must lead to `r2.cloudflarestorage.com`. The check assumes that
+  nobody else writes below the prefix meanwhile, which is a random UUID that nobody else knows. Everything printed
+  goes through one filter, and a provider's own message is never printed.
 
 ## Time
 

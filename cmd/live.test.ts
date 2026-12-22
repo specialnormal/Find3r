@@ -30,7 +30,7 @@ secret_access_key=ab/cd+ef==
 
 it.effect("reads one provider from its file", () =>
   Effect.gen(function* () {
-    const setting = yield* ReadSetting(file)
+    const setting = yield* ReadSetting(Provider.AWS, file)
     expect(setting).toMatchObject({
       endpoint: "https://s3.eu-west-1.amazonaws.com",
       region: "eu-west-1",
@@ -38,15 +38,15 @@ it.effect("reads one provider from its file", () =>
     })
     expect(Redacted.value(setting.secret_access_key)).toBe("ab/cd+ef==")
     expect(setting.session_token).toBeUndefined()
-    expect(Redacted.value((yield* ReadSetting(`${file}session_token=t0k`)).session_token ?? Redacted.make(""))).toBe(
-      "t0k"
-    )
+    expect(
+      Redacted.value((yield* ReadSetting(Provider.AWS, `${file}session_token=t0k`)).session_token ?? Redacted.make(""))
+    ).toBe("t0k")
   })
 )
 
 it.effect("names the line or the field that is wrong, and never its content", () =>
   Effect.gen(function* () {
-    const problem = (text: string) => Effect.map(Effect.flip(ReadSetting(text)), ({ message }) => message)
+    const problem = (text: string) => Effect.map(Effect.flip(ReadSetting(Provider.AWS, text)), ({ message }) => message)
     expect(yield* problem(file.replace(/^bucket=.*$/m, ""))).toBe("bucket is missing or not usable.")
     expect(yield* problem(file.replace("https://", "ftp://"))).toBe("endpoint is missing or not usable.")
     expect(yield* problem(`${file}hunter2`)).toBe("Line 8 is not name=value.")
@@ -55,9 +55,53 @@ it.effect("names the line or the field that is wrong, and never its content", ()
   })
 )
 
+it.effect("takes a key for R2 only when it leads to Cloudflare", () =>
+  Effect.gen(function* () {
+    const account = "0123456789abcdef0123456789abcdef"
+    const ask = (endpoint: string, provider: Provider = Provider.CLOUDFLARE_R2) =>
+      ReadSetting(provider, file.replace("https://s3.eu-west-1.amazonaws.com", endpoint)).pipe(
+        Effect.match({ onFailure: ({ message }) => message, onSuccess: () => "go on" })
+      )
+    for (const host of [`${account}.r2.cloudflarestorage.com`, `${account}.eu.r2.cloudflarestorage.com`]) {
+      expect(yield* ask(`https://${host}`)).toBe("go on")
+      expect(yield* ask(`https://${host}/`)).toBe("go on")
+    }
+    for (const wrong of [
+      `http://${account}.r2.cloudflarestorage.com`,
+      `https://${account}.r2.cloudflarestorage.com:8443`,
+      `https://${account}.r2.cloudflarestorage.com.example.com`,
+      `https://${account}.evilr2.cloudflarestorage.com`,
+      `https://photo.${account}.r2.cloudflarestorage.com`,
+      "https://r2.cloudflarestorage.com",
+      "https://s3.eu-west-1.amazonaws.com",
+      "http://localhost:7070"
+    ]) {
+      expect(yield* ask(wrong)).toMatch(/^endpoint must be .*r2\.cloudflarestorage\.com/)
+    }
+    expect(yield* ask("http://localhost:7070", Provider.AWS)).toBe("go on")
+  })
+)
+
+it.effect("says to remove a path, as Cloudflare's dashboard adds the bucket to the endpoint", () =>
+  Effect.gen(function* () {
+    for (const [provider, host] of [
+      [Provider.CLOUDFLARE_R2, "0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"],
+      [Provider.AWS, "s3.eu-west-1.amazonaws.com"]
+    ] as const) {
+      for (const path of ["/photo", "/photo/", "//photo"]) {
+        const text = file.replace("https://s3.eu-west-1.amazonaws.com", `https://${host}${path}`)
+        const { message } = yield* Effect.flip(ReadSetting(provider, text))
+        expect(message).toBe(
+          "endpoint has a path. Remove everything after the host name. The bucket has a line of its own."
+        )
+      }
+    }
+  })
+)
+
 it.effect("takes every value from the file out of a text", () =>
   Effect.gen(function* () {
-    const scrub = Scrub(SecretOf(yield* ReadSetting(`${file}session_token=t0ken/x`)))
+    const scrub = Scrub(SecretOf(yield* ReadSetting(Provider.AWS, `${file}session_token=t0ken/x`)))
     const text = scrub(
       "GET https://photo.s3.eu-west-1.amazonaws.com/a?X=AKIAEXAMPLE%2F2026 ab/cd+ef== ab%2Fcd%2Bef%3D%3D t0ken/x https://s3.eu-west-1.amazonaws.com/photo/a"
     )
@@ -134,13 +178,20 @@ it.effect("goes on only when the bucket certainly never kept versions", () =>
       }
       expect(yield* ask(provider, answer(200, page("<Status>Enabled</Status>")))).toContain("keeps old versions")
       expect(yield* ask(provider, answer(200, page("<Status>Suspended</Status>")))).toContain("keeps old versions")
-      expect(yield* ask(provider, answer(403, "", "AccessDenied"))).toMatch(/403 AccessDenied.*s3:GetBucketVersioning/)
+      for (const code of ["InvalidAccessKeyId", "SignatureDoesNotMatch", undefined]) {
+        expect(yield* ask(provider, answer(403, "", code))).toContain("Nothing was written")
+      }
+      expect(yield* ask(provider, answer(401, "", "AccessDenied"))).toContain("Nothing was written")
       expect(yield* ask(provider, answer(200, "<html>Sign in</html>"))).toContain("Nothing was written")
       expect(yield* ask(provider, answer(200, ""))).toContain("Nothing was written")
       expect(yield* ask(provider, answer(204, page("")))).toContain("Nothing was written")
       expect(yield* ask(provider, answer(500, page("")))).toContain("Nothing was written")
     }
-    // R2 has no versions, and says that it does not know the question.
+    expect(yield* ask(Provider.AWS, answer(403, "", "AccessDenied"))).toMatch(
+      /403 AccessDenied.*s3:GetBucketVersioning/
+    )
+    // R2 has no versions. It answers a key for objects with a refusal, and may say that it does not know the question.
+    expect(yield* ask(Provider.CLOUDFLARE_R2, answer(403, "", "AccessDenied"))).toBe("go on")
     expect(yield* ask(Provider.CLOUDFLARE_R2, answer(501, "", "NotImplemented"))).toBe("go on")
     expect(yield* ask(Provider.CLOUDFLARE_R2, answer(501, ""))).toBe("go on")
     expect(yield* ask(Provider.CLOUDFLARE_R2, answer(400, "", "NotImplemented"))).toBe("go on")

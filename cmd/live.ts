@@ -26,8 +26,14 @@ const Setting = Schema.Struct(field)
 /** One provider, as its file names it. */
 export interface LiveSetting extends Schema.Schema.Type<typeof Setting> {}
 
-/** Reads `name=value` lines. A failure names the line or the field and never what stands there. */
-export const ReadSetting = Effect.fnUntraced(function* (text: string) {
+/** An account at Cloudflare R2, where a jurisdiction such as `eu` may follow the account. */
+const CloudflareOrigin = /^https:\/\/[0-9a-f]{32}(?:\.[a-z]+)?\.r2\.cloudflarestorage\.com$/
+
+/**
+ * Reads `name=value` lines. What is excused for R2 may not be excused elsewhere, so its file leads to R2 only. A failure
+ * names the line or the field and never what stands there.
+ */
+export const ReadSetting = Effect.fnUntraced(function* (provider: Provider, text: string) {
   const found: Record<string, string> = {}
   for (const [index, raw] of text.split("\n").entries()) {
     const line = raw.trim()
@@ -46,10 +52,23 @@ export const ReadSetting = Effect.fnUntraced(function* (text: string) {
       return yield* new LiveError({ message: `${name} is missing or not usable.` })
     }
   }
-  return yield* Effect.mapError(
+  const setting = yield* Effect.mapError(
     Schema.decodeUnknownEffect(Setting)(found),
     () => new LiveError({ message: "The file is not usable." })
   )
+  const { origin, pathname } = new URL(setting.endpoint)
+  if (/[^/]/.test(pathname)) {
+    return yield* new LiveError({
+      message: "endpoint has a path. Remove everything after the host name. The bucket has a line of its own."
+    })
+  }
+  if (provider === Provider.CLOUDFLARE_R2 && !CloudflareOrigin.test(origin)) {
+    return yield* new LiveError({
+      message:
+        "endpoint must be https://<account>.r2.cloudflarestorage.com, or with a jurisdiction such as <account>.eu.r2.cloudflarestorage.com."
+    })
+  }
+  return { ...setting, endpoint: origin }
 })
 
 /** Everything in the file except the region. A host and a bucket name tell whose account it is. */
@@ -83,15 +102,17 @@ export const RequireNoVersion = Effect.fnUntraced(function* (
   provider: Provider,
   { body, code, status }: VersionAnswer
 ) {
-  // R2 keeps no versions and lists this request as not implemented.
-  if (provider === Provider.CLOUDFLARE_R2 && (status === 501 || code === "NotImplemented")) return
+  // R2 has no versions: it implements neither GetBucketVersioning nor PutBucketVersioning. A key for objects may not
+  // read the settings of a bucket, so R2 answers it with 403. `ReadSetting` made sure that this is R2.
+  const unknown = status === 501 || code === "NotImplemented" || (status === 403 && code === "AccessDenied")
+  if (provider === Provider.CLOUDFLARE_R2 && unknown) return
   const root = status === 200 ? Option.getOrUndefined(yield* Effect.option(ReadXml(body))) : undefined
   const kept = root?.child.some(({ name }) => name === "Status")
   // Only an empty configuration says "never". Anything else in it may mean something that is not known here.
   const never = root?.child.length === 0 && root.text.trim() === ""
   if (root?.name !== "VersioningConfiguration" || !(kept || never)) {
     return yield* new LiveError({
-      message: `The provider does not say whether the bucket keeps old versions (${[status, ...(code ? [code] : [])].join(" ")}). Nothing was written. Allow the key s3:GetBucketVersioning on this bucket.`
+      message: `The provider does not say whether the bucket keeps old versions (${[status, ...(code ? [code] : [])].join(" ")}). Nothing was written. ${provider === Provider.CLOUDFLARE_R2 ? "Check the key and the bucket." : "Allow the key s3:GetBucketVersioning on this bucket."}`
     })
   }
   if (kept) {

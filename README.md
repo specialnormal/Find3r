@@ -125,11 +125,13 @@ FIND3R_LIVE_AWS=~/aws.txt FIND3R_LIVE_R2=~/r2.txt bun run check:live   # or only
 ```
 
 Each file holds `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key` and, if there is one,
-`session_token`, one `name=value` to a line. Run `chmod 600` on it. The bucket must exist and must never have kept versions.
-[live.sh](deploy/live.sh) lists the permissions the key needs. The check works below a new random prefix, touches nothing
-outside it, and removes what it made, also after a failure or Ctrl+C. It writes nothing until the provider has said that
-the bucket keeps no versions and has listed the objects and open uploads below the prefix. Only `kill -9` leaves something behind, below the
-prefix that the first line names. It ends with a table of the conditions the provider enforces.
+`session_token`, one `name=value` to a line. Run `chmod 600` on it. Copy the endpoint without the bucket that
+Cloudflare's dashboard adds to it. The file for R2 must name a host of `r2.cloudflarestorage.com`. The bucket must
+exist and must never have kept versions. [live.sh](deploy/live.sh) lists the permissions the key needs. The check
+works below a new random prefix, touches nothing outside it, and removes what it made, also after a failure or Ctrl+C.
+It writes nothing until the provider has said that the bucket keeps no versions and has listed the objects and open
+uploads below the prefix. Only `kill -9` leaves something behind, below the prefix that the first line names. It ends
+with a table of the conditions the provider enforces.
 
 ### Release
 

@@ -7,11 +7,14 @@
 #   bucket=an-existing-bucket-that-never-had-versioning
 #   access_key_id=...
 #   secret_access_key=...
-# The key needs s3:ListBucket, s3:ListBucketMultipartUploads and s3:GetBucketVersioning on the bucket, and s3:GetObject,
-# s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload and s3:ListMultipartUploadParts below find3r-live-*/. Without
-# the first three it stops before it writes, because it could not prove that it left nothing behind. Each run works
-# below a new random prefix, touches nothing outside it, and removes what it made, also after a failure or Ctrl+C. No
-# value from the files is printed, logged or saved. The result goes to .eval/live/.
+# The endpoint has no path. Cloudflare's dashboard shows the bucket behind it, which has to go. For R2 it is
+# https://<account>.r2.cloudflarestorage.com, or <account>.eu.r2.cloudflarestorage.com with a jurisdiction.
+# The key needs s3:ListBucket, s3:ListBucketMultipartUploads and s3:GetBucketVersioning on the bucket, and
+# s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload and s3:ListMultipartUploadParts below
+# find3r-live-*/. Without the first three it stops before it writes, because it could not prove that it left nothing
+# behind. Only R2 may refuse s3:GetBucketVersioning, since it has no versions. Each run works below a new random
+# prefix, touches nothing outside it, and removes what it made, also after a failure or Ctrl+C. No value from the
+# files is printed, logged or saved. The result goes to .eval/live/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/share/bun-1.5/bin:$PATH"
