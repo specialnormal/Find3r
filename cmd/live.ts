@@ -1,5 +1,6 @@
 import { Data, Effect, Option, Predicate, Redacted, Result, Schema } from "effect"
 
+import type { S3Error } from "@/server/adapter/s3.adapter"
 import { ReadXml } from "@/server/adapter/xml.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
 import { Provider, type GuardState } from "@/shared/config/remote.config"
@@ -183,3 +184,41 @@ export const Describe = (error: unknown): string => {
   )
   return fact.join(" ") || "something unexpected"
 }
+
+/** What is wrong with a list, without what is right. Undefined when nothing is. */
+export const Difference = (actual: ReadonlyArray<string>, expected: ReadonlyArray<string>): string | undefined => {
+  const name = (list: ReadonlyArray<string>) => {
+    const shown = list.slice(0, 10).map((one) => JSON.stringify(one))
+    return `${shown.join(", ")}${list.length > shown.length ? ` and ${list.length - shown.length} more` : ""}`
+  }
+  /** Counts, because a key listed twice is wrong too. */
+  const without = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) => {
+    const count = new Map<string, number>()
+    for (const one of right) count.set(one, (count.get(one) ?? 0) + 1)
+    return left.filter((one) => {
+      const rest = count.get(one) ?? 0
+      count.set(one, rest - 1)
+      return rest <= 0
+    })
+  }
+  const [missing, unexpected] = [without(expected, actual), without(actual, expected)]
+  if (missing.length + unexpected.length > 0) {
+    return [
+      ...(missing.length > 0 ? [`missing ${name(missing)}`] : []),
+      ...(unexpected.length > 0 ? [`unexpected ${name(unexpected)}`] : [])
+    ].join("; ")
+  }
+  const at = actual.findIndex((one, index) => one !== expected[index])
+  if (at < 0) return
+  return `the order differs from place ${at + 1} on: ${name(actual.slice(at, at + 1))} instead of ${name(expected.slice(at, at + 1))}`
+}
+
+/** Names a copy that got no answer. Nothing here can speed it up, so the message must not look like a fault of ours. */
+export const Unanswered =
+  (size: number) =>
+  (error: S3Error): S3Error | LiveError =>
+    error.reason === ProviderReason.TIMEOUT
+      ? new LiveError({
+          message: `The provider did not answer a copy of ${size / 1024 ** 2} MB. Smaller copies may still work. Look at its status page and try again later.`
+        })
+      : error

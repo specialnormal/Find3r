@@ -11,6 +11,9 @@ export const Provider = {
 } as const
 export type Provider = ValueOf<typeof Provider>
 
+/** Every account's own host at Cloudflare R2, also with a jurisdiction such as `eu` in front of it. */
+export const CloudflareHost = ".r2.cloudflarestorage.com"
+
 export const Addressing = { PATH: "path", VIRTUAL_HOST: "virtual-host" } as const
 export type Addressing = ValueOf<typeof Addressing>
 

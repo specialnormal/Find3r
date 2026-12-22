@@ -444,7 +444,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(key)) return yield* reject(UploadReason.NAME, "The name is too long.")
     if (!IsAddressable(key.value)) return yield* new ObjectUnaddressable({ key: key.value })
     const connection = yield* remote.connect(location.remoteId)
-    const { addressing, endpoint, region } = connection
+    const { addressing, endpoint, provider, region } = connection
     const wanted: ObjectRef = { remoteId: location.remoteId, bucket: location.bucket, key: key.value }
 
     // Two uploads of one name must not both find it free.
@@ -464,7 +464,7 @@ const make = Effect.gen(function* () {
             label: name,
             target: `${location.bucket}/${DisplayKey(ParentPrefix(key.value))}`,
             notice: [],
-            address: [{ remoteId: location.remoteId, endpoint, region, addressing }],
+            address: [{ remoteId: location.remoteId, provider, endpoint, region, addressing }],
             epoch
           }),
           JournalEntry.cases.Item.make({

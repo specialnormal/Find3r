@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Redacted } from "effect"
 
+import { S3Error } from "@/server/adapter/s3.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
 import { GuardState, Provider } from "@/shared/config/remote.config"
 
@@ -8,6 +9,7 @@ import { FenceError } from "./fence"
 import {
   ConditionAnswer,
   Describe,
+  Difference,
   GuardProblem,
   GuardTable,
   LiveError,
@@ -15,7 +17,8 @@ import {
   ReadSetting,
   RequireNoVersion,
   Scrub,
-  SecretOf
+  SecretOf,
+  Unanswered
 } from "./live"
 import { RunError } from "./run"
 
@@ -198,3 +201,23 @@ it.effect("goes on only when the bucket certainly never kept versions", () =>
     expect(yield* ask(Provider.AWS, answer(501, "", "NotImplemented"))).toContain("Nothing was written")
   })
 )
+
+it("prints only what differs between two lists", () => {
+  const many = Array.from({ length: 60 }, (_, index) => `key/${index}`)
+  expect(Difference(many, many)).toBeUndefined()
+  expect(Difference([...many, "key/new"], [...many, "key/gone"])).toBe('missing "key/gone"; unexpected "key/new"')
+  expect(Difference(["b", "a", "c"], ["a", "b", "c"])).toBe('the order differs from place 1 on: "b" instead of "a"')
+  expect(Difference(["a", "a"], ["a"])).toBe('unexpected "a"')
+  expect(Difference([], many)).toMatch(/^missing "key\/0", .*"key\/9" and 50 more$/)
+})
+
+it("names the silence of a provider and the size of the copy", () => {
+  const error = (reason: ProviderReason) =>
+    new S3Error({ operation: "copyObject", reason, detail: "copyObject failed" })
+  const size = 6 * 1024 * 1024
+  expect(Describe(Unanswered(size)(error(ProviderReason.TIMEOUT)))).toBe(
+    "The provider did not answer a copy of 6 MB. Smaller copies may still work. Look at its status page and try again later."
+  )
+  const other = error(ProviderReason.ACCESS_DENIED)
+  expect(Unanswered(size)(other)).toBe(other)
+})

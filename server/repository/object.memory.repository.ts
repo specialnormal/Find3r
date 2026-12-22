@@ -9,7 +9,7 @@ import type { Guard } from "@/shared/dto/remote.dto"
 
 import { S3, type S3Error } from "../adapter/s3.adapter"
 import { ConditionMode, S3Memory, S3MemoryLayer } from "../adapter/s3.memory.adapter"
-import type { Connection } from "../entity/connection.entity"
+import { KeyIdentity, type Connection } from "../entity/connection.entity"
 import { IsVersion, type ObjectAddress, type Version } from "../entity/object.entity"
 import { ObjectRepository, type Attempt, type Expectation } from "./object.repository"
 
@@ -228,7 +228,7 @@ const make = Effect.gen(function* () {
         known.set(slot(connection, bucket), guard)
         return guard
       }),
-    locate: ({ endpoint }, { bucket, key }) => `${new URL(endpoint).origin}/${bucket}/${key}`
+    locate: (server, { bucket, key }) => `${new URL(server.endpoint).origin}/${bucket}/${KeyIdentity(server)(key)}`
   })
 })
 

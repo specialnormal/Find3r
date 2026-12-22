@@ -1,6 +1,6 @@
-import { Effect, Redacted } from "effect"
+import { Effect, Redacted, Result } from "effect"
 import { Digest, Mac } from "effect/crypto"
-import { Hex } from "effect/encoding"
+import { Base64, Hex } from "effect/encoding"
 
 import { EncodeKey } from "@/shared/dto/key.dto"
 
@@ -29,6 +29,47 @@ export const HeaderText = (wire: string): string => {
   if (!/[\u0080-\u00ff]/.test(wire) || /[\u0100-\uffff]/.test(wire)) return wire
   const text = decoder.decode(headerByte(wire))
   return text.includes("\ufffd") ? wire : text
+}
+
+const word = String.raw`=\?utf-8(?:\*[a-z-]+)?\?(?:q\?(?:[!-<>@-~]|=[0-9a-f]{2})*|b\?[a-z0-9+/]*={0,2})\?=`
+/** Encoded words with only spaces between them. RFC 2047 wants a space or an end around each word. */
+const wordRun = new RegExp(String.raw`(?<![^ \t])${word}(?:[ \t]+${word})*(?![^ \t])`, "gi")
+
+const wordByte = (one: string): ReadonlyArray<number> | undefined => {
+  const [, , form = "", content = ""] = one.split("?")
+  if (form.toLowerCase() === "b") {
+    const byte = Base64.decode(content)
+    return Result.isSuccess(byte) ? Array.from(byte.success) : undefined
+  }
+  const text = content
+    .replaceAll("_", " ")
+    .replace(/=([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+  return Array.from(headerByte(text))
+}
+
+/**
+ * User metadata as it was meant. Amazon and R2 answer text beyond ASCII as RFC 2047 words, in Base64 or in Q form.
+ * The bytes of neighbouring words are joined before they are read, because a word may end inside a character. Anything
+ * that is not complete and valid stays as it is, and so do words of plain ASCII, which no provider makes.
+ *
+ * Amazon takes the UTF-8 that we send for Latin-1 and encodes that, so the decoded text is `HeaderWire` once more.
+ * `exact` leaves out this last step, for a provider that is known to keep the text. Elsewhere `Ã©` is read as `é`.
+ */
+export const MetadataText = (wire: string, exact: boolean): string => {
+  const text = HeaderText(wire)
+  return text.replace(wordRun, (run) => {
+    const byte: number[] = []
+    for (const one of run.split(/[ \t]+/)) {
+      const part = wordByte(one)
+      if (!part) return run
+      byte.push(...part)
+    }
+    const found = decoder.decode(Uint8Array.from(byte))
+    // A line break in a header would be refused, or worse, start another header.
+    const broken = Array.from(found).some((one) => one < " " || one === "\x7f" || one === "\ufffd")
+    if (broken || !/[^\0-\x7f]/.test(found)) return run
+    return exact ? found : HeaderText(found)
+  })
 }
 
 export const HashPayload = (byte: Uint8Array) =>

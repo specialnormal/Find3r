@@ -6,6 +6,7 @@ import { JobRejected, ObjectConflict, ObjectNotFound, ObjectUnaddressable } from
 import { DisplayName, EncodeKey, IsAddressable, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 
 import type { Call } from "../entity/call.entity"
+import { KeyIdentity } from "../entity/connection.entity"
 import { ToMoment } from "../entity/moment.entity"
 import { Expectation, ObjectRepository, type Attempt } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -34,7 +35,10 @@ const make = Effect.gen(function* () {
       // A folder's own marker sorts before everything in it.
       const page = yield* object.page(connection, { bucket, prefix: KeyPrefix.make(key), delimiter: true })
       if (page.object.length + page.folder.length === 0) return yield* new ObjectNotFound({ key })
-      return { _tag: "Folder" as const, ref, name, marker: page.object[0]?.key === key }
+      const identity = KeyIdentity(connection)
+      const [first] = page.object
+      const marker = first !== undefined && identity(first.key) === identity(key)
+      return { _tag: "Folder" as const, ref, name, marker }
     }
     const head = yield* object.head(connection, { bucket, key })
     if (Option.isNone(head)) return yield* new ObjectNotFound({ key })

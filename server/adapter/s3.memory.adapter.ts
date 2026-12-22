@@ -4,7 +4,7 @@ import { ProviderReason } from "@/shared/config/error.config"
 import { ListingLimit } from "@/shared/config/listing.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
 import type { ValueOf } from "@/shared/config/value.config"
-import { KeyOrder, ObjectKey, type BucketName } from "@/shared/dto/key.dto"
+import { KeyOrder, NormalKey, ObjectKey, type BucketName } from "@/shared/dto/key.dto"
 
 import type { Connection } from "../entity/connection.entity"
 import type { ObjectAddress, ObjectHead, ObjectHeader, UploadAddress, UploadedPart } from "../entity/object.entity"
@@ -21,6 +21,17 @@ export const ConditionMode = {
   IGNORED: "ignored"
 } as const
 export type ConditionMode = ValueOf<typeof ConditionMode>
+
+/** How a provider answers metadata that is not ASCII. It matters only over the wire, see `WireMemoryLayer`. */
+export const MetadataForm = {
+  /** The bytes that were sent. */
+  RAW: "raw",
+  /** Cloudflare R2: RFC 2047 words of UTF-8 in Q form, one for each word of the text. */
+  WORD_Q: "word-q",
+  /** Amazon: takes the bytes for Latin-1, and answers that text as RFC 2047 words of UTF-8 in Base64. */
+  WORD_B: "word-b"
+} as const
+export type MetadataForm = ValueOf<typeof MetadataForm>
 
 /** One provider's behaviour. The defaults are a strict AWS. */
 export interface S3MemorySetting {
@@ -50,6 +61,9 @@ export interface S3MemorySetting {
   readonly partMinimum: number
   /** A range is copied only from a source larger than this. */
   readonly rangeMinimum: number
+  /** Two spellings of one text are one object, as at Cloudflare R2. It is listed as it was last written. */
+  readonly foldKey: boolean
+  readonly metadata: MetadataForm
 }
 
 export interface S3Call {
@@ -131,9 +145,10 @@ interface Upload {
 
 interface Bucket {
   readonly createdEpoch: number
-  readonly object: Map<ObjectKey, Stored>
-  /** Keys in byte order, rebuilt after a key appears or goes. It keeps paging a 250,000-key bucket fast. */
-  sorted: ReadonlyArray<{ readonly key: ObjectKey; readonly order: string }> | undefined
+  /** By identity, see `identityOf`. */
+  readonly object: Map<string, Stored>
+  /** Identities in byte order, rebuilt after one appears or goes. It keeps paging a 250,000-key bucket fast. */
+  sorted: ReadonlyArray<{ readonly key: string; readonly order: string }> | undefined
 }
 
 interface Provider {
@@ -158,7 +173,9 @@ const strict: S3MemorySetting = {
   readIfMatch: true,
   copyLimit: TransferLimit.COPY_SINGLE,
   partMinimum: TransferLimit.PART_MINIMUM,
-  rangeMinimum: TransferLimit.PART_MINIMUM
+  rangeMinimum: TransferLimit.PART_MINIMUM,
+  foldKey: false,
+  metadata: MetadataForm.RAW
 }
 
 const chunkSize = 64 * 1024
@@ -198,6 +215,8 @@ const hash = (content: ReadonlyArray<Segment>) => {
   }
   return (value >>> 0).toString(16).padStart(8, "0")
 }
+
+const identityOf = ({ setting }: Provider, key: string) => (setting.foldKey ? NormalKey(key) : key)
 
 const sortKey = (bucket: Bucket) =>
   (bucket.sorted ??= Array.from(bucket.object.keys(), (key) => ({ key, order: KeyOrder(key) })).sort((left, right) =>
@@ -301,7 +320,8 @@ const make = Effect.sync(() => {
       return lost ? yield* lost : result
     })
 
-  const objectOf = (server: Provider, bucket: BucketName) => server.bucket.get(bucket)?.object
+  const objectOf = (server: Provider, bucket: BucketName, key: ObjectKey) =>
+    server.bucket.get(bucket)?.object.get(identityOf(server, key))
 
   /** Undefined lets the request go on. */
   const blocked = (
@@ -319,6 +339,7 @@ const make = Effect.sync(() => {
   }
 
   const store = (
+    server: Provider,
     bucket: Bucket,
     key: ObjectKey,
     content: ReadonlyArray<Segment>,
@@ -328,8 +349,9 @@ const make = Effect.sync(() => {
   ) => {
     // HTTP dates have whole seconds, so S3 cannot tell two writes within one second apart by time.
     const modifiedEpoch = Math.floor(now / 1_000) * 1_000
-    if (!bucket.object.has(key)) bucket.sorted = undefined
-    bucket.object.set(key, {
+    const identity = identityOf(server, key)
+    if (!bucket.object.has(identity)) bucket.sorted = undefined
+    bucket.object.set(identity, {
       key,
       size: sizeOf(content),
       etag,
@@ -356,33 +378,38 @@ const make = Effect.sync(() => {
       request("listObject", connection, prefix, (server, _, fail) => {
         const found = server.bucket.get(bucket)
         if (!found) return fail(ProviderReason.NO_SUCH_BUCKET)
+        const [start, after] = [identityOf(server, prefix), identityOf(server, cursor ?? "")]
         const maximum = Math.min(limit, server.setting.pageSize)
         const sorted = sortKey(found)
         const object: ObjectHead[] = []
         const folder: ObjectKey[] = []
         let last: string | undefined
-        for (const { key } of sorted.slice(seek(sorted, KeyOrder(prefix), KeyOrder(cursor ?? "")))) {
+        for (const { key } of sorted.slice(seek(sorted, KeyOrder(start), KeyOrder(after)))) {
           const item = found.object.get(key)
-          if (!item?.key.startsWith(prefix)) break
-          const slash = delimiter ? item.key.indexOf("/", prefix.length) : -1
-          const group = slash < 0 ? undefined : item.key.slice(0, slash + 1)
+          if (!item || !key.startsWith(start)) break
+          const slash = delimiter ? key.indexOf("/", start.length) : -1
+          const group = slash < 0 ? undefined : key.slice(0, slash + 1)
           // The cursor may be a folder whose keys were already grouped on the page before.
-          if (group !== undefined && (group === last || group === cursor)) continue
+          if (group !== undefined && (group === last || group === after)) continue
           if (object.length + folder.length === maximum) return { object, folder, cursor: Option.fromNullishOr(last) }
           if (group === undefined) object.push(headOf(item))
-          else folder.push(ObjectKey.make(group))
-          last = group ?? item.key
+          // The folder as the listed object spells it. Both spellings have the same number of slashes.
+          else {
+            const depth = group.split("/").length - 1
+            folder.push(ObjectKey.make(`${item.key.split("/").slice(0, depth).join("/")}/`))
+          }
+          last = group ?? key
         }
         return { object, folder, cursor: Option.none() }
       }),
     headObject: (connection, { bucket, key }) =>
       request("headObject", connection, key, (server, _, fail) => {
-        const found = objectOf(server, bucket)?.get(key)
+        const found = objectOf(server, bucket, key)
         return found ? headOf(found) : fail(ProviderReason.NO_SUCH_KEY)
       }),
     getObject: (connection, { bucket, ifMatch, key, range }) =>
       request("getObject", connection, key, (server, _, fail) => {
-        const found = objectOf(server, bucket)?.get(key)
+        const found = objectOf(server, bucket, key)
         if (!found) return fail(ProviderReason.NO_SUCH_KEY)
         const stale = ifMatch !== undefined && ifMatch !== found.etag
         if (stale && server.setting.readIfMatch) return fail(ProviderReason.PRECONDITION_FAILED)
@@ -402,32 +429,39 @@ const make = Effect.sync(() => {
         const found = server.bucket.get(bucket)
         if (!found) return fail(ProviderReason.NO_SUCH_BUCKET)
         const { ifNoneMatch: mode } = server.setting
-        const stop = blocked("putObject", server, mode, ifNoneMatch === true, !found.object.has(key))
-        return stop ?? store(found, key, solid(byte), header, now)
+        const stop = blocked(
+          "putObject",
+          server,
+          mode,
+          ifNoneMatch === true,
+          !found.object.has(identityOf(server, key))
+        )
+        return stop ?? store(server, found, key, solid(byte), header, now)
       }),
     copyObject: (connection, { ifNoneMatch, source, sourceIfMatch, target }) =>
       request("copyObject", connection, target.key, (server, now, fail) => {
         const place = server.bucket.get(target.bucket)
-        const found = objectOf(server, source.bucket)?.get(source.key)
+        const found = objectOf(server, source.bucket, source.key)
         if (!place) return fail(ProviderReason.NO_SUCH_BUCKET)
         if (!found) return fail(ProviderReason.NO_SUCH_KEY)
         if (found.size > server.setting.copyLimit) return fail(ProviderReason.TOO_LARGE)
         const { ifNoneMatch: absent, sourceIfMatch: match } = server.setting
         const stop =
           blocked("copyObject", server, match, sourceIfMatch !== undefined, sourceIfMatch === found.etag) ??
-          blocked("copyObject", server, absent, ifNoneMatch === true, !place.object.has(target.key))
+          blocked("copyObject", server, absent, ifNoneMatch === true, !place.object.has(identityOf(server, target.key)))
         // A copy of a multipart object gets a new, plain ETag. That is why ETags are not checksums.
-        return stop ?? store(place, target.key, found.content, found.header, now)
+        return stop ?? store(server, place, target.key, found.content, found.header, now)
       }),
     deleteObject: (connection, { bucket, ifMatch, key }) =>
       request("deleteObject", connection, key, (server, _, fail) => {
         const place = server.bucket.get(bucket)
         if (!place) return fail(ProviderReason.NO_SUCH_BUCKET)
-        const found = place.object.get(key)
+        const identity = identityOf(server, key)
+        const found = place.object.get(identity)
         const holds = found === undefined || found.etag === ifMatch
         const stop = blocked("deleteObject", server, server.setting.ifMatch, ifMatch !== undefined, holds)
         if (stop) return stop
-        if (place.object.delete(key)) place.sorted = undefined
+        if (place.object.delete(identity)) place.sorted = undefined
       }),
     createUpload: (connection, { bucket, header, key }) =>
       request("createUpload", connection, key, (server, _, fail) => {
@@ -448,7 +482,7 @@ const make = Effect.sync(() => {
     copyPart: (connection, { number, range: asked, source, sourceIfMatch, target, whole }) =>
       request("copyPart", connection, target.key, (server, _, fail) => {
         const upload = server.upload.get(target.uploadId)
-        const found = objectOf(server, source.bucket)?.get(source.key)
+        const found = objectOf(server, source.bucket, source.key)
         if (!upload) return fail(ProviderReason.NO_SUCH_UPLOAD)
         if (!found) return fail(ProviderReason.NO_SUCH_KEY)
         const range = whole ? { start: 0, end: found.size - 1 } : asked
@@ -490,10 +524,16 @@ const make = Effect.sync(() => {
         }
         if (part.length === 0) return fail(ProviderReason.INVALID_PART)
         const { ifNoneMatch: mode } = server.setting
-        const stop = blocked("completeUpload", server, mode, ifNoneMatch === true, !place.object.has(key))
+        const stop = blocked(
+          "completeUpload",
+          server,
+          mode,
+          ifNoneMatch === true,
+          !place.object.has(identityOf(server, key))
+        )
         if (stop) return stop
         server.upload.delete(uploadId)
-        return store(place, key, content, upload.header, now, `"${hash(content)}-${part.length}"`)
+        return store(server, place, key, content, upload.header, now, `"${hash(content)}-${part.length}"`)
       }),
     abortUpload: (connection, { key, uploadId }) =>
       request("abortUpload", connection, key, ({ upload }) => {
@@ -520,17 +560,17 @@ const make = Effect.sync(() => {
         server.bucket.set(bucket, place)
         for (const { byte, header, key, modifiedEpoch, size } of seed) {
           const content = byte || !size ? solid(byte ?? new Uint8Array()) : [{ length: size, byte: null }]
-          store(place, key, content, header ?? { metadata: {} }, modifiedEpoch ?? now)
+          store(server, place, key, content, header ?? { metadata: {} }, modifiedEpoch ?? now)
         }
       }),
     key: (endpoint, bucket) =>
       Effect.sync(() => {
         const place = at(endpoint).bucket.get(bucket)
-        return place ? sortKey(place).map(({ key }) => key) : []
+        return place ? sortKey(place).flatMap(({ key }) => place.object.get(key)?.key ?? []) : []
       }),
     object: (endpoint, { bucket, key }) =>
       Effect.sync(() =>
-        Option.fromNullishOr(objectOf(at(endpoint), bucket)?.get(key)).pipe(
+        Option.fromNullishOr(objectOf(at(endpoint), bucket, key)).pipe(
           Option.map((found) => ({ ...headOf(found), byte: read(found.content) }))
         )
       ),

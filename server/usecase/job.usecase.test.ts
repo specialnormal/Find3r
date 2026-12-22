@@ -4,7 +4,7 @@ import { Digest, SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { JobReason, ProviderReason } from "@/shared/config/error.config"
-import { ItemOutcome, JobAction, JobLimit, JobState } from "@/shared/config/job.config"
+import { ItemOutcome, JobAction, JobLimit, JobPhase, JobState } from "@/shared/config/job.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { ConflictChoice, ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest, type Job } from "@/shared/dto/job.dto"
@@ -238,11 +238,12 @@ within("canceling waits for the request in flight, removes the parts and can be 
     yield* reached
     expect(yield* open).toHaveLength(1)
     const canceling = yield* Effect.forkChild(job.cancel({ jobId }))
-    yield* TestClock.adjust(10_000)
+    yield* TestClock.adjust(2_000)
     expect(yield* viewOf(jobId)).toMatchObject({ state: JobState.RUNNING })
     yield* release
     expect(yield* Fiber.join(canceling)).toMatchObject({
       state: JobState.CANCELED,
+      detail: null,
       action: [JobAction.RESUME, JobAction.DISMISS]
     })
     expect(yield* open).toEqual([])
@@ -253,6 +254,84 @@ within("canceling waits for the request in flight, removes the parts and can be 
     expect(yield* keys).toEqual(["a", "to/a"])
     expect(yield* Effect.flip(job.cancel({ jobId }))).toMatchObject(wrong)
     expect(yield* Effect.flip(job.resume({ jobId }))).toMatchObject(wrong)
+  })
+)
+
+const move = (key: string, prefix: string) => {
+  const { source, target } = copy(key, prefix)
+  return JobRequest.cases.Move.make({ source, target })
+}
+/** Lets everything go on that waits for nothing but its turn. */
+const breathe = Effect.gen(function* () {
+  for (let turn = 0; turn < 50; turn++) yield* Effect.andThen(Effect.yieldNow, TestClock.adjust(10))
+})
+/** Cancels while a provider says nothing, and lets a few seconds pass. */
+const cancelSilent = Effect.gen(function* () {
+  const job = yield* JobUsecase
+  const canceling = yield* Effect.forkChild(job.cancel({ jobId }), { startImmediately: true })
+  yield* TestClock.adjust(5_000)
+  yield* breathe
+  expect(canceling.pollUnsafe()).toBeDefined()
+  return yield* Fiber.join(canceling)
+})
+
+within("a cancel does not wait for a provider that never answers a copy, and keeps the source", () =>
+  Effect.gen(function* () {
+    yield* seed("a")
+    const { release } = yield* hold("copyObject").pipe(
+      Effect.tap(({ reached }) => Effect.andThen(start(move("a", "to/")), reached))
+    )
+    const canceled = yield* cancelSilent
+    expect(canceled).toMatchObject({ state: JobState.CANCELED, phase: JobPhase.TRANSFER })
+    expect(canceled.detail).toContain("did not answer")
+    expect(yield* keys).toEqual(["a"])
+
+    // Nobody here writes to the same place while the copy may still land there.
+    yield* seed("b/a")
+    yield* start(copy("b/a", "to/"), later)
+    yield* breathe
+    expect(yield* viewOf(later)).toMatchObject({ state: JobState.RUNNING })
+    yield* release
+    expect(yield* until(later, JobState.WAITING)).toMatchObject({ conflict: { name: "to/a" } })
+    expect(yield* keys).toEqual(["a", "b/a", "to/a"])
+    expect(yield* calls("copyObject")).toEqual(["to/a"])
+  })
+)
+
+within("a canceled move that is resumed takes a late copy for its own", (store) =>
+  Effect.gen(function* () {
+    yield* seed("a")
+    const job = yield* JobUsecase
+    const { reached, release } = yield* hold("copyObject")
+    yield* start(move("a", "to/"))
+    yield* reached
+    yield* cancelSilent
+    yield* job.resume({ jobId })
+    yield* breathe
+    expect(yield* keys).toEqual(["a"])
+    yield* TestClock.adjust(60_000)
+    yield* release
+    yield* until(jobId, JobState.SUCCEEDED)
+    expect(yield* keys).toEqual(["to/a"])
+    expect(yield* calls("copyObject")).toEqual(["to/a"])
+    expect(store.get(jobId)?.entry.filter(({ _tag }) => _tag === "Done")).toHaveLength(2)
+  })
+)
+
+within("parts of a canceled copy that arrive late are removed as well", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed(large)
+    const { reached, release } = yield* hold("copyPart")
+    yield* start(move("a", "to/"))
+    yield* reached
+    expect(yield* cancelSilent).toMatchObject({ state: JobState.CANCELED })
+    expect(yield* keys).toEqual(["a"])
+    const before = (yield* calls("abortUpload")).length
+    yield* release
+    yield* breathe
+    expect((yield* calls("abortUpload")).length).toBe(before + 1)
+    expect(yield* memory.openUpload(endpoint)).toEqual([])
   })
 )
 

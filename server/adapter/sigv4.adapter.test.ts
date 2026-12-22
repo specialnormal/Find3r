@@ -4,7 +4,7 @@ import { Digest, Mac, SecureRandom } from "effect/crypto"
 
 import { EncodeKey } from "@/shared/dto/key.dto"
 
-import { EncodeQuery, HashPayload, HeaderText, HeaderWire, Sign, UnsignedPayload } from "./sigv4.adapter"
+import { EncodeQuery, HashPayload, HeaderText, HeaderWire, MetadataText, Sign, UnsignedPayload } from "./sigv4.adapter"
 
 const layer = Layer.merge(Digest.layerWebCrypto, Mac.layerWebCrypto).pipe(Layer.provide(SecureRandom.layerWebCrypto))
 
@@ -131,4 +131,49 @@ it("carries readable text in headers as UTF-8 bytes and reads it back", () => {
   expect(HeaderText(HeaderWire("ก.txt"))).toBe("ก.txt")
   expect(HeaderText("caf\u00e9")).toBe("café")
   expect(HeaderText("plain")).toBe("plain")
+})
+
+it("reads metadata as Cloudflare R2 answers it", () => {
+  const thai =
+    "=?utf-8?Q?=E0=B8=AA=E0=B8=A7=E0=B8=B1=E0=B8=AA=E0=B8=94=E0=B8=B5?= =?utf-8?Q?_=E0=B8=8A=E0=B8=B2=E0=B8=A7=E0=B9=82=E0=B8=A5=E0=B8=81?="
+  for (const strict of [true, false]) {
+    expect(MetadataText(thai, strict)).toBe("สวัสดี ชาวโลก")
+    expect(MetadataText("=?utf-8?Q?caf=C3=A9?=", strict)).toBe("café")
+  }
+  // This text is also what Amazon makes of an é, and only R2 is known not to do that.
+  expect(MetadataText("=?utf-8?Q?=C3=83=C2=A9?=", true)).toBe("Ã©")
+  expect(MetadataText("=?utf-8?Q?=C3=83=C2=A9?=", false)).toBe("é")
+})
+
+it("reads metadata as Amazon S3 answers it, which took our UTF-8 for Latin-1", () => {
+  const thai =
+    "=?UTF-8?B?w6DCuMKqw6DCuMKnw6DCuMKxw6DCuMKqw6DCuMKUw6DCuMK1?= =?UTF-8?B?IMOgwrjCisOgwrjCssOgwrjCp8OgwrnCgsOgwrjCpcOgwrjCgQ==?="
+  expect(MetadataText(thai, false)).toBe("สวัสดี ชาวโลก")
+  // Written by a program that encoded it, so Amazon had the right text.
+  expect(MetadataText("=?UTF-8?B?4Liq4Lin4Lix4Liq4LiU4Li1?=", false)).toBe("สวัสดี")
+})
+
+it("joins encoded words before it reads them, and leaves alone what it does not understand", () => {
+  const read = (text: string) => MetadataText(text, false)
+  expect(read("=?utf-8?q?caf=c3?= \t =?UTF-8?B?qQ==?=")).toBe("café")
+  expect(read("a =?utf-8?Q?=E0=B8=81?= b")).toBe("a ก b")
+  expect(read("=?utf-8?Q?=E0=B8=81?= x =?utf-8?Q?=E0=B8=82?=")).toBe("ก x ข")
+  expect(read("=?utf-8*th?Q?=E0=B8=81?=")).toBe("ก")
+  for (const same of [
+    "plain",
+    "ก",
+    "=?utf-8?Q?=E0=B8?=",
+    "=?utf-8?Q?=E0=B8=81?= =?utf-8?Q?=E0?=",
+    "=?utf-8?Q?=G1?=",
+    "=?utf-8?B?4LiB*?=",
+    "=?utf-8?X?abc?=",
+    "=?iso-8859-1?Q?caf=E9?=",
+    "=?utf-8?Q?=E0=B8=81",
+    "x=?utf-8?Q?=E0=B8=81?=",
+    "=?utf-8?Q?=E0=B8=81=0D=0Ax?=",
+    // Nobody encodes plain ASCII, so somebody wrote this text as it stands.
+    "=?utf-8?Q?plain?="
+  ]) {
+    expect(read(same)).toBe(same)
+  }
 })

@@ -5,6 +5,7 @@ import { JobKind, JobLimit, JobState } from "@/shared/config/job.config"
 import type { ConflictChoice } from "@/shared/config/transfer.config"
 import { StateError } from "@/shared/dto/error.dto"
 import type { Job, JobId, JobQuestion } from "@/shared/dto/job.dto"
+import { NormalKey } from "@/shared/dto/key.dto"
 
 import { JournalEntry, ToLine } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
@@ -32,6 +33,8 @@ export interface JobRecord {
   heard: number | undefined
   /** A dismissal failed to abort an upload once. The user may insist. */
   warned: boolean
+  /** Requests that a cancel left behind because the provider did not answer them. */
+  silent: number
 }
 
 export interface JobRegistryInterface {
@@ -52,7 +55,7 @@ export interface JobRegistryInterface {
    * One change of an object at a time, whichever job or upload makes it: the last look and the change behind it are
    * one step for everyone here, also on a provider that ignores conditions. Name every object that the change relies
    * on. They are taken in one order, so that two callers cannot wait for each other. A bucket goes by its name alone,
-   * since two remotes may be one server. Never nest it, and never ask for it while holding bytes of the budget.
+   * since two remotes may be one server, and a key by its normal form, since that may be one object. Never nest it, and never ask for it while holding bytes of the budget.
    */
   readonly alone: <A, E, R>(
     object: ReadonlyArray<ObjectAddress>,
@@ -91,7 +94,8 @@ const make = Effect.gen(function* () {
         flight: MakeFlight(),
         gate: Semaphore.makeUnsafe(1),
         heard: undefined,
-        warned: false
+        warned: false,
+        silent: 0
       }
       held.set(fold.jobId, record)
       return record
@@ -207,7 +211,7 @@ const make = Effect.gen(function* () {
       ),
     exclusive: (jobId, effect) => mutex.run(jobId, effect),
     alone: (object, effect) =>
-      Array.from(new Set(object.map(({ bucket, key }) => `${bucket}/${key}`)))
+      Array.from(new Set(object.map(({ bucket, key }) => `${bucket}/${NormalKey(key)}`)))
         .sort()
         .reduceRight((inner, name) => changing.run(name, inner), effect),
     view,

@@ -4,6 +4,7 @@ import { JobReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobKind, JobLimit, JobState } from "@/shared/config/job.config"
 import { JobNotFound, JobRejected } from "@/shared/dto/error.dto"
 import type { JobId } from "@/shared/dto/job.dto"
+import { NormalKey } from "@/shared/dto/key.dto"
 
 import type { Call } from "../entity/call.entity"
 import { JournalEntry, type Place } from "../entity/job.entity"
@@ -36,7 +37,7 @@ const reject = (reason: JobReason, detail: string) => new JobRejected({ reason, 
 
 /**
  * What a job reads and changes. A bucket goes by its name alone, because two remotes may be one server: waiting
- * for nothing now and then costs less than two jobs in one folder.
+ * for nothing now and then costs less than two jobs in one folder. For the same reason the spelling of a key is ignored.
  */
 const territoryOf = ({ item }: JobFold): ReadonlyArray<Territory> => {
   const group = new Map<string, string[]>()
@@ -44,7 +45,7 @@ const territoryOf = ({ item }: JobFold): ReadonlyArray<Territory> => {
     if (!place) return
     const [name, text] =
       place._tag === "Remote"
-        ? [`bucket ${place.ref.bucket}`, place.ref.key]
+        ? [`bucket ${place.ref.bucket}`, NormalKey(place.ref.key)]
         : // The Mac's disk ignores case, so the lane does too.
           ["disk", `${place.directory}/${place.name}`.normalize("NFC").toLowerCase()]
     const slot = `${side} ${name}`
@@ -186,7 +187,8 @@ const make = Effect.gen(function* () {
         const { fold } = record
         if (fold.state === JobState.CANCELED) return
         if (!IsActive(fold)) return yield* reject(JobReason.WRONG_STATE, "The job is not running.")
-        // Waits for the requests in flight. The worker may also finish its last item just now.
+        record.silent = 0
+        // Waits for the requests in flight, but not for long. The worker may also finish its last item just now.
         if (record.worker) yield* Fiber.interrupt(record.worker)
         if (!IsActive(fold)) return
         yield* record.flight.alone(
@@ -194,8 +196,13 @@ const make = Effect.gen(function* () {
             // A browser's last part may have finished its upload just now.
             if (!IsActive(fold)) return
             const left = yield* worker.abort(record)
-            const detail = left === undefined ? undefined : `Some uploaded parts are still at the provider. ${left}`
-            yield* registry.enter(record, JobState.CANCELED, detail)
+            const detail = [
+              ...(record.silent > 0
+                ? ["The provider did not answer a request in time. A copy may still appear at the destination."]
+                : []),
+              ...(left === undefined ? [] : [`Some uploaded parts are still at the provider. ${left}`])
+            ].join(" ")
+            yield* registry.enter(record, JobState.CANCELED, detail === "" ? undefined : detail)
           })
         )
       }, Effect.uninterruptible)

@@ -20,6 +20,7 @@ import {
   EncodeKey,
   IsAddressable,
   KeyPrefix,
+  NormalKey,
   ObjectKey,
   ParentPrefix,
   type BucketName
@@ -28,7 +29,7 @@ import type { Location } from "@/shared/dto/object.dto"
 import type { Guard, RemoteId } from "@/shared/dto/remote.dto"
 
 import type { Call } from "../entity/call.entity"
-import type { Connection } from "../entity/connection.entity"
+import { IsCloudflare, KeyIdentity, type Connection } from "../entity/connection.entity"
 import { DiskReason, type DiskError, type DiskFile } from "../entity/disk.entity"
 import { JournalEntry, Place } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
@@ -104,6 +105,15 @@ export const CommonPrefix = (text: ReadonlyArray<string>): string => {
   return common.replace(/%[0-9A-F]?$/, "")
 }
 
+/** What stands after a folder in the key of something in it. Two spellings differ in length, but not in slashes. */
+const restOf = (start: string, key: string) =>
+  start.endsWith("/")
+    ? key
+        .split("/")
+        .slice(start.split("/").length - 1)
+        .join("/")
+    : ""
+
 const toPlanFailure = ({ detail, reason }: DiskError) =>
   reason === DiskReason.UNSAFE
     ? reject(JobReason.UNSAFE_PATH, detail)
@@ -118,35 +128,42 @@ export const MakePlanner = Effect.gen(function* () {
   const registry = yield* JobRegistry
   const zone = yield* DateTime.CurrentTimeZone
 
-  /** The current versions of these keys. Absent ones are left out. */
+  /** The current versions of these keys, by `KeyIdentity`. Absent ones are left out. */
   const lookup = Effect.fnUntraced(function* (
     connection: Connection,
     bucket: BucketName,
     key: ReadonlyArray<ObjectKey>
   ) {
+    const identity = KeyIdentity(connection)
     const found = new Map<string, ObjectEntry>()
     if (key.length <= PlanConfig.HEAD) {
       yield* Effect.forEach(
         key,
         Effect.fnUntraced(function* (one) {
           const head = yield* Steady(object.head(connection, { bucket, key: one }))
-          if (Option.isSome(head)) found.set(one, head.value)
+          if (Option.isSome(head)) found.set(identity(one), head.value)
         }),
         { concurrency: PlanConfig.HEAD_CONCURRENCY, discard: true }
       )
       return found
     }
-    const wanted = new Set<string>(key)
-    const parent = new Set(key.map(ParentPrefix))
+    const wanted = new Set(key.map(identity))
+    const parent = new Set(key.map((one) => identity(ParentPrefix(one))))
     const [only] = parent
     const together = parent.size === 1 && only !== undefined
-    const prefix = KeyPrefix.make(together ? only : CommonPrefix(key))
+    const common = CommonPrefix(Array.from(wanted))
+    // Within a name, the start of one spelling need not be the start of another.
+    const start = IsCloudflare(connection) ? common.slice(0, common.lastIndexOf("/") + 1) : common
+    const prefix = KeyPrefix.make(together ? only : start)
     let cursor: string | undefined
     do {
       const page = yield* Steady(
         object.page(connection, { bucket, prefix, delimiter: together, ...(cursor === undefined ? {} : { cursor }) })
       )
-      for (const one of page.object) if (wanted.has(one.key)) found.set(one.key, one)
+      for (const one of page.object) {
+        const name = identity(one.key)
+        if (wanted.has(name)) found.set(name, one)
+      }
       cursor = Option.getOrUndefined(page.cursor)
     } while (cursor !== undefined && found.size < wanted.size)
     return found
@@ -160,10 +177,11 @@ export const MakePlanner = Effect.gen(function* () {
     progress: Progress
   ) {
     const picked = selection._tag === "Pick"
-    const chosen = Array.from(new Set(yield* listing.expand(selection)))
-    const folder = new Set<string>(chosen.filter((key) => key.endsWith("/")))
+    const identity = KeyIdentity(connection)
+    const chosen = new Map((yield* listing.expand(selection)).map((key) => [identity(key), key])).values().toArray()
+    const folder = new Set(chosen.filter((key) => key.endsWith("/")).map(identity))
     const covered = (key: string) => {
-      for (let parent: string = ParentPrefix(key); parent !== ""; parent = ParentPrefix(parent)) {
+      for (let parent: string = ParentPrefix(identity(key)); parent !== ""; parent = ParentPrefix(parent)) {
         if (folder.has(parent)) return true
       }
       return false
@@ -182,7 +200,7 @@ export const MakePlanner = Effect.gen(function* () {
     for (const key of usable) {
       const entry: ObjectEntry[] = []
       if (!key.endsWith("/")) {
-        const found = version.get(key)
+        const found = version.get(identity(key))
         if (found) {
           entry.push(found)
           yield* progress(found.size)
@@ -220,6 +238,13 @@ export const MakePlanner = Effect.gen(function* () {
   const unproven = (guard: Guard, name: ReadonlyArray<keyof Guard>) =>
     name.some((one) => guard[one] !== GuardState.PROVEN)
 
+  /** Says why, because two spellings of one name look the same on the screen. */
+  const twice = (key: ObjectKey, other: ObjectKey | undefined) =>
+    reject(
+      JobReason.DUPLICATE_TARGET,
+      `Two items would become ${DisplayKey(key)}.${other === undefined || other === key ? "" : " Their names differ only in how an accent is stored, which this provider takes for one name. Rename one of them first."}`
+    )
+
   /** Whether both ends reach one bucket, so that equal keys would be one object. */
   const samePlace = Effect.fnUntraced(function* (
     from: Connection,
@@ -251,6 +276,8 @@ export const MakePlanner = Effect.gen(function* () {
   ) {
     const [from, to] = [yield* server(source.remoteId), yield* server(target.remoteId)]
     const root = yield* gather(from, source, notice, progress)
+    /** What makes a destination one object. When both ends are one place, it is the same for the source. */
+    const identity = KeyIdentity(to)
     const same = yield* samePlace(from, source.bucket, to, target.bucket, root)
 
     const inside = source.remoteId === target.remoteId
@@ -265,25 +292,25 @@ export const MakePlanner = Effect.gen(function* () {
       notice.add(JobNotice.RACE)
     }
 
-    const own = new Set<string>(root.flatMap(({ entry }) => entry.map(({ key }) => key)))
-    const taken = new Set<string>()
+    const own = new Set(root.flatMap(({ entry }) => entry.map(({ key }) => identity(key))))
+    const taken = new Map<string, ObjectKey>()
     const pair: Array<{ readonly entry: ObjectEntry; readonly key: ObjectKey }> = []
     /** Destinations looked up together: all single objects, then each folder by itself. */
     const group = new Map<string, ObjectKey[]>()
     for (const { entry, key: start } of root) {
       const next = rename(start)
-      if (same && start.endsWith("/") && next !== start && next.startsWith(start)) {
+      const [before, after] = [identity(start), identity(next)]
+      if (same && start.endsWith("/") && after !== before && after.startsWith(before)) {
         return yield* reject(JobReason.SELF_NESTING, `${DisplayName(start)} cannot go into itself.`)
       }
       for (const one of entry) {
-        const key = yield* toKey(`${next}${one.key.slice(start.length)}`)
-        if (same && key === one.key) {
+        const key = yield* toKey(`${next}${restOf(start, one.key)}`)
+        const name = identity(key)
+        if (same && name === identity(one.key)) {
           return yield* reject(JobReason.SAME_OBJECT, `${DisplayName(start)} is already there.`)
         }
-        if (taken.has(key) || (same && own.has(key))) {
-          return yield* reject(JobReason.DUPLICATE_TARGET, `Two items would become ${DisplayKey(key)}.`)
-        }
-        taken.add(key)
+        if (taken.has(name) || (same && own.has(name))) return yield* twice(key, taken.get(name))
+        taken.set(name, key)
         pair.push({ entry: one, key })
         const slot = start.endsWith("/") ? start : ""
         const list = group.get(slot)
@@ -302,8 +329,14 @@ export const MakePlanner = Effect.gen(function* () {
     return {
       root,
       draft: yield* Effect.forEach(pair, ({ entry, key }) => {
-        const found = existing.get(key)
-        if (!inside && found && key === entry.key && IsVersion(entry, found) && !isMarker(entry)) {
+        const found = existing.get(identity(key))
+        if (
+          !inside &&
+          found &&
+          NormalKey(key) === NormalKey(entry.key) &&
+          IsVersion(entry, found) &&
+          !isMarker(entry)
+        ) {
           return reject(JobReason.SAME_OBJECT, `${DisplayKey(key)} looks like the same object on both remotes.`)
         }
         return Effect.succeed<Draft>({
@@ -387,8 +420,9 @@ export const MakePlanner = Effect.gen(function* () {
   ): Effect.fn.Return<Manifest, PlanFailure> {
     if (!IsAddressable(target.prefix)) return yield* new ObjectUnaddressable({ key: target.prefix })
     const connection = yield* server(target.remoteId)
+    const identity = KeyIdentity(connection)
     const notice = new Set<JobNotice>()
-    const taken = new Set<string>()
+    const taken = new Map<string, ObjectKey>()
     const pair: Array<{ readonly file: DiskFile; readonly key: ObjectKey }> = []
     const group = new Map<string, ObjectKey[]>()
     const label: string[] = []
@@ -409,10 +443,8 @@ export const MakePlanner = Effect.gen(function* () {
       for (const found of file) {
         if (found.folder && filled.has(found.name)) continue
         const key = yield* toKey(`${target.prefix}${EncodeKey(found.name)}${found.folder ? "/" : ""}`)
-        if (taken.has(key)) {
-          return yield* reject(JobReason.DUPLICATE_TARGET, `Two items would become ${DisplayKey(key)}.`)
-        }
-        taken.add(key)
+        if (taken.has(identity(key))) return yield* twice(key, taken.get(identity(key)))
+        taken.set(identity(key), key)
         pair.push({ file: found, key })
         const slot = top.folder ? one : ""
         const list = group.get(slot)
@@ -441,7 +473,7 @@ export const MakePlanner = Effect.gen(function* () {
         etag: null,
         modifiedEpoch: file.modifiedEpoch,
         marker: file.folder,
-        existing: occupied(existing.get(key), file.folder)
+        existing: occupied(existing.get(identity(key)), file.folder)
       }))
     }
   })
@@ -499,7 +531,7 @@ export const MakePlanner = Effect.gen(function* () {
       entry.map((one) => ({
         entry: one,
         marker: isMarker(one),
-        name: DisplayKey(`${nameOf(start)}${one.key.slice(start.length)}`.replace(/\/$/, ""))
+        name: DisplayKey(`${nameOf(start)}${restOf(start, one.key)}`.replace(/\/$/, ""))
       }))
     )
     for (const { entry, name } of pair) {
@@ -594,8 +626,9 @@ export const MakePlanner = Effect.gen(function* () {
               return Effect.andThen(Queue.offer(queue, PlanEvent.cases.Counting.make({ count, size })), Effect.yieldNow)
             })
           const connection = yield* Effect.forEach(new Set(RemoteOf(request)), remote.connect)
-          const address = connection.map(({ addressing, endpoint, region, remoteId }) => ({
+          const address = connection.map(({ addressing, endpoint, provider, region, remoteId }) => ({
             remoteId,
+            provider,
             endpoint,
             region,
             addressing

@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Option, Redacted, Stream } from "effect"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { Addressing } from "@/shared/config/remote.config"
+import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
@@ -14,6 +14,7 @@ const endpoint = "https://one.test"
 const bucket = BucketName.make("photo")
 const connection = {
   remoteId: RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"),
+  provider: Provider.CUSTOM,
   endpoint,
   region: "us-east-1",
   addressing: Addressing.PATH,

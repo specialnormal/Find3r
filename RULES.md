@@ -32,6 +32,23 @@ other keys. An ETag identifies a version within one remote only and is not a che
 A version is ETag, size and time together, compared by [`IsVersion`](server/entity/object.entity.ts) and nothing else.
 The ETag of a small object covers its bytes only, so the same bytes written again with other metadata keep it. Times
 count by the second, because HEAD has no milliseconds and a listing does.
+
+Cloudflare R2 takes all Unicode spellings of a name for
+[one object](https://developers.cloudflare.com/r2/reference/unicode-interoperability/) and lists the spelling written
+last. Everywhere else a key is its bytes. [`KeyIdentity`](server/entity/connection.entity.ts) is therefore the only way
+to ask whether two keys are one object: it folds to NFC on R2 and nowhere else. Its result is for comparing and is
+never sent. Without it, a rename to the other spelling copied an object onto itself and then deleted it.
+
+- A server is R2 when its remote is set to R2 or its host ends in `.r2.cloudflarestorage.com`. The host catches a
+  remote saved as "custom", and the setting catches R2 behind a proxy.
+- R2 that shows neither sign is held by a last guard: no source is deleted when its copy has an equal version under a
+  key that differs only in spelling. Two spellings on a server that keeps them apart meet this guard too when both were
+  written in the same second. The move then keeps the source, which is the safe mistake.
+- Locks, refreshes of listings and free names for Keep Both fold everywhere. Folding too much costs a short wait there.
+- Two spellings that would meet on R2 stop the job before it starts, as two items with one destination. A conflict
+  answer could only choose which of them to lose.
+- Cloudflare does not say how a prefix is matched or where a folded name stands in a listing. A search in a listing
+  therefore never ends its prefix inside a name on R2. The memory server folds prefixes, which is an assumption.
 See [S3 adapter](plan/spec/finder/spec.md#s3-adapter).
 
 ## Writes state what they expect
@@ -59,6 +76,15 @@ freely; a part is repeated only after a clear refusal. Garage answers 503 under 
 - Garage says `AccessDenied` for a wrong secret too. [`fault.adapter.ts`](server/adapter/fault.adapter.ts) reads its
   message to tell the two apart, and HEAD has no message, so a HEAD alone still reports a denial.
 - Whitespace in a header is folded in the signature only. Folding what is sent would change stored metadata.
+- We send metadata beyond ASCII as raw UTF-8. R2 and Amazon answer it as RFC 2047 words, and Amazon also takes our
+  bytes for Latin-1 first. `MetadataText` in [`sigv4.adapter.ts`](server/adapter/sigv4.adapter.ts) decodes the words
+  and then undoes Latin-1, or a move would find other metadata on the copy and keep its source. Both steps leave alone
+  whatever is not complete and valid. The second is ambiguous: text that really is `Ã©` reads as `é`. R2 is known to
+  keep the text, so the step is left out for encoded words there. Only `x-amz-meta-*` is decoded, because no provider
+  documents more.
+- A value that looks like an encoded word itself reads as its text when that goes beyond ASCII. Words of plain ASCII
+  stay as they are, since no provider makes them. R2 and Amazon decode those on write, so a move of one to them reports
+  other metadata and keeps the source.
 - A HEAD refused for its region has no body to name the right one, so the client asks for the bucket's location.
 - [`s3.bun.adapter.ts`](server/adapter/s3.bun.adapter.ts) turns off redirects and decompression. Its tests are live.
 
@@ -109,7 +135,11 @@ that needs some to recover. A finish or abort also cuts short the requests it ma
 [`transfer.usecase.test.ts`](server/usecase/transfer.usecase.test.ts) tries random orders of calls.
 
 Only the request that changes something is uninterruptible, together with the journal line that names a new multipart
-upload. A cancel therefore waits for requests in flight, and no part is left at the provider without a record.
+upload. A cancel waits 3 seconds for a write in flight (`patient` in the worker), because R2 was seen to leave a copy
+unanswered for minutes. A write left behind may still work, so it keeps its locks until it ends: nobody in this process
+touches that object before. A part that arrives late has its upload aborted again, and the job says that a copy may
+still appear. Its attempt stays in the journal, so a resume looks before it copies. Deletes are waited for to the end,
+because the user must know what is gone.
 
 The race notice stays for copies inside one remote and for Replace even where every guard is proven, because neither
 can carry a condition for the destination. Two more moments belong to other programs alone: after the last look before
@@ -254,7 +284,8 @@ Two checks are too slow or need an account, so a person runs them:
   unless the provider clearly says that the bucket never kept versions. R2 has no versions and may refuse the question
   (403 `AccessDenied`) or not know it, so its key file must lead to `r2.cloudflarestorage.com`. The check assumes that
   nobody else writes below the prefix meanwhile, which is a random UUID that nobody else knows. Everything printed
-  goes through one filter, and a provider's own message is never printed.
+  goes through one filter, and a provider's own message is never printed. Two spellings of one name must be one object
+  on R2 and two elsewhere, which is how a change of that behaviour would show.
 
 ## Time
 

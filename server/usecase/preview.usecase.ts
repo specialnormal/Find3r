@@ -3,7 +3,7 @@ import { Context, Effect, Layer, Option, Scope, Semaphore } from "effect"
 import { StateReason } from "@/shared/config/error.config"
 import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { ObjectNotFound, ObjectUnaddressable, StateError } from "@/shared/dto/error.dto"
-import { DisplayName, IsAddressable } from "@/shared/dto/key.dto"
+import { DisplayName, IsAddressable, NormalKey } from "@/shared/dto/key.dto"
 import type { ObjectRef } from "@/shared/dto/object.dto"
 import type { Preview } from "@/shared/dto/preview.dto"
 
@@ -97,7 +97,8 @@ const make = Effect.gen(function* () {
     describe: (ref) => Effect.map(look(ref), ({ head }) => describe(ref, head)),
     fetch: (ref) =>
       mutex.run(
-        `${ref.remoteId}/${ref.bucket}/${ref.key}`,
+        // Two spellings may be one object, whose copy has one place.
+        `${ref.remoteId}/${ref.bucket}/${NormalKey(ref.key)}`,
         // The object may be replaced between the look and the download. The second look sees the new one.
         Effect.catchTag(save(ref), "ObjectChanged", () => save(ref)).pipe(
           Effect.catchTags({

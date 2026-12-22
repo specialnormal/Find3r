@@ -49,8 +49,8 @@ export const RemoteMemoryFrom = ({ broken = [], remote = [] }: RemoteMemoryOptio
           const entry = yield* find(remoteId)
           if (!entry) return yield* unusable("The document cannot be read.")
           if (Option.isNone(entry.credential)) return yield* unusable("The remote has no credential.")
-          const { addressing, endpoint, region } = entry.setting
-          return { remoteId, endpoint, region, addressing, credential: entry.credential.value }
+          const { addressing, endpoint, provider, region } = entry.setting
+          return { remoteId, provider, endpoint, region, addressing, credential: entry.credential.value }
         }),
       save: (setting, credential) =>
         Effect.suspend(() => {

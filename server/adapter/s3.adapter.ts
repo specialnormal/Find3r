@@ -7,7 +7,7 @@ import { Addressing } from "@/shared/config/remote.config"
 import type { ValueOf } from "@/shared/config/value.config"
 import { IsAddressable, type BucketName, type KeyPrefix, type ObjectKey } from "@/shared/dto/key.dto"
 
-import type { Connection } from "../entity/connection.entity"
+import { IsCloudflare, type Connection } from "../entity/connection.entity"
 import type {
   ByteRange,
   ObjectAddress,
@@ -18,7 +18,15 @@ import type {
   UploadedPart
 } from "../entity/object.entity"
 import { IsUnopened, ReasonOf } from "./fault.adapter"
-import { EncodeQuery, EncodeQueryText, HeaderText, HeaderWire, Sign, UnsignedPayload } from "./sigv4.adapter"
+import {
+  EncodeQuery,
+  EncodeQueryText,
+  HeaderText,
+  HeaderWire,
+  MetadataText,
+  Sign,
+  UnsignedPayload
+} from "./sigv4.adapter"
 import {
   DecodeBucketList,
   DecodeFailure,
@@ -259,13 +267,19 @@ type HeaderMap = Readonly<Record<string, string | undefined>>
 const countOf = (text: string | undefined) => (text !== undefined && /^\d+$/.test(text) ? Number(text) : undefined)
 
 /** None when the response lacks a fact that every object has. */
-const headOf = (key: ObjectKey, header: HeaderMap, size: number | undefined): Option.Option<ObjectHead> => {
+const headOf = (
+  connection: Connection,
+  key: ObjectKey,
+  header: HeaderMap,
+  size: number | undefined
+): Option.Option<ObjectHead> => {
   const etag = header["etag"]
   const modifiedEpoch = Date.parse(header["last-modified"] ?? "")
   if (size === undefined || etag === undefined || Number.isNaN(modifiedEpoch)) return Option.none()
+  const exact = IsCloudflare(connection)
   const metadata = Object.entries(header).flatMap(([name, value]) =>
     name.startsWith(metadataPrefix) && value !== undefined
-      ? [[name.slice(metadataPrefix.length), HeaderText(value)]]
+      ? [[name.slice(metadataPrefix.length), MetadataText(value, exact)]]
       : []
   )
   const named = headerPair.flatMap(([name, field]) => {
@@ -555,7 +569,7 @@ const makeS3 = Effect.gen(function* () {
       return Effect.gen(function* () {
         yield* check(call, address)
         const { headers, status } = yield* header(connection, call)
-        const head = headOf(address.key, headers, countOf(headers["content-length"]))
+        const head = headOf(connection, address.key, headers, countOf(headers["content-length"]))
         return Option.isSome(head)
           ? head.value
           : yield* fault(call, ProviderReason.PROTOCOL, "incomplete object headers", { status })
@@ -582,7 +596,7 @@ const makeS3 = Effect.gen(function* () {
         const declared = countOf(headers["content-length"])
         const [, start, end, total] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(headers["content-range"] ?? "") ?? []
         const size = status === 206 ? countOf(total) : declared
-        const found = headOf(key, headers, size)
+        const found = headOf(connection, key, headers, size)
         if (Option.isNone(found) || size === undefined) return yield* protocol("incomplete object headers")
         const first = range?.start ?? 0
         const last = Math.min(range?.end ?? size - 1, size - 1)

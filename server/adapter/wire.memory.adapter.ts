@@ -1,16 +1,17 @@
-import { Effect, Layer, Option, Redacted, Stream } from "effect"
+import { Effect, Layer, Option, Redacted, Result, Stream } from "effect"
 import type { Digest, Mac } from "effect/crypto"
+import { Base64 } from "effect/encoding"
 import { HttpClient, HttpClientResponse, type HttpClientRequest } from "effect/http"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { Addressing } from "@/shared/config/remote.config"
+import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId, type Credential } from "@/shared/dto/remote.dto"
 
 import type { Connection } from "../entity/connection.entity"
 import type { ObjectEntry, ObjectHead } from "../entity/object.entity"
 import { S3, type S3Error } from "./s3.adapter"
-import { S3Memory } from "./s3.memory.adapter"
+import { MetadataForm, S3Memory } from "./s3.memory.adapter"
 import { HeaderText, HeaderWire, Sign } from "./sigv4.adapter"
 import { ReadXml } from "./xml.adapter"
 
@@ -48,7 +49,40 @@ const entry = ({ etag, key, modifiedEpoch, size }: ObjectEntry) =>
     tag("Size", `${size}`)
   )
 
-const headerOf = ({ etag, header, modifiedEpoch }: ObjectHead): Record<string, string> => {
+/** What the provider keeps of a metadata header, as text. Amazon and R2 both undo RFC 2047 words first. */
+const keep = (form: MetadataForm, wire: string) => {
+  if (form === MetadataForm.RAW) return HeaderText(wire)
+  const text = form === MetadataForm.WORD_B ? wire : HeaderText(wire)
+  const word = /=\?utf-8\?([qb])\?([^?]*)\?=/i.exec(text)
+  if (word?.[0] !== text) return text
+  const content = word[2] ?? ""
+  const byte =
+    word[1]?.toLowerCase() === "b"
+      ? Result.getOrElse(Base64.decode(content), () => new Uint8Array())
+      : Uint8Array.from(
+          content
+            .replaceAll("_", " ")
+            .replace(/=([0-9A-F]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))),
+          (letter) => letter.charCodeAt(0)
+        )
+  return new TextDecoder().decode(byte)
+}
+/** How the provider answers it, copied from real answers of Amazon S3 and Cloudflare R2. */
+const show = (form: MetadataForm, text: string) => {
+  if (form === MetadataForm.RAW || !/[^\0-\x7f]/.test(text)) return HeaderWire(text)
+  const encode = (one: string) => {
+    if (form === MetadataForm.WORD_B) return `=?UTF-8?B?${Base64.encode(new TextEncoder().encode(one))}?=`
+    const letter = Array.from(HeaderWire(one), (byte) => {
+      if (byte === " ") return "_"
+      return /[A-Za-z0-9]/.test(byte) ? byte : `=${byte.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`
+    })
+    return `=?utf-8?Q?${letter.join("")}?=`
+  }
+  // A space goes with the word behind it.
+  return (text.match(/ *[^ ]+| +$/g) ?? []).map(encode).join(" ")
+}
+
+const headerOf = ({ etag, header, modifiedEpoch }: ObjectHead, form: MetadataForm): Record<string, string> => {
   const { cacheControl, contentDisposition, contentEncoding, contentLanguage, contentType, metadata } = header
   const named = {
     "content-type": contentType,
@@ -63,7 +97,7 @@ const headerOf = ({ etag, header, modifiedEpoch }: ObjectHead): Record<string, s
     ...Object.fromEntries(
       Object.entries(named).flatMap(([name, value]) => (value === undefined ? [] : [[name, HeaderWire(value)]]))
     ),
-    ...Object.fromEntries(Object.entries(metadata).map(([name, value]) => [`x-amz-meta-${name}`, HeaderWire(value)]))
+    ...Object.fromEntries(Object.entries(metadata).map(([name, value]) => [`x-amz-meta-${name}`, show(form, value)]))
   }
 }
 
@@ -110,6 +144,7 @@ export const WireMemoryLayer = (credential: Credential) =>
 
         const connection: Connection = {
           remoteId: RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"),
+          provider: Provider.CUSTOM,
           endpoint: target.origin,
           region,
           addressing: Addressing.PATH,
@@ -166,7 +201,7 @@ export const WireMemoryLayer = (credential: Credential) =>
         const sent = body._tag === "Raw" && body.body instanceof Uint8Array ? body.body : new Uint8Array()
         const metadata = Object.fromEntries(
           Object.entries(headers).flatMap(([name, value]) =>
-            name.startsWith("x-amz-meta-") ? [[name.slice(11), HeaderText(value)]] : []
+            name.startsWith("x-amz-meta-") ? [[name.slice(11), keep(setting.metadata, value)]] : []
           )
         )
         const text = (name: string, field: string) => {
@@ -229,7 +264,9 @@ export const WireMemoryLayer = (credential: Credential) =>
         switch (method) {
           case "HEAD": {
             const head = yield* s3.headObject(connection, address)
-            return new Response(null, { headers: { ...headerOf(head), "content-length": `${head.size}` } })
+            return new Response(null, {
+              headers: { ...headerOf(head, setting.metadata), "content-length": `${head.size}` }
+            })
           }
           case "GET": {
             const range = rangeOf(headers["range"])
@@ -244,7 +281,7 @@ export const WireMemoryLayer = (credential: Credential) =>
             const partial = range && { "content-range": `bytes ${range.start}-${last}/${found.head.size}` }
             return new Response(found.length === 0 ? null : Stream.toReadableStream(found.body), {
               status: range ? 206 : 200,
-              headers: { ...headerOf(found.head), "content-length": `${found.length}`, ...partial }
+              headers: { ...headerOf(found.head, setting.metadata), "content-length": `${found.length}`, ...partial }
             })
           }
           case "DELETE": {

@@ -6,7 +6,7 @@ import { S3, type S3Interface } from "@/server/adapter/s3.adapter"
 import { S3Memory, S3MemoryLayer, type S3MemoryInterface } from "@/server/adapter/s3.memory.adapter"
 import { S3Suite } from "@/server/adapter/s3.suite.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
-import { Addressing } from "@/shared/config/remote.config"
+import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
@@ -17,6 +17,7 @@ const bucket = BucketName.make("photo")
 const prefix = FolderPrefix.make("find3r-live-1/")
 const connection = {
   remoteId: RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"),
+  provider: Provider.CUSTOM,
   endpoint,
   region: "us-east-1",
   addressing: Addressing.PATH,

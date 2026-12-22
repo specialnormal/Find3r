@@ -19,6 +19,8 @@ export type Place = typeof Place.Type
 /** Which server a remote led to when the job was planned. */
 export const RemoteAddress = Schema.Struct({
   remoteId: RemoteId,
+  /** An older version did not record it. */
+  provider: Schema.optionalKey(RemoteSetting.fields.provider),
   endpoint: RemoteSetting.fields.endpoint,
   region: RemoteSetting.fields.region,
   addressing: RemoteSetting.fields.addressing

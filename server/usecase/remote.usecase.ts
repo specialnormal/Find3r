@@ -163,9 +163,9 @@ export const RemoteUsecaseLayer = Layer.effect(
       }),
       test: Effect.fn("RemoteUsecase.test")(function* (draft) {
         const setting = yield* checked(draft)
-        const { addressing, endpoint, id: remoteId, region } = setting
+        const { addressing, endpoint, id: remoteId, provider, region } = setting
         const connection: Connection = draft.credential
-          ? { remoteId, endpoint, region, addressing, credential: draft.credential }
+          ? { remoteId, provider, endpoint, region, addressing, credential: draft.credential }
           : yield* recall(setting)
         const bucket = Option.getOrUndefined(yield* listBucket(connection))
         const found = yield* learnRegion(connection, setting.bucket[0], bucket?.[0]?.name)

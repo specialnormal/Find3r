@@ -3,7 +3,7 @@ import { Effect, Layer, Option, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { Addressing, GuardState } from "@/shared/config/remote.config"
+import { Addressing, GuardState, Provider } from "@/shared/config/remote.config"
 import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
@@ -15,6 +15,7 @@ const endpoint = "https://one.test"
 const bucket = BucketName.make("photo")
 const connection = {
   remoteId: RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"),
+  provider: Provider.CUSTOM,
   endpoint,
   region: "us-east-1",
   addressing: Addressing.PATH,

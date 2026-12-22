@@ -19,7 +19,7 @@ import {
 
 import { S3, S3Layer, type S3Error } from "@/server/adapter/s3.adapter"
 import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
-import type { Connection } from "@/server/entity/connection.entity"
+import { KeyIdentity, type Connection } from "@/server/entity/connection.entity"
 import type { ObjectHeader, UploadAddress } from "@/server/entity/object.entity"
 import { JobMemoryFrom } from "@/server/repository/job.memory.repository"
 import { Expectation, ObjectLayer, ObjectRepository } from "@/server/repository/object.repository"
@@ -33,7 +33,7 @@ import { SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
-import { CompareKey, EncodeKey, EntryName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { CompareKey, DisplayKey, EncodeKey, EntryName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingTarget } from "@/shared/dto/listing.dto"
 import { Selection } from "@/shared/dto/object.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
@@ -42,6 +42,7 @@ import { Fence, FenceFrom } from "./fence"
 import {
   ConditionAnswer,
   Describe,
+  Difference,
   GuardProblem,
   GuardTable,
   LiveError,
@@ -50,6 +51,7 @@ import {
   RequireNoVersion,
   Scrub,
   SecretOf,
+  Unanswered,
   type GuardLine,
   type LiveSetting
 } from "./live"
@@ -81,6 +83,10 @@ const same = (what: string, actual: unknown, expected: unknown) =>
   Bun.deepEquals(actual, expected, true)
     ? Effect.void
     : fail(`${what}: expected ${Bun.inspect(expected)}, got ${Bun.inspect(actual)}`.slice(0, 900))
+const sameList = (what: string, actual: ReadonlyArray<string>, expected: ReadonlyArray<string>) => {
+  const difference = Difference(actual, expected)
+  return difference === undefined ? Effect.void : fail(`${what}: ${difference}`)
+}
 const sha256 = (byte: Uint8Array) => new Bun.CryptoHasher("sha256").update(byte).digest("hex")
 
 const readFile = Effect.fnUntraced(function* (variable: string, provider: Provider, path: string) {
@@ -110,6 +116,7 @@ const makeSide = (name: string, provider: Provider, setting: LiveSetting) => {
   const [path, virtual] = [variant(Addressing.PATH), variant(Addressing.VIRTUAL_HOST)]
   const toConnection = ({ setting: { addressing, id } }: typeof path): Connection => ({
     remoteId: id,
+    provider,
     endpoint,
     region,
     addressing,
@@ -350,8 +357,13 @@ const Live = Effect.gen(function* () {
     ]
     const oddName = Effect.fnUntraced(function* (at: Side) {
       const { bucket, connection, origin } = at
-      const key = oddKey.map((text) => keyOf(`key/${text}`))
+      const identity = KeyIdentity(connection)
+      const every = oddKey.map((text) => keyOf(`key/${text}`))
+      /** Where two spellings are one object, only the later one is left, with its own bytes. */
+      const key = [...new Map(every.map((one) => [identity(one), one])).values()]
+      const older = every.filter((one) => !key.includes(one))
       const byte = (one: ObjectKey) => (one.endsWith("/") ? Buffer.alloc(0) : Buffer.from(one))
+      yield* Effect.forEach(older, (one) => plant(at, one, byte(one)), { discard: true })
       // Half of them come from each client, and each reads what the other wrote.
       yield* Effect.forEach(
         key.entries(),
@@ -361,12 +373,12 @@ const Live = Effect.gen(function* () {
         }),
         { concurrency: 6, discard: true }
       )
-      const sorted = [...key].sort(CompareKey)
-      yield* same("keys, 7 to a page", yield* listAll(at, "key/", 7), sorted)
-      yield* same(
+      const sorted = [...key].sort((left, right) => CompareKey(identity(left), identity(right)))
+      yield* sameList("keys, 7 to a page", yield* listAll(at, "key/", 7), sorted)
+      yield* sameList(
         "keys of the second client",
         yield* origin.list(bucket, `${prefix}key/`),
-        oddKey.map((text) => `${prefix}key/${text}`).sort()
+        key.map((one) => `${prefix}${DisplayKey(one)}`).sort()
       )
       yield* Effect.forEach(
         key,
@@ -377,6 +389,14 @@ const Live = Effect.gen(function* () {
         }),
         { concurrency: 6, discard: true }
       )
+      for (const one of older) {
+        const twin = key.find((other) => identity(other) === identity(one)) ?? one
+        yield* same(
+          `${one} as the other spelling`,
+          (yield* readAll(connection, at, one)).toString(),
+          byte(twin).toString()
+        )
+      }
       const target = ListingTarget.cases.Folder.make({ location: place(at, "key/odd/") })
       const arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
       const { listingId } = yield* listing.open({ target, arrangement })
@@ -387,11 +407,8 @@ const Live = Effect.gen(function* () {
       )
       const { row } = yield* listing.window({ listingId, revision, offset: 0, limit: 100 })
       const child = sorted.flatMap((one) => /^key\/odd\/[^/]+\/?/.exec(one)?.[0] ?? [])
-      yield* same(
-        "rows of the folder",
-        [rowCount, row.map((one) => `${one.key}`).sort()],
-        [new Set(child).size, [...new Set(child)].sort()]
-      )
+      yield* same("rows of the folder", rowCount, new Set(child).size)
+      yield* sameList("rows of the folder", row.map((one) => `${one.key}`).sort(), [...new Set(child)].sort())
       yield* listing.close({ listingId })
 
       const double = keyOf("slash/a//b.txt")
@@ -400,7 +417,7 @@ const Live = Effect.gen(function* () {
         fence.write(connection, keyOf("slash/a/b.txt"), plant(at, double, Buffer.from("double")))
       )
       const kept = made._tag === "Success" && (yield* listAll(at, "slash/", 10)).includes(double)
-      return `${key.length} keys; an empty segment (a//b) is ${kept ? "kept" : "not kept by this provider"}`
+      return `${key.length} keys; two spellings of one name are ${older.length > 0 ? "one object" : "two objects"}; an empty segment (a//b) is ${kept ? "kept" : "not kept by this provider"}`
     })
 
     const header = {
@@ -484,12 +501,13 @@ const Live = Effect.gen(function* () {
           )
         )
       ]
+      const unanswered = Unanswered(6 * mebibyte)
       const copied = [
         yield* ask(
           "CopyObject",
           "x-amz-copy-source-if-match",
           s3.copyObject(connection, { source, target: { bucket, key: keyOf("guard/copy") }, sourceIfMatch: falseEtag })
-        ),
+        ).pipe(Effect.mapError(unanswered)),
         yield* inUpload(keyOf("guard/part"), (upload) =>
           ask(
             "UploadPartCopy",
@@ -502,7 +520,7 @@ const Live = Effect.gen(function* () {
               sourceIfMatch: falseEtag
             })
           )
-        )
+        ).pipe(Effect.mapError(Unanswered(5 * mebibyte)))
       ]
       if (written.every(({ answer }) => answer === ConditionAnswer.ENFORCED)) {
         yield* same("the refused writes", (yield* s3.headObject(connection, target)).etag, kept.etag)
@@ -520,7 +538,9 @@ const Live = Effect.gen(function* () {
         ...(enforced(written[0]) ? { ifNoneMatch: true } : {})
       })
       const again = { source, target: { bucket, key: keyOf("guard/again") } }
-      yield* s3.copyObject(connection, { ...again, ...(enforced(copied[0]) ? { sourceIfMatch: etag } : {}) })
+      yield* s3
+        .copyObject(connection, { ...again, ...(enforced(copied[0]) ? { sourceIfMatch: etag } : {}) })
+        .pipe(Effect.mapError(unanswered))
       yield* s3.deleteObject(connection, { ...fresh, ...(enforced(removed[0]) ? { ifMatch: created.etag } : {}) })
 
       const found = yield* remote.probe({ remoteId: connection.remoteId, bucket })
@@ -562,7 +582,7 @@ const Live = Effect.gen(function* () {
         ["ObjectConflict", "ObjectConflict", "ObjectChanged", "ObjectChanged"]
       )
       const { guarded: remove } = yield* object.remove(connection, { ...source, version })
-      yield* same("left", yield* listAll(at, "refuse/", 10), [target.key])
+      yield* sameList("left", yield* listAll(at, "refuse/", 10), [target.key])
       return `enforced by the provider: put ${put}, copy ${copy}, delete ${remove}`
     })
 
@@ -575,12 +595,14 @@ const Live = Effect.gen(function* () {
       const upload = yield* s3.createUpload(connection, { bucket, key, header })
       const part = [
         yield* s3.uploadPart(connection, { ...upload, number: 1, byte: Pattern(size, 3) }),
-        yield* s3.copyPart(connection, {
-          source: { bucket, key: source },
-          target: upload,
-          number: 2,
-          range: { start: 0, end: size - 1 }
-        }),
+        yield* s3
+          .copyPart(connection, {
+            source: { bucket, key: source },
+            target: upload,
+            number: 2,
+            range: { start: 0, end: size - 1 }
+          })
+          .pipe(Effect.mapError(Unanswered(size))),
         yield* s3.uploadPart(connection, { ...upload, number: 3, byte: tail })
       ]
       yield* same("listed parts", yield* s3.listPart(connection, upload), part)
@@ -595,7 +617,7 @@ const Live = Effect.gen(function* () {
       yield* s3.abortUpload(connection, dropped)
       const gone = yield* Effect.flip(s3.listPart(connection, dropped))
       yield* same("an aborted upload", gone.reason, ProviderReason.NO_SUCH_UPLOAD)
-      yield* same("keys", yield* listAll(at, "multipart/", 10), [source, key])
+      yield* sameList("keys", yield* listAll(at, "multipart/", 10), [source, key])
     })
 
     const folder = Effect.fnUntraced(function* (at: Side) {
@@ -604,13 +626,13 @@ const Live = Effect.gen(function* () {
       yield* Effect.forEach(name, (one) => put(at, keyOf(one), Buffer.from(one), header), { concurrency: 3 })
       yield* perform(JobRequest.cases.Copy.make({ source: pick(at, keyOf("job/")), target: place(at, "copy/") }))
       yield* perform(JobRequest.cases.Move.make({ source: pick(at, keyOf("job/")), target: place(at, "moved/") }))
-      yield* same("source", yield* listAll(at, "job/", 10), [])
+      yield* sameList("source", yield* listAll(at, "job/", 10), [])
       const source = { remoteId: connection.remoteId, bucket, key: keyOf("moved/job/deep/") }
       yield* perform(JobRequest.cases.Rename.make({ source, name: EntryName.make("ลึก") }))
       const kept = ["moved/job/กระเป๋า 1.txt", "moved/job/ลึก/100%.txt", "moved/job/ลึก/b.txt"].map(keyOf)
-      yield* same("moved", yield* listAll(at, "moved/", 10), kept.sort(CompareKey))
+      yield* sameList("moved", yield* listAll(at, "moved/", 10), kept.sort(CompareKey))
       yield* perform(JobRequest.cases.Delete.make({ source: pick(at, keyOf("copy/")) }))
-      yield* same("deleted", yield* listAll(at, "copy/", 10), [])
+      yield* sameList("deleted", yield* listAll(at, "copy/", 10), [])
     })
 
     /** One file above a single part, one compressed and one with a Thai name. */
@@ -633,7 +655,7 @@ const Live = Effect.gen(function* () {
           }),
           { concurrency: 3, discard: true }
         )
-        yield* same(`left on ${other.name}`, yield* listAll(other, "cross/", 10), [])
+        yield* sameList(`left on ${other.name}`, yield* listAll(other, "cross/", 10), [])
       })
       yield* Effect.forEach(file, (one) => put(from, one.key, one.byte, one.header), { concurrency: 3 })
       yield* perform(JobRequest.cases.Move.make({ source: pick(from, keyOf("cross/")), target: place(to, "there/") }))

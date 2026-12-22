@@ -1,11 +1,11 @@
-import { Clock, DateTime, Deferred, Effect, Option, Result, Schema, Semaphore, Stream } from "effect"
+import { Clock, DateTime, Deferred, Effect, Fiber, Option, Result, Schema, Scope, Semaphore, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobKind, JobLimit, JobPhase, JobState, JournalStep } from "@/shared/config/job.config"
 import { ConflictPolicy, TransferLimit, type ConflictChoice } from "@/shared/config/transfer.config"
 import type { StateError } from "@/shared/dto/error.dto"
-import { ObjectKey, ParentPrefix } from "@/shared/dto/key.dto"
+import { NormalKey, ObjectKey, ParentPrefix } from "@/shared/dto/key.dto"
 import { ObjectRef, type Location } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import type { RemoteId } from "@/shared/dto/remote.dto"
@@ -58,7 +58,9 @@ const WorkConfig = {
   /** Names tried for Keep Both. */
   ALTERNATE: 1_000,
   /** Shortest time between two refreshes of the listings a job changes. */
-  REFRESH_MILLIS: 1_000
+  REFRESH_MILLIS: 1_000,
+  /** How long a cancel waits for the answer to a request in flight. */
+  GRACE_MILLIS: 3_000
 } as const
 
 /** The job cannot go on: its journal cannot be written, or the provider is gone. Nothing more is attempted. */
@@ -101,6 +103,9 @@ const failed = (detail: string) => new StepFailed({ detail, outage: false })
 
 const claimOf = (place: Place) => (place._tag === "Remote" ? place.ref.key : place.name.normalize("NFC").toLowerCase())
 
+/** The same for a name that must be free on every server, also on one that takes two spellings for one object. */
+const freeOf = (place: Place) => (place._tag === "Remote" ? NormalKey(place.ref.key) : claimOf(place))
+
 const isSameObject = Schema.toEquivalence(ObjectRef)
 
 const matches = (expected: Version | null | undefined, found: Found) =>
@@ -115,7 +120,8 @@ const matches = (expected: Version | null | undefined, found: Found) =>
  * 4. Right before a delete the destination must still be that copy and the source still be what was copied.
  *
  * Every request that changes something is uninterruptible by itself and everything around it can be interrupted,
- * so a cancel waits for the requests in flight and resuming works from any point.
+ * so resuming works from any point. A cancel waits a moment for the requests in flight. A write that gets no answer
+ * by then goes on without the job, see `patient`.
  */
 export const MakeWorker = Effect.gen(function* () {
   const remote = yield* RemoteRepository
@@ -127,6 +133,7 @@ export const MakeWorker = Effect.gen(function* () {
   const zone = yield* DateTime.CurrentTimeZone
   const random = yield* SecureRandom.SecureRandom
   const reader = yield* MakeReader
+  const scope = yield* Scope.Scope
 
   const write = (run: Run, ...entry: ReadonlyArray<JournalEntry>) =>
     Effect.mapError(
@@ -138,7 +145,30 @@ export const MakeWorker = Effect.gen(function* () {
   const attemptOf =
     (run: Run, item: ItemState): Attempt<Halted> =>
     (request) =>
-      OnRecord(item, (line) => write(run, line), request)
+      Effect.uninterruptible(OnRecord(item, (line) => write(run, line), request))
+
+  /**
+   * Runs one write in a fiber of its own, so that a cancel need not wait for a provider that has gone silent. The
+   * request cannot be called back and may still work, so that fiber lives on until it ends and keeps everything it
+   * holds: nobody here writes to the same object before. A write not yet sent is not sent any more. `late` runs after
+   * a write that was left behind.
+   */
+  const patient = <A, E>(run: Run, work: Effect.Effect<A, E>, late: Effect.Effect<void> = Effect.void) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkIn(work, scope, { startImmediately: true })
+        const leave = Effect.gen(function* () {
+          fiber.interruptUnsafe()
+          const ended = yield* Effect.interruptible(Fiber.await(fiber)).pipe(
+            Effect.timeoutOption(WorkConfig.GRACE_MILLIS)
+          )
+          if (Option.isSome(ended)) return
+          run.record.silent++
+          yield* Effect.forkIn(Effect.andThen(Fiber.await(fiber), late), scope)
+        })
+        return yield* restore(Fiber.join(fiber)).pipe(Effect.onInterrupt(() => leave))
+      })
+    )
 
   /**
    * Looks up every remote of a job, once. A run works with these connections to its end and never asks again, so a
@@ -389,8 +419,8 @@ export const MakeWorker = Effect.gen(function* () {
 
     if (inside && size <= TransferLimit.COPY_SINGLE) {
       const input = { source: source.address, version: source.version, target: ref, expect, attempt }
-      const copy = Effect.uninterruptible(object.copy(connection, input))
-      return yield* deliver(run, item, place, old, registry.alone([source.address, ref], copy))
+      const copy = registry.alone([source.address, ref], object.copy(connection, input))
+      return yield* deliver(run, item, place, old, patient(run, copy))
     }
 
     const header = yield* headerFor(run, item)
@@ -408,10 +438,16 @@ export const MakeWorker = Effect.gen(function* () {
         const empty = entry.marker || (size === 0 && source._tag === "Remote")
         const byte = empty ? new Uint8Array() : yield* reader.take(source, range)
         yield* remember(0, byte)
-        return yield* Effect.uninterruptible(object.write(connection, { ...ref, byte, header, expect, attempt }))
+        return yield* object.write(connection, { ...ref, byte, header, expect, attempt })
       })
       // The object first and its bytes second: whoever holds bytes waits for nobody.
-      const landing = yield* deliver(run, item, place, old, registry.alone([ref], budget.within(size, copy)))
+      const landing = yield* deliver(
+        run,
+        item,
+        place,
+        old,
+        patient(run, registry.alone([ref], budget.within(size, copy)))
+      )
       return checked(run, item, place, source, landing, known, TransferLimit.PART)
     }
 
@@ -446,16 +482,16 @@ export const MakeWorker = Effect.gen(function* () {
                 return yield* sendPart(run, item, object.uploadPart(connection, { ...address, number, byte }), length)
               })
             )
-        part.set(number, yield* send)
+        // A part that arrives after its upload was aborted would stay there and cost money.
+        const late = Effect.ignore(Steady(object.abortUpload(connection, address)))
+        part.set(number, yield* patient(run, send, late))
       }
       done += length
       yield* moved(run, item, done)
     }
     const ordered = Array.from(part.values()).sort((left, right) => left.number - right.number)
-    const complete = Effect.uninterruptible(
-      object.completeUpload(connection, { ...address, part: ordered, expect, attempt })
-    )
-    const landing = yield* deliver(run, item, place, old, registry.alone([ref], complete))
+    const complete = object.completeUpload(connection, { ...address, part: ordered, expect, attempt })
+    const landing = yield* deliver(run, item, place, old, patient(run, registry.alone([ref], complete)))
     return inside ? landing : checked(run, item, place, source, landing, known, partSize)
   })
 
@@ -579,7 +615,7 @@ export const MakeWorker = Effect.gen(function* () {
         if (Option.isNone(key)) return yield* failed("The new name would be too long.")
         next = { ...place, ref: { ...place.ref, key: key.value } }
       }
-      const claim = claimOf(next)
+      const claim = freeOf(next)
       if (run.claimed.has(claim)) continue
       // Claimed before looking, because another item may be choosing at the same moment.
       run.claimed.add(claim)
@@ -675,8 +711,11 @@ export const MakeWorker = Effect.gen(function* () {
   const accept = Effect.fnUntraced(function* ({ entry }: ItemState, copy: ObjectHead, own: ObjectHead) {
     const { source, target } = entry
     if (source?._tag !== "Remote" || target?._tag !== "Remote") return yield* failed("The copy was not verified.")
-    // Two remotes may be two names of one bucket. Deleting the source would then delete the copy.
-    if (!sameRemote(entry) && source.ref.key === target.ref.key && IsVersion(own, copy)) {
+    const [from, to] = [source.ref, target.ref]
+    // Two remotes may be two names of one bucket, and two spellings two names of one object on a server that nobody
+    // told to be R2. Deleting the source would then delete the copy.
+    const apart = sameRemote(entry) && from.bucket !== to.bucket
+    if (!apart && NormalKey(from.key) === NormalKey(to.key) && IsVersion(own, copy)) {
       return yield* failed("Source and destination look like the same object.")
     }
     // Someone may have written the same bytes with other metadata within the same second, which no version shows.
@@ -791,7 +830,7 @@ export const MakeWorker = Effect.gen(function* () {
     Effect.map(Semaphore.make(1), (asking) => ({
       record,
       connection,
-      claimed: new Set(record.fold.item.flatMap(({ entry }) => (entry.target ? [claimOf(entry.target)] : []))),
+      claimed: new Set(record.fold.item.flatMap(({ entry }) => (entry.target ? [freeOf(entry.target)] : []))),
       agreed: new Map(),
       asking,
       dirty: new Map(),

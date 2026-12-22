@@ -25,6 +25,7 @@ const prefix = FolderPrefix.make("find3r-live-1/")
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const side = ["https://one.test", "https://two.test"].map((endpoint, index) => ({
   remoteId: RemoteId.make(`0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d1${index}`),
+  provider: Provider.CUSTOM,
   endpoint,
   region: "us-east-1",
   addressing: Addressing.PATH,

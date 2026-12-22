@@ -8,7 +8,7 @@ import { ObjectKey, type BucketName, type KeyPrefix } from "@/shared/dto/key.dto
 import type { Guard } from "@/shared/dto/remote.dto"
 
 import { S3, type S3Error, type S3Interface } from "../adapter/s3.adapter"
-import type { Connection } from "../entity/connection.entity"
+import { KeyIdentity, type Connection, type ServerKind } from "../entity/connection.entity"
 import {
   IsVersion,
   type ByteRange,
@@ -178,10 +178,10 @@ export interface ObjectRepositoryInterface {
   /** Proves each header with a false condition on a temporary object, which it always deletes again. */
   readonly probe: (connection: Connection, bucket: BucketName) => Effect.Effect<Guard, ProviderError>
   /**
-   * The object's address with scheme, host, port, bucket and key normalized. Equal text means the same object,
+   * The object's address with scheme, host, port, bucket and key normalized, the key by `KeyIdentity`. Equal text means the same object,
    * even through two remotes. Different text does not prove two objects.
    */
-  readonly locate: (connection: Pick<Connection, "endpoint">, address: ObjectAddress) => string
+  readonly locate: (server: ServerKind, address: ObjectAddress) => string
 }
 
 export class ObjectRepository extends Context.Service<ObjectRepository, ObjectRepositoryInterface>()(
@@ -466,9 +466,9 @@ const make = Effect.gen(function* () {
     abortUpload: (connection, upload) => Effect.mapError(s3.abortUpload(connection, upload), ToProviderError),
     guard: (connection, bucket) => Effect.sync(() => guard(connection, bucket)),
     probe: (connection, bucket) => Effect.mapError(probe(connection, bucket), ToProviderError),
-    locate: ({ endpoint }, { bucket, key }) => {
-      const { origin, pathname } = new URL(endpoint)
-      return `${origin}${pathname.replace(/\/+$/, "")}/${bucket}/${key}`
+    locate: (server, { bucket, key }) => {
+      const { origin, pathname } = new URL(server.endpoint)
+      return `${origin}${pathname.replace(/\/+$/, "")}/${bucket}/${KeyIdentity(server)(key)}`
     }
   })
 })
