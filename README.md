@@ -4,6 +4,40 @@ A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a 
 The [specification](plan/spec/finder/spec.md) defines the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
 [RULES.md](RULES.md) gives the reasons.
 
+## Download
+
+The [latest release](https://github.com/specialnormal/Find3r/releases/latest) has these files. `SHA256SUMS` lists their
+sums: `shasum -a 256 --check --ignore-missing SHA256SUMS`.
+
+| File | For |
+|---|---|
+| `Find3r-<version>-macos-arm64.zip` | Macs with Apple silicon, macOS 13 or later |
+| `find3r-server-<version>-linux-x64.tar.gz` | The web app on Linux, for processors with AVX2 |
+| `find3r-server-<version>-linux-arm64.tar.gz` | The web app on 64-bit ARM Linux |
+
+There is no Intel Mac build and no image in a registry. [Build the image](#run-in-docker) instead, also for Alpine,
+because the servers need glibc.
+
+**Open the Mac app.** It is not notarized by Apple, so macOS refuses a downloaded copy the first time.
+
+1. Unpack the zip and move Find3r to Applications.
+2. Open Find3r. macOS says that it cannot verify the app. Choose Done, not Move to Trash.
+3. Open System Settings, then Privacy & Security, and scroll down to Security.
+4. Choose Open Anyway beside Find3r and enter your password. The button is there for about an hour after step 2.
+
+Or, in Terminal, remove the mark that the browser put on it: `xattr -dr com.apple.quarantine /Applications/Find3r.app`.
+A new version is a new app to macOS: it needs these steps again, and asks before it reads its key in the Keychain.
+
+**Start the server.** It answers on <http://127.0.0.1:8080>, and [these variables](#configure-the-server) change that.
+
+```sh
+tar -xzf find3r-server-*-linux-*.tar.gz
+cd find3r-server-*/
+FIND3R_DATA_DIR="$HOME/.find3r" ./find3r-server
+```
+
+Keep the `web` folder beside `find3r-server`.
+
 ## Try it
 
 Run these from this folder. Docker must be running.
@@ -71,13 +105,25 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
+| `bun run pack:mac` | Packs that app into `.build/release` and checks the unpacked copy. |
+| `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
 | `bun run build:docker` | Builds the image `find3r:local`. |
 | `bun run test:live` | Runs the shared suites against the real disk and Keychain, under Bun. |
 | `bun run smoke` | Checks a real image against Garage and Versity in about a minute. Needs Docker. Evidence goes to `.eval/smoke`. |
 | `bun run smoke:page` | Uses the image's page in WebKit and takes pictures. Needs the image and the test servers. |
 | `bun run smoke:gpui` | Plays a script in the real Mac app and takes pictures in `.eval/gpui`. Needs `build:gpui` and the test servers. |
 
-Every change needs a changeset: `bun changeset add`, `minor` for a feature and `patch` for a fix.
+Every pull request needs a changeset, or its check fails: `bun changeset add`, `minor` for a feature and `patch` for a
+fix. A change that no user can notice takes an empty one, `bun changeset add --empty`. Its text becomes the release notes.
+
+### Release
+
+Merge to `main`. If a changeset is waiting, [release.yml](.github/workflows/release.yml) raises the version in
+`package.json`, writes `CHANGELOG.md`, builds and checks every file, and only then pushes the version commit with its tag
+and publishes the release. Do not edit a version by hand.
+
+If a release fails, open it under Actions and choose "Re-run failed jobs". That is safe at any point, also when the tag
+exists already. A run that says main has moved needs nothing: the newer run releases its work too.
 
 ## Run in Docker
 
@@ -127,3 +173,16 @@ Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.
 **This key is stored beside the data it protects. Anyone who copies this volume can read the credentials.**
 Supply the key from another place to avoid that. Once a directory has a key source, Find3r keeps using it and
 refuses to start if the key is missing or different.
+
+## License
+
+Find3r is under the [MIT License](LICENSE). You may use, change, share and sell it, also at work and in closed
+products. There is no warranty.
+
+- **If you share it**, changed or not, keep the copyright line and the license text. Copying the `LICENSE` file along is
+  enough. Every download already holds it: beside `find3r-server`, in `Find3r.app/Contents/Resources`, and in the image
+  at `/opt/find3r`.
+- **If you contribute**, your change is under the same license.
+- **Libraries keep their own licenses.** `package.json` and `app/desktop/gpui/Cargo.toml` list them. Before adding one,
+  check that it allows use in an MIT program: MIT, Apache-2.0, BSD, ISC and Zlib do, GPL and AGPL do not fit the
+  downloads.

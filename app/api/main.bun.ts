@@ -1,3 +1,4 @@
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { BunCrypto, BunFileSystem, BunHttpServer, BunRuntime } from "@effect/platform-bun"
@@ -43,8 +44,10 @@ import { WebRpc } from "@/shared/dto/finder.dto"
 class StartError extends Schema.TaggedError<StartError>()("StartError", { message: Schema.String }) {}
 
 const ServerConfig = {
-  /** The container keeps this layout, so one path serves both. */
-  BUNDLE: fileURLToPath(new URL("../../.build/web", import.meta.url)),
+  /** Beside the compiled server. Otherwise as in the repository, whose layout the container keeps. */
+  BUNDLE: import.meta.url.includes("/$bunfs/")
+    ? join(dirname(process.execPath), "web")
+    : fileURLToPath(new URL("../../.build/web", import.meta.url)),
   /** The largest part of the largest object. Bun's own limit would stop at 128 MiB. */
   BODY: Math.ceil(TransferLimit.OBJECT / TransferLimit.PART_COUNT),
   /** 1,000 selected or deselected keys of 1,024 percent-encoded bytes, with room for the envelope. */

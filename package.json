@@ -2,6 +2,7 @@
   "name": "@homelab/find3r",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "lint": "oxlint && oxfmt --check",
@@ -12,6 +13,8 @@
     "frame": "bun cmd/frame.bun.ts",
     "build:web": "bun cmd/build-web.bun.ts",
     "build:gpui": "bash deploy/gpui.sh",
+    "pack:mac": "bash deploy/mac.sh",
+    "pack:server": "bash deploy/server.sh",
     "build:docker": "docker build --file deploy/Dockerfile --tag find3r:local .",
     "smoke": "bash deploy/smoke.sh",
     "smoke:page": "bash deploy/page.sh",

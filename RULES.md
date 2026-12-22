@@ -249,3 +249,27 @@ from `TZ`, or else the machine's. Clients show the label and sort by the epoch.
 Versions are exact because the RPC, UI and crypto modules of Effect are marked unstable. `unstableApiUsage` is off in
 `tsconfig.json` for the same reason: the pin is the protection. Raise all Effect packages together, then run
 `bun run frame` and read the diff.
+
+## Releases
+
+[`release.ts`](cmd/release.ts) decides and is tested against a repository in memory. [`release.bun.ts`](cmd/release.bun.ts)
+speaks to Git and GitHub, and the workflows only call it and the scripts in `deploy/`.
+
+- **No second pull request.** The usual changeset flow opens one with the new version. Here the changesets were already
+  reviewed with the work, so another approval would decide nothing, and work would wait on main unreleased.
+- **Nothing is public before every file exists.** A tag cannot be taken back once someone has fetched it. So the version
+  commit is made first, travels to the build jobs as a Git bundle, and is pushed only when all of them pass. The commit
+  that was checked is therefore the very commit that gets the tag. Main and the tag move in one atomic push, and the
+  release stays a draft until its last file is uploaded.
+- **A second try looks before each step.** A tag was pushed by an earlier try when its parent is the commit the run began
+  at and its `package.json` holds the planned version. The files are then built from the tagged commit, never from a new one. Any other tag with that name is an error.
+- **Main may move during a build.** The push is then refused and nothing is published. The newer run holds the same
+  changesets. Up to 100 runs wait in line instead of replacing each other, or a rerun of an old one could cancel the
+  only run that would release the newest work.
+- **An older version recovered late is not marked as the latest**, because the download link follows that mark.
+- **A pull request runs all of it except publishing**, on a trial version commit, through the same
+  [`build.yml`](.github/workflows/build.yml). Only the publishing job can write to the repository, and it builds nothing.
+- `package.json` holds the only version. `Info.plist` and `AppStatus` read it, and `deploy/mac.sh` compares them. The Rust
+  crate stays at 0.0.0 because nothing shows it.
+- The repository uses SHA-256 object names. `actions/checkout` handles them from 6.0.3 on; no other action used here
+  touches Git.

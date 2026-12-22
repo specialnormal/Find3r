@@ -1,0 +1,28 @@
+# Pull requests only: release.yml runs the same checks on main, and stops early when there is nothing to release.
+name: CI
+
+on: pull_request
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its running checks.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changeset:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/prepare
+      # `bun changeset add --empty` satisfies it when a change needs no release.
+      - run: bunx changeset status --since="origin/$GITHUB_BASE_REF"
+
+  build:
+    uses: ./.github/workflows/build.yml

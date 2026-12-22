@@ -4,5 +4,6 @@
   "commit": false,
   "baseBranch": "main",
   "access": "restricted",
+  "changedFilePatterns": ["**", "**/.*", "**/.*/**", "**/.*/**/.*", "**/.*/**/.*/**"],
   "privatePackages": { "version": true, "tag": false }
 }
