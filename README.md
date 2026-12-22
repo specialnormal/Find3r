@@ -4,6 +4,12 @@ A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a 
 The [specification](plan/spec/finder/spec.md) defines the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
 [RULES.md](RULES.md) gives the reasons.
 
+![A bucket in column view, with a folder, its files and the details of the selected one](docs/screenshot/column.png)
+
+Add as many remotes as you like: Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO, Garage or any other S3 server.
+
+<img src="docs/screenshot/remote.png" width="606" alt="The Add Remote dialog with its list of providers">
+
 ## Download
 
 The [latest release](https://github.com/specialnormal/Find3r/releases/latest) has these files. `SHA256SUMS` lists their
