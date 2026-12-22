@@ -1,0 +1,46 @@
+# Releases whatever changesets main holds. RULES.md, "Releases", says why in this order.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, and never cancelled halfway. A waiting run gives way to a newer one, which holds its changesets too.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # GitHub starts no workflow for a push made with GITHUB_TOKEN. This holds even if another token is used one day.
+    if: github.actor != 'github-actions[bot]'
+    uses: ./.github/workflows/build.yml
+    with:
+      release: true
+
+  publish:
+    needs: build
+    if: needs.build.outputs.action == 'build' && needs.build.outputs.tree == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/prepare
+        with:
+          tree: "true"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: .build/release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bun cmd/release.bun.ts publish

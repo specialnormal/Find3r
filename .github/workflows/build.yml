@@ -1,0 +1,203 @@
+# Every check and every archive. ci.yml calls it as a trial, release.yml before it publishes, so a pull request already
+# runs all but the publishing.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: Stop early when there is nothing to release, and refuse a run that a newer one replaces
+        type: boolean
+        default: false
+    outputs:
+      action:
+        value: ${{ jobs.plan.outputs.action }}
+      tree:
+        value: ${{ jobs.plan.outputs.tree }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUST: 1.100.1
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      tree: ${{ steps.plan.outputs.tree }}
+    steps:
+      # v6.0.3 and later can check out a SHA-256 repository.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/prepare
+      - id: plan
+        env:
+          RELEASE: ${{ inputs.release }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bun cmd/release.bun.ts plan
+      - if: steps.plan.outputs.tree == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tree
+          path: .build/release/tree.bundle
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
+  check:
+    needs: plan
+    if: needs.plan.outputs.action == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          tree: ${{ needs.plan.outputs.tree }}
+      - run: bun run lint
+      - run: bun run typecheck
+      - run: bun run test --coverage
+
+  smoke:
+    needs: plan
+    if: needs.plan.outputs.action == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          tree: ${{ needs.plan.outputs.tree }}
+      - run: bun run smoke
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-evidence
+          path: .eval/smoke
+          include-hidden-files: true
+          overwrite: true
+
+  server:
+    needs: plan
+    if: needs.plan.outputs.action == 'build'
+    strategy:
+      matrix:
+        # Each processor builds and runs its own archive.
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          tree: ${{ needs.plan.outputs.tree }}
+      - run: bun run pack:server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-server-${{ matrix.arch }}
+          path: .build/release/*.tar.gz
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  mac:
+    needs: plan
+    if: needs.plan.outputs.action == 'build'
+    # Its Xcode 16.4 still contains the Metal compiler GPUI needs. Xcode 26 made that a separate download.
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          tree: ${{ needs.plan.outputs.tree }}
+      - name: Metal compiler
+        run: xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; }
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy --component rustfmt --no-self-update
+          rustup default "$RUST"
+          echo "CARGO_TARGET_DIR=$HOME/.cache/find3r-gpui-target" >>"$GITHUB_ENV"
+      - id: cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/find3r-gpui-target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-
+      - run: cargo fmt --check --manifest-path app/desktop/gpui/Cargo.toml
+      - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
+      - run: cargo test --locked --manifest-path app/desktop/gpui/Cargo.toml
+      - run: bun run build:gpui
+      - run: bun run pack:mac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-mac
+          path: .build/release/*.zip
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      # Saved on main only: pull requests can read that copy, and theirs would push it out of the 10 GB limit.
+      - if: github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/find3r-gpui-target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  # Fails unless every archive exists. Publishing takes what this job leaves and builds nothing itself.
+  collect:
+    needs: [plan, check, smoke, server, mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          tree: ${{ needs.plan.outputs.tree }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: .build/release
+      - run: bun cmd/release.bun.ts collect
+      - run: sha256sum --check SHA256SUMS
+        working-directory: .build/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            .build/release
+            !.build/release/tree.bundle
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

@@ -8,5 +8,6 @@ target/
 .claude/*
 !.claude/skills
 !.dockerignore
+!.github/
 !.gitignore
 *.tsbuildinfo

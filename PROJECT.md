@@ -16,9 +16,10 @@ client/                  Browser code without rendering: adapter, repository, us
 server/                  The core: controller/{http,rpc}, usecase, repository, adapter, entity, config
 shared/config            Constants
 shared/dto               Schemas, errors and the RPC group
-cmd/                     One-off commands
+cmd/                     One-off commands, and the release steps
 lint/                    The project's Oxlint plugin
 deploy/                  Dockerfile, build and smoke scripts
+.github/                 Pull-request checks and the automatic release
 ```
 
 ## File names
