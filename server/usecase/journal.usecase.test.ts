@@ -1,13 +1,22 @@
 import { expect, it } from "@effect/vitest"
 
 import { ItemOutcome, JobAction, JobKind, JobPhase, JobState, JournalStep } from "@/shared/config/job.config"
-import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
+import { ConflictChoice, ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
 import { BucketName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { JournalEntry, Place, ToLine, type JournalLine } from "../entity/job.entity"
-import { ActionOf, ApplyEntry, EmptyFold, ItemName, ReadJournal } from "./journal.usecase"
+import {
+  ActionOf,
+  ApplyEntry,
+  EmptyFold,
+  IsLate,
+  ItemName,
+  PendingOf,
+  ReadJournal,
+  ReservedBy
+} from "./journal.usecase"
 
 const jobId = JobId.make("11111111-1111-4111-8111-111111111111")
 const remoteId = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
@@ -260,4 +269,35 @@ it("any line that is missing, repeated or moved blocks a journal, whatever the l
     const [next, ...rest] = after
     if (next) expect(damaged([...before, next, line, ...rest]), `${note} too late`).toBe(true)
   }
+})
+
+it("a request reserves its object until it is answered, or for an hour after nobody waits for it any more", () => {
+  const { LATE_MILLIS, WRITE_MILLIS } = TransferLimit
+  const target = ref("to/0")
+  const sent = (epoch: number) => entry.Intent.make({ item: 0, step: JournalStep.TRANSFER, epoch })
+  const silent = (epoch: number) => entry.Unanswered.make({ item: 0, target, epoch })
+  const answered = entry.Answered.make({ item: 0, target })
+  const running = [started, state(JobState.RUNNING)]
+  const until = (now: number, ...line: ReadonlyArray<JournalEntry>) =>
+    ReservedBy(read(...running, ...line), now).map((one) => [one.ref.key, one.until])
+
+  // The program ended before any answer. The request itself may take its whole time first.
+  expect(until(0, sent(100))).toEqual([["to/0", 100 + WRITE_MILLIS + LATE_MILLIS]])
+  expect(until(0, sent(100), answered)).toEqual([])
+  expect(until(0, sent(100), done(0, JournalStep.TRANSFER, ItemOutcome.DONE))).toEqual([])
+  expect(until(0, sent(100), entry.Refused.make({ item: 0, target }))).toEqual([])
+  expect(until(0, sent(100), silent(500))).toEqual([["to/0", 500 + LATE_MILLIS]])
+  expect(until(500 + LATE_MILLIS, sent(100), silent(500))).toEqual([])
+  // The answer to a second request says nothing about the first.
+  expect(until(0, sent(100), silent(500), sent(600), answered)).toEqual([["to/0", 500 + LATE_MILLIS]])
+  expect(IsLate(read(...running, sent(100), silent(500), sent(600), answered), 0, target)).toBe(true)
+
+  // While a job runs, whoever wants the object waits for its turn instead.
+  const fold = EmptyFold(jobId)
+  for (const line of [...manifest, ...running, sent(100)]) ApplyEntry(fold, line)
+  expect(ReservedBy(fold, 0)).toEqual([])
+  expect(PendingOf(fold)).toEqual([{ item: 0, ref: target }])
+  ApplyEntry(fold, silent(500))
+  expect(ReservedBy(fold, 0)).toHaveLength(1)
+  expect(PendingOf(fold)).toEqual([])
 })

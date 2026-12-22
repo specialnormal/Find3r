@@ -673,15 +673,16 @@ within("another writer's object of the same size is not taken for the upload", (
       [1, "image/png"],
       [7, "text/plain"]
     ] as const) {
-      yield* abort()
-      yield* memory.call
+      // The browser takes a new id for every try. The old one may still reserve its name.
+      const uploadId = JobId.make(yield* Effect.flatMap(SecureRandom.SecureRandom, ({ uuidV4 }) => uuidV4()))
       const name = EntryName.make(`${value}.bin`)
       const wrong = { ...theirs(6, contentType), key: ObjectKey.make(`to/${name}`) }
-      yield* start({ name, size: 6 })
+      yield* start({ uploadId, name, size: 6 })
       yield* fail("putObject", { applied: true })
       yield* interfere("headObject", 1, memory.seed(endpoint, bucket, [wrong]))
-      yield* patient(send(1, 6, value))
-      expect(yield* Effect.flip(finish())).toMatchObject({ _tag: "ObjectConflict", question: { version: { size: 6 } } })
+      yield* patient(send(1, 6, value, 6, uploadId))
+      const conflict = yield* Effect.flip(finish(uploadId))
+      expect(conflict).toMatchObject({ _tag: "ObjectConflict", question: { version: { size: 6 } } })
       expect((yield* objectOf(`to/${name}`)).header.contentType).toBe(contentType)
     }
   })

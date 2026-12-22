@@ -5,10 +5,12 @@ import { TestClock } from "effect/testing"
 
 import { JobReason, ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobAction, JobLimit, JobPhase, JobState } from "@/shared/config/job.config"
+import { SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { ConflictChoice, ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest, type Job } from "@/shared/dto/job.dto"
 import { BucketName, EntryName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { ListingTarget } from "@/shared/dto/listing.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
@@ -20,7 +22,7 @@ import { PathAbsentLayer } from "../repository/path.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { JobUsecase, JobUsecaseLayer } from "./job.usecase"
-import { ListingUsecaseLayer } from "./listing.usecase"
+import { ListingUsecase, ListingUsecaseLayer } from "./listing.usecase"
 
 const endpoint = "https://one.test"
 const remoteId = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
@@ -59,7 +61,7 @@ const within = (
   name: string,
   body: (
     store: Map<JobId, Journal>
-  ) => Effect.Effect<void, unknown, JobUsecase | JobMemory | Layer.Success<typeof world>>
+  ) => Effect.Effect<void, unknown, JobUsecase | ListingUsecase | JobMemory | Layer.Success<typeof world>>
 ) => check(name, (store) => body(store).pipe(Effect.provide(program(store))))
 
 const seed = (...object: ReadonlyArray<string | S3Seed>) =>
@@ -229,7 +231,7 @@ within("a watcher of a dismissed job is let go", () =>
 const large = { key: ObjectKey.make("a"), size: TransferLimit.COPY_SINGLE + 1 }
 const open = Effect.flatMap(S3Memory, (memory) => memory.openUpload(endpoint))
 
-within("canceling waits for the request in flight, removes the parts and can be repeated", () =>
+within("canceling waits a moment for the part in flight, removes the parts and can be repeated", () =>
   Effect.gen(function* () {
     yield* seed(large)
     const job = yield* JobUsecase
@@ -238,7 +240,7 @@ within("canceling waits for the request in flight, removes the parts and can be 
     yield* reached
     expect(yield* open).toHaveLength(1)
     const canceling = yield* Effect.forkChild(job.cancel({ jobId }))
-    yield* TestClock.adjust(2_000)
+    yield* TestClock.adjust(1_000)
     expect(yield* viewOf(jobId)).toMatchObject({ state: JobState.RUNNING })
     yield* release
     expect(yield* Fiber.join(canceling)).toMatchObject({
@@ -286,12 +288,14 @@ within("a cancel does not wait for a provider that never answers a copy, and kee
     expect(canceled.detail).toContain("did not answer")
     expect(yield* keys).toEqual(["a"])
 
-    // Nobody here writes to the same place while the copy may still land there.
+    // Nobody here writes to the same place while the copy may still land there. A look proves nothing.
     yield* seed("b/a")
-    yield* start(copy("b/a", "to/"), later)
-    yield* breathe
-    expect(yield* viewOf(later)).toMatchObject({ state: JobState.RUNNING })
+    expect(yield* Effect.flip(plan(copy("b/a", "to/"), later))).toMatchObject({ reason: JobReason.RESERVED })
+    expect(yield* calls("copyObject")).toEqual(["to/a"])
+    // The answer frees it, and what came is a conflict like any other.
     yield* release
+    yield* breathe
+    yield* start(copy("b/a", "to/"), later)
     expect(yield* until(later, JobState.WAITING)).toMatchObject({ conflict: { name: "to/a" } })
     expect(yield* keys).toEqual(["a", "b/a", "to/a"])
     expect(yield* calls("copyObject")).toEqual(["to/a"])
@@ -332,6 +336,85 @@ within("parts of a canceled copy that arrive late are removed as well", () =>
     yield* breathe
     expect((yield* calls("abortUpload")).length).toBe(before + 1)
     expect(yield* memory.openUpload(endpoint)).toEqual([])
+  })
+)
+
+for (const operation of ["createUpload", "abortUpload"] as const) {
+  within(`a cancel does not wait for an unanswered ${operation}, and no parts stay behind`, () =>
+    Effect.gen(function* () {
+      yield* seed(large)
+      const silent = yield* hold(operation)
+      const part = operation === "abortUpload" ? yield* hold("copyPart") : undefined
+      yield* start(copy("a", "to/"))
+      yield* (part ?? silent).reached
+      expect(yield* cancelSilent).toMatchObject({ state: JobState.CANCELED })
+      yield* silent.release
+      if (part) yield* part.release
+      yield* breathe
+      expect(yield* open).toEqual([])
+      expect(yield* keys).toEqual(["a"])
+    })
+  )
+}
+
+check("quitting does not wait for a provider that never answers", (store) =>
+  Effect.gen(function* () {
+    yield* seed("a")
+    const { reached, release } = yield* hold("copyObject")
+    const quitting = yield* Effect.forkChild(
+      Effect.andThen(start(move("a", "to/")), reached).pipe(Effect.provide(program(store)))
+    )
+    yield* reached
+    yield* TestClock.adjust(5_000)
+    yield* breathe
+    yield* breathe
+    expect(quitting.pollUnsafe()).toBeDefined()
+    // What was sent is on disk, and nothing is written behind the back of the next run.
+    const line = store.get(jobId)?.entry.map(({ _tag }) => _tag)
+    expect(line).toContain("Intent")
+    yield* release
+    yield* breathe
+    expect(store.get(jobId)?.entry.map(({ _tag }) => _tag)).toEqual(line)
+  })
+)
+
+within("a copy that lands after a cancel shows up in an open listing", () =>
+  Effect.gen(function* () {
+    yield* seed("a")
+    const listing = yield* ListingUsecase
+    const { listingId } = yield* listing.open({
+      target: ListingTarget.cases.Folder.make({ location: copy("a", "to/").target }),
+      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+    })
+    let row = 0
+    const watching = yield* Effect.forkChild(
+      Stream.runForEach(listing.watch({ listingId }), ({ rowCount }) => Effect.sync(() => void (row = rowCount)))
+    )
+    yield* breathe
+    const { reached, release } = yield* hold("copyObject")
+    yield* start(move("a", "to/"))
+    yield* reached
+    yield* cancelSilent
+    expect(row).toBe(0)
+    yield* release
+    yield* TestClock.adjust(60_000)
+    yield* breathe
+    yield* Fiber.interrupt(watching)
+    expect(row).toBe(1)
+  })
+)
+
+within("a folder's marker stays when the one at the destination lacks its metadata", () =>
+  Effect.gen(function* () {
+    const marker = (key: string, metadata: Record<string, string>) => ({
+      key: ObjectKey.make(key),
+      size: 0,
+      header: { metadata }
+    })
+    yield* seed(marker("a/", { note: "ไทย" }), marker("to/a/", {}))
+    yield* start(move("a/", "to/"))
+    expect(yield* until(jobId, JobState.SUCCEEDED, JobState.FAILED)).toMatchObject({ keptCount: 1 })
+    expect(yield* keys).toEqual(["a/", "to/a/"])
   })
 )
 

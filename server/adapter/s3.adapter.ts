@@ -4,10 +4,11 @@ import { HttpBody, HttpClient, HttpClientRequest, type HttpClientResponse } from
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { Addressing } from "@/shared/config/remote.config"
+import { TransferLimit } from "@/shared/config/transfer.config"
 import type { ValueOf } from "@/shared/config/value.config"
 import { IsAddressable, type BucketName, type KeyPrefix, type ObjectKey } from "@/shared/dto/key.dto"
 
-import { IsCloudflare, type Connection } from "../entity/connection.entity"
+import { WordFormOf, type Connection } from "../entity/connection.entity"
 import type {
   ByteRange,
   ObjectAddress,
@@ -197,8 +198,7 @@ const S3Limit = {
   RETRY: 3,
   BACKOFF: "200 millis",
   READ_DEADLINE: "30 seconds",
-  /** Copying 5 GB or completing 10,000 parts can take minutes on the provider's side. */
-  WRITE_DEADLINE: "15 minutes",
+  WRITE_DEADLINE: TransferLimit.WRITE_MILLIS,
   BODY_IDLE: "1 minute",
   /** Characters in a control response. A full page of 1,024-byte keys needs a third of this. */
   DOCUMENT: 16 * 1024 * 1024,
@@ -276,10 +276,10 @@ const headOf = (
   const etag = header["etag"]
   const modifiedEpoch = Date.parse(header["last-modified"] ?? "")
   if (size === undefined || etag === undefined || Number.isNaN(modifiedEpoch)) return Option.none()
-  const exact = IsCloudflare(connection)
+  const form = WordFormOf(connection)
   const metadata = Object.entries(header).flatMap(([name, value]) =>
     name.startsWith(metadataPrefix) && value !== undefined
-      ? [[name.slice(metadataPrefix.length), MetadataText(value, exact)]]
+      ? [[name.slice(metadataPrefix.length), MetadataText(value, form)]]
       : []
   )
   const named = headerPair.flatMap(([name, field]) => {

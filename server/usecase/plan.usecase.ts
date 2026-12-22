@@ -592,6 +592,7 @@ export const MakePlanner = Effect.gen(function* () {
 
   /** Forgets plans nobody confirmed in time. */
   const sweep = Effect.gen(function* () {
+    yield* Effect.ignore(registry.forget)
     const now = yield* Clock.currentTimeMillis
     for (const record of yield* registry.all) {
       if (!IsExpired(record.fold, now)) continue
@@ -614,6 +615,8 @@ export const MakePlanner = Effect.gen(function* () {
           if (known) {
             const { header } = known.fold
             if (header && SameRequest(header.request, request)) return yield* toPlan(known.fold, header)
+          }
+          if (yield* registry.has(jobId)) {
             return yield* reject(JobReason.ID_REUSED, "This id already belongs to another job.")
           }
           let count = 0
@@ -638,6 +641,9 @@ export const MakePlanner = Effect.gen(function* () {
             return found ? Effect.succeed(found) : new RemoteNotFound({ remoteId })
           }
           const { draft, kind, label, notice, target } = yield* make(server, progress)
+          const wanted = draft.flatMap((one) => (one.target?._tag === "Remote" ? [one.target.ref] : []))
+          const busy = yield* registry.reserved(wanted)
+          if (busy !== undefined) return yield* reject(JobReason.RESERVED, busy)
           const plain = draft.filter(({ marker }) => !marker)
           // A folder's marker comes after everything in it, and inner folders before outer ones.
           const marker = draft.filter((one) => one.marker).reverse()

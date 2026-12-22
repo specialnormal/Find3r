@@ -79,6 +79,8 @@ const finished: ReadonlySet<JobState> = new Set([JobState.SUCCEEDED, JobState.FA
 const isUsing = ({ damaged, entry }: Journal, remoteId: RemoteId) => {
   const [header] = entry
   if (damaged || header?._tag !== "Header" || !RemoteOf(header.request).includes(remoteId)) return false
+  // Its user has let go of it, and what it still reserves goes by names alone.
+  if (entry.some((item) => item._tag === "Dismissed")) return false
   const last = entry.findLast((item) => item._tag === "State")
   return entry.some((item) => item._tag === "Started") && !(last?._tag === "State" && finished.has(last.state))
 }

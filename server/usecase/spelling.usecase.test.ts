@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing"
 import { JobState } from "@/shared/config/job.config"
 import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
-import { ConflictPolicy } from "@/shared/config/transfer.config"
+import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
 import { BucketName, EncodeKey, EntryName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
@@ -90,6 +90,19 @@ const pick = (remoteId: RemoteId, ...name: ReadonlyArray<string>) => ({
 })
 const to = (remoteId: RemoteId, folder: string) => ({ remoteId, bucket, prefix: FolderPrefix.make(EncodeKey(folder)) })
 
+/** How the running job ends, or that it waits for an answer. */
+const settled = Effect.gen(function* () {
+  const job = yield* JobUsecase
+  for (let turn = 0; turn < 5_000; turn++) {
+    const [found] = yield* job.list()
+    if (found && found.state !== JobState.QUEUED && found.state !== JobState.RUNNING)
+      return `${found.state}: ${found.detail}`
+    yield* Effect.yieldNow
+    yield* TestClock.adjust(1)
+  }
+  return expect.fail("The job never settled.")
+})
+
 /** Plans and runs a job, and says how it ended. */
 const perform = Effect.fnUntraced(function* (request: JobRequest, conflict: ConflictPolicy = ConflictPolicy.REPLACE) {
   const job = yield* JobUsecase
@@ -99,14 +112,7 @@ const perform = Effect.fnUntraced(function* (request: JobRequest, conflict: Conf
     return `refused: ${"detail" in event.failure ? event.failure.detail : event.failure._tag}`
   if (Option.isNone(event.success) || event.success.value._tag !== "Ready") return expect.fail("no plan")
   yield* job.start({ jobId, count: event.success.value.plan.count, conflict })
-  for (let turn = 0; turn < 5_000; turn++) {
-    const [found] = yield* job.list()
-    if (found && found.state !== JobState.QUEUED && found.state !== JobState.RUNNING)
-      return `${found.state}: ${found.detail}`
-    yield* Effect.yieldNow
-    yield* TestClock.adjust(1)
-  }
-  return expect.fail("The job never settled.")
+  return yield* settled
 })
 const within = (name: string, body: Effect.Effect<void, unknown, Layer.Success<typeof world>>) =>
   it.effect(name, () => body.pipe(Effect.orDie, Effect.provide(Layer.fresh(world))))
@@ -179,9 +185,14 @@ within(
   })
 )
 
-for (const count of [1, 101]) {
+for (const [count, conflict] of [
+  [1, ConflictPolicy.ASK],
+  [1, ConflictPolicy.SKIP],
+  [101, ConflictPolicy.ASK],
+  [101, ConflictPolicy.SKIP]
+] as const) {
   within(
-    `asks before a copy to R2 replaces the other spelling of ${count}`,
+    `a copy of ${count} to R2 does not replace the other spelling unasked with ${conflict}`,
     Effect.gen(function* () {
       const other = Array.from({ length: count - 1 }, (_, index) => [`${composed}/${index}.txt`, "new"])
       yield* seed(garage, { [`${composed}/${composed}.txt`]: "new", ...Object.fromEntries(other) })
@@ -193,7 +204,20 @@ for (const count of [1, 101]) {
       const event = yield* Stream.runLast(job.plan({ jobId, request })).pipe(Effect.flatMap(Effect.fromOption))
       expect(event).toMatchObject({ _tag: "Ready", plan: { count, conflictCount: 1 } })
       yield* job.dismiss({ jobId })
-      expect(yield* perform(request, ConflictPolicy.SKIP)).toMatch(/^succeeded/)
+
+      const end = yield* perform(request, conflict)
+      if (conflict === ConflictPolicy.ASK) {
+        expect(end).toMatch(/^waiting/)
+        const [question] = (yield* job.list()).flatMap((one) => (one.conflict ? [one.conflict] : []))
+        if (!question) return expect.fail("no question")
+        expect(question.name).toBe(`${composed}/${composed}.txt`)
+        // Nothing is replaced as long as nobody answers.
+        yield* TestClock.adjust(60_000)
+        expect((yield* content(r2))[`${decomposed}/${decomposed}.txt`]).toBe("old")
+        const { questionId } = question
+        yield* job.resolve({ jobId, resolution: { questionId, choice: ConflictChoice.SKIP, everyItem: false } })
+        yield* settled
+      } else expect(end).toMatch(/^succeeded/)
       expect(yield* content(garage)).toEqual({ [`${composed}/${composed}.txt`]: "new" })
       expect((yield* content(r2))[`${decomposed}/${decomposed}.txt`]).toBe("old")
     })

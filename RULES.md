@@ -82,9 +82,10 @@ freely; a part is repeated only after a clear refusal. Garage answers 503 under 
   whatever is not complete and valid. The second is ambiguous: text that really is `Ã©` reads as `é`. R2 is known to
   keep the text, so the step is left out for encoded words there. Only `x-amz-meta-*` is decoded, because no provider
   documents more.
-- A value that looks like an encoded word itself reads as its text when that goes beyond ASCII. Words of plain ASCII
-  stay as they are, since no provider makes them. R2 and Amazon decode those on write, so a move of one to them reports
-  other metadata and keeps the source.
+- Only Amazon and R2 are read that way, told by their official host and otherwise by the setting (`WordFormOf` in
+  [`connection.entity.ts`](server/entity/connection.entity.ts)). Everywhere else a value that looks like an encoded
+  word is just that text. R2 and Amazon decode such a value on write, so a move of one to them keeps the source.
+- Whether bytes are UTF-8 is decided by a decoder that fails, never by looking for U+FFFD, which is a legal character.
 - A HEAD refused for its region has no body to name the right one, so the client asks for the bucket's location.
 - [`s3.bun.adapter.ts`](server/adapter/s3.bun.adapter.ts) turns off redirects and decompression. Its tests are live.
 
@@ -119,7 +120,8 @@ nothing was sent (`OnRecord` in [`step.usecase.ts`](server/usecase/step.usecase.
 the intent back; otherwise a later try would take another writer's equal bytes for our copy and delete the source. An
 attempt belongs to one destination and one source version: when Keep Both picks another name, the doubt about the old
 name ends (`ApplyEntry`), and parts of an upload are used only for the object they were sent for. A
-recovered copy must also carry the metadata, since equal bytes without it would lose it.
+recovered copy must also carry the metadata, since equal bytes without it would lose it. A folder's marker goes only when
+the one at the destination carries its metadata, apart from the content type, which every provider sets differently.
 
 One change of an object runs at a time, in jobs and uploads alike (`alone` in
 [`registry.usecase.ts`](server/usecase/registry.usecase.ts)). Garage ignores conditions, so the last look and the write
@@ -135,11 +137,42 @@ that needs some to recover. A finish or abort also cuts short the requests it ma
 [`transfer.usecase.test.ts`](server/usecase/transfer.usecase.test.ts) tries random orders of calls.
 
 Only the request that changes something is uninterruptible, together with the journal line that names a new multipart
-upload. A cancel waits 3 seconds for a write in flight (`patient` in the worker), because R2 was seen to leave a copy
-unanswered for minutes. A write left behind may still work, so it keeps its locks until it ends: nobody in this process
-touches that object before. A part that arrives late has its upload aborted again, and the job says that a copy may
-still appear. Its attempt stays in the journal, so a resume looks before it copies. Deletes are waited for to the end,
-because the user must know what is gone.
+upload. A cancel or a stop waits 2 seconds for a request in flight (`patient` in the worker), because R2 was seen to
+leave a copy unanswered for minutes. The request goes on without the job, keeps its locks until it ends, and refreshes
+the listing then. A part or an upload id that arrives late is aborted. A delete left behind may still work too, and the
+job says so.
+
+A request without an answer may be carried out at any later time, and a HEAD that finds nothing proves nothing. So its
+object is reserved: nobody but the same job may write there, or a move could end with its only copy replaced. The
+planner, uploads, new folders and Keep Both ask `reserved` in
+[`registry.usecase.ts`](server/usecase/registry.usecase.ts), and every request asks again under its lock.
+
+- The Intent, on disk before each request, is the reservation. `Unanswered`, `Answered`, `Refused` and `Done` end or
+  shorten it before the lock is released, and a restart reads the same lines (`ReservedBy` in
+  [`journal.usecase.ts`](server/usecase/journal.usecase.ts)). An Intent alone lasts as long as a request may take and
+  an hour more.
+- It ends when the provider answers, or `TransferLimit.LATE_MILLIS` (one hour) after nobody waits any more. **The
+  remaining risk:** a provider that carries out a request later than that can still replace or delete what is there. No
+  provider states a limit, so no number is certain.
+- It covers one key in one bucket, with all its spellings, never a folder. Like the lock it goes by the bucket's name
+  alone, since two remotes may be one server. The same name on another server is then reserved for nothing.
+- The job itself may go on. It looks first, and takes a late copy for its own only when bytes and metadata agree.
+- Dismissing such a job hides it and keeps its record until the hour is over. A damaged record cannot be marked, so it
+  cannot be dismissed before. A new folder gets a hidden record of its own, for the same purpose.
+- A cancel of a browser's upload still waits for the part or the finish on its way.
+
+A stop ends the process after 8 seconds at the latest
+([`stop.bun.adapter.ts`](server/adapter/stop.bun.adapter.ts)), within Docker's 10. An upload or a new folder without an
+answer would otherwise hold it for minutes. This loses nothing that the Intent does not reserve.
+[`stop.bun.test.ts`](cmd/stop.bun.test.ts) stops the real server that way, and
+[`reservation.test.ts`](cmd/reservation.test.ts) holds the rest.
+
+Known limits, left as they are:
+
+- Someone who changes only the metadata of an object, within the second in which Find3r planned to delete or replace
+  it, is not noticed. Size, ETag and time stay the same, and nothing else in a listing would tell.
+- A rename between two Thai spellings of one name may keep the source on Garage when both ends are written within one
+  second, because the copy then looks like the same object. This is the safe mistake.
 
 The race notice stays for copies inside one remote and for Replace even where every guard is proven, because neither
 can carry a condition for the destination. Two more moments belong to other programs alone: after the last look before

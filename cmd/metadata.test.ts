@@ -109,3 +109,33 @@ for (const [from] of form) {
     )
   }
 }
+
+/** What a server really holds, and what a move of it to R2 leaves: there, and at the source. */
+for (const [note, there, left] of [
+  // R2 reads these as encoded words, so its copy says something else. The source is the only place with the text.
+  ["=?utf-8?Q?caf=C3=A9?=", "café", ["a"]],
+  ["=?UTF-8?B?w6l=?=", undefined, ["a"]],
+  // The sign for a broken character is a character like any other.
+  ["ไทย\ufffd", "ไทย\ufffd", []]
+] as const) {
+  it.effect(`moves an object from Garage to R2 whose metadata is ${note}`, () =>
+    Effect.gen(function* () {
+      yield* setUp
+      const memory = yield* S3Memory
+      const object = { key: ObjectKey.make("a"), byte: Uint8Array.of(42), header: { metadata: { note } } }
+      yield* memory.seed(garage.endpoint, bucket, [object])
+      expect((yield* (yield* S3).headObject(garage, address("a"))).header.metadata).toEqual({ note })
+      const request = JobRequest.cases.Move.make({
+        source: { remoteId: garage.remoteId, bucket, selection: { _tag: "Pick", key: [object.key] } },
+        target: { remoteId: r2.remoteId, bucket, prefix: FolderPrefix.make("to/") }
+      })
+      const work = yield* Effect.forkChild(Effect.exit(PerformJob(jobId, request)))
+      while (!work.pollUnsafe()) yield* Effect.andThen(Effect.promise(tick), TestClock.adjust(100))
+      const exit = yield* Fiber.join(work)
+      expect(exit._tag).toBe(left.length === 0 ? "Success" : "Failure")
+      expect(yield* memory.key(garage.endpoint, bucket)).toEqual(left)
+      const copied = Option.getOrThrow(yield* memory.object(r2.endpoint, address("to/a"))).header.metadata
+      if (there !== undefined) expect(copied).toEqual({ note: there })
+    }).pipe(Effect.provide(Layer.fresh(world)))
+  )
+}

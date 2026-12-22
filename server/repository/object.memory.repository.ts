@@ -178,7 +178,7 @@ const make = Effect.gen(function* () {
           return yield* send
         })
       ),
-    remove: (connection, { accept, version, ...address }) =>
+    remove: (connection, { accept, attempt, version, ...address }) =>
       Effect.gen(function* () {
         if (Option.isNone(yield* head(connection, address))) return { guarded: true }
         const changed = new ObjectChanged({ key: address.key })
@@ -187,11 +187,18 @@ const make = Effect.gen(function* () {
           if (found && !IsVersion(version, found)) return yield* changed
           if (found && accept) yield* accept(found)
         })
-        return yield* guarded(connection, address.bucket, "deleteIfMatch", check, changed, plainly, (conditional) =>
-          Effect.as(
-            s3.deleteObject(connection, { ...address, ...(conditional ? { ifMatch: version.etag ?? "" } : {}) }),
-            {}
-          )
+        return yield* guarded(
+          connection,
+          address.bucket,
+          "deleteIfMatch",
+          check,
+          changed,
+          attempt ?? plainly,
+          (conditional) =>
+            Effect.as(
+              s3.deleteObject(connection, { ...address, ...(conditional ? { ifMatch: version.etag ?? "" } : {}) }),
+              {}
+            )
         )
       }),
     createUpload: (connection, input) => Effect.mapError(s3.createUpload(connection, input), toProviderError),

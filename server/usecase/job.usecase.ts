@@ -195,11 +195,10 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             // A browser's last part may have finished its upload just now.
             if (!IsActive(fold)) return
+            const { silent } = record
             const left = yield* worker.abort(record)
             const detail = [
-              ...(record.silent > 0
-                ? ["The provider did not answer a request in time. A copy may still appear at the destination."]
-                : []),
+              ...(silent > 0 ? ["The provider did not answer a request in time. It may still take effect."] : []),
               ...(left === undefined ? [] : [`Some uploaded parts are still at the provider. ${left}`])
             ].join(" ")
             yield* registry.enter(record, JobState.CANCELED, detail === "" ? undefined : detail)

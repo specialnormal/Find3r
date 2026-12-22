@@ -138,6 +138,7 @@ export interface ObjectRepositoryInterface {
     input: ObjectAddress & {
       readonly version: Version
       readonly accept?: (head: ObjectHead) => Effect.Effect<void, E>
+      readonly attempt?: Attempt<E>
     }
   ) => Effect.Effect<{ readonly guarded: boolean }, ProviderError | ObjectChanged | E>
   readonly createUpload: (
@@ -432,13 +433,13 @@ const make = Effect.gen(function* () {
         (conditional) =>
           s3.copyObject(connection, { source, target, ...(conditional ? { sourceIfMatch: etagOf(version) } : {}) })
       ).pipe(Effect.map(({ guarded: proven, result }) => ({ ...result, guarded: proven }))),
-    remove: (connection, { accept, version, ...address }) => {
+    remove: (connection, { accept, attempt, version, ...address }) => {
       const changed = new ObjectChanged({ key: address.key })
       // An object that is already gone stops here as a success, since there is nothing left to protect.
       const check = Effect.flatMap(sourceCheck(connection, address, version), (found) =>
         accept ? accept(found) : Effect.void
       )
-      return guarded(connection, address.bucket, "deleteObject", check, changed, plainly, (conditional) =>
+      return guarded(connection, address.bucket, "deleteObject", check, changed, attempt ?? plainly, (conditional) =>
         s3.deleteObject(connection, { ...address, ...(conditional ? { ifMatch: etagOf(version) } : {}) })
       ).pipe(
         Effect.map(({ guarded: proven }) => ({ guarded: proven })),

@@ -1,4 +1,4 @@
-import { Data, Effect, Schedule, Schema, Stream } from "effect"
+import { Clock, Data, Effect, Schedule, Schema, Stream } from "effect"
 import { Digest } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
@@ -83,26 +83,52 @@ export const IsRefusal = (error: Problem): boolean =>
   error.reason === ProviderReason.UNREACHABLE ||
   !(IsTransient(error) || error.reason === ProviderReason.PROTOCOL)
 
+/** Whether the provider never answered. It may still do the work, however late. */
+export const IsSilent = ({ _tag, reason }: Problem): boolean =>
+  _tag === "ProviderError" && reason === ProviderReason.TIMEOUT
+
 /**
- * Runs the one request that would put an item in place. An Intent is on record before it leaves, and is taken back
- * when the request certainly did nothing. So `attempted` always means that our copy may be there. Whatever fails before
- * the request says nothing about a copy and must stay outside.
+ * Runs the one request that would put an item in place, or delete its source. An Intent is on record before it leaves,
+ * and is taken back when the request certainly did nothing. So `attempted` always means that our copy may be there.
+ * Whatever fails before the request says nothing about a copy and must stay outside.
+ *
+ * The Intent also reserves the object, and what becomes of the request is on record before anybody else gets its turn.
  */
 export const OnRecord = <A, E extends Problem, R, E2>(
   item: ItemState,
   write: (line: JournalEntry) => Effect.Effect<void, E2>,
   request: Effect.Effect<A, E, R>,
-  isRefusal: (error: E) => boolean = IsRefusal
+  {
+    isLeft = () => false,
+    isRefusal = IsRefusal,
+    step = JournalStep.TRANSFER
+  }: {
+    readonly step?: JournalStep
+    readonly isRefusal?: (error: E) => boolean
+    /** Whether nobody waits for this request any more, so that no Done will follow. */
+    readonly isLeft?: () => boolean
+  } = {}
 ): Effect.Effect<A, E | E2, R> =>
-  Effect.suspend(() => {
+  Effect.gen(function* () {
     const { attempted, entry } = item
-    // An earlier request may have worked after all, and nothing that happens to this one can disprove it.
-    if (attempted) return request
-    const intent = JournalEntry.cases.Intent.make({ item: entry.item, step: JournalStep.TRANSFER })
-    const refused = JournalEntry.cases.Refused.make({ item: entry.item })
-    return Effect.andThen(
-      write(intent),
-      Effect.tapError(request, (error) => (isRefusal(error) ? write(refused) : Effect.void))
+    const place = step === JournalStep.DELETE ? entry.source : entry.target
+    const target = place?._tag === "Remote" ? place.ref : undefined
+    if (!target && attempted) return yield* request
+    const { item: number } = entry
+    yield* write(JournalEntry.cases.Intent.make({ item: number, step, epoch: yield* Clock.currentTimeMillis }))
+    const answered = target ? write(JournalEntry.cases.Answered.make({ item: number, target })) : Effect.void
+    return yield* request.pipe(
+      Effect.tapError((error) => {
+        // An earlier request may have worked after all, and nothing that happens to this one can disprove it.
+        if (isRefusal(error) && !attempted && step === JournalStep.TRANSFER) {
+          return write(JournalEntry.cases.Refused.make({ item: number, ...(target ? { target } : {}) }))
+        }
+        if (!target || !IsSilent(error)) return answered
+        return Effect.flatMap(Clock.currentTimeMillis, (epoch) =>
+          write(JournalEntry.cases.Unanswered.make({ item: number, target, epoch }))
+        )
+      }),
+      Effect.tap(() => (isLeft() ? answered : Effect.void))
     )
   })
 
