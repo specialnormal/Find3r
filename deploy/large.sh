@@ -44,10 +44,12 @@ remains() {
     docker volume ls --filter "$mine" --format 'volume {{.Name}}' &&
     docker network ls --filter "$mine" --format 'network {{.Name}}'
 }
+# Every step runs, whatever fails before it. The first failure of the run decides the exit code.
 finish() {
   code=$?
+  set +e
   trap - EXIT
-  trap '' INT TERM
+  trap '' HUP INT TERM PIPE
   stop "$watch"
   stop "$stage"
   if [[ -n $LARGE_WORK ]]; then
@@ -55,7 +57,10 @@ finish() {
     cp "$LARGE_WORK/helper.log" ".eval/large/$id.log" 2>/dev/null || true
     if [[ -s $LARGE_WORK/lowest ]]; then
       read -r mac inside <"$LARGE_WORK/lowest"
-      printf '{"name":"lowest free space","macByte":%s,"dockerByte":%s}\n' "$mac" "$inside" | tee -a "$LARGE_EVIDENCE"
+      printf '{"name":"lowest free space","macByte":%s,"dockerByte":%s}\n' "$mac" "$inside" | tee -a "$LARGE_EVIDENCE" || {
+        echo "The evidence could not be written." >&2
+        ((code != 0)) || code=1
+      }
     fi
   fi
   "${compose[@]}" down --volumes --remove-orphans --timeout 1 >/dev/null 2>&1 || true
@@ -69,7 +74,7 @@ finish() {
   exit "$code"
 }
 trap finish EXIT
-trap 'echo "Stopped." >&2; exit 1' INT TERM
+trap 'echo "Stopped." >&2; exit 1' HUP INT TERM
 
 LARGE_WORK=$(mktemp -d)
 export LARGE_WORK LARGE_HELPER=$LARGE_WORK/find3r-service LARGE_EVIDENCE=$PWD/.eval/large/$id.ndjson

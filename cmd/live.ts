@@ -86,12 +86,15 @@ export const RequireNoVersion = Effect.fnUntraced(function* (
   // R2 keeps no versions and lists this request as not implemented.
   if (provider === Provider.CLOUDFLARE_R2 && (status === 501 || code === "NotImplemented")) return
   const root = status === 200 ? Option.getOrUndefined(yield* Effect.option(ReadXml(body))) : undefined
-  if (root?.name !== "VersioningConfiguration") {
+  const kept = root?.child.some(({ name }) => name === "Status")
+  // Only an empty configuration says "never". Anything else in it may mean something that is not known here.
+  const never = root?.child.length === 0 && root.text.trim() === ""
+  if (root?.name !== "VersioningConfiguration" || !(kept || never)) {
     return yield* new LiveError({
       message: `The provider does not say whether the bucket keeps old versions (${[status, ...(code ? [code] : [])].join(" ")}). Nothing was written. Allow the key s3:GetBucketVersioning on this bucket.`
     })
   }
-  if (root.child.some(({ name }) => name === "Status")) {
+  if (kept) {
     return yield* new LiveError({
       message:
         "The bucket keeps old versions, or once did, so nothing could be removed for good. Nothing was written. Use a bucket that never had versioning."

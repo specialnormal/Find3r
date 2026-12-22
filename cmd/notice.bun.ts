@@ -21,7 +21,7 @@ const Entry = {
 const Crate = {
   MANIFEST: "app/desktop/gpui/Cargo.toml",
   TARGET: "aarch64-apple-darwin",
-  /** Texts for crates that are published without one, by the project they come from. */
+  /** Texts for crates that are published without one, or without a holder, by the project they come from. */
   SUPPLEMENT: "deploy/notice/crate"
 } as const
 
@@ -29,9 +29,11 @@ const Supplement: Readonly<Record<string, ReadonlyArray<string>>> = {
   "blade.txt": ["blade-graphics", "blade-util"],
   "block.txt": ["block"],
   "cc0.txt": ["hexf-parse", "workspace-hack"],
+  "dtolnay.txt": ["unsafe-libyaml", "zmij"],
   "dtor.txt": ["dtor"],
   "leak.txt": ["leak"],
   "leaky-cow.txt": ["leaky-cow"],
+  "libm.txt": ["libm"],
   "lyon.txt": ["lyon", "lyon_algorithms", "lyon_geom", "lyon_path", "lyon_tessellation"],
   "mac.txt": ["mac"],
   "malloc_buf.txt": ["malloc_buf"],
@@ -54,7 +56,8 @@ const Supplement: Readonly<Record<string, ReadonlyArray<string>>> = {
   "svg_fmt.txt": ["svg_fmt"],
   "taffy.txt": ["taffy"],
   "tree-sitter.txt": ["tree-sitter"],
-  "tree-sitter-json.txt": ["tree-sitter-json"]
+  "tree-sitter-json.txt": ["tree-sitter-json"],
+  "winnow.txt": ["winnow"]
 }
 
 class NoticeError extends Data.TaggedError("NoticeError")<{ readonly message: string }> {}

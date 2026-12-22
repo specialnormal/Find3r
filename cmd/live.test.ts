@@ -128,6 +128,10 @@ it.effect("goes on only when the bucket certainly never kept versions", () =>
     for (const provider of [Provider.AWS, Provider.CLOUDFLARE_R2]) {
       expect(yield* ask(provider, answer(200, page("")))).toBe("go on")
       expect(yield* ask(provider, answer(200, "<VersioningConfiguration/>"))).toBe("go on")
+      expect(yield* ask(provider, answer(200, page("\n  ")))).toBe("go on")
+      for (const strange of ["<Error>Unknown</Error>", "<MfaDelete>Disabled</MfaDelete>", "Unknown"]) {
+        expect(yield* ask(provider, answer(200, page(strange)))).toContain("does not say")
+      }
       expect(yield* ask(provider, answer(200, page("<Status>Enabled</Status>")))).toContain("keeps old versions")
       expect(yield* ask(provider, answer(200, page("<Status>Suspended</Status>")))).toContain("keeps old versions")
       expect(yield* ask(provider, answer(403, "", "AccessDenied"))).toMatch(/403 AccessDenied.*s3:GetBucketVersioning/)

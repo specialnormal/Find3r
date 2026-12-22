@@ -378,7 +378,9 @@ export const ReadOpenUpload = Effect.fnUntraced(function* (text: string) {
     if (!key || !uploadId) return yield* new XmlFault({ detail: "an upload without its key or id" })
     upload.push({ key: ObjectKey.make(canonical(key)), uploadId })
   }
-  if (textOf(root, "IsTruncated") !== "true") return { upload, next: undefined }
+  const truncated = textOf(root, "IsTruncated")
+  if (truncated === "false") return { upload, next: undefined }
+  if (truncated !== "true") return yield* new XmlFault({ detail: "a list of uploads that may not be complete" })
   const marker = textOf(root, "NextKeyMarker")
   if (!marker) return yield* new XmlFault({ detail: "a truncated list of uploads without a marker" })
   const key = textOf(root, "EncodingType") === "url" ? decodeURIComponent(marker.replaceAll("+", "%20")) : marker

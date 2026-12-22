@@ -14,6 +14,8 @@ export interface Package {
 }
 
 interface LicenseText {
+  /** The text speaks of "the above copyright notice", so a line that names a holder must stand before it. */
+  readonly holder?: true
   /** The first and last words of the text. */
   readonly start: string
   readonly end: string
@@ -29,6 +31,7 @@ const Performance = "performance of this software"
 /** Licences a download may contain. A text that stops early or says something else has another digest. */
 const Known: Readonly<Record<string, LicenseText>> = {
   MIT: {
+    holder: true,
     start: "permission is hereby granted free of charge to any person obtaining a copy of this software and",
     end: "dealings in the software",
     digest: [
@@ -46,6 +49,7 @@ const Known: Readonly<Record<string, LicenseText>> = {
     ]
   },
   "BSD-2-Clause": {
+    holder: true,
     start: Redistribution,
     end: Damage,
     digest: [
@@ -55,6 +59,7 @@ const Known: Readonly<Record<string, LicenseText>> = {
     ]
   },
   "BSD-3-Clause": {
+    holder: true,
     start: Redistribution,
     end: Damage,
     digest: [
@@ -65,6 +70,7 @@ const Known: Readonly<Record<string, LicenseText>> = {
     ]
   },
   ISC: {
+    holder: true,
     start: Permission,
     end: Performance,
     digest: [
@@ -73,11 +79,13 @@ const Known: Readonly<Record<string, LicenseText>> = {
     ]
   },
   "0BSD": {
+    holder: true,
     start: Permission,
     end: Performance,
     digest: ["25a274d52b3014d9bd64e0f3362fd279ac1655f163d5c518f6b9f6c43354802c"]
   },
   Zlib: {
+    holder: true,
     start: "this software is provided as is without any express or implied warranty",
     end: "any source distribution",
     digest: ["1b8c5cd52eceb19ab0bc3cb40be110b1c0e7fa2671a3fe5866e59dd1502e69c7"]
@@ -96,6 +104,7 @@ const Known: Readonly<Record<string, LicenseText>> = {
     ]
   },
   "Unicode-3.0": {
+    holder: true,
     start: "permission is hereby granted free of charge to any person obtaining a copy of data files",
     end: "authorization of the copyright holder",
     digest: ["1e26d1f91c491decfd971c193fdd62fe5fa5c893dd926d79ef84c3e22d143a93"]
@@ -118,6 +127,7 @@ const wordOf = (text: string) =>
   (
     text
       .replace(/^[ \t]*(?:\/\/+|[#*;]+)/gm, "")
+      .replaceAll("©", " copyright ")
       .toLowerCase()
       .replace(/['’]/g, "")
       .match(/[a-z0-9]+/g) ?? []
@@ -127,10 +137,14 @@ const hexOf = Effect.fnUntraced(function* (text: string) {
   return yield* (yield* Digest.Digest).digestHex(Digest.sha256, new TextEncoder().encode(text))
 })
 
-/** The digest of the first text in `body` that begins like this licence. Undefined when it never ends. */
-const digestOf = Effect.fnUntraced(function* (body: string, { end, start }: LicenseText) {
+/** A copyright line with a name in it. A year, a heading or a blank of the template is none. */
+const Holder =
+  /\bcopyright (?:(?:c|copyright|\d+) )*(?!(?:c|copyright|\d+|year|yyyy|name|fullname|holders?|owner|notice|and|all rights|(?:the )?\w+ licen[cs]e)\b)[a-z]/
+
+/** The digest of the first text in `body` that begins like this licence. Undefined when a part of it is missing. */
+const digestOf = Effect.fnUntraced(function* (body: string, { end, holder, start }: LicenseText) {
   const from = body.indexOf(start)
-  const to = from < 0 ? -1 : body.indexOf(end, from)
+  const to = from < 0 || (holder && !Holder.test(body.slice(0, from))) ? -1 : body.indexOf(end, from)
   return to < 0 ? undefined : yield* hexOf(body.slice(from, to + end.length))
 })
 

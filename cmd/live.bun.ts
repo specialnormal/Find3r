@@ -69,6 +69,7 @@ const Setting = Config.all({
   evidence: Config.String("LIVE_EVIDENCE")
 })
 
+/** From the secure random source, so nobody else can know it. `safe` stops when something is there already. */
 const prefix = FolderPrefix.make(`find3r-live-${crypto.randomUUID()}/`)
 const falseEtag = `"${"0".repeat(32)}"`
 const mebibyte = 1024 * 1024

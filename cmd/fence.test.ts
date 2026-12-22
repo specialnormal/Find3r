@@ -254,7 +254,7 @@ it.effect("reads pages of open uploads, and trusts nothing else", () =>
     const page = (body: string) => `<ListMultipartUploadsResult xmlns="a">${body}</ListMultipartUploadsResult>`
     const upload = "<Upload><Key>a+b%2F%E0%B8%81</Key><UploadId>x&amp;y</UploadId></Upload>"
     const more = "<IsTruncated>true</IsTruncated><NextKeyMarker>a+b</NextKeyMarker>"
-    expect(yield* ReadOpenUpload(page(""))).toEqual({ upload: [], next: undefined })
+    expect(yield* ReadOpenUpload(page("<IsTruncated>false</IsTruncated>"))).toEqual({ upload: [], next: undefined })
     expect(
       yield* ReadOpenUpload(
         page(`<EncodingType>url</EncodingType>${upload}${more}<NextUploadIdMarker>7</NextUploadIdMarker>`)
@@ -263,6 +263,16 @@ it.effect("reads pages of open uploads, and trusts nothing else", () =>
     expect((yield* ReadOpenUpload(page(`${upload}${more}`))).next).toEqual({ key: "a+b", uploadId: "" })
     for (const wrong of ["", "<html/>", "<Error/>", page("<Upload/>"), page("<IsTruncated>true</IsTruncated>")]) {
       yield* Effect.flip(ReadOpenUpload(wrong))
+    }
+    // Nobody knows whether such a list is complete.
+    for (const unclear of [
+      "",
+      "<IsTruncated/>",
+      "<IsTruncated>unknown</IsTruncated>",
+      "<IsTruncated>TRUE</IsTruncated>"
+    ]) {
+      const { detail } = yield* Effect.flip(ReadOpenUpload(page(`${unclear}${upload}`)))
+      expect(detail).toContain("complete")
     }
   })
 )

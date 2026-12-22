@@ -11,7 +11,9 @@ const mit = crateText("lyon.txt")
 const apache = crateText("stacksafe.txt")
 const zero = crateText("cc0.txt")
 const gpl = "GNU GENERAL PUBLIC LICENSE\n Version 3"
-const isc = `Permission to use, copy, modify, and/or distribute this software for any
+const isc = `Copyright (c) 2020, Ann Example
+
+Permission to use, copy, modify, and/or distribute this software for any
 purpose with or without fee is hereby granted, provided that the above
 copyright notice and this permission notice appear in all copies.
 
@@ -73,6 +75,27 @@ test("refuses a text that stops early, lacks a part or says something else", () 
       expect(yield* problem("MIT", text)).toContain("no complete text")
     }
     expect(yield* problem("Apache-2.0", apache.slice(0, 5_000))).toContain("no complete text")
+  }))
+
+test("refuses a text that names no holder before it", () =>
+  Effect.gen(function* () {
+    const permission = mit.slice(mit.indexOf("Permission is hereby"))
+    for (const head of [
+      "",
+      "MIT License",
+      "Copyright (c) 2020",
+      "Copyright (c) 2020\n\nMIT License",
+      "Copyright (c) <year> <copyright holders>",
+      "Copyright (c) [year] [fullname]"
+    ]) {
+      expect(yield* problem("MIT", `${head}\n\n${permission}`)).toContain("no complete text")
+    }
+    expect(yield* problem("MIT", `${permission}\n\nCopyright (c) 2020 Ann`)).toContain("no complete text")
+    for (const head of ["Copyright 2020 Ann", "Copyright (c) 2019-2020, Ann", "Copyright © Ann\nAll rights reserved"]) {
+      expect(yield* problem("MIT", `${head}\n\n${permission}`)).toBeUndefined()
+    }
+    // These texts have no such line, not even in the original.
+    expect(yield* problem("Apache-2.0 OR MIT", permission, apache)).toBeUndefined()
   }))
 
 test("does not take the notices of copied code for the package's own licence", () =>
