@@ -1,0 +1,276 @@
+import { expect, it } from "@effect/vitest"
+import { DateTime, Effect, Layer, Option, Redacted, Stream } from "effect"
+
+import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
+import { JobKind, JobPhase, JobState } from "@/shared/config/job.config"
+import { Addressing, Provider, RemoteState, RemoteWarning } from "@/shared/config/remote.config"
+import { ConflictPolicy } from "@/shared/config/transfer.config"
+import { JobId, type JobRequest, type PathRequest } from "@/shared/dto/job.dto"
+import { BucketName, EntryName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { RemoteId, type RemoteSetting } from "@/shared/dto/remote.dto"
+import type { UploadRequest } from "@/shared/dto/upload.dto"
+
+import { S3Memory } from "../adapter/s3.memory.adapter"
+import { JournalEntry } from "../entity/job.entity"
+import { JobMemory, JobMemoryLayer } from "../repository/job.memory.repository"
+import { JobRepository } from "../repository/job.repository"
+import { ObjectMemoryLayer } from "../repository/object.memory.repository"
+import { ObjectRepository } from "../repository/object.repository"
+import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
+import { RemoteRepository } from "../repository/remote.repository"
+import { RemoteUsecase, RemoteUsecaseLayer } from "./remote.usecase"
+
+const id = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
+const broken = RemoteId.make("2b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
+const photo = BucketName.make("photo")
+const setting: RemoteSetting = {
+  id,
+  name: "NAS",
+  provider: Provider.MINIO,
+  endpoint: "http://nas.local:9000",
+  region: "us-east-1",
+  addressing: Addressing.PATH,
+  bucket: []
+}
+const credential = { accessKeyId: Redacted.make("access"), secretAccessKey: Redacted.make("SUPER-SECRET") }
+const layer = RemoteUsecaseLayer.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(
+      RemoteMemoryFrom({ broken: [broken] }),
+      ObjectMemoryLayer,
+      JobMemoryLayer,
+      DateTime.layerCurrentZoneNamed("Asia/Bangkok")
+    )
+  )
+)
+const saved = Effect.flatMap(RemoteUsecase, (remote) => remote.save({ setting, credential }))
+const refusal = (draft: Partial<RemoteSetting>, secret: Partial<typeof credential> | null = {}) =>
+  Effect.gen(function* () {
+    const remote = yield* RemoteUsecase
+    const merged = secret ? { credential: { ...credential, ...secret } } : {}
+    const error = yield* Effect.flip(remote.save({ setting: { ...setting, ...draft }, ...merged }))
+    expect(JSON.stringify(error)).not.toContain("SUPER")
+    return error._tag === "RemoteInvalid" ? error.reason : error._tag
+  })
+
+it.effect("saves, lists and removes without ever returning a secret", () =>
+  Effect.gen(function* () {
+    const remote = yield* RemoteUsecase
+    const first = yield* remote.save({ setting: { ...setting, name: "  NAS " }, credential })
+    expect(first).toEqual({
+      state: RemoteState.READY,
+      id,
+      setting,
+      hasSecret: true,
+      warning: [RemoteWarning.PLAIN_HTTP]
+    })
+    const list = yield* remote.list(undefined)
+    expect(list.map(({ state }) => state)).toEqual([RemoteState.READY, RemoteState.BROKEN])
+    expect(JSON.stringify(list)).not.toContain("SUPER")
+    yield* remote.remove({ remoteId: id })
+    yield* remote.remove({ remoteId: broken })
+    expect(yield* remote.list(undefined)).toEqual([])
+    expect((yield* Effect.flip(remote.remove({ remoteId: id })))._tag).toBe("RemoteNotFound")
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("warns about plain HTTP only off this machine", () =>
+  Effect.gen(function* () {
+    const remote = yield* RemoteUsecase
+    for (const endpoint of ["http://localhost:9000", "http://127.0.0.1:9000", "http://[::1]:9000", "https://a.test"]) {
+      const next = yield* remote.save({ setting: { ...setting, endpoint }, credential })
+      expect(next).toMatchObject({ warning: [] })
+    }
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("refuses blank names, blocked or unfinished endpoints and unusable credentials", () =>
+  Effect.gen(function* () {
+    expect(yield* refusal({ name: " \t" })).toBe(RemoteReason.NAME)
+    expect(yield* refusal({ endpoint: "http://2852039166" })).toBe(RemoteReason.ENDPOINT_BLOCKED)
+    expect(yield* refusal({ endpoint: "https://s3.{region}.amazonaws.com" })).toBe(RemoteReason.ENDPOINT)
+    for (const text of ["SUPER\nX-Evil: 1", "SUPER ", "SUPER\u0e01"]) {
+      expect(yield* refusal({}, { accessKeyId: Redacted.make(text) })).toBe(RemoteReason.CREDENTIAL)
+      expect(yield* refusal({}, { secretAccessKey: Redacted.make(text) })).toBe(RemoteReason.CREDENTIAL)
+    }
+    expect(yield* refusal({ id: broken })).toBe(RemoteReason.BROKEN)
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("asks for the secret again when the address changes, and for a new remote", () =>
+  Effect.gen(function* () {
+    const remote = yield* RemoteUsecase
+    expect(yield* refusal({}, null)).toBe(RemoteReason.SECRET_REQUIRED)
+    yield* saved
+    for (const change of [
+      { endpoint: "https://nas.local:9000" },
+      { region: "eu-west-1" },
+      { addressing: Addressing.VIRTUAL_HOST }
+    ]) {
+      expect(yield* refusal(change, null)).toBe(RemoteReason.SECRET_REQUIRED)
+      const test = remote.test({ setting: { ...setting, ...change } })
+      expect(yield* Effect.flip(test)).toMatchObject({ reason: RemoteReason.SECRET_REQUIRED })
+    }
+    const renamed = yield* remote.save({ setting: { ...setting, name: "Attic", bucket: [photo] } })
+    expect(renamed).toMatchObject({ setting: { name: "Attic" }, hasSecret: true })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("tests a draft without saving it, with the stored secret when none is typed", () =>
+  Effect.gen(function* () {
+    const [remote, store, s3] = [yield* RemoteUsecase, yield* RemoteRepository, yield* S3Memory]
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* s3.configure(setting.endpoint, { region: "eu-west-1" })
+    const check = { bucketCount: 1, region: "eu-west-1", warning: [RemoteWarning.PLAIN_HTTP] }
+    expect(yield* remote.test({ setting, credential })).toEqual(check)
+    expect((yield* Effect.flip(store.find(id)))._tag).toBe("RemoteNotFound")
+    yield* saved
+    expect(yield* remote.test({ setting: { ...setting, name: "Draft" } })).toEqual(check)
+    expect(yield* store.find(id)).toMatchObject({ setting: { name: "NAS" } })
+    const operation = (yield* s3.call).map((call) => call.operation)
+    expect(new Set(operation)).toEqual(new Set(["listBucket", "headBucket"]))
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("explains a key that may not list buckets and reports real failures", () =>
+  Effect.gen(function* () {
+    const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* s3.fail({ after: 0, operation: ["listBucket"], reason: ProviderReason.ACCESS_DENIED })
+    const denied = { bucketCount: null, warning: [RemoteWarning.PLAIN_HTTP, RemoteWarning.BUCKET_LIST_DENIED] }
+    expect(yield* remote.test({ setting, credential })).toMatchObject(denied)
+    expect(yield* remote.test({ setting: { ...setting, bucket: [photo] }, credential })).toMatchObject(denied)
+    const absent = remote.test({ setting: { ...setting, bucket: [BucketName.make("absent")] }, credential })
+    expect(yield* Effect.flip(absent)).toMatchObject({ reason: ProviderReason.NO_SUCH_BUCKET })
+    yield* s3.fail({ after: 0, reason: ProviderReason.INVALID_CREDENTIAL })
+    expect(yield* Effect.flip(remote.test({ setting, credential }))).toMatchObject({
+      reason: ProviderReason.INVALID_CREDENTIAL
+    })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("lists buckets by name, because some providers shuffle them", () =>
+  Effect.gen(function* () {
+    yield* saved
+    const { bucket } = yield* Effect.flatMap(RemoteUsecase, (remote) => remote.bucket({ remoteId: id }))
+    expect(bucket.map(({ name }) => name)).toEqual(["archive", "many", "photo"])
+  }).pipe(
+    Effect.provide(
+      RemoteUsecaseLayer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            RemoteMemoryFrom({}),
+            Layer.mock(ObjectRepository, {
+              locate: () => "",
+              bucket: () =>
+                Effect.succeed(
+                  ["photo", "archive", "many"].map((name) => ({
+                    name: BucketName.make(name),
+                    createdEpoch: Option.none()
+                  }))
+                )
+            }),
+            JobMemoryLayer,
+            DateTime.layerCurrentZoneNamed("Asia/Bangkok")
+          )
+        )
+      )
+    )
+  )
+)
+
+it.effect("lists the provider's buckets, or the pinned ones without asking", () =>
+  Effect.gen(function* () {
+    const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* saved
+    const asked = yield* remote.bucket({ remoteId: id })
+    expect(asked).toMatchObject({ pinned: false, bucket: [{ name: photo, created: { label: expect.any(String) } }] })
+    const count = (yield* s3.call).length
+    yield* remote.save({ setting: { ...setting, bucket: [photo] } })
+    expect(yield* remote.bucket({ remoteId: id })).toEqual({ pinned: true, bucket: [{ name: photo, created: null }] })
+    expect((yield* s3.call).length).toBe(count)
+    expect(yield* remote.probe({ remoteId: id, bucket: photo })).toHaveProperty("deleteIfMatch")
+    expect(yield* Effect.flip(remote.bucket({ remoteId: broken }))).toMatchObject({ reason: RemoteReason.BROKEN })
+  }).pipe(Effect.provide(layer))
+)
+
+const other = RemoteId.make("1b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
+const key = ObjectKey.make("a")
+const at = (remoteId: RemoteId) => ({ remoteId, bucket: photo, prefix: FolderPrefix.make("") })
+const from = (remoteId: RemoteId) => ({
+  remoteId,
+  bucket: photo,
+  selection: { _tag: "Pick", key: [key] } as const
+})
+const jobId = JobId.make("3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
+const upload = (remoteId: RemoteId): { readonly _tag: "Upload"; readonly upload: UploadRequest } => ({
+  _tag: "Upload",
+  upload: {
+    uploadId: jobId,
+    location: at(remoteId),
+    folder: [],
+    name: EntryName.make("a"),
+    size: 0,
+    contentType: "",
+    conflict: ConflictPolicy.ASK
+  }
+})
+const header = (request: JobRequest | PathRequest | ReturnType<typeof upload>) =>
+  JournalEntry.cases.Header.make({
+    version: 1,
+    jobId,
+    kind: JobKind.COPY,
+    request,
+    label: "a",
+    target: null,
+    notice: [],
+    epoch: 0
+  })
+const started = JournalEntry.cases.Started.make({ conflict: ConflictPolicy.ASK, epoch: 0 })
+const state = (value: JobState) => JournalEntry.cases.State.make({ state: value, detail: null, epoch: 0 })
+
+it.effect("keeps a remote and its address while an unfinished job needs it", () =>
+  Effect.gen(function* () {
+    const [remote, memory] = [yield* RemoteUsecase, yield* JobMemory]
+    yield* saved
+    const using = [
+      header({ _tag: "Copy", source: from(id), target: at(other) }),
+      header({ _tag: "Move", source: from(other), target: at(id) }),
+      header({ _tag: "Rename", source: { remoteId: id, bucket: photo, key }, name: EntryName.make("b") }),
+      header({ _tag: "Delete", source: from(id) }),
+      header({ _tag: "UploadPath", path: ["/a"], target: at(id) }),
+      header({ _tag: "DownloadPath", source: from(id), directory: "/a" }),
+      header(upload(id))
+    ]
+    const inUse = { _tag: "RemoteInvalid", reason: RemoteReason.IN_USE }
+    for (const first of using) {
+      yield* memory.plant(jobId, { entry: [first, started, state(JobState.RUNNING)] })
+      expect(yield* Effect.flip(remote.remove({ remoteId: id }))).toMatchObject(inUse)
+    }
+    const moved = remote.save({ setting: { ...setting, endpoint: "https://b.test" }, credential })
+    expect(yield* Effect.flip(moved)).toMatchObject(inUse)
+    yield* remote.save({ setting: { ...setting, name: "Renamed" }, credential })
+    for (const entry of [
+      [header({ _tag: "Delete", source: from(other) }), started],
+      [header({ _tag: "Delete", source: from(id) })],
+      [header({ _tag: "Delete", source: from(id) }), started, state(JobState.SUCCEEDED)],
+      [JournalEntry.cases.Phase.make({ phase: JobPhase.DELETE })]
+    ]) {
+      yield* memory.plant(jobId, { entry })
+      yield* remote.save({ setting, credential })
+      yield* remote.remove({ remoteId: id })
+    }
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("does not trust the end of a damaged journal", () =>
+  Effect.gen(function* () {
+    const [remote, memory, job] = [yield* RemoteUsecase, yield* JobMemory, yield* JobRepository]
+    yield* saved
+    yield* memory.plant(jobId, { entry: [header({ _tag: "Delete", source: from(id) }), started], damaged: true })
+    // It can never resume, so it needs no remote.
+    yield* remote.remove({ remoteId: id })
+    yield* job.create(JobId.make("4b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"), Stream.empty)
+  }).pipe(Effect.provide(layer))
+)

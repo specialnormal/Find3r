@@ -1,0 +1,251 @@
+# Rules
+
+Why Find3r is shaped as it is. The [specification](plan/spec/finder/spec.md) holds the full requirements, and the
+[project-rules skill](.agents/skills/project-rules/SKILL.md) says how to maintain this file.
+
+## One contract
+
+[`finder.dto.ts`](shared/dto/finder.dto.ts) is the only definition of a call. The web app reaches it over WebSocket
+and the Mac app over stdio, so a rule fixed once holds in both. Usecases type their methods with
+[`Call`](server/entity/call.entity.ts), which makes a contract change fail to compile where the work is done, and
+leaves controllers nothing to do but forward. `NativeRpc` is a separate group because a browser must never name a
+path on the server. File bytes never travel in RPC: one large object would stall every other call on the socket.
+
+The Rust client replays [`app/desktop/frame`](app/desktop/frame). [`frame.test.ts`](cmd/frame.test.ts) fails when the
+contract drifts from those files. Facts measured on Effect 4.2.1 that a client must honour:
+
+- A call without a payload sends `"payload":null`. `{}` or a missing field is a defect.
+- A chunk is acknowledged once, however many values it holds. The next one waits for the ack.
+- `{"_tag":"Interrupt","requestId":"1"}` is answered by a Failure exit whose cause is `Interrupt`.
+- A bad payload or unknown call is a `Die` in that call's exit. A line that is not JSON is a `Defect` without an id.
+- `layerProtocolStdio` interrupts the fiber that built it when stdin ends. Launch it, never build it inline.
+
+See [Transport](plan/spec/finder/spec.md#transport).
+
+## Object identity
+
+An [`ObjectKey`](shared/dto/key.dto.ts) is the key's bytes in one canonical percent-encoding. S3 keys may hold bytes
+that are not UTF-8, and providers spell the same key differently, so a display name can never address an object.
+Keys with a `.` or `..` segment are listed but refused by every operation, because HTTP clients rewrite them into
+other keys. An ETag identifies a version within one remote only and is not a checksum.
+
+A version is ETag, size and time together, compared by [`IsVersion`](server/entity/object.entity.ts) and nothing else.
+The ETag of a small object covers its bytes only, so the same bytes written again with other metadata keep it. Times
+count by the second, because HEAD has no milliseconds and a listing does.
+See [S3 adapter](plan/spec/finder/spec.md#s3-adapter).
+
+## Writes state what they expect
+
+Every write and delete in [`ObjectRepository`](server/repository/object.repository.ts) carries an `Expectation` or a
+version. There is no way to say "whatever is there", so a silent overwrite cannot be written by accident. The
+repository checks with HEAD, then lets the provider enforce the condition. A provider that rejects the header is
+remembered and served without it; a failed condition is a change and is never retried without the header. Some
+providers accept a header and ignore it, so only a refused false condition counts as proof.
+Support is tracked per request, since a provider may enforce a header on one and ignore it on another, and a header
+counts as refused only when the same request then works without it. Garage 2.6 ignores every guard except
+`x-amz-copy-source-if-match`.
+The look before a request may fail like the request itself. A caller that must know whether anything was sent passes an
+`Attempt`, which wraps the changing request alone.
+[`object.suite.repository.ts`](server/repository/object.suite.repository.ts) holds every implementation to this.
+
+## Talking to S3
+
+[`s3.adapter.ts`](server/adapter/s3.adapter.ts) decides what a lost answer means. A write that may have left the
+machine fails as `timeout`, never as `unreachable`, so that callers check before trying again. Only reads are repeated
+freely; a part is repeated only after a clear refusal. Garage answers 503 under load, which callers must expect.
+
+- Errors carry the provider's code and never its message, which may quote a key id or the signed request. Effect's own
+  HTTP span is off, because it would record the session token.
+- Garage says `AccessDenied` for a wrong secret too. [`fault.adapter.ts`](server/adapter/fault.adapter.ts) reads its
+  message to tell the two apart, and HEAD has no message, so a HEAD alone still reports a denial.
+- Whitespace in a header is folded in the signature only. Folding what is sent would change stored metadata.
+- A HEAD refused for its region has no body to name the right one, so the client asks for the bucket's location.
+- [`s3.bun.adapter.ts`](server/adapter/s3.bun.adapter.ts) turns off redirects and decompression. Its tests are live.
+
+## Jobs
+
+A job freezes its manifest before the user confirms, and `JobStart` repeats the count so that the confirmed job is the
+one that runs. A move deletes nothing until every copy is verified and the phase change is on disk, because a crash
+between the two must leave the source. The [journal](server/entity/job.entity.ts) records intent right before the
+changing request is sent, so an unknown outcome can be checked instead of guessed. Jobs live in the application's scope and
+outlast their client. After a restart they wait for the user.
+
+A plan, a run and a resume each look up a remote once and use that connection throughout. The plan records the address
+of the very connection it read with, and a run is refused when its own leads elsewhere. A second lookup in between could
+plan on one server and delete on another. A journal without addresses is refused too.
+[`job.usecase.test.ts`](server/usecase/job.usecase.test.ts) counts the lookups.
+
+[Journal lines](server/repository/job.mapper.ts) are ASCII, so a crash cannot cut a character and any other byte proves
+damage. The first append after a restart cuts a torn end away; writing behind it would damage the middle of the file.
+A lost line leaves the others whole, so every line has a number, and [`ReadJournal`](server/usecase/journal.usecase.ts)
+accepts only 0, 1, 2 and so on. A journal with a missing, repeated or moved line never resumes: a lost result would
+delete a file that someone has put back since. Only a torn last line is forgiven.
+
+The [worker](server/usecase/work.usecase.ts) reads a destination back before it counts as copied, and looks at both ends
+again right before each delete. The source must still be the planned version, and the copy must be the verified version
+with the metadata that the source has now. Each guard has a second one behind it, so removing one may break no test alone.
+[`work.usecase.test.ts`](server/usecase/work.usecase.test.ts) fails a move at every request, alone and while someone
+else writes to either end between any two requests, and kills it at every journal line. It exempts only what the race
+notice covers, told from the log of requests.
+
+Only an outcome that is really unknown is recovered by looking. A failed look before the request leaves no doubt, since
+nothing was sent (`OnRecord` in [`step.usecase.ts`](server/usecase/step.usecase.ts)). A clear refusal is recorded as `Refused`, which takes
+the intent back; otherwise a later try would take another writer's equal bytes for our copy and delete the source. An
+attempt belongs to one destination and one source version: when Keep Both picks another name, the doubt about the old
+name ends (`ApplyEntry`), and parts of an upload are used only for the object they were sent for. A
+recovered copy must also carry the metadata, since equal bytes without it would lose it.
+
+One change of an object runs at a time, in jobs and uploads alike (`alone` in
+[`registry.usecase.ts`](server/usecase/registry.usecase.ts)). Garage ignores conditions, so the last look and the write
+must be one step at least for everyone in this process. A delete that relies on a copy holds both objects from its last
+checks through the request, or a browser could replace the copy in between. Several objects are taken in the order of
+their names, so that two callers cannot wait for each other. Uploads do not queue with whole jobs, because an upload would
+then wait for a job that waits for its user.
+
+What an upload needs is taken in one order: its place in the upload (`MakeFlight` in
+[`signal.usecase.ts`](server/usecase/signal.usecase.ts)), the part, the object, and memory last. Whoever holds memory
+waits only for its browser and the provider. Otherwise copies of a part hold all memory while they wait for a finish
+that needs some to recover. A finish or abort also cuts short the requests it makes useless.
+[`transfer.usecase.test.ts`](server/usecase/transfer.usecase.test.ts) tries random orders of calls.
+
+Only the request that changes something is uninterruptible, together with the journal line that names a new multipart
+upload. A cancel therefore waits for requests in flight, and no part is left at the provider without a record.
+
+The race notice stays for copies inside one remote and for Replace even where every guard is proven, because neither
+can carry a condition for the destination. Two more moments belong to other programs alone: after the last look before
+a delete they can still replace the copy, or write the same bytes with other metadata to the source.
+
+Replace covers the object the user saw, at planning or in the question. Anything that came later is asked about again.
+Keep Both writes the item's line a second time with the free name before using it, because a resumed job must look at
+the same name.
+
+The user agrees to one version, by answering one question. Every question has an id of its own, new also when the same
+item is asked about again, and an answer names it. A late or repeated answer is refused, since it was given to another
+file: the bytes and the size may be the same. This holds for jobs, for "every conflict" and for uploads, where the
+question comes with `ObjectConflict` and its answer is good for one upload. Clients keep ticks and answers by that id,
+never by item. A restart forgets open questions and asks again.
+[`work.usecase.test.ts`](server/usecase/work.usecase.test.ts) sends answers late, twice and in the wrong order while
+someone else writes.
+
+A file of one part is stored by one PutObject when its bytes arrive. Its conflict is kept for `UploadFinish`, the call
+that asks the user. After a lost completion the object is compared with the digests recorded for the parts; if it is
+something else, the upload ends as `uncertain`, because nobody can tell whether ours was there in between. An upload
+that hears nothing for 30 minutes ends by itself and its parts are removed, since no listing shows what they cost. Its
+record stays and offers to choose the file again. A download is refused when GET describes another object than HEAD did.
+
+Browser uploads are jobs too. `JobUsecaseLayer` and `TransferUsecaseLayer` share one registry and one byte budget only
+because both name the same layer constants; a fresh copy would split them. `transfer.usecase.test.ts` checks it. The
+budget serves in order of arrival, since a plain semaphore lets small parts starve large ones, and it must never be
+nested. An object whose parts would exceed the budget, above about 2.4 TiB, is refused.
+
+See [Jobs](plan/spec/finder/spec.md#jobs-copy-move-rename-delete-native-transfer).
+
+## Listings
+
+The server owns order, filter and selection because S3's byte order is not Finder order and a browser cannot hold
+250,000 rows. Clients ask for windows of one revision and act on keys. `ListingWatch` is what keeps a listing
+loading, so a closed view costs nothing. Folder jobs never read a listing, whose caps would leave objects behind.
+
+A reload is read and sorted beside the old rows and replaces them in one step, so a window never mixes two states.
+Sorting yields to the event loop. In a run without network latency, 249,999 rows loaded and sorted in 0.5 s with no
+stall above 5 ms.
+
+A freeze takes exactly the rows it was asked for, at that revision, and answers with the range it took. It stops at the
+end of what is loaded, so the range may be shorter than the request, and a client must highlight the answer.
+See [Listing](plan/spec/finder/spec.md#listing).
+
+## Secrets
+
+Credentials are redacted in memory, sealed on disk and bound to the remote's id and endpoint. No response schema has
+a field for them. The master key's source is recorded once and never switched, because a new key beside old
+ciphertext destroys the credentials for good. [`vault.usecase.ts`](server/usecase/vault.usecase.ts) lists the cases.
+
+A remote that a running or interrupted job uses keeps its address and cannot be removed. Other jobs do not hold it,
+because each is bound to the addresses it was planned for (see [Jobs](#jobs)). [`address.usecase.ts`](server/usecase/address.usecase.ts) blocks metadata hosts by
+name and by number, but not a public name that resolves to one.
+
+A login attempt is counted before the password is compared, because parallel guesses would all pass a later count.
+
+macOS ties a Keychain item to the signature of the app that made it. Measured on macOS 27: an ad hoc signed app reads
+its own item without a question, but after a rebuild macOS asks a person first. Release builds need one stable
+signing identity.
+
+See [Remotes and secrets](plan/spec/finder/spec.md#remotes-and-secrets).
+
+## Data directory
+
+The lock is one the kernel drops when its process dies, taken through
+[SQLite](server/adapter/file.bun.adapter.ts). A file with a process id cannot be judged stale in a container, where
+every id is 1. On macOS `fsync` leaves data in the drive's cache, so
+[`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts) asks for `F_FULLFSYNC`. It costs about 3 ms per write.
+
+## HTTP
+
+[`guard.controller.ts`](server/controller/http/guard.controller.ts) holds the checks every route shares. CORS does not
+cover WebSockets, so the upgrade compares Origin itself. Without a password, only loopback host names are answered:
+a hostile name can be pointed at 127.0.0.1 and would otherwise count as the same origin. The session is checked on
+the upgrade, before every call and on every content request, and its end closes the socket. Login attempts count per
+connected peer, since forwarding headers can be forged; behind a proxy all clients share one count.
+
+[`content.controller.ts`](server/controller/http/content.controller.ts) checks the inline allow-list again, although
+the usecase decides, because one mistake there would run a stranger's script. A PDF alone goes out without the CSP
+sandbox, since WebKit renders a sandboxed one blank. Bun sends every streamed body chunked and drops its
+`Content-Length`, so browsers show no download total; a cut download still ends as a broken connection. Stored encodings pass through
+untouched. A resumed download whose `If-Range` names another version gets the whole object.
+
+## Local disk
+
+Only the Mac helper provides `PathLayer`. The web server provides `PathAbsentLayer`, which refuses every path, so a
+forged job cannot read the server's own files.
+
+A download may take an hour, so Replace names the size and time of the file that the user saw. They are compared again
+right before the rename, and another file there is a new question. No system call renames on a condition, so an edit
+within that last moment can still be lost. The [disk suite](server/adapter/disk.suite.adapter.ts) checks the rest.
+
+## Web app
+
+`client/usecase` decides everything and [`app/web`](app/web) only draws it. [`Finder`](client/usecase/finder.usecase.ts)
+is one headless component whose whole state goes through [`Reduce`](client/usecase/reduce.usecase.ts), a pure function
+that returns the next state and the orders to carry out. So every behaviour is tested without a page, and
+[`main.test.ts`](app/web/main.test.ts) drives the assembled window against the memory layers.
+
+- The window, with its socket and query cache, exists only while the session is open. The cookie is read at the
+  upgrade, so a socket opened before login would be refused, and answers must not outlive the session.
+- Effect UI gives an event to the innermost element that handles it, and to nothing else. A row must therefore not
+  handle `contextmenu`, or the menu never opens; it selects on `mousedown` instead.
+- Focus stays on the file area and rows are named by `aria-activedescendant`, because rows outside the viewport do not
+  exist in the page. Folders above 500 rows paint their stripes per row: one tall background blurs.
+- Every shortcut also answers to Option, since browsers reserve some Command keys. It is claimed only when it can do
+  something, except Back and Forward, which would otherwise leave the app.
+- The highlight must be exactly what an action touches. Named rows are remembered by key. A frozen selection is
+  highlighted by offset, so it ends when the revision changes, even if the row count does not. A freeze or locate answer
+  counts only for the latest request (`quest`) and the revision on screen; any other manifest is released. Select All
+  names the rows listed here, because the server may have read more pages without a new revision, and the answer says
+  which rows are highlighted.
+  [`reduce.usecase.test.ts`](client/usecase/reduce.usecase.test.ts) checks this for answers in any order.
+- An upload is a job with the same id, so the Activity panel joins the two lists
+  ([`ActivityOf`](client/usecase/status.usecase.ts)). When the server has let go of an upload, the client does not abort
+  it: that would delete the parts a second choice of the file could still use.
+
+## Layers
+
+`server/entity` holds types shared by adapters, repositories and usecases, since a usecase must not import an adapter.
+Only entrypoints choose implementations. Runtime APIs stay in `.bun` files so everything else is tested in memory.
+[`lint/plugin.test.ts`](lint/plugin.test.ts) shows what is refused.
+
+## Tests
+
+A memory layer and the real implementation pass the same `.suite` file; otherwise tests would prove things about the
+stand-in only. Bun files cannot load in Vitest, so coverage leaves them out and `deploy/smoke.sh` must exercise
+them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/finder/spec.md#tests).
+
+## Time
+
+[`ToMoment`](server/entity/moment.entity.ts) is the only place a date becomes text, in the zone the entrypoint reads
+from `TZ`, or else the machine's. Clients show the label and sort by the epoch.
+
+## Toolchain
+
+Versions are exact because the RPC, UI and crypto modules of Effect are marked unstable. `unstableApiUsage` is off in
+`tsconfig.json` for the same reason: the pin is the protection. Raise all Effect packages together, then run
+`bun run frame` and read the diff.

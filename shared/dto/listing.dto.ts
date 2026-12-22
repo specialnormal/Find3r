@@ -1,0 +1,92 @@
+import { Schema } from "effect"
+
+import { ListingLimit, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+
+import { ProviderError } from "./error.dto"
+import { KeyPrefix } from "./key.dto"
+import { Count } from "./number.dto"
+import { Location, Row } from "./object.dto"
+
+/** One opened view. Private to the client that opened it, even when the server shares cached entries. */
+export const ListingId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("ListingId"))
+export type ListingId = typeof ListingId.Type
+
+/** Grows whenever any row's offset may have changed. */
+export const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(Schema.brand("Revision"))
+export type Revision = typeof Revision.Type
+
+export const Arrangement = Schema.Struct({
+  field: Schema.Enum(SortField),
+  order: Schema.Enum(SortOrder),
+  /** Case-insensitive text a name must contain. Empty shows every row. It covers loaded rows only. */
+  filter: Schema.String.check(Schema.isMaxLength(200))
+})
+export interface Arrangement extends Schema.Schema.Type<typeof Arrangement> {}
+
+export const ListingTarget = Schema.TaggedUnion({
+  /** The folder's direct children. */
+  Folder: { location: Location },
+  /** Every key in the bucket that starts with `start`, without folders. Used for prefix search. */
+  Search: { location: Location, start: KeyPrefix }
+})
+export type ListingTarget = typeof ListingTarget.Type
+
+export const Listing = Schema.Struct({
+  listingId: ListingId,
+  revision: Revision,
+  target: ListingTarget,
+  arrangement: Arrangement,
+  phase: Schema.Enum(ListingPhase),
+  /** Rows after the filter. Valid offsets are below this. */
+  rowCount: Count,
+  /** Entries read from the provider so far. */
+  loadedCount: Count,
+  /** False until the last page was read. The UI then labels the listing partial. */
+  complete: Schema.Boolean,
+  /** Rows follow `arrangement`. False means provider order. */
+  sorted: Schema.Boolean,
+  /** Present only in the failed phase. */
+  failure: Schema.NullOr(ProviderError)
+})
+export interface Listing extends Schema.Schema.Type<typeof Listing> {}
+
+export const ListingWindow = Schema.Struct({
+  listingId: ListingId,
+  revision: Revision,
+  offset: Count,
+  /** Fewer rows than asked for only at the end of the listing. */
+  row: Schema.Array(Row).check(Schema.isMaxLength(ListingLimit.WINDOW))
+})
+export interface ListingWindow extends Schema.Schema.Type<typeof ListingWindow> {}
+
+/** Where a row is in one revision. */
+export const ListingPosition = Schema.Struct({
+  listingId: ListingId,
+  /** The revision asked about. An answer for another one than the client shows is late and must be ignored. */
+  revision: Revision,
+  /** Null when no row matches. */
+  offset: Schema.NullOr(Count)
+})
+export interface ListingPosition extends Schema.Schema.Type<typeof ListingPosition> {}
+
+export const ManifestId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("ManifestId"))
+export type ManifestId = typeof ManifestId.Type
+
+export const Manifest = Schema.Struct({
+  manifestId: ManifestId,
+  listingId: ListingId,
+  /** The revision asked about. An answer for another one than the client shows is late and must be released. */
+  revision: Revision,
+  /** Offset of the first row that was frozen. */
+  start: Count,
+  /** Offset after the last one. Less than was asked for when the listing has fewer rows. */
+  end: Count,
+  /** Rows captured, for "42,000 loaded items". Always `end - start`. */
+  count: Count,
+  folderCount: Count,
+  /** Known object bytes. Folder contents are not included. */
+  size: Count,
+  /** The provider holds keys this selection does not. */
+  moreExist: Schema.Boolean
+})
+export interface Manifest extends Schema.Schema.Type<typeof Manifest> {}

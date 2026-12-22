@@ -1,0 +1,75 @@
+import { expect, it } from "@effect/vitest"
+
+import { FolderRow, ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapter"
+import { ViewMode } from "@/client/config/finder.config"
+import { Action } from "@/client/config/keyboard.config"
+import { FolderPrefix } from "@/shared/dto/key.dto"
+import type { Row } from "@/shared/dto/object.dto"
+
+import { CanDo, ClaimsKey, HintOf, MenuOf } from "./action.usecase"
+import { FolderTarget, MakePane } from "./pane.usecase"
+import { NoChoice, PickRow } from "./selection.usecase"
+import { StartModel, type FinderModel } from "./state.usecase"
+
+const folder = FolderRow("trip/")
+const file = ObjectRow("a.txt", 12)
+const unsafe: Row = { ...ObjectRow("../x", 1), addressable: false }
+
+const root: FinderModel = { ...StartModel, pane: [MakePane(1, FolderTarget(SampleLocation))] }
+const inside: FinderModel = {
+  ...root,
+  pane: [MakePane(1, FolderTarget({ ...SampleLocation, prefix: FolderPrefix.make("trip/") }))]
+}
+const picked = (...row: ReadonlyArray<Row>): FinderModel => ({ ...root, choice: { ...NoChoice, row } })
+const allowed = (model: FinderModel) => Object.values(Action).filter((action) => CanDo(model, action))
+
+it("offers nothing that needs a folder before one is open", () => {
+  expect(allowed(StartModel)).toEqual([Action.VIEW_ICON, Action.VIEW_COLUMN, Action.CLEAR])
+})
+
+it.each([
+  { name: "one file", model: picked(file), yes: [Action.OPEN, Action.RENAME, Action.LOOK, Action.DOWNLOAD], no: [] },
+  { name: "one folder", model: picked(folder), yes: [Action.OPEN, Action.DELETE, Action.COPY], no: [Action.DOWNLOAD] },
+  {
+    name: "several items",
+    model: picked(file, folder),
+    yes: [Action.DELETE, Action.COPY],
+    no: [Action.OPEN, Action.RENAME, Action.LOOK, Action.INFO]
+  },
+  {
+    name: "a name that cannot be reached safely",
+    model: picked(unsafe),
+    yes: [],
+    no: [Action.OPEN, Action.RENAME, Action.DELETE, Action.COPY, Action.DOWNLOAD, Action.LOOK, Action.INFO]
+  },
+  { name: "nothing in the root", model: root, yes: [Action.UPLOAD, Action.SEARCH], no: [Action.INFO, Action.PARENT] },
+  { name: "nothing in a folder", model: inside, yes: [Action.INFO, Action.PARENT], no: [Action.DELETE, Action.PASTE] }
+])("knows what $name allows", ({ model, no, yes }) => {
+  const can = allowed(model)
+  expect(can).toEqual(expect.arrayContaining(yes))
+  expect(can.filter((action) => no.some((one) => one === action))).toEqual([])
+})
+
+it("pastes only after a copy", () => {
+  const clipboard = { source: SampleLocation, choice: PickRow(file, 0) }
+  expect(CanDo(root, Action.PASTE)).toBe(false)
+  expect(CanDo({ ...root, clipboard }, Action.PASTE)).toBe(true)
+})
+
+it("leaves a useless shortcut to the browser, but never lets Back leave the app", () => {
+  expect(ClaimsKey(root, Action.COPY)).toBe(false)
+  expect(ClaimsKey(picked(file), Action.COPY)).toBe(true)
+  expect(ClaimsKey(root, Action.BACK)).toBe(true)
+  expect(ClaimsKey({ ...root, mode: ViewMode.ICON }, Action.VIEW_ICON)).toBe(false)
+})
+
+it("fills the menu for the selection, or for the folder without one", () => {
+  const value = (model: FinderModel) => MenuOf(model).map((group) => group.map((one) => one.value))
+  expect(value(picked(file)).at(-1)).toEqual([Action.DELETE])
+  expect(value(root)[0]).toEqual([Action.NEW_FOLDER, Action.UPLOAD])
+  const paste = MenuOf(root)
+    .flat()
+    .find((one) => one.value === Action.PASTE)
+  expect(paste).toEqual({ value: Action.PASTE, label: "Paste", disabled: true })
+  expect([HintOf(Action.COPY), HintOf(Action.UPLOAD)]).toEqual(["⌘C", ""])
+})

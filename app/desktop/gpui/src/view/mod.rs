@@ -1,0 +1,150 @@
+//! Drawing. Each file adds one part of the window to `Finder`.
+pub mod content;
+pub mod form;
+pub mod look;
+pub mod panel;
+pub mod sheet;
+pub mod sidebar;
+pub mod tone;
+pub mod toolbar;
+pub mod widget;
+
+use crate::{
+    action::{self, *},
+    finder::{Finder, Mode},
+};
+use gpui::{prelude::*, *};
+use tone::Tone;
+use widget::{TEXT, col};
+
+impl Render for Finder {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tone = Tone::of(cx);
+        // A form that closes takes its field along, and keys without a target would do nothing.
+        let busy = self.busy();
+        let closed = std::mem::replace(&mut self.asked, busy) && !busy;
+        if closed && !self.filter.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus);
+        }
+        if !self.filtering && !self.filter.read(cx).value().is_empty() {
+            self.filter
+                .update(cx, |field, cx| field.set_value("", window, cx));
+        }
+        let title = self.title();
+        if window.window_title() != title {
+            window.set_window_title(&title);
+        }
+        let mut room = window.viewport_size().width - sidebar::WIDTH;
+        if self.inspecting {
+            room -= panel::INFO;
+        }
+        if self.panel {
+            room -= panel::JOB;
+        }
+        let whole = window.viewport_size().width - sidebar::WIDTH;
+        let context = if self.busy() {
+            action::BUSY
+        } else {
+            action::WINDOW
+        };
+        let main = col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(tone.content)
+            .child(self.view_toolbar(whole, window, tone, cx))
+            .children(self.view_banner(tone, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        col()
+                            .w(room)
+                            .flex_none()
+                            .h_full()
+                            .child(self.view_content(room, window, tone, cx))
+                            .children(self.view_path(room, window, tone, cx))
+                            .child(self.view_status(room, window, tone, cx)),
+                    )
+                    .when(self.inspecting, |d| {
+                        d.child(self.view_info(window, tone, cx))
+                    })
+                    .when(self.panel, |d| d.child(self.view_job(window, tone, cx))),
+            );
+        // Commands go through this one place, so a question or an inline rename blocks them all.
+        macro_rules! on {
+            ($element:expr, $($action:ident => |$this:ident, $window:ident, $cx:ident| $body:expr),* $(,)?) => {
+                $element$(.on_action(cx.listener(|$this, _: &$action, $window, $cx| {
+                    if !$this.busy() { $body }
+                    let _ = &$window;
+                })))*
+            };
+        }
+        let root = div()
+            .flex()
+            .size_full()
+            .relative()
+            .text_size(TEXT)
+            .text_color(tone.text)
+            .key_context(context)
+            .on_action(cx.listener(|this, _: &Leave, window, cx| this.dismiss(window, cx)))
+            // A field reports Enter as an event and passes the key on. Unclaimed, the key
+            // would type a line break into a one-line name.
+            .on_action(|_: &gpui_component::input::Enter, _, _| {})
+            .on_action(cx.listener(|this, _: &Restart, _, cx| this.restart(cx)))
+            .on_action(cx.listener(|this, _: &Quit, _, cx| {
+                if this.may_quit(cx) {
+                    cx.quit()
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Close, _, cx| {
+                if this.may_quit(cx) {
+                    cx.quit()
+                }
+            }))
+            .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()));
+        let root = on!(root,
+            Back => |this, window, cx| this.travel(false, cx),
+            Forward => |this, window, cx| this.travel(true, cx),
+            Parent => |this, window, cx| this.parent(cx),
+            Open => |this, window, cx| this.open_row(cx),
+            Reload => |this, window, cx| this.reload(cx),
+            ListView => |this, window, cx| this.set_mode(Mode::List, cx),
+            IconView => |this, window, cx| this.set_mode(Mode::Icon, cx),
+            Find => |this, window, cx| this.find(window, cx),
+            Rename => |this, window, cx| this.start_rename(window, cx),
+            QuickLook => |this, window, cx| this.toggle_look(cx),
+            Info => |this, window, cx| this.toggle_info(cx),
+            NewFolder => |this, window, cx| this.ask_folder(window, cx),
+            NewRemote => |this, window, cx| this.new_remote(window, cx),
+            Upload => |this, window, cx| this.choose_upload(cx),
+            Download => |this, window, cx| this.choose_download(cx),
+            Delete => |this, window, cx| this.delete(cx),
+            Copy => |this, window, cx| this.copy(cx),
+            Paste => |this, window, cx| this.paste(false, cx),
+            MoveHere => |this, window, cx| this.paste(true, cx),
+            SelectAll => |this, window, cx| this.select_all(cx),
+            Up => |this, window, cx| this.step(-(this.across as isize), false, cx),
+            Down => |this, window, cx| this.step(this.across as isize, false, cx),
+            ExtendUp => |this, window, cx| this.step(-(this.across as isize), true, cx),
+            ExtendDown => |this, window, cx| this.step(this.across as isize, true, cx),
+            Left => |this, window, cx| if this.mode == Mode::Icon { this.step(-1, false, cx) },
+            Right => |this, window, cx| if this.mode == Mode::Icon { this.step(1, false, cx) },
+            ExtendLeft => |this, window, cx| if this.mode == Mode::Icon { this.step(-1, true, cx) },
+            ExtendRight => |this, window, cx| if this.mode == Mode::Icon { this.step(1, true, cx) },
+            First => |this, window, cx| this.edge(false, cx),
+            Last => |this, window, cx| this.edge(true, cx),
+            PageUp => |this, window, cx| this.step(-this.page(), false, cx),
+            PageDown => |this, window, cx| this.step(this.page(), false, cx),
+            JobPanel => |this, window, cx| { this.panel = !this.panel; cx.notify() },
+        );
+        root.child(self.view_sidebar(window, tone, cx))
+            .child(main)
+            .children(self.view_look(window, tone, cx))
+            .children(self.view_form(tone, cx))
+            .children(self.view_sheet(window, tone, cx))
+    }
+}

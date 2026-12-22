@@ -1,0 +1,275 @@
+//! Small pieces shared by every part of the window.
+use super::tone::Tone;
+use crate::state::label;
+use gpui::{prelude::*, *};
+use gpui_component::{
+    input::{Input, InputState},
+    tooltip::Tooltip,
+};
+
+pub const TEXT: Pixels = px(13.);
+pub const SMALL: Pixels = px(11.);
+
+pub fn row() -> Div {
+    div().flex().flex_row().items_center()
+}
+pub fn col() -> Div {
+    div().flex().flex_col()
+}
+
+pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(SharedString::from(format!("icons/{name}.svg")))
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+}
+/// A full-color picture such as a folder.
+pub fn picture(name: &str, size: f32) -> Img {
+    img(SharedString::from(format!("icons/{name}-color.svg")))
+        .size(px(size))
+        .flex_none()
+}
+
+/// A toolbar button. A disabled one keeps its tooltip but ignores clicks.
+pub fn tool(
+    id: &'static str,
+    name: &str,
+    hint: &'static str,
+    enabled: bool,
+    active: bool,
+    tone: Tone,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .flex_none()
+        .justify_center()
+        .w(px(32.))
+        .h(px(28.))
+        .rounded(px(7.))
+        .when(active, |d| d.bg(tone.idle))
+        .when(enabled, |d| {
+            d.hover(move |d| d.bg(tone.hover)).on_click(click)
+        })
+        // Otherwise the press would start moving the window.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+        .child(icon(
+            name,
+            17.,
+            if enabled {
+                tone.text
+            } else {
+                tone.dim.opacity(0.45)
+            },
+        ))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Weight {
+    Plain,
+    Main,
+    Danger,
+}
+pub fn button(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    weight: Weight,
+    enabled: bool,
+    tone: Tone,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (back, front) = match weight {
+        Weight::Plain => (tone.field, tone.text),
+        Weight::Main => (tone.accent, tone.on_accent),
+        Weight::Danger => (tone.danger, tone.on_accent),
+    };
+    let id = id.into();
+    let name = id.to_string();
+    row()
+        .id(id)
+        .debug_selector(|| name)
+        .flex_none()
+        .justify_center()
+        .h(px(26.))
+        .min_w(px(72.))
+        .px(px(14.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(tone.line)
+        .bg(back)
+        .text_color(front)
+        .text_size(TEXT)
+        .child(text.into())
+        .map(|d| {
+            if enabled {
+                d.hover(|d| d.opacity(0.88)).on_click(click)
+            } else {
+                d.opacity(0.45)
+            }
+        })
+}
+
+pub fn field(text: &'static str, input: &Entity<InputState>, tone: Tone) -> Div {
+    labeled(
+        text,
+        div()
+            .rounded(px(6.))
+            .bg(tone.field)
+            .child(Input::new(input).h(px(28.)).text_size(TEXT)),
+        tone,
+    )
+}
+pub fn labeled(text: &'static str, body: impl IntoElement, tone: Tone) -> Div {
+    row()
+        .gap(px(10.))
+        .child(
+            div()
+                .w(px(108.))
+                .flex_none()
+                .text_right()
+                .text_color(tone.dim)
+                .child(text),
+        )
+        .child(div().flex_1().min_w_0().child(body))
+}
+
+/// A name in one line, cut in the middle to `room`.
+pub fn fitted(name: &str, size: Pixels, room: Pixels, window: &Window) -> SharedString {
+    let style = window.text_style();
+    let system = window.text_system();
+    let width = |text: &str| {
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        f32::from(
+            system
+                .shape_line(SharedString::from(text.to_owned()), size, &[run], None)
+                .width,
+        )
+    };
+    label::fit(name, room.into(), width).into()
+}
+
+/// The card and dimmed window behind every question.
+pub fn sheet(width: f32, tone: Tone) -> Div {
+    col()
+        .occlude()
+        .w(px(width))
+        .max_w_full()
+        .p(px(20.))
+        .gap(px(12.))
+        .rounded(px(12.))
+        .bg(tone.sheet)
+        .border_1()
+        .border_color(tone.line)
+        .shadow_xl()
+        .text_size(TEXT)
+        .text_color(tone.text)
+}
+pub fn scrim(tone: Tone) -> Div {
+    row()
+        .occlude()
+        .absolute()
+        .inset_0()
+        .justify_center()
+        .bg(tone.scrim)
+}
+
+pub fn bar(value: f32, tone: Tone) -> Div {
+    div()
+        .w_full()
+        .h(px(5.))
+        .rounded_full()
+        .bg(tone.hover)
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(tone.accent)
+                .w(relative(value.clamp(0., 1.))),
+        )
+}
+
+/// Decimal units, as Finder shows them.
+pub fn size(byte: u64) -> String {
+    const UNIT: [&str; 6] = ["bytes", "KB", "MB", "GB", "TB", "PB"];
+    if byte == 1 {
+        return "1 byte".into();
+    }
+    if byte < 1000 {
+        return format!("{byte} bytes");
+    }
+    let mut value = byte as f64;
+    let mut unit = 0;
+    while value >= 999.5 && unit + 1 < UNIT.len() {
+        value /= 1000.;
+        unit += 1;
+    }
+    let digit = if unit < 2 || value >= 99.5 {
+        0
+    } else if unit == 2 {
+        1
+    } else {
+        2
+    };
+    format!("{value:.digit$} {}", UNIT[unit])
+}
+
+/// 42000 reads as 42,000.
+pub fn number(value: u64) -> String {
+    let digit = value.to_string();
+    let mut text = String::new();
+    for (at, c) in digit.chars().enumerate() {
+        if at > 0 && (digit.len() - at).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    text
+}
+pub fn count(value: u64, one: &str) -> String {
+    format!(
+        "{} {one}{}",
+        number(value),
+        if value == 1 { "" } else { "s" }
+    )
+}
+
+#[cfg(test)]
+mod test {
+    use super::{count, number, size};
+
+    #[test]
+    fn sizes_read_like_finder() {
+        let read: Vec<_> = [0, 1, 999, 1_000, 40_600, 999_999, 1_240_000, 5_368_709_120]
+            .map(size)
+            .into();
+        assert_eq!(
+            read,
+            [
+                "0 bytes",
+                "1 byte",
+                "999 bytes",
+                "1 KB",
+                "41 KB",
+                "1.0 MB",
+                "1.2 MB",
+                "5.37 GB"
+            ]
+        );
+    }
+
+    #[test]
+    fn counts_are_grouped_and_plural() {
+        assert_eq!(count(1, "item"), "1 item");
+        assert_eq!(count(42_000, "item"), "42,000 items");
+        assert_eq!(number(1_234_567), "1,234,567");
+    }
+}

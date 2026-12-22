@@ -1,0 +1,8 @@
+.*
+node_modules
+dist
+target
+app/desktop
+plan
+**/*.test.ts
+**/*.md

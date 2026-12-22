@@ -1,0 +1,581 @@
+import { Context, Effect, Layer, Stream, SubscriptionRef } from "effect"
+import { RpcTest } from "effect/rpc"
+
+import { AppHost, AppWarning, KeySourceName } from "@/shared/config/app.config"
+import { JobReason, ProviderReason } from "@/shared/config/error.config"
+import { JobAction, JobKind, JobPhase, JobState } from "@/shared/config/job.config"
+import { ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
+import { PreviewKind } from "@/shared/config/preview.config"
+import { Addressing, GuardState, Provider, RemoteState } from "@/shared/config/remote.config"
+import { ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
+import {
+  JobNotFound,
+  JobRejected,
+  ListingExpired,
+  ManifestExpired,
+  ObjectConflict,
+  ObjectNotFound,
+  ProviderError,
+  RemoteNotFound,
+  RevisionStale,
+  UploadNotFound
+} from "@/shared/dto/error.dto"
+import { FinderRpc, SessionGuard, WebRpc } from "@/shared/dto/finder.dto"
+import { PlanEvent, type Job, type JobId, type JobPlan, type JobRequest } from "@/shared/dto/job.dto"
+import { BucketName, DisplayName, EncodeKey, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import {
+  ListingId,
+  ManifestId,
+  Revision,
+  type Arrangement,
+  type Listing,
+  type ListingTarget
+} from "@/shared/dto/listing.dto"
+import { ObjectDetail, type Location, type Row, type Selection } from "@/shared/dto/object.dto"
+import { QuestionId } from "@/shared/dto/question.dto"
+import { RemoteId, type Remote } from "@/shared/dto/remote.dto"
+import type { UploadRequest } from "@/shared/dto/upload.dto"
+
+import { FinderClient } from "./finder.adapter"
+
+export const SampleRemoteId = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
+export const SampleBucket = BucketName.make("photo")
+
+// The Unix epoch in UTC keeps golden frames identical on every machine.
+const moment = { epoch: 0, label: "1 Jan 1970, 00:00" }
+const identifier = (kind: number, serial: number) =>
+  `${String(kind).padStart(8, "0")}-0000-4000-8000-${String(serial).padStart(12, "0")}`
+
+export const FolderRow = (key: string): Row => ({
+  kind: RowKind.FOLDER,
+  key: ObjectKey.make(key),
+  name: DisplayName(key),
+  addressable: true
+})
+export const ObjectRow = (key: string, size: number): Row => ({
+  kind: RowKind.OBJECT,
+  key: ObjectKey.make(key),
+  name: DisplayName(key),
+  addressable: true,
+  size,
+  modified: moment,
+  label: "Document"
+})
+
+const longThai = "รายงานสรุปผลการดำเนินงานประจำปีงบประมาณฉบับสมบูรณ์พร้อมภาคผนวก".repeat(3)
+const longLatin = "a-very-long-file-name-without-any-space-".repeat(5)
+
+/** One bucket with folders, an empty folder, and names that tend to break layouts. */
+const sample: ReadonlyArray<Row> = [
+  FolderRow("trip/"),
+  FolderRow("trip/empty/"),
+  ObjectRow("trip/beach.jpg", 2_400_000),
+  ObjectRow("trip/%FF.bin", 3),
+  ObjectRow("a.txt", 12),
+  ObjectRow(EncodeKey(`${longThai}.pdf`), 48_000_000),
+  ObjectRow(EncodeKey(`${longLatin}.tar.gz`), 7_516_192_768)
+]
+
+export interface FinderMemoryInterface {
+  /** Tags called so far, in order. */
+  readonly call: Effect.Effect<ReadonlyArray<string>>
+  /** Replaces the bucket's content. Open listings show it after a refresh. */
+  readonly fill: (row: ReadonlyArray<Row>) => Effect.Effect<void>
+  /** Drops every listing and selection, as a server restart would. */
+  readonly expire: Effect.Effect<void>
+  /** Makes the next listing refresh or open fail as if the provider were down. */
+  readonly breakProvider: Effect.Effect<void>
+  /** Puts a job in the panel, in whatever state a view needs to show. */
+  readonly plantJob: (job: Job) => Effect.Effect<void>
+}
+
+export class FinderMemory extends Context.Service<FinderMemory, FinderMemoryInterface>()("find3r/FinderMemory") {}
+
+const jobOf = (plan: JobPlan, state: JobState, target: string | null): Job => ({
+  jobId: plan.jobId,
+  kind: plan.kind,
+  state,
+  phase: JobPhase.TRANSFER,
+  label: plan.label,
+  target,
+  count: plan.count,
+  doneCount: state === JobState.SUCCEEDED ? plan.count : 0,
+  skippedCount: 0,
+  failedCount: 0,
+  keptCount: 0,
+  size: plan.size,
+  doneSize: state === JobState.SUCCEEDED ? plan.size : 0,
+  current: null,
+  conflict: null,
+  action: state === JobState.RUNNING ? [JobAction.CANCEL] : [JobAction.DISMISS],
+  detail: null,
+  created: moment,
+  updated: moment
+})
+
+const arrange = (row: ReadonlyArray<Row>, { field, filter, order }: Arrangement) => {
+  const rank = (item: Row) => {
+    if (item.kind === RowKind.FOLDER) return 0
+    if (field === SortField.SIZE) return item.size
+    return field === SortField.MODIFIED ? item.modified.epoch : 0
+  }
+  const sign = order === SortOrder.ASCENDING ? 1 : -1
+  const collator = new Intl.Collator("en", { numeric: true })
+  return row
+    .filter(({ name }) => name.toLowerCase().includes(filter.toLowerCase()))
+    .sort((left, right) => {
+      if (left.kind !== right.kind) return left.kind === RowKind.FOLDER ? -1 : 1
+      return sign * (rank(left) - rank(right) || collator.compare(left.name, right.name))
+    })
+}
+
+const kind = {
+  Copy: JobKind.COPY,
+  Move: JobKind.MOVE,
+  Rename: JobKind.RENAME,
+  Delete: JobKind.DELETE
+} as const satisfies Record<JobRequest["_tag"], JobKind>
+
+/** Plain in-memory answers for every call in `FinderRpc`. It imitates replies, not the rules behind them. */
+const makeHandler = Effect.gen(function* () {
+  interface Opened {
+    readonly state: SubscriptionRef.SubscriptionRef<Listing>
+    row: ReadonlyArray<Row>
+  }
+  const call: string[] = []
+  const remote = new Map<RemoteId, Remote>()
+  const opened = new Map<ListingId, Opened>()
+  const manifest = new Map<string, ReadonlyArray<Row>>()
+  const plan = new Map<JobId, { readonly plan: JobPlan; readonly target: string | null }>()
+  const upload = new Map<JobId, UploadRequest>()
+  /** The open question about each taken key. */
+  const asked = new Map<string, QuestionId>()
+  const job = yield* SubscriptionRef.make<ReadonlyArray<Job>>([])
+  let object = sample
+  let broken = false
+  let serial = 0
+
+  const setting = {
+    id: SampleRemoteId,
+    name: "NAS",
+    provider: Provider.MINIO,
+    endpoint: "http://nas.local:9000",
+    region: "us-east-1",
+    addressing: Addressing.PATH,
+    bucket: []
+  }
+  remote.set(SampleRemoteId, { state: RemoteState.READY, id: SampleRemoteId, setting, hasSecret: true, warning: [] })
+
+  const note = (tag: string) => Effect.sync(() => void call.push(tag))
+  const down = Effect.suspend(() => {
+    if (!broken) return Effect.void
+    broken = false
+    return new ProviderError({
+      reason: ProviderReason.UNREACHABLE,
+      detail: "The provider did not answer.",
+      status: null
+    })
+  })
+  const known = (remoteId: RemoteId) =>
+    Effect.suspend(() => (remote.has(remoteId) ? Effect.void : new RemoteNotFound({ remoteId })))
+  const read = (target: ListingTarget) => {
+    if (target._tag === "Search") {
+      return object.filter((row) => row.kind === RowKind.OBJECT && row.key.startsWith(target.start))
+    }
+    const { prefix } = target.location
+    return object.filter(({ key }) => key.startsWith(prefix) && /^[^/]+\/?$/.test(key.slice(prefix.length)))
+  }
+  const find = (listingId: ListingId) =>
+    Effect.suspend(() => {
+      const found = opened.get(listingId)
+      return found ? Effect.succeed(found) : new ListingExpired({ listingId })
+    })
+  const fresh = Effect.fnUntraced(function* (listingId: ListingId, revision: number) {
+    const found = yield* find(listingId)
+    const { revision: current } = yield* SubscriptionRef.get(found.state)
+    if (current !== revision) return yield* new RevisionStale({ listingId, current })
+    return found
+  })
+  const show = (found: Opened, arrangement: Arrangement) =>
+    SubscriptionRef.updateAndGet(found.state, (listing) => {
+      const all = read(listing.target)
+      found.row = arrange(all, arrangement)
+      return {
+        ...listing,
+        arrangement,
+        revision: Revision.make(listing.revision + 1),
+        rowCount: found.row.length,
+        loadedCount: all.length
+      }
+    })
+  const pick = (selection: Selection) =>
+    Effect.suspend(() => {
+      if (selection._tag === "Pick") return Effect.succeed(object.filter(({ key }) => selection.key.includes(key)))
+      const row = manifest.get(selection.manifestId)
+      return row
+        ? Effect.succeed(row.filter(({ key }) => !selection.except.includes(key)))
+        : new ManifestExpired({ manifestId: selection.manifestId })
+    })
+  const locate = (key: ObjectKey) =>
+    Effect.suspend(() => {
+      const row = object.find((item) => item.key === key)
+      return row ? Effect.succeed(row) : new ObjectNotFound({ key })
+    })
+  const add = Effect.fnUntraced(function* (location: Location, name: string, row: (key: string) => Row) {
+    const next = row(`${location.prefix}${EncodeKey(name)}`)
+    if (object.some(({ key }) => key === next.key)) return yield* new ObjectConflict({ key: next.key })
+    object = [...object, next]
+    return { key: next.key, name: next.name }
+  })
+  const findJob = Effect.fnUntraced(function* (jobId: JobId) {
+    const found = (yield* SubscriptionRef.get(job)).find((item) => item.jobId === jobId)
+    return found ?? (yield* new JobNotFound({ jobId }))
+  })
+  const put = (next: Job) =>
+    SubscriptionRef.update(job, (all) => [next, ...all.filter(({ jobId }) => jobId !== next.jobId)]).pipe(
+      Effect.as(next)
+    )
+  const move = (jobId: JobId, state: JobState, action: ReadonlyArray<JobAction>) =>
+    Effect.flatMap(findJob(jobId), (found) => put({ ...found, state, action }))
+
+  const handler = FinderRpc.of({
+    AppStatus: () =>
+      Effect.as(note("AppStatus"), {
+        version: "0.0.0",
+        host: AppHost.WEB,
+        keySource: KeySourceName.DATA_FILE,
+        warning: [AppWarning.KEY_BESIDE_DATA],
+        timeZone: "UTC"
+      }),
+    RemoteList: () => Effect.map(note("RemoteList"), () => Array.from(remote.values())),
+    RemoteSave: ({ credential, setting: next }) =>
+      Effect.map(note("RemoteSave"), () => {
+        const old = remote.get(next.id)
+        const hasSecret = credential !== undefined || (old?.state === RemoteState.READY && old.hasSecret)
+        const saved: Remote = { state: RemoteState.READY, id: next.id, setting: next, hasSecret, warning: [] }
+        remote.set(next.id, saved)
+        return saved
+      }),
+    RemoteTest: () =>
+      Effect.andThen(note("RemoteTest"), Effect.as(down, { bucketCount: 1, region: null, warning: [] })),
+    RemoteRemove: ({ remoteId }) =>
+      Effect.andThen(
+        note("RemoteRemove"),
+        Effect.map(known(remoteId), () => void remote.delete(remoteId))
+      ),
+    RemoteProbe: ({ remoteId }) =>
+      Effect.andThen(
+        note("RemoteProbe"),
+        Effect.as(known(remoteId), {
+          copySourceIfMatch: GuardState.PROVEN,
+          putIfNoneMatch: GuardState.PROVEN,
+          deleteIfMatch: GuardState.UNSUPPORTED
+        })
+      ),
+    BucketList: ({ remoteId }) =>
+      Effect.andThen(
+        note("BucketList"),
+        Effect.as(known(remoteId), { bucket: [{ name: SampleBucket, created: moment }], pinned: false })
+      ),
+
+    ListingOpen: ({ arrangement, target }) =>
+      Effect.gen(function* () {
+        yield* note("ListingOpen")
+        yield* known(target.location.remoteId)
+        yield* down
+        const all = read(target)
+        const row = arrange(all, arrangement)
+        const listing: Listing = {
+          listingId: ListingId.make(identifier(1, ++serial)),
+          revision: Revision.make(1),
+          target,
+          arrangement,
+          phase: ListingPhase.COMPLETE,
+          rowCount: row.length,
+          loadedCount: all.length,
+          complete: true,
+          sorted: true,
+          failure: null
+        }
+        opened.set(listing.listingId, { state: yield* SubscriptionRef.make(listing), row })
+        return listing
+      }),
+    ListingWatch: ({ listingId }) =>
+      Stream.unwrap(
+        Effect.andThen(
+          note("ListingWatch"),
+          Effect.map(find(listingId), ({ state }) => SubscriptionRef.changes(state))
+        )
+      ),
+    ListingWindow: ({ limit, listingId, offset, revision }) =>
+      Effect.andThen(
+        note("ListingWindow"),
+        Effect.map(fresh(listingId, revision), ({ row }) => ({
+          listingId,
+          revision,
+          offset,
+          row: row.slice(offset, offset + limit)
+        }))
+      ),
+    ListingArrange: ({ arrangement, listingId }) =>
+      Effect.andThen(
+        note("ListingArrange"),
+        Effect.flatMap(find(listingId), (found) => show(found, arrangement))
+      ),
+    ListingLocate: ({ listingId, revision, seek }) =>
+      Effect.andThen(
+        note("ListingLocate"),
+        Effect.map(fresh(listingId, revision), ({ row }) => {
+          const index = row.findIndex((item) =>
+            seek._tag === "Key" ? item.key === seek.key : item.name.toLowerCase().startsWith(seek.name.toLowerCase())
+          )
+          return { listingId, revision, offset: index < 0 ? null : index }
+        })
+      ),
+    ListingMore: ({ listingId }) =>
+      Effect.andThen(
+        note("ListingMore"),
+        Effect.flatMap(find(listingId), ({ state }) => SubscriptionRef.get(state))
+      ),
+    ListingRefresh: ({ listingId }) =>
+      Effect.gen(function* () {
+        yield* note("ListingRefresh")
+        const found = yield* find(listingId)
+        yield* down
+        return yield* show(found, (yield* SubscriptionRef.get(found.state)).arrangement)
+      }),
+    ListingClose: ({ listingId }) => Effect.map(note("ListingClose"), () => void opened.delete(listingId)),
+
+    SelectionFreeze: ({ listingId, range, revision }) =>
+      Effect.andThen(
+        note("SelectionFreeze"),
+        Effect.map(fresh(listingId, revision), ({ row }) => {
+          const start = Math.min(range?.start ?? 0, row.length)
+          const chosen = row.slice(start, Math.max(start, range?.end ?? row.length))
+          const manifestId = ManifestId.make(identifier(2, ++serial))
+          manifest.set(manifestId, chosen)
+          return {
+            manifestId,
+            listingId,
+            revision,
+            start,
+            end: start + chosen.length,
+            count: chosen.length,
+            folderCount: chosen.filter((item) => item.kind === RowKind.FOLDER).length,
+            size: chosen.reduce((total, item) => total + (item.kind === RowKind.OBJECT ? item.size : 0), 0),
+            moreExist: false
+          }
+        })
+      ),
+    SelectionRelease: ({ manifestId }) => Effect.map(note("SelectionRelease"), () => void manifest.delete(manifestId)),
+
+    ObjectStat: (ref) =>
+      Effect.andThen(
+        note("ObjectStat"),
+        Effect.map(locate(ref.key), (row) =>
+          row.kind === RowKind.FOLDER
+            ? ObjectDetail.cases.Folder.make({ ref, name: row.name, marker: true })
+            : ObjectDetail.cases.Object.make({
+                ref,
+                name: row.name,
+                size: row.size,
+                modified: row.modified,
+                etag: '"00000000"',
+                contentType: "text/plain",
+                storageClass: null,
+                metadata: {},
+                race: true
+              })
+        )
+      ),
+    PreviewDescribe: (ref) =>
+      Effect.andThen(
+        note("PreviewDescribe"),
+        Effect.map(locate(ref.key), (row) => {
+          const size = row.kind === RowKind.OBJECT ? row.size : 0
+          const text = row.name.endsWith(".txt")
+          return {
+            ref,
+            name: row.name,
+            kind: text ? PreviewKind.TEXT : PreviewKind.NONE,
+            contentType: text ? "text/plain" : "application/octet-stream",
+            size,
+            previewSize: text ? size : 0
+          }
+        })
+      ),
+    FolderCreate: ({ location, name }) =>
+      Effect.andThen(
+        note("FolderCreate"),
+        add(location, name, (key) => FolderRow(`${key}/`))
+      ),
+
+    JobPlan: ({ jobId, request }) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          yield* note("JobPlan")
+          const row =
+            request._tag === "Rename" ? [yield* locate(request.source.key)] : yield* pick(request.source.selection)
+          const [first] = row
+          if (!first) return yield* new JobRejected({ reason: JobReason.EMPTY, detail: "Nothing is selected." })
+          const size = row.reduce((total, item) => total + (item.kind === RowKind.OBJECT ? item.size : 0), 0)
+          const count = row.length
+          const ready: JobPlan = {
+            jobId,
+            kind: kind[request._tag],
+            count,
+            size,
+            label: count === 1 ? first.name : `${count} items`,
+            conflictCount: 0,
+            conflict: [],
+            notice: [],
+            expires: moment
+          }
+          const target = "target" in request ? `${request.target.bucket}/${request.target.prefix}` : null
+          plan.set(jobId, { plan: ready, target })
+          return Stream.make(
+            PlanEvent.cases.Counting.make({ count, size }),
+            PlanEvent.cases.Ready.make({ plan: ready })
+          )
+        })
+      ),
+    JobStart: ({ count, jobId }) =>
+      Effect.gen(function* () {
+        yield* note("JobStart")
+        const found = plan.get(jobId)
+        if (!found) return yield* new JobNotFound({ jobId })
+        if (found.plan.count !== count) {
+          return yield* new JobRejected({ reason: JobReason.COUNT_MISMATCH, detail: "The item count has changed." })
+        }
+        return yield* put(jobOf(found.plan, JobState.RUNNING, found.target))
+      }),
+    JobList: () => Effect.andThen(note("JobList"), SubscriptionRef.get(job)),
+    JobFeed: () => Stream.unwrap(Effect.as(note("JobFeed"), SubscriptionRef.changes(job))),
+    JobWatch: ({ jobId }) =>
+      Stream.unwrap(
+        Effect.andThen(
+          note("JobWatch"),
+          Effect.as(
+            findJob(jobId),
+            SubscriptionRef.changes(job).pipe(
+              Stream.map((all) => all.filter((item) => item.jobId === jobId)),
+              Stream.flatMap(Stream.fromIterable)
+            )
+          )
+        )
+      ),
+    JobResolve: ({ jobId, resolution }) =>
+      Effect.gen(function* () {
+        yield* note("JobResolve")
+        const found = yield* findJob(jobId)
+        if (found.conflict?.questionId !== resolution.questionId) {
+          return yield* new JobRejected({ reason: JobReason.WRONG_STATE, detail: "This question is no longer open." })
+        }
+        return yield* put({ ...found, state: JobState.RUNNING, conflict: null })
+      }),
+    JobCancel: ({ jobId }) =>
+      Effect.andThen(note("JobCancel"), move(jobId, JobState.CANCELED, [JobAction.RESUME, JobAction.DISMISS])),
+    JobResume: ({ jobId }) => Effect.andThen(note("JobResume"), move(jobId, JobState.RUNNING, [JobAction.CANCEL])),
+    JobDismiss: ({ jobId }) =>
+      Effect.andThen(
+        note("JobDismiss"),
+        SubscriptionRef.update(job, (all) => all.filter((item) => item.jobId !== jobId))
+      ),
+    JobReport: ({ jobId }) => Effect.andThen(note("JobReport"), Effect.as(findJob(jobId), { total: 0, item: [] })),
+
+    UploadStart: (request) =>
+      Effect.gen(function* () {
+        yield* note("UploadStart")
+        yield* known(request.location.remoteId)
+        const key = `${request.location.prefix}${EncodeKey(request.name)}`
+        const taken = object.find((row) => row.key === key)
+        // Every version of the sample objects is the same one.
+        const version = { etag: '"00000000"', size: taken?.kind === RowKind.OBJECT ? taken.size : 0, modified: moment }
+        const agreed =
+          request.conflict === ConflictPolicy.REPLACE &&
+          request.replace !== undefined &&
+          request.replace === asked.get(key)
+        const asks = request.conflict === ConflictPolicy.ASK || request.conflict === ConflictPolicy.REPLACE
+        if (taken && asks && !agreed) {
+          const questionId = asked.get(key) ?? QuestionId.make(crypto.randomUUID())
+          asked.set(key, questionId)
+          return yield* new ObjectConflict({ key: taken.key, question: { questionId, version } })
+        }
+        asked.delete(key)
+        if (taken && request.conflict === ConflictPolicy.SKIP) {
+          return { _tag: "Skip" as const, uploadId: request.uploadId }
+        }
+        upload.set(request.uploadId, request)
+        return {
+          _tag: "Send" as const,
+          uploadId: request.uploadId,
+          partSize: TransferLimit.PART,
+          partCount: Math.ceil(request.size / TransferLimit.PART),
+          received: []
+        }
+      }),
+    UploadDescribe: ({ uploadId }) =>
+      Effect.andThen(
+        note("UploadDescribe"),
+        Effect.suspend(() => {
+          const request = upload.get(uploadId)
+          return request ? Effect.succeed(request) : Effect.fail(new UploadNotFound({ uploadId }))
+        })
+      ),
+    UploadFinish: ({ uploadId }) =>
+      Effect.gen(function* () {
+        yield* note("UploadFinish")
+        const request = upload.get(uploadId)
+        if (!request) return yield* new UploadNotFound({ uploadId })
+        const { conflict, location, name, size } = request
+        const keyOf = (text: string) => `${location.prefix}${EncodeKey(text)}`
+        if (conflict === ConflictPolicy.REPLACE) object = object.filter(({ key }) => key !== keyOf(name))
+        let free: string = name
+        if (conflict === ConflictPolicy.KEEP_BOTH) {
+          const [, stem = name, extension = ""] = /^(.+?)(\.[^.]+)?$/s.exec(name) ?? []
+          for (let serial = 2; object.some(({ key }) => key === keyOf(free)); serial++) {
+            free = `${stem} (${serial})${extension}`
+          }
+        }
+        return yield* add(location, free, (key) => ObjectRow(key, size))
+      }),
+    UploadAbort: ({ uploadId }) => Effect.map(note("UploadAbort"), () => void upload.delete(uploadId))
+  })
+
+  const memory = FinderMemory.of({
+    call: Effect.sync(() => [...call]),
+    fill: (row) =>
+      Effect.sync(() => {
+        object = row
+      }),
+    expire: Effect.sync(() => {
+      opened.clear()
+      manifest.clear()
+    }),
+    breakProvider: Effect.sync(() => {
+      broken = true
+    }),
+    plantJob: (next) => Effect.asVoid(put(next))
+  })
+  return { handler, memory }
+})
+
+/** Handlers for every shared call plus the switches behind them. The golden frame script serves these too. */
+export const FinderMemoryHandlerLayer = Layer.unwrap(
+  Effect.map(makeHandler, ({ handler, memory }) =>
+    Layer.merge(FinderRpc.toLayer(handler), Layer.succeed(FinderMemory, memory))
+  )
+)
+
+/** `FinderClient` backed by memory, with a session that never ends. */
+export const FinderMemoryLayer = Layer.effect(FinderClient, RpcTest.makeClient(WebRpc)).pipe(
+  Layer.provide(Layer.succeed(SessionGuard, (effect) => effect)),
+  Layer.provideMerge(FinderMemoryHandlerLayer)
+)
+
+/** The root folder of the sample bucket. */
+export const SampleLocation: Location = {
+  remoteId: SampleRemoteId,
+  bucket: SampleBucket,
+  prefix: FolderPrefix.make("")
+}

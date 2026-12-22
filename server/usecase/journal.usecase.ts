@@ -1,0 +1,305 @@
+import { Schema } from "effect"
+
+import { ItemOutcome, JobAction, JobKind, JobPhase, JobState, JournalStep } from "@/shared/config/job.config"
+import type { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
+import type { JobId } from "@/shared/dto/job.dto"
+import { DisplayKey } from "@/shared/dto/key.dto"
+import type { ObjectRef } from "@/shared/dto/object.dto"
+import type { RemoteId } from "@/shared/dto/remote.dto"
+
+import type { Connection } from "../entity/connection.entity"
+import { Place, type Journal, type JournalEntry, type JournalLine } from "../entity/job.entity"
+import { IsVersion, type UploadedPart, type Version } from "../entity/object.entity"
+import { IsSameAddress } from "./address.usecase"
+
+type EntryOf<Tag extends JournalEntry["_tag"]> = Extract<JournalEntry, { readonly _tag: Tag }>
+export type HeaderEntry = EntryOf<"Header">
+export type ItemEntry = EntryOf<"Item">
+
+/** The verified or failed end of one step of one item. */
+export interface StepResult {
+  readonly outcome: ItemOutcome
+  /** The verified copy. */
+  readonly version: Version | null
+  readonly detail: string
+}
+
+export interface OpenUpload {
+  readonly uploadId: string
+  readonly target: ObjectRef
+  readonly partSize: number
+  readonly part: Map<number, UploadedPart & { readonly digest?: string }>
+}
+
+export interface ItemState {
+  /** The manifest line. Keep Both writes the line again with the free name it found. */
+  entry: ItemEntry
+  transfer: StepResult | undefined
+  removal: StepResult | undefined
+  /**
+   * A request that would put our copy of this source version at this very destination was sent, and its outcome is
+   * unknown. Only a look can tell.
+   */
+  attempted: boolean
+  upload: OpenUpload | undefined
+  /** The user's answer for this item. */
+  choice: ConflictChoice | undefined
+}
+
+/** Running totals, so that a view of a job with a million items costs nothing. */
+export interface Tally {
+  done: number
+  skipped: number
+  failed: number
+  kept: number
+  size: number
+}
+
+/** Everything a journal says about a job. */
+export interface JobFold {
+  readonly jobId: JobId
+  header: HeaderEntry | undefined
+  readonly item: ItemState[]
+  /** The number of the next line. */
+  seq: number
+  sealed: { readonly count: number; readonly size: number } | undefined
+  started: { readonly conflict: ConflictPolicy; readonly epoch: number } | undefined
+  phase: JobPhase
+  /** An answer given for every later conflict. */
+  blanket: ConflictChoice | undefined
+  state: JobState
+  detail: string | null
+  updated: number
+  damaged: boolean
+  readonly tally: Tally
+}
+
+export const EmptyFold = (jobId: JobId): JobFold => ({
+  jobId,
+  header: undefined,
+  item: [],
+  seq: 0,
+  sealed: undefined,
+  started: undefined,
+  phase: JobPhase.TRANSFER,
+  blanket: undefined,
+  state: JobState.PLANNED,
+  detail: null,
+  updated: 0,
+  damaged: false,
+  tally: { done: 0, skipped: 0, failed: 0, kept: 0, size: 0 }
+})
+
+const active: ReadonlySet<JobState> = new Set([JobState.QUEUED, JobState.RUNNING, JobState.WAITING])
+export const IsActive = ({ state }: Pick<JobFold, "state">) => active.has(state)
+
+export const RemoteOf = (request: HeaderEntry["request"]): ReadonlyArray<RemoteId> => {
+  switch (request._tag) {
+    case "Copy":
+    case "Move":
+      return [request.source.remoteId, request.target.remoteId]
+    case "Rename":
+    case "Delete":
+    case "DownloadPath":
+      return [request.source.remoteId]
+    case "UploadPath":
+      return [request.target.remoteId]
+    case "Upload":
+      return [request.upload.location.remoteId]
+  }
+}
+
+/** Whether a remote still leads to the server that the job was planned for. */
+export const IsPlanned = (
+  { header }: Pick<JobFold, "header">,
+  remoteId: RemoteId,
+  now: Pick<Connection, "endpoint" | "region" | "addressing">
+): boolean => header?.address?.some((one) => one.remoteId === remoteId && IsSameAddress(one, now)) ?? false
+
+export const OutcomeOf = ({ removal, transfer }: ItemState): StepResult | undefined => removal ?? transfer
+
+const field = {
+  [ItemOutcome.DONE]: "done",
+  [ItemOutcome.SKIPPED]: "skipped",
+  [ItemOutcome.FAILED]: "failed",
+  [ItemOutcome.SOURCE_KEPT]: "kept"
+} as const satisfies Record<ItemOutcome, keyof Tally>
+
+const count = ({ tally }: JobFold, item: ItemState, step: 1 | -1) => {
+  const outcome = OutcomeOf(item)?.outcome
+  if (outcome === undefined) return
+  tally[field[outcome]] += step
+  if (outcome === ItemOutcome.DONE || outcome === ItemOutcome.SOURCE_KEPT) tally.size += step * item.entry.size
+}
+
+const change = (fold: JobFold, item: ItemState, edit: () => void) => {
+  count(fold, item, -1)
+  edit()
+  count(fold, item, 1)
+}
+
+const isSamePlace = Schema.toEquivalence(Schema.NullOr(Place))
+/** Whether two lines of an item are about the same source version and the same destination. */
+const isSameWork = (left: ItemEntry, right: ItemEntry) =>
+  isSamePlace(left.source, right.source) && isSamePlace(left.target, right.target) && IsVersion(left, right)
+
+/** Adds one journal line. Replaying a file and running a job both go through here, so they cannot disagree. */
+export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
+  const item = "item" in line ? fold.item[line.item] : undefined
+  fold.seq++
+  switch (line._tag) {
+    case "Header":
+      fold.header = line
+      fold.updated = line.epoch
+      if (line.kind === JobKind.DELETE) fold.phase = JobPhase.DELETE
+      return
+    case "Item":
+      if (item) {
+        // What was sent to one name says nothing about an object under another.
+        if (!isSameWork(item.entry, line)) item.attempted = false
+        item.entry = line
+      } else {
+        fold.item[line.item] = {
+          entry: line,
+          transfer: undefined,
+          removal: undefined,
+          attempted: false,
+          upload: undefined,
+          choice: undefined
+        }
+      }
+      return
+    case "Sealed":
+      fold.sealed = line
+      return
+    case "Started":
+      fold.started = line
+      fold.updated = line.epoch
+      return
+    case "Phase":
+      fold.phase = line.phase
+      return
+    case "Choice":
+      if (item) item.choice = line.choice
+      if (line.everyItem) fold.blanket = line.choice
+      return
+    case "Intent":
+      if (item && line.step === JournalStep.TRANSFER) item.attempted = true
+      return
+    case "Refused":
+      if (item) item.attempted = false
+      return
+    case "Multipart":
+      if (item) item.upload = { ...line, part: new Map() }
+      return
+    case "Part":
+      item?.upload?.part.set(line.number, line)
+      return
+    case "Done": {
+      if (!item) return
+      const { detail, outcome, version } = line
+      change(fold, item, () => {
+        if (line.step === JournalStep.DELETE) item.removal = { detail, outcome, version }
+        else item.transfer = { detail, outcome, version }
+      })
+      // After a failure the provider may still hold a late copy, so the next attempt must look first.
+      if (line.step === JournalStep.TRANSFER && outcome !== ItemOutcome.FAILED) {
+        item.attempted = false
+        item.upload = undefined
+      }
+      return
+    }
+    case "State":
+      fold.state = line.state
+      fold.detail = line.detail
+      fold.updated = line.epoch
+      if (line.state !== JobState.QUEUED) return
+      // Starting again retries what did not work. Verified copies and the user's skips stay as they are.
+      for (const each of fold.item) {
+        const again = ({ outcome }: StepResult) => outcome === ItemOutcome.FAILED || outcome === ItemOutcome.SOURCE_KEPT
+        change(fold, each, () => {
+          if (each.transfer && again(each.transfer)) each.transfer = undefined
+          if (each.removal && again(each.removal)) each.removal = undefined
+        })
+      }
+  }
+}
+
+const settled: ReadonlySet<ItemOutcome | undefined> = new Set([ItemOutcome.DONE, ItemOutcome.SKIPPED])
+
+/**
+ * Whether a line can come after the ones before it. Its number shows that none is missing, repeated or moved, whatever
+ * the lines say. The rest is a second look at what they say. Without it a job could copy or delete again what someone
+ * has put back since.
+ */
+const follows = (fold: JobFold, line: JournalLine): boolean => {
+  const { header, item, phase, sealed, started } = fold
+  if (line.seq !== fold.seq) return false
+  if (line._tag === "Header") return header === undefined
+  if (!header) return false
+  if (!sealed) {
+    if (line._tag === "Item") return line.item === item.length
+    const size = item.reduce((total, { entry }) => total + entry.size, 0)
+    return line._tag === "Sealed" && line.count === item.length && line.size === size
+  }
+  if (line._tag === "Started") return started === undefined
+  if (!started) return false
+  switch (line._tag) {
+    case "Sealed":
+      return false
+    case "State":
+      return true
+    case "Phase": {
+      const moves = header.kind === JobKind.MOVE || header.kind === JobKind.RENAME
+      const ready = item.every(({ transfer }) => settled.has(transfer?.outcome))
+      return moves && phase === JobPhase.TRANSFER && line.phase === JobPhase.DELETE && ready
+    }
+    case "Item":
+      return item[line.item]?.entry.size === line.size
+    case "Intent":
+    case "Done":
+      return line.item < item.length && line.step === phase
+    default:
+      return line.item < item.length
+  }
+}
+
+/** What an earlier run of the program left behind. A job it was running is interrupted and waits for the user. */
+export const ReadJournal = (jobId: JobId, { damaged, entry }: Journal): JobFold => {
+  const fold = EmptyFold(jobId)
+  const gap = entry.findIndex((line) => {
+    if (!follows(fold, line)) return true
+    ApplyEntry(fold, line)
+    return false
+  })
+  fold.damaged = damaged || gap >= 0 || fold.header === undefined
+  if (fold.damaged) {
+    if (fold.state === JobState.PLANNED || IsActive(fold)) fold.state = JobState.INTERRUPTED
+    fold.detail = "The record of this job is damaged, so it cannot continue."
+  } else if (fold.started && (IsActive(fold) || fold.state === JobState.PLANNED)) {
+    fold.state = JobState.INTERRUPTED
+    fold.detail = "Find3r stopped while this job was running."
+  }
+  return fold
+}
+
+/** The buttons a job may offer. The usecase refuses everything else. */
+export const ActionOf = (fold: JobFold): ReadonlyArray<JobAction> => {
+  if (fold.state === JobState.WAITING) return [JobAction.RESOLVE, JobAction.CANCEL]
+  if (IsActive(fold)) return [JobAction.CANCEL]
+  const done = fold.state === JobState.SUCCEEDED || fold.state === JobState.PLANNED
+  if (done || fold.damaged) return [JobAction.DISMISS]
+  // The server cannot read a browser's file again, so only the browser can continue an upload.
+  if (fold.header?.kind === JobKind.UPLOAD) {
+    return fold.state === JobState.INTERRUPTED ? [JobAction.RESELECT, JobAction.DISMISS] : [JobAction.DISMISS]
+  }
+  return [JobAction.RESUME, JobAction.DISMISS]
+}
+
+/** Readable text for one end of an item. */
+export const PlaceName = (place: Place): string => (place._tag === "Disk" ? place.name : DisplayKey(place.ref.key))
+
+export const ItemName = ({ source, target }: ItemEntry): string => {
+  const place = source ?? target
+  return place ? PlaceName(place) : ""
+}

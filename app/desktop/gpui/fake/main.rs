@@ -1,0 +1,226 @@
+//! A scripted helper: exact control over order, chunks, failure and death, and behind
+//! that a pretend Finder service. Run the app with `FIND3R_SERVICE` set to this binary
+//! to use the window without any storage.
+mod demo;
+mod replay;
+use demo::{Answer, Demo, Flow};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{BufRead, Write, stdin, stdout},
+    sync::mpsc::{self, RecvTimeoutError},
+    time::Duration,
+};
+
+struct Open {
+    flow: Flow,
+    seen: u64,
+    /// The last chunk was acknowledged.
+    ready: bool,
+}
+
+struct Helper {
+    demo: Demo,
+    open: HashMap<String, Open>,
+    held: Vec<(String, Value)>,
+    count: HashMap<String, (u64, u64)>,
+    sent: u64,
+    interrupted: u64,
+    /// Calls whose replies are kept until `Flush`, as a slow helper would.
+    stall: Vec<String>,
+    late: Vec<(String, Answer)>,
+}
+
+fn write(frame: Value) {
+    let mut out = stdout().lock();
+    if writeln!(out, "{frame}").and_then(|()| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+fn succeed(id: &str, value: Value) {
+    write(json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":value}}));
+}
+fn fail(id: &str, reason: Value) {
+    write(json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Failure","cause":[reason]}}));
+}
+
+impl Helper {
+    /// One chunk, then nothing until it is acknowledged.
+    fn advance(&mut self, id: &str) {
+        let Some((next, upto)) = self.count.get_mut(id) else {
+            return;
+        };
+        if next < upto {
+            *next += 1;
+            self.sent += 1;
+            write(json!({"_tag":"Chunk","requestId":id,"values":[*next]}));
+        } else {
+            self.count.remove(id);
+            succeed(id, Value::Null);
+        }
+    }
+
+    fn request(&mut self, id: &str, tag: &str, payload: Value) {
+        match tag {
+            "Echo" => succeed(id, payload),
+            "Hold" => self.held.push((id.into(), payload)),
+            "Release" => {
+                succeed(id, Value::Null);
+                for (id, payload) in self.held.drain(..) {
+                    succeed(&id, payload);
+                }
+            }
+            "Count" => {
+                self.count
+                    .insert(id.into(), (0, payload["upto"].as_u64().unwrap_or(1)));
+                self.advance(id);
+            }
+            "Sent" => succeed(id, json!(self.sent)),
+            "Interrupted" => succeed(id, json!(self.interrupted)),
+            "Fail" => fail(id, json!({"_tag":"Fail","error":payload})),
+            "Die" => fail(id, json!({"_tag":"Die","defect":"boom"})),
+            "Garble" => println!("Listening"),
+            "Crash" => std::process::exit(3),
+            "Stall" => {
+                self.stall.push(payload.as_str().unwrap_or_default().into());
+                succeed(id, Value::Null);
+            }
+            "Flush" => {
+                self.stall.clear();
+                for (id, answer) in std::mem::take(&mut self.late) {
+                    self.answer(&id, answer);
+                }
+                succeed(id, Value::Null);
+            }
+            _ => match self.demo.call(tag, payload) {
+                // Worked out now, told later.
+                Some(answer) if self.stall.iter().any(|held| held == tag) => {
+                    self.late.push((id.into(), answer))
+                }
+                Some(answer) => self.answer(id, answer),
+                None => fail(
+                    id,
+                    json!({"_tag":"Die","defect":format!("Unknown request {tag}")}),
+                ),
+            },
+        }
+    }
+    fn answer(&mut self, id: &str, answer: Answer) {
+        match answer {
+            Answer::Now(value) => succeed(id, value),
+            Answer::Fail(error) => fail(id, json!({"_tag":"Fail","error":error})),
+            Answer::Stream(flow) => {
+                let open = Open {
+                    flow,
+                    seen: 0,
+                    ready: true,
+                };
+                self.open.insert(id.into(), open);
+            }
+        }
+    }
+
+    /// Sends one chunk on each stream that has news and was acknowledged.
+    fn flow(&mut self) {
+        let quiet = self.stall.iter().any(|held| held == "ListingWatch");
+        self.open.retain(|id, open| {
+            if !open.ready || (quiet && matches!(open.flow, Flow::Watch(_))) {
+                return true;
+            }
+            match self.demo.advance(&mut open.flow, &mut open.seen) {
+                None => true,
+                Some(Ok(value)) => {
+                    open.ready = false;
+                    write(json!({"_tag":"Chunk","requestId":id,"values":[value]}));
+                    true
+                }
+                Some(Err(true)) => {
+                    succeed(id, Value::Null);
+                    false
+                }
+                Some(Err(false)) => {
+                    fail(
+                        id,
+                        json!({"_tag":"Fail","error":{"_tag":"ListingExpired","listingId":""}}),
+                    );
+                    false
+                }
+            }
+        });
+    }
+    fn tick(&mut self) {
+        let watched: Vec<_> = self
+            .open
+            .values()
+            .filter_map(|open| match &open.flow {
+                Flow::Watch(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        self.demo.tick(&watched);
+    }
+
+    fn receive(&mut self, frame: Value) {
+        let id = frame["requestId"].as_str().unwrap_or_default().to_owned();
+        match frame["_tag"].as_str() {
+            Some("Request") => {
+                let id = frame["id"].as_str().unwrap_or_default().to_owned();
+                let tag = frame["tag"].as_str().unwrap_or_default().to_owned();
+                self.request(&id, &tag, frame["payload"].clone());
+            }
+            Some("Ack") => {
+                if let Some(open) = self.open.get_mut(&id) {
+                    open.ready = true;
+                }
+                self.advance(&id)
+            }
+            Some("Interrupt") => {
+                self.interrupted += 1;
+                self.count.remove(&id);
+                self.open.remove(&id);
+                self.held.retain(|(held, _)| *held != id);
+                self.late.retain(|(late, _)| *late != id);
+                fail(&id, json!({"_tag":"Interrupt","fiberId":null}));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    // A test links to this binary as `<case>.replay`.
+    let own = std::env::args().next().unwrap_or_default();
+    let name = own.rsplit('/').next().unwrap_or_default();
+    if let Some(case) = name.strip_suffix(".replay") {
+        return replay::run(case);
+    }
+    let (tx, rx) = mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in stdin().lock().lines() {
+            let Some(frame) = line.ok().and_then(|line| serde_json::from_str(&line).ok()) else {
+                break;
+            };
+            if tx.send(frame).is_err() {
+                break;
+            }
+        }
+    });
+    let mut helper = Helper {
+        demo: Demo::new(),
+        open: HashMap::new(),
+        held: Vec::new(),
+        count: HashMap::new(),
+        sent: 0,
+        interrupted: 0,
+        stall: Vec::new(),
+        late: Vec::new(),
+    };
+    loop {
+        match rx.recv_timeout(Duration::from_millis(60)) {
+            Ok(frame) => helper.receive(frame),
+            Err(RecvTimeoutError::Timeout) => helper.tick(),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        helper.flow();
+    }
+}

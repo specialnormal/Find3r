@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+.*
+!.agents/
+!.changeset/
+!.claude/
+.claude/*
+!.claude/skills
+!.dockerignore
+!.gitignore
+*.tsbuildinfo

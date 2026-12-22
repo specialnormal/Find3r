@@ -1,0 +1,151 @@
+//! The connection against a scripted helper process.
+mod common;
+use common::wait;
+use find3r_gpui::{
+    service::{Service, Stream},
+    wire::Failure,
+};
+use serde_json::{Value, json};
+
+fn fake() -> (Service, async_channel::Receiver<String>) {
+    Service::start(env!("CARGO_BIN_EXE_find3r-fake").into())
+}
+
+fn next(mut stream: Stream) -> (Option<Result<Vec<Value>, Failure>>, Stream) {
+    wait(async move { (stream.next().await, stream) })
+}
+
+#[test]
+fn replies_reach_their_own_request_when_they_arrive_out_of_order() {
+    let (service, _) = fake();
+    let slow = service.call("Hold", json!({"value":"slow"}));
+    let fast = service.call("Echo", json!({"value":"fast"}));
+    assert_eq!(wait(fast), Ok(json!({"value":"fast"})));
+    // The helper answers Hold only now, after the later request was served.
+    let release = service.call("Release", json!({}));
+    assert_eq!(wait(slow), Ok(json!({"value":"slow"})));
+    assert_eq!(wait(release), Ok(Value::Null));
+}
+
+#[test]
+fn a_stream_moves_on_only_as_its_reader_does() {
+    let (service, _) = fake();
+    let stream = service.stream("Count", json!({"upto":3}));
+    let sent = || wait(service.call("Sent", json!({})));
+    let (one, stream) = next(stream);
+    assert_eq!(one, Some(Ok(vec![json!(1)])));
+    let (two, stream) = next(stream);
+    assert_eq!(two, Some(Ok(vec![json!(2)])));
+    // Two read and acknowledged: the third may be out, never more.
+    assert_eq!(sent(), Ok(json!(3)));
+    let (three, stream) = next(stream);
+    assert_eq!(three, Some(Ok(vec![json!(3)])));
+    let (end, stream) = next(stream);
+    assert_eq!(end, None);
+    assert_eq!(next(stream).0, None);
+}
+
+#[test]
+fn an_unread_stream_holds_the_helper_after_one_chunk() {
+    let (service, _) = fake();
+    let _stream = service.stream("Count", json!({"upto":50}));
+    assert_eq!(wait(service.call("Sent", json!({}))), Ok(json!(1)));
+}
+
+#[test]
+fn dropping_a_stream_or_a_call_interrupts_it_in_the_helper() {
+    let (service, _) = fake();
+    drop(service.stream("Count", json!({"upto":50})));
+    drop(service.call("Hold", json!({})));
+    assert_eq!(wait(service.call("Interrupted", json!({}))), Ok(json!(2)));
+}
+
+#[test]
+fn a_finished_request_is_not_interrupted() {
+    let (service, _) = fake();
+    assert!(wait(service.call("Echo", json!({}))).is_ok());
+    assert_eq!(wait(service.call("Interrupted", json!({}))), Ok(json!(0)));
+}
+
+#[test]
+fn a_failure_keeps_its_tag_and_fields() {
+    let (service, _) = fake();
+    let error = json!({"_tag":"ListingExpired","id":"a"});
+    assert_eq!(
+        wait(service.call("Fail", error.clone())),
+        Err(Failure::Typed(error))
+    );
+    let failed = wait(service.call("Die", json!({})));
+    assert_eq!(failed.unwrap_err().tag(), "Defect");
+}
+
+#[test]
+fn death_fails_open_and_later_requests_and_is_announced() {
+    let (service, died) = fake();
+    let open = service.call("Hold", json!({}));
+    let stream = service.stream("Count", json!({"upto":50}));
+    let crash = service.call("Crash", json!({}));
+    assert_eq!(wait(crash), Err(Failure::Dead));
+    assert_eq!(wait(open), Err(Failure::Dead));
+    let (first, stream) = next(stream);
+    assert_eq!(first, Some(Ok(vec![json!(1)])));
+    assert_eq!(next(stream).0, Some(Err(Failure::Dead)));
+    assert!(wait(async move { died.recv().await }).is_ok());
+    assert_eq!(wait(service.call("Echo", json!({}))), Err(Failure::Dead));
+}
+
+#[test]
+fn a_fresh_helper_serves_after_the_old_one_died() {
+    let (first, died) = fake();
+    let _ = wait(first.call("Crash", json!({})));
+    let _ = wait(async move { died.recv().await });
+    let (second, _) = fake();
+    assert_eq!(wait(second.call("Echo", json!(1))), Ok(json!(1)));
+}
+
+#[test]
+fn text_on_stdout_ends_the_helper_instead_of_losing_a_reply() {
+    let (service, died) = fake();
+    assert_eq!(wait(service.call("Garble", json!({}))), Err(Failure::Dead));
+    let reason = wait(async move { died.recv().await }).unwrap();
+    assert!(reason.contains("unreadable frame"), "{reason}");
+}
+
+#[test]
+fn a_missing_helper_is_dead_from_the_start() {
+    let (service, died) = Service::start("/nonexistent/find3r-service".into());
+    assert_eq!(wait(service.call("Echo", json!({}))), Err(Failure::Dead));
+    assert!(wait(async move { died.recv().await }).is_ok());
+}
+
+#[test]
+fn dropping_the_service_ends_the_helper() {
+    let (service, died) = fake();
+    assert!(wait(service.call("Echo", json!({}))).is_ok());
+    drop(service);
+    assert!(wait(async move { died.recv().await }).is_ok());
+}
+
+#[test]
+fn a_death_is_noticed_while_helpers_started_at_the_same_moment_live_on() {
+    for _ in 0..10 {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let thread: Vec<_> = (0..16)
+            .map(|_| {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    fake()
+                })
+            })
+            .collect();
+        let helper: Vec<_> = thread.into_iter().map(|one| one.join().unwrap()).collect();
+        for (service, _) in &helper {
+            assert_eq!(
+                wait(service.call("Crash", json!({}))),
+                Err(Failure::Dead),
+                "the others are still running"
+            );
+        }
+    }
+}

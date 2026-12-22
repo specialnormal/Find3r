@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fdfeff"/><stop offset="1" stop-color="#d3e4f2"/></linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7cc8f6"/><stop offset="1" stop-color="#2f8fdb"/></linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  <path d="M232 366a48 48 0 0 1 48-48h150a48 48 0 0 1 34 14l40 40h240a48 48 0 0 1 48 48v80H232z" fill="#2a7fc4"/>
+  <path d="M232 456a44 44 0 0 1 44-44h472a44 44 0 0 1 44 44v230a52 52 0 0 1-52 52H284a52 52 0 0 1-52-52z" fill="url(#front)"/>
+  <path d="M412 506l22 154a16 10 0 0 0 16 10h124a16 10 0 0 0 16-10l22-154z" fill="#fff" fill-opacity=".93"/>
+  <ellipse cx="512" cy="506" rx="100" ry="26" fill="#d9eefc"/>
+</svg>

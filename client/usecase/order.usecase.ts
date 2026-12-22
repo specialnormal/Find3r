@@ -1,0 +1,100 @@
+import { Effect, Option, Schema } from "effect"
+import { Command } from "effect/ui"
+import { Toaster } from "effect/ui/kit"
+
+import { SearchMillis, TypeaheadMillis } from "@/client/config/finder.config"
+import { Desk, PlaceRepository } from "@/client/repository/place.repository"
+import { SessionRepository } from "@/client/repository/session.repository"
+import { ConflictPolicy, ContentMode } from "@/shared/config/transfer.config"
+import { JobId, JobRequest } from "@/shared/dto/job.dto"
+import { Location, ObjectRef } from "@/shared/dto/object.dto"
+import { QuestionId } from "@/shared/dto/question.dto"
+import { UploadId } from "@/shared/dto/upload.dto"
+
+import { FinderMessage } from "./state.usecase"
+
+const newId = Effect.sync(() => JobId.make(crypto.randomUUID()))
+
+/** Gives a request the id that makes every later call about it safe to repeat. */
+export const PrepareJob = Command.make("PrepareJob", { args: { request: JobRequest } }, ({ request }) =>
+  Effect.map(newId, (jobId) => FinderMessage.PreparedJob({ jobId, request }))
+)
+
+export const EnlistFile = Command.make(
+  "EnlistFile",
+  { args: { file: Schema.Array(Schema.instanceOf(File)), location: Location } },
+  ({ file, location }) =>
+    Effect.forEach(file, (one) => Effect.map(newId, (uploadId) => ({ uploadId, file: one }))).pipe(
+      Effect.map((item) => FinderMessage.EnlistedFile({ location, item }))
+    )
+)
+
+/** A second attempt needs a new id, because the first one already means "ask". */
+export const RenewUpload = Command.make(
+  "RenewUpload",
+  { args: { uploadId: UploadId, conflict: Schema.Enum(ConflictPolicy), questionId: Schema.NullOr(QuestionId) } },
+  ({ conflict, questionId, uploadId }) =>
+    Effect.map(newId, (nextId) => FinderMessage.RetriedUpload({ uploadId, nextId, conflict, questionId }))
+)
+
+export const ForgetTyping = Command.make("ForgetTyping", { mode: "switch" }, () =>
+  Effect.as(Effect.sleep(TypeaheadMillis), FinderMessage.ForgotTyping())
+)
+
+export const SettleSearch = Command.make("SettleSearch", { mode: "switch" }, () =>
+  Effect.as(Effect.sleep(SearchMillis), FinderMessage.SettledSearch())
+)
+
+export class SaveObject extends Command.Service<SaveObject>()("find3r/SaveObject", {
+  args: { ref: ObjectRef },
+  success: FinderMessage
+}) {
+  static readonly layer = this.toLayer(
+    Effect.map(SessionRepository, ({ objectUrl }) => ({ ref: { bucket, key, remoteId } }) => {
+      const url = objectUrl({ remote: remoteId, bucket, key, mode: ContentMode.ATTACHMENT })
+      return Effect.succeed(FinderMessage.Downloaded({ url }))
+    })
+  )
+}
+
+export class RecallDesk extends Command.Service<RecallDesk>()("find3r/RecallDesk", { success: FinderMessage }) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      PlaceRepository,
+      ({ recall }) =>
+        () =>
+          Effect.map(recall, (desk) => FinderMessage.Recalled({ desk: Option.getOrNull(desk) }))
+    )
+  )
+}
+
+export class SaveDesk extends Command.Service<SaveDesk>()("find3r/SaveDesk", { args: { desk: Desk }, mode: "switch" }) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      PlaceRepository,
+      ({ remember }) =>
+        ({ desk }) =>
+          remember(desk)
+    )
+  )
+}
+
+/** A short notice in the corner, for things that failed without a dialog to say so. */
+export class Notify extends Command.Service<Notify>()("find3r/Notify", {
+  args: { title: Schema.String, detail: Schema.NullOr(Schema.String) }
+}) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      Toaster,
+      (toaster) =>
+        ({ detail, title }) =>
+          toaster.add({
+            id: crypto.randomUUID(),
+            title,
+            priority: "high",
+            timeout: 8_000,
+            ...(detail === null ? {} : { description: detail })
+          })
+    )
+  )
+}
