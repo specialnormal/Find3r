@@ -1,5 +1,21 @@
 # @homelab/find3r
 
+## 0.1.1
+
+### Patch Changes
+
+- 8463f68: Keep files safe on Cloudflare R2 when names differ only in how an accent is stored. R2 takes such names for one object, so a rename or move between them could delete the only copy.
+- 00e5eb5: Create a folder without racing a job for the same name, and keep a folder's marker when its copy lacks the metadata.
+- 00e5eb5: Protect a file name for an hour when the provider never answered a change of it, also after a restart. A late answer could otherwise replace the only copy of another file. Find3r says which name and until when. Resuming a job asks before it takes an equal file for its own copy, and deletes a source only while its copy is still the one that was checked.
+- 8463f68: Show metadata beyond ASCII from Amazon S3 and Cloudflare R2 as it was written, and keep it when copying or moving to another provider. Other providers' metadata is shown exactly as stored.
+- 8463f68: Cancel a job within a few seconds even when the provider does not answer. Files and parts that arrive later show up in the listing or are cleaned up.
+- 00e5eb5: Stop within ten seconds even when a provider does not answer.
+- c6f57ec: Add two checks for people who run their own: files above 5 GB on Garage and Versity, and a real bucket at Amazon S3 or Cloudflare R2.
+- 582cebe: Recognise on Amazon S3 that copies in parts are protected against a source that changes meanwhile. The check used a request that Amazon refuses for small files.
+- c6f57ec: Include the licences of everything Find3r contains in every download and in the Docker image, as `THIRD-PARTY-NOTICES.txt`.
+- 00da0ea: feat(icon): give the apps an icon of their own
+- 6040790: Say why the server refused a part of an upload.
+
 ## 0.1.0
 
 ### Minor Changes
