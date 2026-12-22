@@ -2,6 +2,7 @@
   "name": "@homelab/find3r",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "lint": "oxlint && oxfmt --check",

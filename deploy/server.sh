@@ -29,6 +29,7 @@ bun run build:web
 bun build --compile --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
   app/api/main.bun.ts --outfile "$work/$name/find3r-server"
 cp -r .build/web "$work/$name/web"
+cp LICENSE "$work/$name/LICENSE"
 tar --create --gzip --owner=0 --group=0 --numeric-owner --file "$work/$name.tar.gz" --directory "$work" "$name"
 
 # From another folder, so nothing of this checkout can help it.

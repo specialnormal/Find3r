@@ -173,3 +173,16 @@ Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.
 **This key is stored beside the data it protects. Anyone who copies this volume can read the credentials.**
 Supply the key from another place to avoid that. Once a directory has a key source, Find3r keeps using it and
 refuses to start if the key is missing or different.
+
+## License
+
+Find3r is under the [MIT License](LICENSE). You may use, change, share and sell it, also at work and in closed
+products. There is no warranty.
+
+- **If you share it**, changed or not, keep the copyright line and the license text. Copying the `LICENSE` file along is
+  enough. Every download already holds it: beside `find3r-server`, in `Find3r.app/Contents/Resources`, and in the image
+  at `/opt/find3r`.
+- **If you contribute**, your change is under the same license.
+- **Libraries keep their own licenses.** `package.json` and `app/desktop/gpui/Cargo.toml` list them. Before adding one,
+  check that it allows use in an MIT program: MIT, Apache-2.0, BSD, ISC and Zlib do, GPL and AGPL do not fit the
+  downloads.

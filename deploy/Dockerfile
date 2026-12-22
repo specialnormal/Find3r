@@ -20,6 +20,7 @@ RUN bun run build:web \
 FROM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645
 COPY --from=build /out/app /opt/find3r/app
 COPY --from=build /out/.build /opt/find3r/.build
+COPY LICENSE /opt/find3r/LICENSE
 # A named volume copies this owner on first use. A bind mount must already belong to uid 1000.
 COPY --from=build --chown=bun:bun --chmod=700 /out/data /data
 ENV NODE_ENV=production FIND3R_HOST=0.0.0.0 FIND3R_PORT=8080 FIND3R_DATA_DIR=/data TZ=UTC

@@ -61,6 +61,8 @@ cat >"$next/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint -s "$next/Info.plist"
+# Before signing, which seals every resource.
+cp LICENSE "$next/Resources/LICENSE"
 
 # Inside out: signing the bundle seals the helper's own signature. The identifiers stay the same between builds, but an
 # ad hoc signature has no team, so macOS may ask again before a new build reads its Keychain item.
