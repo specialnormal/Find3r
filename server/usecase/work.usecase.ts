@@ -227,7 +227,8 @@ export const MakeWorker = Effect.gen(function* () {
             return yield* Effect.ignore(write(run, line))
           }
           ticket.left = true
-          run.record.silent++
+          // Without an Intent it was not sent, and `OnRecord` does not send it any more.
+          if (!change || pending) run.record.silent++
           if (pending) {
             const epoch = yield* Clock.currentTimeMillis
             const line = JournalEntry.cases.Unanswered.make({ item: pending.item, target: pending.ref, epoch })
@@ -418,14 +419,18 @@ export const MakeWorker = Effect.gen(function* () {
     old: Found | undefined,
     ticket: Ticket,
     held: ReadonlyArray<ObjectAddress>,
-    write: Effect.Effect<{ readonly etag: string | null }, E>
+    request: Effect.Effect<{ readonly etag: string | null }, E>
   ) =>
     registry.alone(
       held,
       Effect.gen(function* () {
-        const sent = yield* Effect.result(write)
+        const sent = yield* Effect.result(request)
         if (Result.isSuccess(sent)) {
-          return { etag: sent.success.etag, now: Option.getOrUndefined(yield* look(run, place)) }
+          const { etag } = sent.success
+          const seen = yield* Effect.result(look(run, place))
+          const now = Result.isSuccess(seen) ? Option.getOrUndefined(seen.success) : undefined
+          if (now?.etag !== etag || now.size !== item.entry.size) yield* answered(run, item, place.ref)
+          return Result.isSuccess(seen) ? { etag, now } : yield* seen.failure
         }
         const error = sent.failure
         if (error._tag === "Halted" || error._tag === "StepFailed") return yield* error
@@ -436,6 +441,13 @@ export const MakeWorker = Effect.gen(function* () {
         return ours ? { etag: now.etag, now } : yield* error
       })
     )
+
+  /**
+   * Goes on record as soon as a copy cannot be verified, since no Done follows that would say so. After a restart the
+   * request would look like one without an answer, and an equal object that somebody puts there later like our copy.
+   */
+  const answered = (run: Run, { entry: { item } }: ItemState, target: ObjectRef) =>
+    write(run, JournalEntry.cases.Answered.make({ item, target }))
 
   const headSource = Effect.fnUntraced(function* (run: Run, { entry }: ItemState) {
     const { source } = entry
@@ -841,7 +853,9 @@ export const MakeWorker = Effect.gen(function* () {
       if (now?.etag !== landing.etag || now.size !== entry.size) {
         return yield* failed("The copy could not be verified.")
       }
-      if (landing.confirm) yield* landing.confirm(now)
+      if (landing.confirm) {
+        yield* Effect.tapError(landing.confirm(now), () => answered(run, item, target.ref))
+      }
       return yield* land(now)
     }
     return yield* failed("The destination kept changing.")

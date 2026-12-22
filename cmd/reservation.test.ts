@@ -5,9 +5,10 @@ import { TestClock } from "effect/testing"
 
 import { S3, S3Error } from "@/server/adapter/s3.adapter"
 import { ConditionMode, S3Memory, type S3Operation, type S3Seed } from "@/server/adapter/s3.memory.adapter"
-import type { Journal } from "@/server/entity/job.entity"
+import type { Journal, JournalEntry } from "@/server/entity/job.entity"
 import { DecodeJournal, EncodeLine } from "@/server/repository/job.mapper"
 import { JobMemory, JobMemoryFrom } from "@/server/repository/job.memory.repository"
+import { JobRepository } from "@/server/repository/job.repository"
 import { ObjectMemoryLayer } from "@/server/repository/object.memory.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathAbsentLayer } from "@/server/repository/path.repository"
@@ -43,9 +44,16 @@ const setting = {
   addressing: Addressing.PATH,
   bucket: []
 }
+/** A second name of the same server, so that a copy between the two passes through this one. */
+const twin = { ...setting, id: RemoteId.make("1b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"), name: "Twin" }
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const world = Layer.mergeAll(
-  RemoteMemoryFrom({ remote: [{ setting, credential }] }),
+  RemoteMemoryFrom({
+    remote: [
+      { setting, credential },
+      { setting: twin, credential }
+    ]
+  }),
   ObjectMemoryLayer,
   PathAbsentLayer,
   SecureRandom.layerWebCrypto,
@@ -991,3 +999,282 @@ for (const [kind, { begin, operation, rival }] of Object.entries<Sender>(sender)
     )
   }
 }
+
+/** One run of the program whose disk takes three seconds for the first line of this kind. */
+const slowly = (tag: JournalEntry["_tag"], reached: Deferred.Deferred<void>) => (store: Map<JobId, Journal>) => {
+  let slow = true
+  const disk = Layer.effect(
+    JobRepository,
+    Effect.map(JobRepository, (repository) =>
+      JobRepository.of({
+        ...repository,
+        create: (id, line) => Effect.andThen(tag === "Header" ? pause : Effect.void, repository.create(id, line)),
+        append: (id, line) =>
+          Effect.andThen(line.some(({ _tag }) => _tag === tag) ? pause : Effect.void, repository.append(id, line))
+      })
+    )
+  ).pipe(Layer.provide(JobMemoryFrom(store)))
+  const pause = Effect.suspend(() => {
+    if (!slow) return Effect.void
+    slow = false
+    return Effect.andThen(Deferred.succeed(reached, undefined), Effect.sleep(3_000))
+  })
+  return Layer.fresh(
+    Layer.mergeAll(JobUsecaseLayer, ObjectUsecaseLayer, TransferUsecaseLayer).pipe(
+      Layer.provideMerge(ListingUsecaseLayer),
+      Layer.provide(disk)
+    )
+  )
+}
+type App = Layer.Success<ReturnType<ReturnType<typeof slowly>>>
+const { COPY_SINGLE, PART } = TransferLimit
+const sendUpload = (size: number) =>
+  Effect.gen(function* () {
+    const transfer = yield* TransferUsecase
+    const name = EntryName.make("a")
+    const content = { size, contentType: "image/png", conflict: ConflictPolicy.REPLACE }
+    yield* transfer.startUpload({ uploadId: jobId, location: place("to/"), folder: [], name, ...content })
+    if (size > 0 && size <= PART)
+      yield* transfer.receivePart({ id: jobId, part: 1 }, size, Stream.make(new Uint8Array(size)))
+  })
+interface Unsent {
+  readonly operation: S3Operation
+  /** The line that is being written when the user gives up. */
+  readonly line: JournalEntry["_tag"]
+  readonly send: Effect.Effect<unknown, unknown, World | App>
+  /** The size of `a`. */
+  readonly size?: number
+}
+const across = JobRequest.cases.Copy.make({ source: pick("a"), target: { ...place("to/"), remoteId: twin.id } })
+const newFolder = Effect.flatMap(ObjectUsecase, (object) =>
+  object.createFolder({ location: place("to/"), name: EntryName.make("new") })
+)
+const unsent: Readonly<Record<string, Unsent>> = {
+  copy: { operation: "copyObject", line: "Intent", send: start(copy("a", "to/")) },
+  delete: { operation: "deleteObject", line: "Intent", send: start(erase("a")) },
+  put: { operation: "putObject", line: "Intent", send: start(across) },
+  "part copy": {
+    operation: "copyPart",
+    line: "Multipart",
+    send: start(copy("a", "to/")),
+    size: COPY_SINGLE + 1
+  },
+  part: { operation: "uploadPart", line: "Multipart", send: start(across), size: PART + 1 },
+  complete: { operation: "completeUpload", line: "Intent", send: start(across), size: PART + 1 },
+  folder: { operation: "putObject", line: "Intent", send: newFolder },
+  "browser upload": { operation: "putObject", line: "Intent", send: sendUpload(1) },
+  "browser upload in parts": { operation: "createUpload", line: "Header", send: sendUpload(PART + 1) }
+}
+for (const [kind, { line, operation, send, size }] of Object.entries(unsent)) {
+  // Beyond the grace period of a cancel, and within it.
+  for (const wait of [0, 2_000]) {
+    check(`nothing is sent once nobody waits: ${kind}, given up ${3_000 - wait} ms before it would be`, (store) =>
+      Effect.gen(function* () {
+        const memory = yield* S3Memory
+        yield* memory.seed(endpoint, bucket, [{ key: ObjectKey.make("a"), size: size ?? 1 }])
+        const reached = yield* Deferred.make<void>()
+        yield* Effect.gen(function* () {
+          const job = yield* JobUsecase
+          const fiber = yield* Effect.forkChild(send, { startImmediately: true })
+          yield* patient(Deferred.await(reached), 1)
+          yield* TestClock.adjust(Math.max(0, wait - 500))
+          const known = (yield* job.list()).some((one) => one.jobId === jobId)
+          const quitting = yield* Effect.forkChild(
+            Effect.andThen(known ? Effect.exit(job.cancel({ jobId })) : Effect.void, Fiber.interrupt(fiber)),
+            { startImmediately: true }
+          )
+          yield* patient(Fiber.join(quitting))
+          yield* breathe
+          const detail = (yield* job.list()).find((one) => one.jobId === jobId)?.detail
+          // It was never sent, so it cannot take effect either.
+          if (!["Multipart", "Header"].includes(line)) expect(detail ?? "").not.toContain("take effect")
+        }).pipe(Effect.provide(slowly(line, reached)(store)))
+        expect((yield* memory.call).filter((one) => one.operation === operation)).toEqual([])
+        expect(yield* memory.key(endpoint, bucket)).toEqual(["a"])
+        // The Intent keeps nothing either, also after a restart.
+        yield* memory.seed(endpoint, bucket, [{ key: ObjectKey.make("b/a"), size: 1 }])
+        yield* Effect.gen(function* () {
+          yield* plan(copy("b/a", "to/"), later)
+          yield* plan(copy("b/a", ""), third)
+          yield* createFolder("to/", "new")
+          const job = yield* JobUsecase
+          // An upload that was opened is on record, so its parts go with the job.
+          if ((yield* job.list()).some((one) => one.jobId === jobId)) yield* job.dismiss({ jobId })
+          expect(yield* memory.openUpload(endpoint)).toEqual([])
+        }).pipe(Effect.provide(program(store)))
+      })
+    )
+  }
+}
+
+check("a browser that leaves while its upload is being finished still gets its file", (store) =>
+  Effect.gen(function* () {
+    yield* seed({})
+    const reached = yield* Deferred.make<void>()
+    yield* Effect.gen(function* () {
+      const transfer = yield* TransferUsecase
+      yield* sendUpload(0)
+      const finish = transfer.finishUpload({ uploadId: jobId })
+      const fiber = yield* Effect.forkChild(finish, { startImmediately: true })
+      yield* Deferred.await(reached)
+      yield* patient(Fiber.interrupt(fiber))
+      expect(yield* content).toEqual({ "to/a": 0 })
+      expect((yield* (yield* JobUsecase).list())[0]?.state).toBe(JobState.SUCCEEDED)
+    }).pipe(Effect.provide(slowly("Intent", reached)(store)))
+  })
+)
+
+check("no successful copy can overwrite a newer move after cancel, dismiss and normal stop", (store) =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const syncStarted = yield* Deferred.make<void>()
+    yield* memory.before("copyObject", Effect.sleep(6000))
+    const slow = Layer.effect(
+      JobRepository,
+      Effect.gen(function* () {
+        const repo = yield* JobRepository
+        return JobRepository.of({
+          ...repo,
+          append: (id, lines) =>
+            Effect.gen(function* () {
+              if (id === jobId && lines.some((line) => line._tag === "Intent")) {
+                yield* Deferred.succeed(syncStarted, undefined)
+                yield* Effect.sleep(3000)
+              }
+              yield* repo.append(id, lines)
+            })
+        })
+      })
+    ).pipe(Layer.provide(JobMemoryFrom(store)))
+    const app = Layer.fresh(
+      Layer.mergeAll(JobUsecaseLayer, ObjectUsecaseLayer, TransferUsecaseLayer).pipe(
+        Layer.provideMerge(ListingUsecaseLayer),
+        Layer.provide(slow)
+      )
+    )
+    yield* seed({ a: 1, "b/a": 2 })
+
+    const first = Effect.gen(function* () {
+      const job = yield* JobUsecase
+      yield* start(copy("a", "to/"))
+      yield* Deferred.await(syncStarted)
+      yield* job.cancel({ jobId })
+      yield* job.dismiss({ jobId })
+    }).pipe(Effect.provide(app))
+    const second = Effect.gen(function* () {
+      const next = yield* Effect.result(start(move("b/a", "to/"), later))
+      if (next._tag === "Failure") return expect(next.failure).toMatchObject(reserved)
+      yield* Effect.sleep(500)
+    }).pipe(Effect.provide(program(store)))
+    const run = yield* Effect.forkChild(Effect.andThen(first, second), { startImmediately: true })
+    for (let step = 0; step < 12; step++) {
+      yield* TestClock.adjust(1000)
+      yield* Effect.yieldNow
+    }
+    yield* Fiber.join(run)
+    const left = yield* content
+    expect(left["b/a"] ?? left["to/a"]).toBe(2)
+  }).pipe(Effect.scoped)
+)
+
+check("a failed verification when another item waits cannot adopt a browser replacement on normal restart", (store) =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed({ a: 1, b: 2, "to/b": 3 })
+    yield* memory.before(
+      "copyObject",
+      memory.before(
+        "headObject",
+        memory.fail({ after: 0, operation: ["headObject"], reason: ProviderReason.ACCESS_DENIED, count: 1 })
+      )
+    )
+    yield* Effect.gen(function* () {
+      const req = JobRequest.cases.Move.make({
+        source: { remoteId, bucket, selection: { _tag: "Pick", key: [ObjectKey.make("a"), ObjectKey.make("b")] } },
+        target: place("to/")
+      })
+      yield* start(req)
+      yield* until(jobId, JobState.WAITING)
+      yield* breathe
+      yield* TestClock.adjust(5000)
+      const err = yield* Effect.flip(upload("to/", "a"))
+      if (err._tag !== "ObjectConflict" || !err.question) return yield* Effect.die(err)
+      const transfer = yield* TransferUsecase
+      yield* transfer.startUpload({
+        uploadId: third,
+        location: place("to/"),
+        folder: [],
+        name: EntryName.make("a"),
+        size: 1,
+        contentType: "image/png",
+        conflict: ConflictPolicy.REPLACE,
+        replace: err.question.questionId
+      })
+      yield* transfer.receivePart({ id: third, part: 1 }, 1, Stream.make(Uint8Array.of(1)))
+      yield* transfer.finishUpload({ uploadId: third })
+    }).pipe(Effect.provide(program(store)))
+    yield* Effect.gen(function* () {
+      const job = yield* JobUsecase
+      yield* job.resume({ jobId })
+      const first = yield* until(jobId, JobState.WAITING)
+      yield* breathe
+      const question = first.conflict
+      if (!question) return yield* Effect.die("expected a question")
+      if (question.item === 1)
+        yield* job.resolve({
+          jobId,
+          resolution: { questionId: question.questionId, choice: ConflictPolicy.SKIP, everyItem: false }
+        })
+      yield* breathe
+      expect((yield* content).a).toBe(1)
+    }).pipe(Effect.provide(program(store)))
+  })
+)
+
+check("expired legacy reservation stays expired when the first owed line tears", (store) =>
+  Effect.gen(function* () {
+    yield* seed({ a: 1, "b/a": 1 })
+    const snap = yield* DecodeJournal(
+      '{"seq":0,"_tag":"Header","version":1,"jobId":"11111111-1111-4111-8111-111111111111","kind":"move","request":{"_tag":"Move","source":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","selection":{"_tag":"Pick","key":["a"]}},"target":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":"to/"}},"label":"a","target":"photo/to/","notice":["race"],"address":[{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","endpoint":"https://one.test","region":"us-east-1","addressing":"path"}],"epoch":0}\n{"seq":1,"_tag":"Item","item":0,"source":{"_tag":"Remote","ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"a"}},"target":{"_tag":"Remote","ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"to/a"}},"size":1,"etag":"\\"040c5b8c\\"","modifiedEpoch":0,"marker":false,"existing":null}\n{"seq":2,"_tag":"Sealed","count":1,"size":1}\n{"seq":3,"_tag":"Started","conflict":"ask","epoch":0}\n{"seq":4,"_tag":"State","state":"queued","detail":null,"epoch":0}\n{"seq":5,"_tag":"State","state":"running","detail":null,"epoch":0}\n{"seq":6,"_tag":"Intent","item":0,"step":"transfer"}\n'
+    )
+
+    store.set(jobId, { ...snap, modifiedEpoch: 0 })
+    yield* TestClock.adjust(7200000)
+    yield* Effect.gen(function* () {
+      yield* start(copy("b/a", "to/"), later)
+      yield* until(later, JobState.SUCCEEDED)
+      yield* (yield* JobUsecase).resume({ jobId })
+      yield* until(jobId, JobState.WAITING)
+    }).pipe(Effect.provide(program(store)))
+    const saved = store.get(jobId)
+    if (!saved) return yield* Effect.die("missing journal")
+    const text = EncodeLine(saved.entry.slice(0, 7))
+    const line = EncodeLine(saved.entry.slice(7, 8))
+    const torn = yield* DecodeJournal(text + line.slice(0, 40))
+    expect(torn.torn).toBe(true)
+    store.set(jobId, { ...torn, modifiedEpoch: 7200000 })
+    yield* Effect.gen(function* () {
+      yield* (yield* JobUsecase).resume({ jobId })
+      const result = yield* until(jobId, JobState.WAITING, JobState.FAILED, JobState.SUCCEEDED)
+      expect(result.state).toBe(JobState.WAITING)
+    }).pipe(Effect.provide(program(store)))
+  })
+)
+
+within("a copy between remotes that fails its comparison leaves nothing to take for its own", (store) =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed({ a: 1 })
+    // The comparison reads the source again after the copy was written.
+    yield* memory.before(
+      "putObject",
+      memory.fail({ after: 0, operation: ["getObject"], reason: ProviderReason.ACCESS_DENIED })
+    )
+    yield* start(JobRequest.cases.Move.make({ source: pick("a"), target: { ...place("to/"), remoteId: twin.id } }))
+    yield* until(jobId, JobState.FAILED)
+    const line = store.get(jobId)?.entry.map(({ _tag }) => _tag) ?? []
+    expect(line.indexOf("Answered")).toBeGreaterThan(line.indexOf("Intent"))
+    expect(line.indexOf("Answered")).toBeLessThan(line.indexOf("Done"))
+    expect(yield* content).toEqual({ a: 1, "to/a": 1 })
+  })
+)

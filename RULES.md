@@ -161,14 +161,19 @@ planner, uploads, new folders and Keep Both ask `reserved` in
   alone, since two remotes may be one server. The same name on another server is then reserved for nothing.
 - A delete is refused like a write, for the same names, or a late one could remove a file that came since. That an
   object is missing, or that an equal one is there, never counts as the answer.
+- Nothing is sent once nobody waits for it, also when a slow disk was still taking the Intent (`StillWanted`). The
+  Intent is then taken back, so it reserves nothing. Only the finish of a browser's upload is sent all the same: its
+  own call sees it through, and a browser that leaves still gets its file.
 - The job itself may go on. An equal object with the same metadata is its own copy only while the name is reserved, or
   under the very lock of the request that wrote it (`under` in the worker). Otherwise it is a conflict and the user is
   asked. So resuming after a cancel can ask about the few files that were on their way. The look right after a write is
-  retried under its lock; when it still fails the item fails, because a later look proves nothing.
+  retried under its lock; when it still fails the item fails, because a later look proves nothing. The journal then says
+  `Answered` at once, or a restart would take the request for one without an answer.
 - A source is deleted only when the copy is exactly the version that was verified. A late second write by the same job
   changes that, so the source stays.
 - Lines of version 0.1.0 have no time. The last change of the journal's file stands in for it, and the first line
-  written after them records that end, since writing changes the file.
+  written after them records that end, since writing changes the file. Such a guess keeps others out, but never proves
+  that an equal object is the job's own (`guessed`).
 - Dismissing such a job hides it and keeps its record until the hour is over. A damaged record cannot be marked, so it
   cannot be dismissed before. A new folder gets a hidden record of its own, for the same purpose.
 - A cancel of a browser's upload still waits for the part or the finish on its way.

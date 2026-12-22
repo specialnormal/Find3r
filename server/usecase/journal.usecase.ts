@@ -68,6 +68,8 @@ export interface Hold {
   readonly open: { readonly until: number; readonly lost: boolean; readonly noted: boolean } | undefined
   /** When the last of the earlier requests counts as gone. 0 without one. */
   readonly late: number
+  /** The time of one of them is a guess, since version 0.1.0 wrote none. It may have been free for others already. */
+  readonly guessed: boolean
 }
 
 /**
@@ -105,7 +107,7 @@ export const Lose = (fold: JobFold, { epoch, item, target }: EntryOf<"Unanswered
  */
 export const IsHeld = ({ hold }: JobFold, item: number, ref: ObjectRef, now: number): boolean => {
   const found = hold.get(holdName(item, ref))
-  return found !== undefined && Math.max(found.late, found.open?.lost ? found.open.until : 0) > now
+  return found !== undefined && !found.guessed && Math.max(found.late, found.open?.lost ? found.open.until : 0) > now
 }
 
 /**
@@ -289,14 +291,15 @@ export const ApplyEntry = (fold: JobFold, line: JournalEntry): void => {
         const ref = placeOf(item.entry, line.step)
         if (!ref) return
         const name = holdName(line.item, ref)
-        const { late = 0, open } = fold.hold.get(name) ?? {}
+        const { guessed = false, late = 0, open } = fold.hold.get(name) ?? {}
         const until = (line.epoch ?? Math.max(fold.updated, fold.modified)) + WRITE_MILLIS + LATE_MILLIS
         // Another one is sent, so the one before it never got its answer.
         fold.hold.set(name, {
           item: line.item,
           ref,
           open: { until, lost: false, noted: false },
-          late: Math.max(late, open?.until ?? 0)
+          late: Math.max(late, open?.until ?? 0),
+          guessed: guessed || line.epoch === undefined
         })
       }
       return

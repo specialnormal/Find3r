@@ -46,7 +46,8 @@ import {
   Pause,
   RangeSize,
   RetryConfig,
-  Steady
+  Steady,
+  StillWanted
 } from "./step.usecase"
 
 /** Everything the HTTP controller needs for a safe response. It adds only fixed headers such as `nosniff`. */
@@ -252,6 +253,7 @@ const make = Effect.gen(function* () {
   const openParts = Effect.fnUntraced(function* (upload: Upload, connection: Connection) {
     const { partSize, record, ref, request, single } = upload
     if (single) return
+    yield* StillWanted
     const { uploadId } = yield* object.createUpload(connection, { ...ref, header: headerOf(request) })
     const line = JournalEntry.cases.Multipart.make({ item: 0, uploadId, target: ref, partSize })
     yield* registry
@@ -341,7 +343,8 @@ const make = Effect.gen(function* () {
     send: (
       attempt: Attempt<StateError | UploadRejected>
     ) => Effect.Effect<Receipt, ProviderError | ObjectConflict | ObjectChanged | StateError | UploadRejected>,
-    same: Same
+    same: Same,
+    stays = false
   ) {
     const { record, ref, request } = upload
     const [item] = record.fold.item
@@ -349,7 +352,7 @@ const make = Effect.gen(function* () {
     const sending = send((one) =>
       Effect.andThen(
         claim(ref, record.fold.jobId),
-        OnRecord(item, (line) => registry.write(record, [line]), one)
+        OnRecord(item, (line) => registry.write(record, [line]), one, { stays })
       )
     )
     const find = Effect.suspend(() => (item.attempted ? recover(upload, connection, same) : Effect.undefined))
@@ -497,7 +500,7 @@ const make = Effect.gen(function* () {
     if (!record) return undefined
     const upload = yield* find(uploadId)
     if (!upload) return yield* new UploadNotFound({ uploadId })
-    yield* openParts(upload, connection).pipe(Effect.tapError(() => Effect.ignore(registry.drop(record))))
+    yield* openParts(upload, connection).pipe(Effect.onError(() => Effect.ignore(registry.drop(record))))
     return upload
   }, Effect.uninterruptible)
 
@@ -584,7 +587,9 @@ const make = Effect.gen(function* () {
       // The upload may have ended while the bytes came in.
       if (record.fold.state !== JobState.RUNNING || !held) return yield* missing
       const address = { ...ref, uploadId: held.uploadId }
-      const stored = yield* Steady(object.uploadPart(connection, { ...address, number: part, byte }))
+      const stored = yield* Steady(
+        Effect.andThen(StillWanted, object.uploadPart(connection, { ...address, number: part, byte }))
+      )
       const line = JournalEntry.cases.Part.make({ item: 0, ...stored, digest: yield* digestOf(byte) })
       yield* registry.write(record, [line])
       // A copy of this part that waits behind it may be of no use any more.
@@ -628,7 +633,8 @@ const make = Effect.gen(function* () {
       held
         ? object.completeUpload(connection, { ...ref, uploadId: held.uploadId, part, expect, attempt })
         : object.write(connection, { ...ref, ...empty, expect, attempt })
-    return yield* registry.alone([ref], place(upload, connection, send, hasPart))
+    // A browser that leaves now still gets its file.
+    return yield* registry.alone([ref], place(upload, connection, send, hasPart, true))
   })
 
   /** Announces a command on an upload before it waits its turn, so that no slow request can hold it up. */
