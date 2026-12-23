@@ -188,7 +188,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
           if (!isCurrent(own.version) || found?.size !== size) {
             own.version = undefined
             // It writes exactly `size` bytes or fails.
-            yield* path.save({ directory, name, size, replace: found ?? null }, yield* read)
+            yield* path.save({ directory, name, size, replace: found ?? null, private: true }, yield* read)
             own.version = version
             own.size = size
           }

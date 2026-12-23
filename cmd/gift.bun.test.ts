@@ -14,7 +14,11 @@ const Reply = Schema.fromJsonString(
   Schema.Struct({
     requestId: Schema.String,
     exit: Schema.TaggedStruct("Success", {
-      value: Schema.optionalKey(Schema.NullOr(Schema.Struct({ path: Schema.optionalKey(Schema.String) })))
+      value: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({ path: Schema.optionalKey(Schema.String), version: Schema.optionalKey(Schema.String) })
+        )
+      )
     })
   })
 )
@@ -71,9 +75,19 @@ const helper = Effect.fnUntraced(function* (directory: string) {
       return line
     }).pipe(
       Effect.flatMap(Schema.decodeEffect(Reply)),
-      Effect.map(({ exit }) => exit.value?.path ?? "")
+      Effect.map(({ exit }) => exit.value)
     )
-  return { child, ask, give: (key: string) => ask("PreviewFetch", { remoteId, bucket: "photo", key }) }
+  const fetch = (key: string, more = {}) =>
+    Effect.map(ask("PreviewFetch", { remoteId, bucket: "photo", key, ...more }), (value) => value?.path ?? "")
+  return {
+    child,
+    ask,
+    give: (key: string) => fetch(key),
+    look: Effect.fnUntraced(function* (key: string) {
+      const { version } = (yield* ask("PreviewDescribe", { remoteId, bucket: "photo", key })) ?? {}
+      return yield* fetch(key, { bound: "look", version })
+    })
+  }
 })
 
 /** Saves as many editors do: another file takes the name. */
@@ -82,6 +96,8 @@ const replace = (path: string, content: string) =>
     await fs.writeFile(`${path}.new`, content)
     await fs.rename(`${path}.new`, path)
   })
+/** Whether nobody but the user may do anything with what lies here. */
+const isPrivate = (path: string) => Effect.promise(async () => ((await fs.lstat(path)).mode & 0o077) === 0)
 const contentOf = (folder: string) =>
   Effect.promise(async () => {
     const name = await fs.readdir(folder).catch(() => [])
@@ -109,12 +125,18 @@ it.effect(
         bucket: []
       }
 
+      // As a person's own folder usually is.
+      yield* Effect.promise(() => fs.chmod(directory, 0o755))
+      const before = process.umask(0o022)
+      yield* Effect.addFinalizer(() => Effect.sync(() => process.umask(before)))
+
       const first = yield* helper(directory)
       yield* first.ask("RemoteSave", { setting, credential: { accessKeyId: "key", secretAccessKey: "secret" } })
       const same = yield* first.give("same.txt")
       expect(same.startsWith(`${open}/`)).toBe(true)
       expect((yield* Effect.promise(() => fs.stat(same))).mode & 0o777).toBe(0o400)
       yield* Effect.promise(() => expect(fs.writeFile(same, "edits")).rejects.toMatchObject({ code: "EACCES" }))
+      expect(yield* isPrivate(yield* first.look("a.txt"))).toBe(true)
       yield* replace(yield* first.give("a.txt"), "edits that are longer")
       // As many bytes, and the old time put back.
       const sly = yield* first.give("sly.txt")
@@ -140,6 +162,10 @@ it.effect(
       yield* Effect.promise(() => second.child.exited)
       expect(yield* contentOf(kept)).toEqual({ ...saved, "a (2).txt": "more" })
       expect(yield* Effect.promise(() => fs.readdir(open))).toEqual([])
+      for (const path of [open, kept, join(directory, "job"), join(directory, "remote"), join(kept, "a.txt")]) {
+        const there = yield* Effect.promise(() => fs.lstat(path).catch(() => undefined))
+        if (there) expect(yield* isPrivate(path), path).toBe(true)
+      }
       // What was kept can be edited.
       yield* Effect.promise(() => fs.appendFile(join(kept, "a.txt"), "!"))
       // Real processes need real time.

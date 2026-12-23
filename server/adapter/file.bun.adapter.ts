@@ -4,10 +4,19 @@ import { dirname, join, resolve } from "node:path"
 
 import { Effect, Layer, Option } from "effect"
 
-import { DataPath } from "@/shared/config/app.config"
+import { DataFolder, DataPath } from "@/shared/config/app.config"
 
 import { IsPlainName } from "./disk-name.adapter"
-import { CodeOf, IsTemporary, PlaceNew, SyncFolder, SyncHandle, TemporaryIn, WriteWhole } from "./durable.bun.adapter"
+import {
+  CodeOf,
+  IsTemporary,
+  PlaceNew,
+  PrivateMode,
+  SyncFolder,
+  SyncHandle,
+  TemporaryIn,
+  WriteWhole
+} from "./durable.bun.adapter"
 import { File, FileError, FileReason } from "./file.adapter"
 
 const encoder = new TextEncoder()
@@ -21,7 +30,7 @@ const failure = (reason: FileError["reason"], name: string, error: unknown) =>
 
 /** Creates missing folders and makes their entries durable, from the first new one down. */
 const ensureFolder = async (folder: string) => {
-  const first = await fs.mkdir(folder, { recursive: true, mode: 0o700 })
+  const first = await fs.mkdir(folder, { recursive: true, mode: PrivateMode.FOLDER })
   if (first === undefined) return
   const top = dirname(first)
   for (let path = dirname(folder); ; path = dirname(path)) {
@@ -36,7 +45,7 @@ const store = async (path: string, content: string, place: (temporary: string) =
   await ensureFolder(folder)
   const temporary = TemporaryIn(folder)
   try {
-    const handle = await fs.open(temporary, "wx", 0o600)
+    const handle = await fs.open(temporary, "wx", PrivateMode.FILE)
     try {
       await WriteWhole(handle, encoder.encode(content))
       await SyncHandle(handle)
@@ -54,7 +63,7 @@ const store = async (path: string, content: string, place: (temporary: string) =
 const append = async (path: string, content: string) => {
   const folder = dirname(path)
   await ensureFolder(folder)
-  const handle = await fs.open(path, "a", 0o600)
+  const handle = await fs.open(path, "a", PrivateMode.FILE)
   let fresh: boolean
   try {
     fresh = (await handle.stat()).size === 0
@@ -104,6 +113,21 @@ const remove = async (path: string) => {
   await SyncFolder(dirname(path))
 }
 
+/**
+ * Makes everything of ours private that somebody or something, such as a restored backup, has opened to others. The
+ * data directory itself stays as the user made it. It shows our names only.
+ */
+const close = async (directory: string) => {
+  const folder: ReadonlySet<string> = new Set(Object.values(DataFolder))
+  for (const name of Object.values(DataPath)) {
+    const path = join(directory, name)
+    const found = await fs.lstat(path).catch(() => undefined)
+    if (!found || !(folder.has(name) ? found.isDirectory() : found.isFile()) || (found.mode & 0o077) === 0) continue
+    // Whoever may use the directory without owning it can only leave that to its owner.
+    await fs.chmod(path, folder.has(name) ? PrivateMode.FOLDER : PrivateMode.FILE).catch(() => undefined)
+  }
+}
+
 /** Directories this process holds. SQLite's lock does not exclude a second holder within one process everywhere. */
 const held = new Set<string>()
 
@@ -120,7 +144,8 @@ const acquire = async (directory: string) => {
   let database: Database | undefined
   try {
     const path = join(real, DataPath.LOCK)
-    await (await fs.open(path, "a", 0o600)).close()
+    await (await fs.open(path, "a", PrivateMode.FILE)).close()
+    await close(real)
     database = new Database(path)
     database.run("PRAGMA busy_timeout = 0")
     database.run("PRAGMA journal_mode = MEMORY")

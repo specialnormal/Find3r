@@ -78,8 +78,11 @@ export const GiftFrom = (directory: string) =>
           const id = yield* random.uuidV4()
           const path = pathOf(id)
           const write = Effect.gen(function* () {
-            yield* disk.makeFolder(directory, `${DataPath.OPEN}/${id}`)
-            const written = yield* disk.save({ directory: path, name, size, replace: null, locked: true }, body)
+            yield* disk.makeFolder(directory, `${DataPath.OPEN}/${id}`, { private: true })
+            const written = yield* disk.save(
+              { directory: path, name, size, replace: null, private: true, locked: true },
+              body
+            )
             const digest = yield* disk.digest(written)
             const { modifiedEpoch } = written
             const text = yield* Effect.orDie(EncodeGift({ name, size, modifiedEpoch, digest }))
@@ -105,7 +108,7 @@ export const GiftFrom = (directory: string) =>
         }),
         digest: disk.digest,
         keep: Effect.fn("GiftRepository.keep")(function* (one, name) {
-          yield* disk.makeFolder(directory, DataPath.KEPT)
+          yield* disk.makeFolder(directory, DataPath.KEPT, { private: true })
           return yield* disk.move(one, `${directory}/${DataPath.KEPT}`, name).pipe(
             Effect.as(true),
             Effect.catchIf(

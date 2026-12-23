@@ -34,7 +34,7 @@ export interface DiskFile {
 /** What tells one version of a file from the next. */
 export type DiskVersion = Pick<DiskFile, "size" | "modifiedEpoch">
 
-export interface DiskSaveInput {
+export interface DiskSaveInput extends DiskShare {
   /** The folder the user chose. */
   readonly directory: string
   /** Destination below `directory`, with `/` separators. Missing folders are created. */
@@ -48,6 +48,12 @@ export interface DiskSaveInput {
   readonly replace: DiskVersion | null
   /** Nobody may write the file from the moment it has its name, so that an editor says so instead of saving. */
   readonly locked?: boolean
+}
+
+/** Who may use what is made. */
+export interface DiskShare {
+  /** Nobody but the user, from the first byte on. Otherwise it is as the user's settings say. */
+  readonly private?: boolean
 }
 
 /** Begins the name of every file that is not whole yet. */
@@ -71,11 +77,12 @@ export interface DiskAccess {
     input: DiskSaveInput,
     body: Stream.Stream<Uint8Array, E, R>
   ) => Effect.Effect<DiskFile, DiskError | E, R>
-  readonly makeFolder: (directory: string, name: string) => Effect.Effect<void, DiskError>
+  /** With `private`, folders on the way that exist already are closed to others too. */
+  readonly makeFolder: (directory: string, name: string, share?: DiskShare) => Effect.Effect<void, DiskError>
   /** The same text for the same content only. Fails with `changed` unless the file is as described. */
   readonly digest: (file: DiskFile) => Effect.Effect<string, DiskError>
   /**
-   * Gives a file or a folder another place, and its owner the right to change it. Never replaces anything: a taken name
+   * Gives a file or a folder another place, where the user may change it and nobody else may do anything. Never replaces anything: a taken name
    * fails with `exists`.
    */
   readonly move: (file: DiskFile, directory: string, name: string) => Effect.Effect<void, DiskError>

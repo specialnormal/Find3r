@@ -66,3 +66,11 @@ export const DataPath = {
   LOCK: "find3r.lock"
 } as const
 export type DataPath = ValueOf<typeof DataPath>
+
+/** Those that are folders. Nobody but the user may look into them. */
+export const DataFolder = {
+  REMOTE: DataPath.REMOTE,
+  JOB: DataPath.JOB,
+  OPEN: DataPath.OPEN,
+  KEPT: DataPath.KEPT
+} as const

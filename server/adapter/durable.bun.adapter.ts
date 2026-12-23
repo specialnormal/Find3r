@@ -46,6 +46,9 @@ export const IsTemporary = (name: string) => name.startsWith(PartialPrefix)
 export const CodeOf = (error: unknown): string =>
   error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNKNOWN"
 
+/** For folders and files that only the user may use. */
+export const PrivateMode = { FOLDER: 0o700, FILE: 0o600 } as const
+
 const linkUnsupported = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK"])
 
 /** Moves a finished file into place, and fails with EEXIST rather than replace anything. */
@@ -55,7 +58,7 @@ export const PlaceNew = async (temporary: string, path: string) => {
   } catch (error) {
     if (!linkUnsupported.has(CodeOf(error))) throw error
     // exFAT and some shares have no hard links. Claiming the name first keeps the rename from replacing a file.
-    await (await fs.open(path, "wx", 0o600)).close()
+    await (await fs.open(path, "wx", PrivateMode.FILE)).close()
     try {
       return await fs.rename(temporary, path)
     } catch (failed) {
