@@ -39,7 +39,11 @@ set_icon >/dev/null
 wait "$service" || { cat "$work/helper.log" >&2; exit 1; }
 wait "$window"
 wait "$notice" || { cat "$work/notice.log" >&2; exit 1; }
-cp "$CARGO_TARGET_DIR/release/find3r-gpui" "$next/MacOS/Find3r"
+# macOS draws a window by the SDK its app names. For 27, GPUI's sidebar loses its blur and shows the desktop sharply, so
+# every Xcode's build names 15.5, the SDK of Xcode 16.4. deploy/mac.sh checks it.
+xcrun vtool -set-build-version macos 11.0 15.5 -replace -output "$next/MacOS/Find3r" \
+  "$CARGO_TARGET_DIR/release/find3r-gpui" 2>"$work/vtool.log" || { cat "$work/vtool.log" >&2; exit 1; }
+chmod 755 "$next/MacOS/Find3r"
 
 version=$(bun --print 'require("./package.json").version')
 cat >"$next/Info.plist" <<PLIST

@@ -154,6 +154,15 @@ it("judges each half of the parity check in the job that can play it", () => {
   expect(job("mac")).toMatch(/- run: cargo test .*\n\s+- run: bun run check:parity mac\n/)
 })
 
+it("lets no pull request from a fork ask for our own Mac", () => {
+  const build = readFileSync(".github/workflows/build.yml", "utf8")
+  const runner = /\n  mac:\n[\s\S]*?runs-on: ([^\n]*(?:\n {6,}[^\n]*)*)/.exec(build)?.[1]?.replace(/\s+/g, " ")
+  expect(runner).toBe(
+    ">- ${{ (github.event_name != 'pull_request' || " +
+      "github.event.pull_request.head.repo.full_name == github.repository) && vars.FIND3R_MAC_RUNNER || 'macos-15' }}"
+  )
+})
+
 it("classifies every file imported or read by real tests and scripts as affecting that job", () => {
   const graph = buildRepoGraph()
   const expectAffects = (path: string, job: keyof typeof allSlow) => {
