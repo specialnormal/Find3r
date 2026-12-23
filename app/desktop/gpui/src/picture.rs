@@ -1,10 +1,11 @@
 //! Reading one image. A few kilobytes can claim gigabytes of pixels, so the header is asked before anything is decoded.
-use gpui::RenderImage;
+use gpui::{App, RenderImage};
 use image::{DynamicImage, Frame, ImageDecoder, ImageError, ImageReader};
 use std::{
     fs::File,
-    io::{BufReader, Cursor, Read},
+    io::{Cursor, Read},
     path::Path,
+    sync::Arc,
 };
 
 /// The most pixels that are decoded, at four bytes each for a moment.
@@ -47,13 +48,7 @@ fn fits((width, height): (u32, u32)) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Reads no more than the header.
-pub fn check(path: &Path) -> Result<(), Refusal> {
-    let reader = ImageReader::new(BufReader::new(File::open(path)?)).with_guessed_format()?;
-    fits(reader.into_dimensions()?)
-}
-
-/// The first picture in a file, upright and no larger than a screen. Runs off the main thread.
+/// The first picture in a file, also of an animated one, upright and no larger than a screen. Runs off the main thread.
 pub fn read(path: &Path) -> Result<RenderImage, Refusal> {
     let mut byte = Vec::new();
     File::open(path)?.take(BYTE_LIMIT).read_to_end(&mut byte)?;
@@ -73,6 +68,12 @@ pub fn read(path: &Path) -> Result<RenderImage, Refusal> {
         pixel.0.swap(0, 2);
     }
     Ok(RenderImage::new(vec![Frame::new(image)]))
+}
+
+/// Lets go of an image that is no longer shown, here and on the graphics card.
+pub fn release(image: Arc<RenderImage>, cx: &mut App) {
+    // Later, because the window being updated now is not among those that would let go of it.
+    cx.defer(move |cx| cx.drop_image(image, None));
 }
 
 #[cfg(test)]
@@ -106,10 +107,25 @@ mod test {
             width: 30_000,
             height: 30_000,
         };
-        assert_eq!(check(&path), Err(refusal));
-        assert!(matches!(read(&path), Err(Refusal::Large { .. })));
-        assert_eq!(check(&file("text", b"no image")), Err(Refusal::Unreadable));
-        assert_eq!(check(Path::new("/none")), Err(Refusal::Unreadable));
+        assert_eq!(read(&path).err(), Some(refusal));
+        let unreadable = Some(Refusal::Unreadable);
+        assert_eq!(read(&file("text", b"no image")).err(), unreadable);
+        assert_eq!(read(Path::new("/none")).err(), unreadable);
+    }
+
+    #[test]
+    fn only_the_first_picture_of_an_animated_file_is_decoded() {
+        let path = file("moving.gif", &[]);
+        let mut gif = image::codecs::gif::GifEncoder::new(File::create(&path).unwrap());
+        for color in [[200, 0, 0, 255], [0, 0, 200, 255]] {
+            let frame = image::RgbaImage::from_pixel(8, 8, image::Rgba(color));
+            gif.encode_frame(Frame::new(frame)).unwrap();
+        }
+        drop(gif);
+        let shown = read(&path).unwrap();
+        assert_eq!(shown.frame_count(), 1);
+        let pixel = &shown.as_bytes(0).unwrap()[..4];
+        assert!(pixel[2] > 150 && pixel[0] < 50, "red, not blue: {pixel:?}");
     }
 
     #[test]
@@ -117,7 +133,6 @@ mod test {
         let red = image::RgbImage::from_pixel(5_120, 100, image::Rgb([200, 10, 30]));
         let path = file("wide.png", &[]);
         red.save(&path).unwrap();
-        assert_eq!(check(&path), Ok(()));
         let shown = read(&path).unwrap();
         let size = shown.size(0);
         assert_eq!(

@@ -6,7 +6,7 @@ use find3r_gpui::{
     contract::{JobAction, JobState, ViewMode},
     finder::{Catalog, Finder, Report},
     gallery,
-    state::{listing::Row as _, place::Place},
+    state::place::Place,
     view::{
         look::Scene,
         menu::{Entry, Kind},
@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -228,12 +228,44 @@ struct Chooser {
     folder: bool,
 }
 
+/// The parts of the window with a fixed name.
+const PART: [&str; 18] = [
+    "strip",
+    "pane-0",
+    "title-0",
+    "message",
+    "restart",
+    "cancel",
+    "save",
+    "view-option",
+    "field-Rename",
+    "add-remote",
+    "close-job",
+    "look-image",
+    "look-text",
+    "look-icon",
+    "large-image",
+    "large-text",
+    "sort-menu",
+    "group-menu",
+];
+/// The buttons of a job.
+const ACTION: [(&str, JobAction); 5] = [
+    ("Cancel", JobAction::Cancel),
+    ("Resume", JobAction::Resume),
+    ("Dismiss", JobAction::Dismiss),
+    ("Replace", JobAction::Resolve),
+    ("Reselect", JobAction::Reselect),
+];
+
 struct Player {
     stage: Stage,
     /// Holds this scenario's files: the link to the helper, its start and what a person uploads.
     folder: PathBuf,
     program: PathBuf,
     chooser: Rc<RefCell<Chooser>>,
+    /// What was on the screen when the player last looked at all of it.
+    glance: Option<HashMap<String, Option<Bounds<Pixels>>>>,
 }
 
 fn held(hold: &[Hold]) -> Modifiers {
@@ -317,6 +349,14 @@ fn word(command: Command) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// The toolbar button that opens a menu.
+fn trigger(kind: Kind) -> &'static str {
+    match kind {
+        Kind::View => "view-menu",
+        Kind::Group => "group-menu",
+        Kind::Sort => "sort-menu",
+    }
+}
 /// The words of a choice in the menus.
 fn chosen(item: &str) -> &'static str {
     match item {
@@ -366,6 +406,7 @@ impl Player {
             folder,
             program,
             chooser,
+            glance: None,
         };
         player.begin();
         player
@@ -417,8 +458,49 @@ impl Player {
 
     // Finding things on the screen
 
+    /// Where things are, from the last glance while there is one.
+    fn seen(&mut self, name: &[String]) -> Vec<Option<Bounds<Pixels>>> {
+        if let Some(glance) = &self.glance {
+            let known: Option<Vec<_>> = name.iter().map(|name| glance.get(name).copied()).collect();
+            if let Some(known) = known {
+                return known;
+            }
+        }
+        self.stage.seen(name)
+    }
+    /// Finds everything that may be reported at once, since every question draws the window three times.
+    fn glance(&mut self) {
+        let name: Vec<String> = self.stage.read(|finder| {
+            let mut name: Vec<_> = PART.map(str::to_owned).into();
+            for (at, pane) in finder.pane.iter().enumerate() {
+                let label = (0..pane.span().len()).map(|span| pane.label(span));
+                name.extend(label.map(|label| format!("head-{at}-{label}")));
+                for index in 0..pane.listing.count() {
+                    name.extend([format!("row-{at}-{index}"), format!("on-{at}-{index}")]);
+                    let row = pane.listing.row(index).filter(|_| at == finder.active());
+                    let part = [format!("fact-{at}"), "summary".into(), "info".into()];
+                    let row = row.map(|row| part.map(|part| format!("{part}-{}", row.name())));
+                    name.extend(row.into_iter().flatten());
+                }
+            }
+            name.extend((finder.remote.iter()).map(|remote| format!("remote-{}", remote.name())));
+            for catalog in finder.catalog.values() {
+                if let Catalog::Ready(bucket) = catalog {
+                    name.extend(bucket.iter().map(|one| format!("bucket-{}", one.name)));
+                }
+            }
+            for at in 0..finder.board.job().len() {
+                name.push(format!("job-{at}"));
+                name.extend(ACTION.map(|(word, _)| format!("{word}-{at}")));
+            }
+            name
+        });
+        self.glance = None;
+        let seen = self.stage.seen(&name);
+        self.glance = Some(name.into_iter().zip(seen).collect());
+    }
     fn find(&mut self, name: &str) -> Option<Bounds<Pixels>> {
-        self.stage.seen(&[name.to_owned()])[0]
+        self.seen(&[name.to_owned()])[0]
     }
     fn has(&mut self, name: &str) -> bool {
         self.find(name).is_some()
@@ -475,7 +557,7 @@ impl Player {
             .into_iter()
             .map(|at| format!("name-{at}-{name}"))
             .collect();
-        let seen = self.stage.seen(&order).into_iter().flatten().next();
+        let seen = self.seen(&order).into_iter().flatten().next();
         seen.map(|seen| seen.center()).ok_or(Missing)
     }
     /// The space after the rows, of the column that is named or has the keyboard.
@@ -498,7 +580,7 @@ impl Player {
     }
     fn step(&mut self, name: &str) -> Result<Point<Pixels>, Missing> {
         let step: Vec<_> = (0..8).map(|at| format!("step-{at}-{name}")).collect();
-        let seen = self.stage.seen(&step).into_iter().flatten().next();
+        let seen = self.seen(&step).into_iter().flatten().next();
         seen.map(|seen| seen.center()).ok_or(Missing)
     }
     fn spot(&mut self, spot: Spot, name: &str) -> Result<Point<Pixels>, Missing> {
@@ -524,12 +606,37 @@ impl Player {
     }
     fn by_toolbar(&mut self, kind: Kind, word: &str) -> Done {
         let list = self.stage.read(|finder| finder.menu(kind));
-        self.press(match kind {
-            Kind::View => "view-menu",
-            Kind::Group => "group-menu",
-            Kind::Sort => "sort-menu",
-        })?;
+        self.press(trigger(kind))?;
         self.take(&list, word)
+    }
+    /// The entries of a toolbar menu that are drawn with a tick. Nothing while the menu cannot be opened without
+    /// taking the keyboard from a field or a question.
+    fn ticked(&mut self, kind: Kind) -> Vec<String> {
+        let finder = self.stage.finder.clone();
+        let free = self.stage.cx.update(|window, cx| {
+            let finder = finder.read(cx);
+            finder.focus.is_focused(window) && !finder.busy() && finder.look.is_none()
+        });
+        if !free || self.press(trigger(kind)).is_err() {
+            return Vec::new();
+        }
+        let name: Vec<_> = self.stage.read(|finder| {
+            let list = finder.menu(kind);
+            let name = list.iter().map(|entry| entry.name().to_owned());
+            name.filter(|name| !name.is_empty()).collect()
+        });
+        let selector: Vec<_> = name.iter().map(|name| format!("tick-{name}")).collect();
+        let seen = self.stage.seen_in_menu(&selector);
+        self.key("escape");
+        let tick = name.into_iter().zip(seen);
+        tick.filter_map(|(name, seen)| {
+            seen?;
+            Some(match name.as_str() {
+                "Date Modified" => "modified".into(),
+                name => name.to_lowercase(),
+            })
+        })
+        .collect()
     }
     /// From the menu of a row, or of the empty space. `sub` names the menu inside it.
     fn by_context(&mut self, on: Option<&str>, sub: Option<&str>, word: &str) -> Done {
@@ -852,7 +959,7 @@ impl Player {
     fn drawn(&mut self, part: &str, list: impl IntoIterator<Item = String>) -> Vec<String> {
         let list: Vec<_> = list.into_iter().collect();
         let selector: Vec<_> = list.iter().map(|name| format!("{part}-{name}")).collect();
-        let seen = self.stage.seen(&selector).into_iter();
+        let seen = self.seen(&selector).into_iter();
         let list = list
             .into_iter()
             .zip(seen)
@@ -881,7 +988,7 @@ impl Player {
             }),
         );
         let selector: Vec<_> = line.iter().map(|(selector, _)| selector.clone()).collect();
-        let seen = self.stage.seen(&selector).into_iter();
+        let seen = self.seen(&selector).into_iter();
         let mut line: Vec<_> = line
             .into_iter()
             .zip(seen)
@@ -897,27 +1004,28 @@ impl Player {
         });
         line.into_iter().map(|(_, line)| line).collect()
     }
+    /// The rows that are drawn as selected, in whichever pane. What the finder has in mind does not count.
+    fn lit(&mut self) -> Vec<String> {
+        let row: Vec<_> = self.stage.read(|finder| {
+            let pane = finder.pane.iter().enumerate();
+            pane.flat_map(|(at, pane)| {
+                let row = (0..pane.listing.count()).filter_map(|index| {
+                    let name = pane.listing.row(index)?.name().to_owned();
+                    Some((format!("on-{at}-{index}"), name))
+                });
+                row.collect::<Vec<_>>()
+            })
+            .collect()
+        });
+        let (selector, name): (Vec<_>, Vec<_>) = row.into_iter().unzip();
+        let seen = self.seen(&selector).into_iter();
+        seen.zip(name)
+            .filter_map(|(seen, name)| seen.map(|_| name))
+            .collect()
+    }
     /// Which of the parts with a fixed name are drawn, all found with one look.
     fn part(&mut self) -> HashSet<&'static str> {
-        const PART: [&str; 16] = [
-            "strip",
-            "pane-0",
-            "title-0",
-            "message",
-            "restart",
-            "cancel",
-            "save",
-            "view-option",
-            "field-Rename",
-            "add-remote",
-            "close-job",
-            "look-image",
-            "look-text",
-            "look-icon",
-            "large-image",
-            "large-text",
-        ];
-        let seen = self.stage.seen(&PART.map(str::to_owned)).into_iter();
+        let seen = self.seen(&PART.map(str::to_owned)).into_iter();
         let seen = PART.into_iter().zip(seen);
         seen.filter_map(|(name, seen)| seen.map(|_| name)).collect()
     }
@@ -957,6 +1065,7 @@ impl Player {
         Value::Null
     }
     fn look(&mut self) -> Value {
+        self.glance();
         let part = self.part();
         let has = |name: &str| part.contains(name);
         let mut seen = Map::new();
@@ -978,7 +1087,7 @@ impl Player {
             .enumerate()
             .map(|(at, name)| format!("step-{at}-{name}"))
             .collect();
-        let drawn = self.stage.seen(&selector);
+        let drawn = self.seen(&selector);
         let place = step
             .into_iter()
             .zip(drawn)
@@ -995,20 +1104,6 @@ impl Player {
             "icon"
         };
         put("view", json!(view));
-        let tick = |finder: &Finder, kind| -> Vec<String> {
-            let on = |entry: &Entry| matches!(entry, Entry::Item { on: true, .. });
-            let list = finder.menu(kind);
-            let list = list.iter().filter(|entry| on(entry));
-            list.map(|entry| match entry.name() {
-                "Date Modified" => "modified".into(),
-                name => name.to_lowercase(),
-            })
-            .collect()
-        };
-        let sort = self.stage.read(|finder| tick(finder, Kind::Sort));
-        put("sort", json!({"field":sort[0],"order":sort[1]}));
-        let group = self.stage.read(|finder| tick(finder, Kind::Group));
-        put("group", json!(group[0]));
         if view == "icon"
             && let Some(cell) = self.find("row-0-0")
         {
@@ -1029,23 +1124,8 @@ impl Player {
         let pane: Vec<_> = (skip..count).map(|at| self.pane(at)).collect();
         put("pane", json!(pane));
         put("active", json!(active.saturating_sub(skip)));
-        let (selection, all) = self.stage.read(|finder| {
-            let listing = &finder.pane().listing;
-            let row = (0..listing.count()).filter_map(|index| Some((index, listing.row(index)?)));
-            let row: Vec<_> = row
-                .map(|(index, row)| {
-                    let on = finder.selection.has(listing, index, row.key());
-                    (row.name().to_owned(), on)
-                })
-                .collect();
-            let on = row.iter().filter(|(_, on)| *on);
-            let on: Vec<_> = on.map(|(name, _)| name.clone()).collect();
-            (
-                on,
-                row.into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
-            )
-        });
-        put("selection", json!(selection));
+        put("selection", json!(self.lit()));
+        let all = self.stage.name();
         let fact = self.drawn(&format!("fact-{active}"), all.clone());
         put("itemInfo", json!(fact));
         for (part, selector) in [("detail", "summary"), ("info", "info")] {
@@ -1128,14 +1208,7 @@ impl Player {
                 if !self.has(&format!("job-{at}")) {
                     continue;
                 }
-                let action = [
-                    ("Cancel", JobAction::Cancel),
-                    ("Resume", JobAction::Resume),
-                    ("Dismiss", JobAction::Dismiss),
-                    ("Replace", JobAction::Resolve),
-                    ("Reselect", JobAction::Reselect),
-                ];
-                let action: Vec<_> = action
+                let action: Vec<_> = ACTION
                     .into_iter()
                     .filter(|(word, _)| self.has(&format!("{word}-{at}")))
                     .map(|(_, action)| action)
@@ -1160,7 +1233,15 @@ impl Player {
         put("report", report);
         if !self.stage.read(|finder| finder.dead) {
             put("done", self.stage.steer("Done", Value::Null));
+            // Last, because a menu covers what is below it.
+            if let [field, order] = self.ticked(Kind::Sort).as_slice() {
+                put("sort", json!({"field":field,"order":order}));
+            }
+            if let [group] = self.ticked(Kind::Group).as_slice() {
+                put("group", json!(group));
+            }
         }
+        self.glance = None;
         Value::Object(seen)
     }
 }

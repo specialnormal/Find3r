@@ -7,8 +7,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Selectable,
-    menu::{DropdownMenu, PopupMenu},
+    Icon, IconName, Selectable, Sizable,
+    kbd::Kbd,
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
 };
 use std::rc::Rc;
@@ -67,13 +68,26 @@ pub fn fill(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let menu = menu.action_context(focus.clone()).min_w(px(190.));
+    let choice = list
+        .iter()
+        .any(|entry| matches!(entry, Entry::Item { on: true, .. }));
     list.iter().fold(menu, |menu, entry| match entry {
         Entry::Item {
             name,
             action,
             on,
             able,
-        } => menu.menu_with_check_and_disabled(name.clone(), *on, action.boxed_clone(), !able),
+        } if choice => {
+            let (name, on) = (name.clone(), *on);
+            let (hint, focus) = (action.boxed_clone(), focus.clone());
+            let line = PopupMenuItem::element(move |window, _| {
+                view_choice(&name, on, hint.as_ref(), &focus, window)
+            });
+            menu.item(line.action(action.boxed_clone()).disabled(!able))
+        }
+        Entry::Item {
+            name, action, able, ..
+        } => menu.menu_with_enable(name.clone(), action.boxed_clone(), *able),
         Entry::Line => menu.separator(),
         Entry::Sub { name, list } => {
             let (list, focus) = (list.clone(), focus.clone());
@@ -82,6 +96,34 @@ pub fn fill(
             })
         }
     })
+}
+
+/// A line of a menu whose lines have ticks. It looks like the ones GPUI Component draws, but a test can find its tick.
+fn view_choice(
+    name: &SharedString,
+    on: bool,
+    action: &dyn Action,
+    focus: &FocusHandle,
+    window: &Window,
+) -> Div {
+    let hint = Kbd::binding_for_action_in(action, focus, window)
+        .or_else(|| Kbd::binding_for_action(action, None, window));
+    let tick = div().flex_none().size(px(12.)).when(on, |d| {
+        d.debug_selector(|| format!("tick-{name}"))
+            .child(Icon::new(IconName::Check).xsmall())
+    });
+    widget::row()
+        .flex_1()
+        .gap(px(4.))
+        .child(tick)
+        .child(div().flex_1().child(name.clone()))
+        .children(hint.map(|hint| {
+            hint.p_0()
+                .ml(px(12.))
+                .flex_nowrap()
+                .border_0()
+                .bg(transparent_white())
+        }))
 }
 
 /// Which menu a toolbar button opens.

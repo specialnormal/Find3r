@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, marker::PhantomData, pin::Pin};
+use std::{collections::VecDeque, marker::PhantomData, path::PathBuf, pin::Pin};
 
 pub type Ask<T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + Send>>;
 
@@ -153,6 +153,27 @@ impl Client {
     /// Copies the whole object to a private file.
     pub fn fetch(&self, object: &ObjectRef) -> Ask<PreviewFile> {
         self.ask("PreviewFetch", json!(object))
+    }
+    /// Describes an object and copies as much of it as `bound` allows, if the description is `wanted`. One that
+    /// changes in between is described again, once: what is read is always what was described.
+    pub async fn show(
+        &self,
+        object: &ObjectRef,
+        bound: PreviewBound,
+        wanted: impl Fn(&Preview) -> bool,
+    ) -> Result<(Preview, Option<PathBuf>), Failure> {
+        let mut again = true;
+        loop {
+            let preview = self.describe(object).await?;
+            if !wanted(&preview) {
+                return Ok((preview, None));
+            }
+            match self.fetch_shown(object, &preview, bound).await {
+                Ok(file) => return Ok((preview, Some(file.path.into()))),
+                Err(failure) if again && failure.tag() == "ObjectChanged" => again = false,
+                Err(failure) => return Err(failure),
+            }
+        }
     }
     /// Copies as much of the object as `bound` allows. Fails with `ObjectChanged` when it is no longer the one that
     /// `preview` describes: describe it again.

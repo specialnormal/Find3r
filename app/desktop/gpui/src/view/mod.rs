@@ -93,6 +93,7 @@ impl Render for Finder {
             .text_size(TEXT)
             .text_color(tone.text)
             .key_context(context)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.press.reset()))
             // The first to hear of each move. A place under the pointer speaks after it.
             .on_drag_move(cx.listener(|this, _: &DragMoveEvent<Load>, _, cx| this.hover(None, cx)))
             // Option turns a move into a copy.

@@ -7,13 +7,14 @@ use super::{
 };
 use crate::{
     carry::Load,
-    contract::{ListingPhase, Row},
+    contract::{ListingPhase, Location, Row},
     finder::{Finder, LIST_METRIC},
+    press::{Spot, named_by, named_row},
     state::{column, listing::Row as _, text},
 };
 use gpui::{prelude::*, *};
 use gpui_component::scroll::Scrollbar;
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 /// The details after the last column.
 const SUMMARY: f32 = 260.;
@@ -136,7 +137,7 @@ impl Finder {
             self.view_blank(at, tone, cx).into_any_element()
         };
         let edge = div()
-            .id(("edge", at))
+            .id("edge")
             .debug_selector(|| format!("edge-{at}"))
             .absolute()
             .top_0()
@@ -148,6 +149,8 @@ impl Finder {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_drag(Edge(at), |_, _, _, cx| cx.new(|_| Ghost));
+        let blank = Rc::new(Spot::blank(self.pane[at].place.clone()));
+        let (down, click, point, drop) = (blank.clone(), blank.clone(), blank.clone(), blank);
         // Rows on their way take a column as a whole only in its empty part and between folders.
         let place = self.pane[at]
             .place
@@ -155,7 +158,7 @@ impl Finder {
             .filter(|place| place.bucket.is_some());
         let lands = matches!(&place, Some(place) if self.lands(place, window, cx));
         col()
-            .id(("pane", at))
+            .id(named_by("pane", self.pane[at].place.as_ref()))
             .debug_selector(|| format!("pane-{at}"))
             .relative()
             .flex_none()
@@ -171,11 +174,15 @@ impl Finder {
                     }
                 }),
             )
-            // Rows stop their clicks, so this one landed on empty space.
-            .on_click(cx.listener(move |this, _, _, cx| this.click_blank(at, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.press.start(Spot::clone(&down))),
+            )
+            // Rows stop their clicks.
+            .on_click(cx.listener(move |this, _, _, cx| this.click_blank(&click, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| this.point_blank(at, cx)),
+                cx.listener(move |this, _, _, cx| this.point_blank(&point, cx)),
             )
             .when_some(place, |d, place| carry::target(d, place, None, cx))
             .when(lands, |d| d.bg(tone.accent.opacity(0.12)))
@@ -183,7 +190,8 @@ impl Finder {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tone.accent.opacity(0.12)))
             .on_drop(cx.listener(move |this, path: &ExternalPaths, _, cx| {
                 if !this.busy() && !this.dead {
-                    this.upload_into(at, (this.outside.dropped)(path), cx)
+                    let target = drop.place.as_ref().and_then(Location::of);
+                    this.upload_into(target, (this.outside.dropped)(path), cx)
                 }
             }))
             .child(div().flex_1().min_h_0().w_full().child(body))
@@ -223,6 +231,7 @@ impl Finder {
             .when(again, |d| d.child(self.view_retry(at, tone, cx)))
     }
     fn view_retry(&self, at: usize, tone: Tone, cx: &mut Context<Self>) -> Stateful<Div> {
+        let place = self.pane[at].place.clone();
         button(
             ("retry", at),
             "Try Again",
@@ -231,7 +240,9 @@ impl Finder {
             tone,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.retry(at, cx)
+                if let Some(at) = this.pane_at(place.as_ref()) {
+                    this.retry(at, cx)
+                }
             }),
         )
     }
@@ -260,6 +271,7 @@ impl Finder {
                 meta.failure.as_ref().map(text::typed).unwrap_or_default()
             ),
         };
+        let place = pane.place.clone();
         let more = (meta.phase == ListingPhase::Paused).then(|| {
             button(
                 ("load", at),
@@ -269,7 +281,9 @@ impl Finder {
                 tone,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.more(at, cx)
+                    if let Some(at) = this.pane_at(place.as_ref()) {
+                        this.more(at, cx)
+                    }
                 }),
             )
         });
@@ -300,7 +314,7 @@ impl Finder {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let base = row()
-            .id(("entry", index))
+            .id(named_row("entry", index, self.pane[at].listing.row(index)))
             .debug_selector(|| format!("row-{at}-{index}"))
             .h(px(LIST_METRIC.line))
             .w_full()
@@ -341,14 +355,17 @@ impl Finder {
         };
         // Beside the name: the edges, the picture, and a folder's arrow.
         let room = px(self.width(at) - if item.is_folder() { 68. } else { 52. });
-        self.gear(base, at, index, item, window, tone, cx)
+        self.gear(base, at, item, window, tone, cx)
             .child(
                 row()
                     .size_full()
                     .px(px(7.))
                     .gap(px(6.))
                     .rounded(px(5.))
-                    .bg(back)
+                    .map(|d| match mark {
+                        Mark::Chosen => Self::highlight(d, at, index, back),
+                        Mark::Trail | Mark::None => d.bg(back),
+                    })
                     .text_color(text)
                     .child(match self.pane[at].location() {
                         Some(_) => picture(art(item), 18.).into_any_element(),

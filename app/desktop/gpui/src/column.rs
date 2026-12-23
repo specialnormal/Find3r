@@ -4,6 +4,7 @@ use crate::{
     contract::{Arrangement, ListingPhase, Row, ViewMode},
     finder::{Await, Finder},
     pane::Pane,
+    press::Spot,
     state::{
         column::{self, LIVE, NARROW, WIDE, WIDTH},
         layout::Step,
@@ -267,8 +268,16 @@ impl Finder {
         cx.notify();
     }
 
-    /// A click on the empty part of a column.
-    pub(crate) fn click_blank(&mut self, at: usize, cx: &mut Context<Self>) {
+    /// A click beside the rows, unless it began on something else.
+    pub(crate) fn click_blank(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        if self.press.finish(spot).is_some() {
+            self.empty(spot, cx);
+        }
+    }
+    pub(crate) fn empty(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        let Some((at, _)) = self.find_spot(spot) else {
+            return;
+        };
         self.enter(at, cx);
         self.intend();
         self.select(cx, |selection, _| selection.clear());

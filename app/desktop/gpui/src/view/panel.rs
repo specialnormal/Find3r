@@ -7,6 +7,7 @@ use super::{
 use crate::{
     contract::*,
     finder::{Detail, Finder, Report},
+    press::{named, named_by},
     state::{job, place::Place, text},
     view::look::art,
 };
@@ -233,6 +234,7 @@ impl Finder {
     }
 
     fn view_job(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
+        // By job, because one that arrives moves the others down.
         let list = self.board.job();
         let body = if list.is_empty() {
             div()
@@ -257,7 +259,7 @@ impl Finder {
         window: &Window,
         tone: Tone,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let room = JOB - px(34.);
         let line = |text: &str| widget::fitted(text, SMALL, room, window);
         let small = |text: SharedString, color: Hsla| {
@@ -292,6 +294,7 @@ impl Finder {
             .as_ref()
             .filter(|_| job.state == JobState::Waiting);
         col()
+            .id(named("job", &job.job_id))
             .debug_selector(|| format!("job-{at}"))
             .px(px(16.))
             .py(px(12.))
@@ -344,6 +347,7 @@ impl Finder {
                     (ConflictChoice::Replace, "Replace", Weight::Danger),
                 ];
                 col()
+                    .id(named("question", &asked.question_id))
                     .gap(px(6.))
                     .p(px(10.))
                     .rounded(px(8.))
@@ -495,7 +499,7 @@ impl Finder {
                     let label = name.clone();
                     let name = widget::fitted(&name, SMALL, each, window);
                     let step = row()
-                        .id(("step", at))
+                        .id(named_by("step", Some(&target)))
                         .debug_selector(|| format!("step-{at}-{label}"));
                     row()
                         .flex_none()

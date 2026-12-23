@@ -76,6 +76,8 @@ pub struct Demo {
     /// Every folder opened, and those that cannot be, for tests.
     opened: Vec<Value>,
     refused: Vec<Value>,
+    /// How often someone else changes an object between its description and its copy, and its size then, for tests.
+    race: (u64, u64),
     change: u64,
     next: u64,
 }
@@ -127,6 +129,7 @@ impl Demo {
             answer: Vec::new(),
             opened: Vec::new(),
             refused: Vec::new(),
+            race: (0, 0),
             change: 1,
             next: 0,
         };
@@ -643,8 +646,14 @@ impl Demo {
     }
     /// The copy that a preview or another app reads, if the bound allows one.
     fn fetch(&mut self, payload: &Value) -> Option<Answer> {
-        let preview = self.preview(payload)?;
         let bound = payload["bound"].as_str().unwrap_or("none");
+        if bound != "none" && self.race.0 > 0 {
+            self.race.0 -= 1;
+            let place = (text(&payload["bucket"]), text(&payload["key"]));
+            let object = self.object.get_mut(&place)?;
+            *object = (self.race.1, object.1 + 1);
+        }
+        let preview = self.preview(payload)?;
         if bound == "none" {
             let item = path(&payload["bucket"], &text(&payload["key"]));
             self.done.push(act("open-app", vec![item], Value::Null));
@@ -935,6 +944,12 @@ impl Demo {
                         .insert(("photo".into(), key), (5, 1_795_000_000_000));
                 }
                 now(Value::Null)
+            }
+            // Answers how many changes nobody met.
+            "Race" => {
+                let next = payload["count"].as_u64().unwrap_or(0);
+                let size = payload["size"].as_u64().unwrap_or(900);
+                now(json!(std::mem::replace(&mut self.race, (next, size)).0))
             }
             "Refuse" => {
                 self.refused = payload.as_array().cloned().unwrap_or_default();

@@ -114,12 +114,19 @@ impl Stage {
         self.cx.run_until_parked();
         reply
     }
-    fn bounds(&mut self, name: &[String], down: usize) -> Vec<Option<Bounds<Pixels>>> {
-        self.stand.update(self.cx, |stand, cx| {
-            stand.down = down;
-            cx.notify();
-        });
-        self.cx.run_until_parked();
+    fn bounds(
+        &mut self,
+        name: &[String],
+        down: usize,
+        frame: usize,
+    ) -> Vec<Option<Bounds<Pixels>>> {
+        for _ in 0..frame {
+            self.stand.update(self.cx, |stand, cx| {
+                stand.down = down;
+                cx.notify();
+            });
+            self.cx.run_until_parked();
+        }
         name.iter()
             .map(|name| self.cx.debug_bounds(name.clone().leak()))
             .collect()
@@ -127,11 +134,18 @@ impl Stage {
     /// Where things are, or `None` for what is not on the screen. GPUI also remembers what was there before. So
     /// everything is drawn once more, further down by a distance that was never used, and what is there has moved.
     pub fn seen(&mut self, name: &[String]) -> Vec<Option<Bounds<Pixels>>> {
+        self.seen_after(1, name)
+    }
+    /// A menu stands where its button was one frame before, so it needs two to follow.
+    pub fn seen_in_menu(&mut self, name: &[String]) -> Vec<Option<Bounds<Pixels>>> {
+        self.seen_after(2, name)
+    }
+    fn seen_after(&mut self, frame: usize, name: &[String]) -> Vec<Option<Bounds<Pixels>>> {
         self.look += 1;
         let down = self.look;
-        let first = self.bounds(name, 0);
-        let then = self.bounds(name, down);
-        self.bounds(&[], 0);
+        let first = self.bounds(name, 0, frame);
+        let then = self.bounds(name, down, frame);
+        self.bounds(&[], 0, frame);
         first
             .into_iter()
             .zip(then)

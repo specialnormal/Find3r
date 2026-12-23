@@ -55,13 +55,17 @@ description, and for the bytes only if the server calls the file `automatic`. Mo
 the call. The strip is drawn from names alone. It has its own arithmetic (`state/strip.rs`), because GPUI's list runs
 downwards only.
 
-One decoded image is alive. `Finder::put` is the only way the large part changes, and it also frees the texture;
-dropping the `Arc` alone would leave it in GPUI's atlas. `picture::read` asks the header first, refuses more than 50
-million pixels, and keeps at most 2,560 points a side. A file that is not read says why and offers what works: Quick
+Quick Look and the gallery each hold one decoded image. `Finder::put` and `Finder::put_look` are the only ways these
+change, and they also free the texture (`picture::release`); dropping the `Arc` alone would leave it in GPUI's atlas.
+Never give GPUI the path of an image: its loader decodes every frame of an animation and keeps the result for good.
+`picture::read` asks the header first, refuses more than 50 million pixels, decodes the first frame alone and keeps at
+most 2,560 points a side. Decoding takes four bytes a pixel for a moment, so 200 MB at worst. A file that is not read says why and offers what works: Quick
 Look, Open in App or a download.
 
 **Preview bound.** Quick Look asks for `look`, the gallery for `gallery`, Open in App for `none`. A bounded text may end
-inside a character, and that end is dropped. Never open a bounded copy in an app.
+inside a character, and that end is dropped. Never open a bounded copy in an app. A bounded fetch names the version that
+was described. If the object changed in between, `Client::show` describes it once more, so that a file that grew is
+refused as large; the second time the window says that it changed.
 
 **Search.** The field narrows the loaded rows, or asks the provider for keys that begin with its text. Results of the
 latter lie in many folders, so the column view shows them as a list, and dragging one asks where it came from.
@@ -91,6 +95,13 @@ What is highlighted is exactly what a delete or move takes. Four rules keep it s
 - Select All names the rows listed here. The helper may have read more pages meanwhile, which changes no revision. The
   reply, not the request, says which rows are highlighted.
 
+**Press.** Rows arrive and go while a button is held. So an element's id names what it stands for (key, place, remote,
+job or question), never its position: GPUI gives a click to whatever has the id that was pressed. A handler gets a
+`Spot`, a place and a key, and looks up where that is now. The window remembers the pressed spot too, because GPUI only
+knows the element: a press on a row that moved away would otherwise be a click on the empty part around it. A second
+click opens only what the first one was on. A drop counts only over the place that was last named, and for rows that are
+still selected. Files go to the folder that was open when the panel was asked for.
+
 **Change.** Every change is planned first. The plan starts by itself unless it moves or deletes, has a conflict or a
 notice, or renames several items; those wait for the user.
 
@@ -113,14 +124,20 @@ with their consonant and the extension stays visible.
 **Rename.** Leaving the field gives the new name, as in Finder and on the web; only Escape does not. The object is noted
 when the field opens, because another folder may be shown by the time the name is given.
 
-**Keyboard.** A field that closes takes the focus along, so the window gives it back to the list on the next draw.
+**Keyboard.** With nothing selected, Down and Right enter at the first row, Up and Left at the last, whatever row the
+keyboard was on. Beside a list there is nothing, so Left and Right do nothing there; in a column Left leads to the
+parent.
+
+A field that closes takes the focus along, so the window gives it back to the list on the next draw.
 Without that, every key and menu command goes nowhere.
 
 **Parity.** `tests/parity.rs` plays `app/parity/scenario.json` with keys, clicks, menus and drags, and writes what can
 be seen. It never judges and never reads the expectation; `cmd/parity-check.bun.ts` does that. Its helper
 (`fake/world.rs`) answers from the recorded `listing.json`. The bucket list is no pane of the contract and is left out.
 GPUI never forgets where something was drawn once, so `Stage::seen` draws everything again in another place and believes
-only what moved with it.
+only what moved with it. A row counts as selected only where its highlight is drawn (`Finder::highlight`, the one
+function for all views), and a sort or a group only where its tick is, in a menu that the player opens for that. While a
+field or a question has the keyboard, no menu can be opened and the report leaves both out.
 
 **Driving.** `src/drive.rs` plays a script in the real window and photographs it, for `deploy/drive.sh`. Its commands
 can also set the window's size and its light or dark look, run a command by name, and press, drag or open a context

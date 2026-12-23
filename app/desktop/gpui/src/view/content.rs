@@ -8,8 +8,9 @@ use super::{
 };
 use crate::{
     action,
-    contract::{IconSize, Row, SortField, ViewMode},
+    contract::{IconSize, Location, Row, SortField, ViewMode},
     finder::{Finder, LIST_METRIC, icon_metric},
+    press::{Spot, named_row},
     state::{layout::Piece, listing::Row as _, place},
 };
 use gpui::{prelude::*, *};
@@ -141,6 +142,8 @@ impl Finder {
         };
         let focus = self.focus.clone();
         let this = cx.entity();
+        let blank = Rc::new(Spot::blank(self.pane().place.clone()));
+        let (down, click, point, drop) = (blank.clone(), blank.clone(), blank.clone(), blank);
         let context = if self.busy() {
             action::BUSY
         } else {
@@ -156,20 +159,26 @@ impl Finder {
             .track_focus(&self.focus)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, _| window.focus(&this.focus)),
+                cx.listener(move |this, _, window, _| {
+                    window.focus(&this.focus);
+                    // Each column has its own empty part.
+                    if !split {
+                        this.press.start(Spot::clone(&down));
+                    }
+                }),
             )
-            // Rows stop their clicks, so this one landed on empty space.
+            // Rows stop their clicks.
             .debug_selector(|| "content".into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !split {
-                    this.select(cx, |selection, _| selection.clear());
+                    this.click_blank(&click, cx)
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _, _, cx| {
                     if !split {
-                        this.point_blank(this.active(), cx)
+                        this.point_blank(&point, cx)
                     }
                 }),
             )
@@ -179,9 +188,10 @@ impl Finder {
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_2().border_color(tone.accent)
             })
-            .on_drop(cx.listener(|this, path: &ExternalPaths, _, cx| {
+            .on_drop(cx.listener(move |this, path: &ExternalPaths, _, cx| {
                 if !this.busy() && !this.dead {
-                    this.upload((this.outside.dropped)(path), cx)
+                    let target = drop.place.as_ref().and_then(Location::of);
+                    this.upload_into(target, (this.outside.dropped)(path), cx)
                 }
             }))
             .child(body)
@@ -260,19 +270,17 @@ impl Finder {
     /// The name of a group above its rows. It is not a row: a click on it is a click on empty space.
     fn view_group(&self, at: usize, span: usize, window: &Window, tone: Tone) -> AnyElement {
         let label = self.pane[at].label(span).to_owned();
-        let count = self.pane[at].span().get(span).copied().unwrap_or(0);
         let (height, edge) = match self.shape() {
             ViewMode::Icon => (icon_metric(self.style.icon_size).head, 16.),
             ViewMode::Column => (LIST_METRIC.head, 12.),
             ViewMode::List | ViewMode::Gallery => (LIST_METRIC.head, 16.),
         };
-        let name = widget::fitted(&label, SMALL, px(self.width(at) - 80.).max(px(90.)), window);
+        let name = widget::fitted(&label, SMALL, px(self.width(at) - 40.), window);
         row()
             .debug_selector(|| format!("head-{at}-{label}"))
             .h(px(height))
             .w_full()
             .px(px(edge))
-            .gap(px(6.))
             .bg(tone.bar)
             .border_b_1()
             .border_color(tone.line)
@@ -285,7 +293,6 @@ impl Finder {
                     .text_color(tone.text.opacity(0.8))
                     .child(name),
             )
-            .child(widget::number(count as u64))
             .into_any_element()
     }
     fn view_part(
@@ -308,17 +315,17 @@ impl Finder {
     }
 
     /// What every row does, in whichever view: it is chosen, opened, dragged, and takes rows if it is a folder.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn gear(
         &self,
         element: Stateful<Div>,
         at: usize,
-        index: usize,
         item: &Row,
         window: &Window,
         tone: Tone,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let spot = Rc::new(Spot::row(self.pane[at].place.clone(), item.key()));
+        let (down, click, point) = (spot.clone(), spot.clone(), spot.clone());
         let renamed = matches!(&self.rename, Some(rename) if rename.key == item.key());
         let bucket = self.pane[at].location().is_some();
         let place = self.pane[at]
@@ -328,19 +335,20 @@ impl Finder {
         let place = place.map(|place| place.inside(item.key()));
         let lands = matches!(&place, Some(place) if self.lands(place, window, cx));
         element
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.press.start(Spot::clone(&down))),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.click(at, index, event, cx)
+                this.click(&click, event, cx)
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| {
-                    this.pointed = true;
-                    this.point(at, index, cx)
-                }),
+                cx.listener(move |this, _, _, cx| this.pointed = this.point(&point, cx)),
             )
             .when(bucket && item.addressable() && !renamed, |d| {
-                carry::source(d, at, index, cx)
+                carry::source(d, spot, cx)
             })
             .when_some(place, |d, place| carry::target(d, place, Some(at), cx))
             .when(lands, |d| d.bg(tone.accent.opacity(0.28)))
@@ -408,6 +416,18 @@ impl Finder {
         }
     }
 
+    /// What shows a row as selected. The parity check believes in a selection only where it finds this.
+    pub(super) fn highlight<E: Styled + InteractiveElement>(
+        element: E,
+        at: usize,
+        index: usize,
+        color: Hsla,
+    ) -> E {
+        element
+            .bg(color)
+            .debug_selector(|| format!("on-{at}-{index}"))
+    }
+
     pub(super) fn rename_field(&self, row: &Row, tone: Tone) -> Option<Div> {
         let rename = self
             .rename
@@ -441,7 +461,7 @@ impl Finder {
         let at = self.active();
         let stripe = index % 2 == 1;
         let base = row()
-            .id(("row", index))
+            .id(named_row("row", index, self.pane().listing.row(index)))
             .debug_selector(|| format!("row-{at}-{index}"))
             .h(px(LIST_METRIC.line))
             .w_full()
@@ -477,8 +497,10 @@ impl Finder {
         });
         let room = name - px(50.);
         let room = if folder.is_some() { room * 0.6 } else { room };
-        let base = base.when(on, |d| d.bg(back));
-        self.gear(base, at, index, item, window, tone, cx)
+        let base = base.relative().when(on, |d| {
+            d.child(Self::highlight(div().absolute().inset_0(), at, index, back))
+        });
+        self.gear(base, at, item, window, tone, cx)
             .child(
                 row()
                     .w(name)
@@ -538,7 +560,7 @@ impl Finder {
         let at = self.active();
         let (width, art_size) = cell(self.style.icon_size);
         let base = col()
-            .id(("cell", index))
+            .id(named_row("cell", index, self.pane().listing.row(index)))
             .debug_selector(|| format!("row-{at}-{index}"))
             .w(px(width))
             .h(px(icon_metric(self.style.icon_size).line))
@@ -553,7 +575,7 @@ impl Finder {
         };
         let (on, back, text, _) = self.paint(index, item, window, tone);
         let base = base.rounded(px(8.));
-        let base = self.gear(base, at, index, item, window, tone, cx);
+        let base = self.gear(base, at, item, window, tone, cx);
         base.child(
             div()
                 .p(px(4.))
@@ -567,7 +589,7 @@ impl Finder {
                 .max_w(px(width - 8.))
                 .px(px(5.))
                 .rounded(px(4.))
-                .when(on, |d| d.bg(back))
+                .when(on, |d| Self::highlight(d, at, index, back))
                 .text_color(text)
                 .text_size(px(12.))
                 .whitespace_nowrap()

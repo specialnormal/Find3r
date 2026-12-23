@@ -7,7 +7,7 @@ use find3r_gpui::{
     gallery,
     search::Scope,
     state::place::Place,
-    view::sheet::Sheet,
+    view::{look::Scene, sheet::Sheet},
 };
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
 use serde_json::{Value, json};
@@ -456,5 +456,147 @@ fn a_smaller_window_keeps_the_selected_icon_of_the_strip_in_sight(cx: &mut TestA
         let part = stage.seen(&["name-0-sunset.jpg".into(), "strip".into()]);
         let (icon, strip) = (part[0].expect("the icon"), part[1].expect("the strip"));
         assert!(icon.right() <= strip.right(), "{wide}: {icon:?} {strip:?}");
+    }
+}
+
+/// What Quick Look or the gallery says about a file, if it shows only its icon.
+fn why(finder: &Finder) -> Option<String> {
+    if let Some(gallery::Stage::Plain { why, .. }) = finder.large.as_ref().map(|one| &one.stage) {
+        return why.clone();
+    }
+    match &finder.look.as_ref()?.scene {
+        Scene::Failed(why) => Some(why.clone()),
+        _ => None,
+    }
+}
+
+#[gpui::test]
+fn a_file_that_changes_while_it_is_looked_at_is_described_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.pick("notes", "notes.txt");
+    let look = |stage: &mut Stage| {
+        stage
+            .finder
+            .update(stage.cx, |finder, cx| finder.toggle_look(cx))
+    };
+    stage.steer("Race", json!({"count":1}));
+    look(&mut stage);
+    stage.until(
+        "its text",
+        |finder| matches!(&finder.look, Some(look) if matches!(look.scene, Scene::Text { .. })),
+    );
+    look(&mut stage);
+    // One that never rests is given up, and the window says why.
+    stage.steer("Race", json!({"count":5}));
+    look(&mut stage);
+    stage.until("a reason", |finder| why(finder).is_some());
+    assert!(stage.read(why).unwrap().contains("changed"));
+    assert_eq!(stage.steer("Race", json!({"count":0})), 3, "two attempts");
+}
+
+#[gpui::test]
+fn the_gallery_does_not_load_a_file_that_grew_meanwhile(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    view(&mut stage, "cmd-4");
+    stage.steer("Race", json!({"count":1,"size":900_000_000}));
+    click(&mut stage, "name-0-sunset.jpg");
+    stage.until("a reason", |finder| why(finder).is_some());
+    let text = stage.read(why).unwrap();
+    assert!(text.contains("only when you ask"), "{text}");
+    // It changes twice while it is small enough.
+    click(&mut stage, "name-0-notes.txt");
+    stage.until("text", |finder| large(finder) == Some("text"));
+    stage.steer("Race", json!({"count":5}));
+    click(&mut stage, "name-0-install.command");
+    click(&mut stage, "name-0-notes.txt");
+    stage.until("a reason", |finder| why(finder).is_some());
+    let text = stage.read(why).unwrap();
+    assert!(text.contains("changed"), "{text}");
+}
+
+#[gpui::test]
+fn quick_look_holds_one_decoded_image_and_lets_go_of_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let none = Modifiers::default();
+    // Whatever ends the look: Escape, another file, another folder, or opening the file in its app.
+    for end in ["escape", "down", "go", "open"] {
+        stage.go(Place::bucket(NAS, "photo"));
+        click(&mut stage, "name-0-sunset.jpg");
+        stage
+            .finder
+            .update(stage.cx, |finder, cx| finder.toggle_look(cx));
+        stage.until(
+            "the image",
+            |finder| matches!(&finder.look, Some(look) if matches!(look.scene, Scene::Image(_))),
+        );
+        assert!(stage.has("look-image"));
+        let image = stage.read(|finder| match &finder.look.as_ref().unwrap().scene {
+            Scene::Image(image) => Arc::downgrade(image),
+            _ => unreachable!(),
+        });
+        assert_eq!(image.upgrade().unwrap().frame_count(), 1);
+        match end {
+            "go" => stage.go(Place::bucket(NAS, "backup")),
+            "open" => {
+                stage.finder.update(stage.cx, |finder, cx| {
+                    finder.outside.open = Box::new(|_, _| {});
+                    finder.open_row(cx)
+                });
+                stage.until("it is open", |finder| finder.look.is_none());
+            }
+            key => stage.key(key),
+        }
+        // Both frames that GPUI keeps have to be drawn without it.
+        stage.has("content");
+        assert_eq!(image.strong_count(), 0, "after {end}");
+        stage.key("escape");
+        stage
+            .cx
+            .simulate_mouse_move(point(px(1.), px(1.)), None, none);
+    }
+}
+
+#[gpui::test]
+fn with_nothing_selected_an_arrow_enters_at_its_end(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let name = stage.name();
+    let (first, last) = (name.first().cloned(), name.last().cloned());
+    let door = Some("photo".to_owned());
+    let held = Modifiers {
+        platform: true,
+        ..Modifiers::default()
+    };
+    // Icons, list, columns and gallery. Beside a list there is nothing, and beside a column its parent.
+    for (key, left, right) in [
+        ("cmd-1", &last, &first),
+        ("cmd-2", &None, &None),
+        ("cmd-3", &door, &first),
+        ("cmd-4", &last, &first),
+    ] {
+        for (arrow, end) in [
+            ("down", &first),
+            ("up", &last),
+            ("right", right),
+            ("left", left),
+        ] {
+            for before in ["empty space", "a row left out"] {
+                stage.go(Place::bucket(NAS, "photo"));
+                view(&mut stage, key);
+                stage.finder.update(stage.cx, |finder, cx| {
+                    finder.select(cx, |one, _| one.clear())
+                });
+                if before == "a row left out" {
+                    // The keyboard stands on a row that is not selected any more, and nobody sees it there.
+                    let at = stage.read(Finder::active);
+                    let at = middle(&mut stage, &format!("name-{at}-movie.mp4"));
+                    stage.cx.simulate_click(at, Modifiers::default());
+                    stage.cx.simulate_click(at, held);
+                    assert!(stage.read(|finder| finder.selection.is_empty()));
+                }
+                stage.key(arrow);
+                rest(&mut stage, 200);
+                assert_eq!(stage.chosen(), *end, "{key} {arrow} after {before}");
+            }
+        }
     }
 }

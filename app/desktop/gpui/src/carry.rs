@@ -1,7 +1,8 @@
 //! Dragging the selection onto another folder. What will happen is said before the rows are let go of.
 use crate::{
     contract::{JobRequest, JobSource, Location, Picked},
-    finder::Finder,
+    finder::{CHANGED, Finder},
+    press::Spot,
     state::{
         carry::{Verb, verb},
         place::Place,
@@ -26,13 +27,12 @@ pub struct Carry {
 
 impl Finder {
     /// Takes hold of the selection, or first of the row under the pointer.
-    pub(crate) fn lift(&mut self, at: usize, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn lift(&mut self, spot: &Spot, cx: &mut Context<Self>) {
         self.carry = None;
-        if self.busy() || self.dead {
+        if self.busy() || self.dead || !self.press.holds(spot) {
             return;
         }
-        self.point(at, index, cx);
-        if !self.ready(cx) {
+        if !self.point(spot, cx) || !self.ready(cx) {
             return;
         }
         let only = self.selection.only().map(|row| row.name().to_owned());
@@ -73,11 +73,21 @@ impl Finder {
             cx.notify();
         }
     }
+    /// Does what was said last, and nothing if the place or the rows are not those any more.
     pub(crate) fn let_go(&mut self, to: &Place, copy: bool, cx: &mut Context<Self>) {
         let verb = self.verb(to, copy);
         let Some((carry, target)) = self.carry.take().zip(Location::of(to)) else {
             return;
         };
+        if verb.is_some() && !self.ready(cx) {
+            return;
+        }
+        let same = carry.over.as_ref() == Some(to) && self.source().as_ref() == Some(&carry.source);
+        if verb.is_some() && !same {
+            self.note = Some(CHANGED.into());
+            cx.notify();
+            return;
+        }
         let source = carry.source;
         match verb {
             Some(Verb::Copy) => self.plan(JobRequest::Copy { source, target }, cx),

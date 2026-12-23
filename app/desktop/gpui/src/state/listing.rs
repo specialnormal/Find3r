@@ -177,6 +177,16 @@ impl<R: Row> Listing<R> {
             })
     }
 
+    /// Where a row is drawn: at its place, or until that is known where it was in the order before.
+    pub fn drawn(&self, key: &str) -> Option<usize> {
+        self.find(key).or_else(|| {
+            self.page.iter().find_map(|(page, held)| {
+                let at = held.row.iter().position(|row| row.key() == key)?;
+                Some(page * PAGE + at).filter(|index| *index < self.count)
+            })
+        })
+    }
+
     /// Every row between two positions, or `None` while some are not held or not current.
     pub fn span(&self, from: usize, to: usize) -> Option<Vec<&R>> {
         let (from, to) = (from.min(to), from.max(to));
@@ -209,6 +219,18 @@ mod test {
         listing.accept(1, 0, rows(0..200, "a"));
         listing.refuse(1, 200);
         assert_eq!(listing.want(0..450), [200]);
+    }
+
+    #[test]
+    fn a_row_is_drawn_where_it_was_until_its_new_place_is_known() {
+        let mut listing = Listing::default();
+        listing.announce(1, 3);
+        listing.accept(1, 0, ["a", "b", "c"].map(String::from).into());
+        listing.announce(2, 2);
+        assert_eq!((listing.find("b"), listing.drawn("b")), (None, Some(1)));
+        assert_eq!(listing.drawn("c"), None, "past the end");
+        listing.accept(2, 0, ["b", "c"].map(String::from).into());
+        assert_eq!((listing.drawn("b"), listing.drawn("a")), (Some(0), None));
     }
 
     #[test]
