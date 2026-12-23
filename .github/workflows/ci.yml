@@ -1,28 +1,111 @@
-# Pull requests only: release.yml runs the same checks on main, and stops early when there is nothing to release.
+# Pull requests and merge queue groups. Always runs lint, format and typecheck; runs only the slow jobs affected by the
+# diff (or everything if main's base commit has no verified Gate, or if release inputs changed); always reports Gate.
 name: CI
 
-on: pull_request
+on:
+  pull_request:
+  merge_group:
 
 permissions:
   contents: read
+  actions: read
 
-# A newer push to a pull request replaces its running checks.
+# A newer push to a pull request cancels its earlier run; merge queue groups are never cancelled.
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event.merge_group.head_sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  changeset:
+  plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      test: ${{ steps.plan.outputs.test }}
+      smoke: ${{ steps.plan.outputs.smoke }}
+      server: ${{ steps.plan.outputs.server }}
+      mac: ${{ steps.plan.outputs.mac }}
+      collect: ${{ steps.plan.outputs.collect }}
+      trial_version: ${{ steps.plan.outputs.trial_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/prepare
-      # `bun changeset add --empty` satisfies it when a change needs no release.
-      - run: bunx changeset status --since="origin/$GITHUB_BASE_REF"
+      - run: bun run lint
+      - run: bun run typecheck
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: bun cmd/ci.bun.ts plan
 
   build:
+    needs: plan
+    if: >-
+      needs.plan.outputs.test == 'true' ||
+      needs.plan.outputs.smoke == 'true' ||
+      needs.plan.outputs.server == 'true' ||
+      needs.plan.outputs.mac == 'true' ||
+      needs.plan.outputs.collect == 'true'
     uses: ./.github/workflows/build.yml
+    with:
+      lint: false
+      test: ${{ needs.plan.outputs.test == 'true' }}
+      smoke: ${{ needs.plan.outputs.smoke == 'true' }}
+      server: ${{ needs.plan.outputs.server == 'true' }}
+      mac: ${{ needs.plan.outputs.mac == 'true' }}
+      collect: ${{ needs.plan.outputs.collect == 'true' }}
+      trial_version: ${{ needs.plan.outputs.trial_version == 'true' }}
+      save_cache: false
+
+  gate:
+    name: Gate
+    needs: [plan, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify plan outputs and applicable checks
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          RUN_TEST: ${{ needs.plan.outputs.test }}
+          RUN_SMOKE: ${{ needs.plan.outputs.smoke }}
+          RUN_SERVER: ${{ needs.plan.outputs.server }}
+          RUN_MAC: ${{ needs.plan.outputs.mac }}
+          RUN_COLLECT: ${{ needs.plan.outputs.collect }}
+          RUN_TRIAL_VERSION: ${{ needs.plan.outputs.trial_version }}
+        run: |
+          if [[ "$PLAN_RESULT" != "success" ]]; then
+            echo "plan finished with: $PLAN_RESULT" >&2
+            exit 1
+          fi
+          requested=0
+          for name in RUN_TEST RUN_SMOKE RUN_SERVER RUN_MAC RUN_COLLECT RUN_TRIAL_VERSION; do
+            value="${!name}"
+            if [[ "$value" != "true" && "$value" != "false" ]]; then
+              echo "Missing or malformed plan output: $name='$value'" >&2
+              exit 1
+            fi
+            if [[ "$value" == "true" ]]; then
+              requested=1
+            fi
+          done
+          if [[ "$requested" -eq 1 ]]; then
+            if [[ "$BUILD_RESULT" != "success" ]]; then
+              echo "build was required but finished with: $BUILD_RESULT" >&2
+              exit 1
+            fi
+          else
+            if [[ "$BUILD_RESULT" != "skipped" && "$BUILD_RESULT" != "success" ]]; then
+              echo "build finished with: $BUILD_RESULT" >&2
+              exit 1
+            fi
+          fi
+          echo "Gate passed (plan=$PLAN_RESULT, build=$BUILD_RESULT, requested=$requested)."

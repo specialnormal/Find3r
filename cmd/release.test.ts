@@ -3,27 +3,32 @@ import { Effect, Layer, Option, Ref } from "effect"
 
 import {
   ArchiveProblem,
+  CloseObsolete,
+  FindIntroducing,
   Forge,
   NoteOf,
+  OpenVersion,
   Plan,
   Publish,
   ReleaseAction,
   ReleaseError,
   SumOf,
   type Draft,
+  type Introduced,
   type Tagged
 } from "./release"
 
 interface Remote {
   readonly main: string
+  readonly mainFirstParent: ReadonlyArray<string>
   readonly tag: Readonly<Record<string, Tagged>>
   readonly release: ReadonlyArray<Draft>
   readonly log: ReadonlyArray<string>
 }
 
-const empty: Remote = { main: "base", tag: {}, release: [], log: [] }
+const empty: Remote = { main: "base", mainFirstParent: ["base", "A", "B", "M"], tag: {}, release: [], log: [] }
 
-/** A repository host in memory. `break` names the one call that fails. */
+/** A repository host in memory. `broken` names the one call that fails. */
 const make = (start: Partial<Remote>, broken?: string) => {
   const state = Ref.makeUnsafe<Remote>({ ...empty, ...start })
   const act = (name: string, change: (remote: Remote) => Partial<Remote>) =>
@@ -34,12 +39,15 @@ const make = (start: Partial<Remote>, broken?: string) => {
     Forge,
     Forge.of({
       main: Effect.map(Ref.get(state), ({ main }) => main),
+      onMainFirstParent: (commit) =>
+        Effect.map(Ref.get(state), ({ mainFirstParent }) => mainFirstParent.includes(commit)),
       tag: (name) => Effect.map(Ref.get(state), ({ tag }) => Option.fromNullishOr(tag[name])),
       release: Effect.map(Ref.get(state), ({ release }) => release),
-      push: ({ commit, tag }) =>
-        act("push", (remote) => ({
-          main: commit,
-          tag: { ...remote.tag, [tag]: { commit, parent: remote.main, version: tag.slice(1) } }
+      openVersionPull: ({ branch, version }) => act(`open:${branch}:${version}`, () => ({})),
+      closeVersionPull: (branch) => act(`close:${branch}`, () => ({})),
+      pushTag: ({ commit, tag }) =>
+        act("pushTag", (remote) => ({
+          tag: { ...remote.tag, [tag]: { commit, version: tag.slice(1) } }
         })),
       discard: (id) => act("discard", ({ release }) => ({ release: release.filter((one) => one.id !== id) })),
       publish: ({ latest, tag }) =>
@@ -51,77 +59,268 @@ const make = (start: Partial<Remote>, broken?: string) => {
   return { layer, state: Ref.get(state) }
 }
 
-const tagged = { "v0.1.0": { commit: "made", parent: "base", version: "0.1.0" } }
-const done = [{ id: 1, tag: "v0.1.0", draft: false }]
-const plan = (start: Partial<Remote>, next: string | undefined) =>
-  Plan({ base: "base", next: Option.fromNullishOr(next) }).pipe(Effect.provide(make(start).layer))
+const published011 = [{ id: 1, tag: "v0.1.1", draft: false }]
+const pureIntro = (commit: string): Introduced => ({ commit, pure: true })
 
-it.effect("does nothing without a new version", () =>
-  Effect.gen(function* () {
-    expect(yield* plan({}, undefined)).toEqual({ action: ReleaseAction.NOTHING, commit: Option.none() })
-  })
-)
+const plan = (
+  start: Partial<Remote>,
+  input: {
+    readonly base?: string
+    readonly current?: string
+    readonly hasNote?: boolean
+    readonly introduced?: Introduced | undefined
+    readonly next?: string | undefined
+    readonly skipUnpublished?: boolean
+  } = {}
+) =>
+  Plan({
+    base: input.base ?? "base",
+    current: input.current ?? "0.1.2",
+    hasNote: input.hasNote ?? true,
+    introduced: Option.fromNullishOr("introduced" in input ? input.introduced : pureIntro(input.base ?? "base")),
+    next: Option.fromNullishOr(input.next),
+    skipUnpublished: input.skipUnpublished ?? false
+  }).pipe(Effect.provide(make(start).layer))
 
-it.effect("builds a new version when main is still where the run began", () =>
-  Effect.gen(function* () {
-    expect(yield* plan({}, "0.1.0")).toEqual({ action: ReleaseAction.BUILD, commit: Option.none() })
-  })
-)
-
-it.effect("stops when main has moved, so that the newer run releases", () =>
-  Effect.gen(function* () {
-    const error = yield* Effect.flip(plan({ main: "later" }, "0.1.0"))
-    expect(error.message).toContain("main has moved")
-  })
-)
-
-it.effect("a rerun rebuilds the tagged commit while its release is missing or only a draft", () =>
-  Effect.gen(function* () {
-    const again = { action: ReleaseAction.BUILD, commit: Option.some("made") }
-    expect(yield* plan({ main: "made", tag: tagged }, "0.1.0")).toEqual(again)
-    // Later work on main does not matter any more: this version is already tagged.
-    expect(yield* plan({ main: "later", tag: tagged }, "0.1.0")).toEqual(again)
-    const draft = [{ id: 1, tag: "v0.1.0", draft: true }]
-    expect(yield* plan({ main: "made", tag: tagged, release: draft }, "0.1.0")).toEqual(again)
-  })
-)
-
-it.effect("a rerun of a finished release does nothing", () =>
-  Effect.gen(function* () {
-    const result = yield* plan({ main: "made", tag: tagged, release: done }, "0.1.0")
-    expect(result.action).toBe(ReleaseAction.NOTHING)
-  })
-)
-
-it.effect("refuses a version whose tag was made from other work", () =>
-  Effect.gen(function* () {
-    const error = yield* Effect.flip(
-      plan({ tag: { "v0.1.0": { commit: "other", parent: "older", version: "0.1.0" } } }, "0.1.0")
+it("walks first-parent history to find the oldest contiguous commit that introduced a version", () => {
+  expect(
+    FindIntroducing(
+      [
+        { commit: "B", version: "0.1.2", pure: false },
+        { commit: "A", version: "0.1.2", pure: true },
+        { commit: "prev", version: "0.1.1", pure: true }
+      ],
+      "0.1.2"
     )
-    expect(error.message).toContain("v0.1.0 already exists")
+  ).toEqual(Option.some({ commit: "A", pure: true }))
+
+  expect(
+    FindIntroducing(
+      [
+        { commit: "M", version: "0.1.2", pure: false },
+        { commit: "prev", version: "0.1.1", pure: true }
+      ],
+      "0.1.2"
+    )
+  ).toEqual(Option.some({ commit: "M", pure: false }))
+
+  expect(FindIntroducing([], "0.1.2")).toEqual(Option.none())
+})
+
+it.effect(
+  "first run after this change (v0.1.1 published, only empty changesets) does nothing and closes obsolete PR",
+  () =>
+    Effect.gen(function* () {
+      expect(yield* plan({ release: published011 }, { current: "0.1.1", next: undefined })).toEqual({
+        action: ReleaseAction.NOTHING,
+        version: "0.1.1",
+        targetCommit: Option.none(),
+        followUp: false,
+        closeObsolete: true,
+        skippedImpure: Option.none()
+      })
+    })
+)
+
+it.effect("does nothing without closing when main has already moved", () =>
+  Effect.gen(function* () {
+    expect(yield* plan({ main: "later", release: published011 }, { current: "0.1.1", next: undefined })).toEqual({
+      action: ReleaseAction.NOTHING,
+      version: "0.1.1",
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false,
+      skippedImpure: Option.none()
+    })
   })
 )
 
-const release = { commit: "made", version: "0.1.0", note: "note.md", file: ["a.zip"] }
-
-it.effect("pushes first and publishes last", () =>
+it.effect("plans a version PR when pending changesets bump the version and main has not moved", () =>
   Effect.gen(function* () {
-    const { layer, state } = make({})
+    expect(yield* plan({ release: published011 }, { current: "0.1.1", next: "0.1.2" })).toEqual({
+      action: ReleaseAction.VERSION,
+      version: "0.1.2",
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false,
+      skippedImpure: Option.none()
+    })
+    // Yields cleanly if main moved before opening.
+    expect(yield* plan({ main: "later", release: published011 }, { current: "0.1.1", next: "0.1.2" })).toEqual({
+      action: ReleaseAction.NOTHING,
+      version: "0.1.1",
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false,
+      skippedImpure: Option.none()
+    })
+  })
+)
+
+it.effect("publishes exactly commit A when 0.1.2 landed at A, failed, and a fix with changeset landed at B", () =>
+  Effect.gen(function* () {
+    // Even if tag v0.1.2 was already pushed to A by an earlier attempt, B recovers A and then opens 0.1.3.
+    const tagOnA = { "v0.1.2": { commit: "A", version: "0.1.2" } }
+    expect(
+      yield* plan(
+        { main: "B", tag: tagOnA, release: published011 },
+        { base: "B", current: "0.1.2", introduced: pureIntro("A"), next: "0.1.3" }
+      )
+    ).toEqual({
+      action: ReleaseAction.PUBLISH,
+      version: "0.1.2",
+      targetCommit: Option.some("A"),
+      followUp: true,
+      closeObsolete: false,
+      skippedImpure: Option.none()
+    })
+  })
+)
+
+it.effect(
+  "never publishes an impure commit: opens next version PR automatically when changesets wait, and errors when none wait",
+  () =>
+    Effect.gen(function* () {
+      // Impure unpublished version with pending changesets (e.g. [feature, version]) moves forward automatically.
+      expect(
+        yield* plan(
+          { main: "M", release: published011 },
+          { base: "M", current: "0.1.2", introduced: { commit: "M", pure: false }, next: "0.1.3" }
+        )
+      ).toEqual({
+        action: ReleaseAction.VERSION,
+        version: "0.1.3",
+        targetCommit: Option.none(),
+        followUp: false,
+        closeObsolete: false,
+        skippedImpure: Option.some("M")
+      })
+
+      // Impure unpublished version with NO pending changesets refuses to publish.
+      const error = yield* Effect.flip(
+        plan(
+          { main: "M", release: published011 },
+          { base: "M", current: "0.1.2", introduced: { commit: "M", pure: false }, next: undefined }
+        )
+      )
+      expect(error.message).toContain("does not match")
+    })
+)
+
+it.effect("refuses to plan or publish a commit that is not on origin/main first-parent history", () =>
+  Effect.gen(function* () {
+    const planErr = yield* Effect.flip(
+      plan(
+        { main: "base", mainFirstParent: ["base"], release: published011 },
+        { base: "unmerged", current: "0.1.2", introduced: pureIntro("unmerged") }
+      )
+    )
+    expect(planErr.message).toContain("origin/main")
+
+    const { layer, state } = make({ main: "base", mainFirstParent: ["base"] })
+    const pubErr = yield* Effect.flip(
+      Publish({ commit: "unmerged", version: "0.1.2", note: "note.md", file: ["a.zip"] }).pipe(Effect.provide(layer))
+    )
+    expect(pubErr.message).toContain("origin/main")
+    expect((yield* state).log).toEqual([])
+  })
+)
+
+it.effect("provides a way forward over a broken pure unpublished version via skipUnpublished", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* plan(
+        { main: "B", release: published011 },
+        { base: "B", current: "0.1.2", introduced: pureIntro("A"), next: "0.1.3", skipUnpublished: true }
+      )
+    ).toEqual({
+      action: ReleaseAction.VERSION,
+      version: "0.1.3",
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false,
+      skippedImpure: Option.none()
+    })
+
+    // Without a pending changeset to advance to, skipUnpublished fails clearly instead of doing nothing silently.
+    const error = yield* Effect.flip(
+      plan(
+        { main: "A", release: published011 },
+        { base: "A", current: "0.1.2", introduced: pureIntro("A"), next: undefined, skipUnpublished: true }
+      )
+    )
+    expect(error.message).toContain("no pending changesets")
+  })
+)
+
+it.effect("refuses an unpublished version whose tag already points to a different commit or version", () =>
+  Effect.gen(function* () {
+    const other = { "v0.1.2": { commit: "other", version: "0.1.2" } }
+    const error = yield* Effect.flip(plan({ tag: other }, { introduced: pureIntro("A") }))
+    expect(error.message).toContain("v0.1.2 already exists")
+
+    const wrong = { "v0.1.2": { commit: "A", version: "0.0.9" } }
+    const mismatch = yield* Effect.flip(plan({ tag: wrong }, { introduced: pureIntro("A") }))
+    expect(mismatch.message).toContain("v0.1.2 already exists")
+
+    const missingIntro = yield* Effect.flip(plan({}, { introduced: undefined }))
+    expect(missingIntro.message).toContain("Could not locate")
+  })
+)
+
+it.effect("opens a version PR only while main has not moved and closes obsolete version PRs only at HEAD", () =>
+  Effect.gen(function* () {
+    const first = make({})
+    expect(
+      yield* OpenVersion({ base: "base", branch: "release/version", version: "0.2.0", note: "notes" }).pipe(
+        Effect.provide(first.layer)
+      )
+    ).toBe(true)
+    expect((yield* first.state).log).toEqual(["open:release/version:0.2.0"])
+
+    const moved = make({ main: "later" })
+    expect(
+      yield* OpenVersion({ base: "base", branch: "release/version", version: "0.2.0", note: "notes" }).pipe(
+        Effect.provide(moved.layer)
+      )
+    ).toBe(false)
+    expect((yield* moved.state).log).toEqual([])
+
+    const obsolete = make({})
+    expect(yield* CloseObsolete({ base: "base", branch: "release/version" }).pipe(Effect.provide(obsolete.layer))).toBe(
+      true
+    )
+    expect((yield* obsolete.state).log).toEqual(["close:release/version"])
+
+    const staleClose = make({ main: "later" })
+    expect(
+      yield* CloseObsolete({ base: "base", branch: "release/version" }).pipe(Effect.provide(staleClose.layer))
+    ).toBe(false)
+    expect((yield* staleClose.state).log).toEqual([])
+  })
+)
+
+const tagged = { "v0.1.0": { commit: "A", version: "0.1.0" } }
+const release = { commit: "A", version: "0.1.0", note: "note.md", file: ["a.zip"] }
+
+it.effect("pushes only the tag on commit A and publishes last without pushing to main", () =>
+  Effect.gen(function* () {
+    const { layer, state } = make({ main: "B" })
     yield* Publish(release).pipe(Effect.provide(layer))
     const { log, main, tag } = yield* state
-    expect({ log, main, tag }).toEqual({ log: ["push", "publish"], main: "made", tag: tagged })
+    expect({ log, main, tag }).toEqual({ log: ["pushTag", "publish"], main: "B", tag: tagged })
   })
 )
 
-it.effect("publishes nothing when the push is refused", () =>
+it.effect("publishes nothing when pushing the tag is refused", () =>
   Effect.gen(function* () {
-    const { layer, state } = make({}, "push")
+    const { layer, state } = make({}, "pushTag")
     yield* Effect.flip(Publish(release).pipe(Effect.provide(layer)))
     expect((yield* state).log).toEqual([])
   })
 )
 
-it.effect("a second try continues after the push and removes the draft an earlier one left", () =>
+it.effect("a second try continues after the tag push and removes only drafts of that tag", () =>
   Effect.gen(function* () {
     const { layer, state } = make({
       main: "later",
@@ -139,14 +338,6 @@ it.effect("a second try continues after the push and removes the draft an earlie
   })
 )
 
-it.effect("refuses a tag whose commit holds another version", () =>
-  Effect.gen(function* () {
-    const wrong = { "v0.1.0": { commit: "made", parent: "base", version: "0.0.9" } }
-    const error = yield* Effect.flip(plan({ main: "made", tag: wrong }, "0.1.0"))
-    expect(error.message).toContain("v0.1.0 already exists")
-  })
-)
-
 it.effect("an older release recovered late does not become the latest", () =>
   Effect.gen(function* () {
     const recover = (...other: ReadonlyArray<Draft>) => {
@@ -158,7 +349,6 @@ it.effect("an older release recovered late does not become the latest", () =>
       )
     }
     expect(yield* recover({ id: 3, tag: "v0.2.0", draft: false })).toEqual(["publish as older"])
-    // Compared as numbers: 0.10.0 is above 0.1.0 and 0.0.10 is below it.
     expect(yield* recover({ id: 3, tag: "v0.10.0", draft: false })).toEqual(["publish as older"])
     expect(yield* recover({ id: 3, tag: "v0.0.10", draft: false })).toEqual(["publish"])
     expect(yield* recover({ id: 3, tag: "v0.2.0", draft: true })).toEqual(["publish"])
@@ -168,7 +358,7 @@ it.effect("an older release recovered late does not become the latest", () =>
 
 it.effect("never publishes files that were built from another commit than the tag's", () =>
   Effect.gen(function* () {
-    const { layer, state } = make({ tag: { "v0.1.0": { commit: "other", parent: "base", version: "0.1.0" } } })
+    const { layer, state } = make({ tag: { "v0.1.0": { commit: "other", version: "0.1.0" } } })
     const error = yield* Effect.flip(Publish(release).pipe(Effect.provide(layer)))
     expect(error.message).toContain("another commit")
     expect((yield* state).log).toEqual([])
@@ -216,12 +406,62 @@ const changelog = `# @homelab/find3r
 - 1234567: Last.
 `
 
-it.effect("takes one version's notes from the changelog", () =>
-  Effect.gen(function* () {
-    expect(yield* NoteOf(changelog, "0.10.0")).toBe("### Minor Changes\n\n- abc1234: Newer.\n")
-    expect(yield* NoteOf(changelog, "0.1.0")).toBe(
-      "### Minor Changes\n\n- def5678: Older, with a line\n  ## that looks like a heading\n\n### Patch Changes\n\n- 1234567: Last.\n"
-    )
-    expect((yield* Effect.flip(NoteOf(changelog, "0.1"))).message).toContain("CHANGELOG.md")
-  })
+const multiChangelog = `# @homelab/find3r
+
+## 0.1.4
+
+### Patch Changes
+
+- d444444: Fourth.
+
+## 0.1.3
+
+### Patch Changes
+
+- c333333: Third.
+
+## 0.1.2
+
+### Minor Changes
+
+- b222222: Second.
+
+## 0.1.1
+
+### Patch Changes
+
+- a111111: First.
+`
+
+it.effect(
+  "takes one version's notes when the version before was published, and rolls in all skipped sections otherwise",
+  () =>
+    Effect.gen(function* () {
+      // When the version immediately before (0.1.0) was published, output equals today's single-section body.
+      expect(yield* NoteOf(changelog, "0.10.0", ["v0.1.0"])).toBe("### Minor Changes\n\n- abc1234: Newer.\n")
+      expect(yield* NoteOf(changelog, "0.1.0", [])).toBe(
+        "### Minor Changes\n\n- def5678: Older, with a line\n  ## that looks like a heading\n\n### Patch Changes\n\n- 1234567: Last.\n"
+      )
+      expect((yield* Effect.flip(NoteOf(changelog, "0.1", []))).message).toContain("CHANGELOG.md")
+
+      // One skipped version (0.1.2 skipped, 0.1.1 published -> 0.1.3 includes 0.1.3 and 0.1.2, stops before 0.1.1).
+      expect(yield* NoteOf(multiChangelog, "0.1.3", ["v0.1.1"])).toBe(
+        "### Patch Changes\n\n- c333333: Third.\n\n## 0.1.2\n\n### Minor Changes\n\n- b222222: Second.\n"
+      )
+
+      // Multiple skipped versions (0.1.2 and 0.1.3 skipped, 0.1.1 published -> 0.1.4 includes 0.1.4, 0.1.3, 0.1.2).
+      expect(yield* NoteOf(multiChangelog, "0.1.4", ["v0.1.1"])).toBe(
+        "### Patch Changes\n\n- d444444: Fourth.\n\n## 0.1.3\n\n### Patch Changes\n\n- c333333: Third.\n\n## 0.1.2\n\n### Minor Changes\n\n- b222222: Second.\n"
+      )
+
+      // When 0.1.3 was published, 0.1.4 includes only 0.1.4 (identical to today); non-semver tags are ignored.
+      expect(yield* NoteOf(multiChangelog, "0.1.4", ["nightly", "vbad", "v0.1.1", "v0.1.3", "v0.1.0"])).toBe(
+        "### Patch Changes\n\n- d444444: Fourth.\n"
+      )
+
+      // Recovering an older release (0.1.2) when a higher one (0.1.4) is already published ignores higher tags.
+      expect(yield* NoteOf(multiChangelog, "0.1.2", ["v0.1.1", "v0.1.4"])).toBe(
+        "### Minor Changes\n\n- b222222: Second.\n"
+      )
+    })
 )
