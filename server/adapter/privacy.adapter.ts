@@ -15,6 +15,9 @@ export const PrivacyCode = {
   LINK: "LINK"
 } as const
 
+/** Bytes that a file with a secret may have at most. Any key in text form is far shorter. */
+export const SecretSize = 4_096
+
 export class PrivacyError extends Schema.TaggedError<PrivacyError>()("PrivacyError", {
   path: Schema.String,
   /** As the system calls it, such as `EEXIST`. */
@@ -40,7 +43,8 @@ export interface PrivacyInterface {
   readonly isClosed: (path: string) => Effect.Effect<boolean, PrivacyError>
   /**
    * The content of a small file with a secret. Windows judges the very file that it then reads, and fails with `OPEN` or
-   * `LINK`. The other systems read whatever the user may read, see `RULES.md`.
+   * `LINK`. Of a file over `SecretSize` it gives one byte more than that, so the caller can tell. The other systems read
+   * whatever the user may read, see `RULES.md`.
    */
   readonly read: (path: string) => Effect.Effect<string, PrivacyError>
   /** What an administrator types to close a file that belongs to somebody else. */

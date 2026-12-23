@@ -21,13 +21,15 @@ export const FactOf = (data: Uint8Array) => {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
   const attribute = view.getUint32(0, true)
   const number = [view.getUint32(44, true), view.getUint32(48, true)]
-  // FAT gives the number of a file to the next one in its place, and some network disks give every file zero.
+  // Either stands for a file without a number of its own.
+  const isNumbered = ![0, 0xffff_ffff].some((none) => number.every((part) => part === none))
+  // FAT gives the number of a file to the next one in its place, so the time counts too.
   const id = [view.getUint32(28, true), ...number, view.getBigUint64(4, true)].join(" ")
   return {
     attribute,
     isFile: (attribute & (Attribute.LINK | Attribute.FOLDER)) === 0,
     isLocked: (attribute & Attribute.LOCKED) !== 0,
-    id: number.some((part) => part !== 0) ? id : undefined
+    id: isNumbered ? id : undefined
   }
 }
 

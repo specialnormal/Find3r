@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 
 import { AccessListOf, AdministratorId, IsClosedList, IsTrustedOwner, LongPath } from "./access-list.adapter"
 import { FactOf, FactSize, MarkedAttribute, type LockMark } from "./lock-mark.adapter"
-import { PrivacyCode, PrivacyKind } from "./privacy.adapter"
+import { PrivacyCode, PrivacyKind, SecretSize } from "./privacy.adapter"
 
 /**
  * Access lists and file handles, for what neither Bun nor Node offers. Every call and its types were measured on
@@ -16,8 +16,6 @@ const Token = { QUERY: 8, USER: 1, GROUP: 2 } as const
 /** To use a file while others have it open, and a link rather than what it leads to. */
 const Share = { READ: 1, WRITE: 2, DELETE: 4 } as const
 const OpenLink = 0x0020_0000
-/** One read. Any key in text form is shorter. */
-const PartSize = 4_096
 /** FILE_BASIC_INFO: four times, of which zero changes none, and the attributes. */
 const Basic = { CLASS: 0, SIZE: 40, ATTRIBUTE: 32 } as const
 const Revision = 1
@@ -162,15 +160,16 @@ const open = () => {
       kernel.CloseHandle(handle)
     }
   }
-  /** Everything up to the end, so nothing behind a key stays unseen. */
+  /** One byte over the limit at most, which shows that there is more. A read may give only a part. */
   const contentOf = (handle: bigint) => {
-    const part: Buffer[] = []
-    for (;;) {
-      const [room, count] = [Buffer.alloc(PartSize), Buffer.alloc(4)]
+    const [content, count] = [Buffer.alloc(SecretSize + 1), Buffer.alloc(4)]
+    let size = 0
+    do {
+      const room = content.subarray(size)
       must(kernel.ReadFile(handle, room, room.length, count, null))
-      if (count.readUInt32LE() === 0) return Buffer.concat(part).toString("utf8")
-      part.push(room.subarray(0, count.readUInt32LE()))
-    }
+      size += count.readUInt32LE()
+    } while (count.readUInt32LE() > 0 && size < content.length)
+    return content.toString("utf8", 0, size)
   }
   const setMark = (handle: bigint, attribute: number, isLocked: boolean) => {
     const data = Buffer.alloc(Basic.SIZE)

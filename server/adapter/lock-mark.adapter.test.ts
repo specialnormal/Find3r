@@ -32,8 +32,15 @@ it("knows a file again whatever its marks are, and takes no other for it", () =>
   }
 })
 
-it("knows no file again on a disk that numbers none", () => {
-  expect(FactOf(dataOf({ high: 0, low: 0 })).id).toBeUndefined()
+it("knows no file again on a disk that gives it no number of its own", () => {
+  const none = 0xffff_ffff
+  for (const number of [0, none]) expect(FactOf(dataOf({ high: number, low: number })).id).toBeUndefined()
+  // Half of it may look like that.
+  for (const number of [
+    { high: 0, low: none },
+    { high: none, low: 0 }
+  ])
+    expect(FactOf(dataOf(number)).id).toBeDefined()
 })
 
 it("changes only the mark, and never says zero, which Windows takes for no change", () => {

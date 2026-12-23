@@ -19,7 +19,7 @@ import { KeyReason, KeySource } from "@/server/adapter/key.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
 import { KeySuite } from "@/server/adapter/key.suite.adapter"
 import type { LockMark } from "@/server/adapter/lock-mark.adapter"
-import { Privacy, PrivacyCode, PrivacyError, PrivacyKind } from "@/server/adapter/privacy.adapter"
+import { Privacy, PrivacyCode, PrivacyError, PrivacyKind, SecretSize } from "@/server/adapter/privacy.adapter"
 import { PrivacyBunLayer } from "@/server/adapter/privacy.bun.adapter"
 import { PrivacySuite } from "@/server/adapter/privacy.suite.adapter"
 import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
@@ -364,7 +364,7 @@ it.effect("locks a file again that it could not replace, but never another that 
   }).pipe(Effect.scoped)
 )
 
-it.effect("reads a key file to its end, and takes nothing for a key that has more behind it", () =>
+it.effect("takes no key file that is over the limit or has more behind the key", () =>
   Effect.gen(function* () {
     const directory = yield* Folder
     const path = join(directory, DataPath.MASTER_KEY)
@@ -373,11 +373,15 @@ it.effect("reads a key file to its end, and takes nothing for a key that has mor
       yield* (yield* File).lock
       return Option.isSome(yield* (yield* KeySource).read(KeySourceName.DATA_FILE))
     }).pipe(Effect.scoped, Effect.provide(KeyBunFrom({ ...none, keychain: false }).pipe(Layer.provideMerge(file))))
-    const padded = `${"ab".repeat(32)}${"\n".repeat(10_000)}`
-    yield* Effect.promise(() => fs.writeFile(path, padded))
+    const key = "ab".repeat(32)
+    yield* Effect.promise(() => fs.writeFile(path, key.padEnd(SecretSize, "\n")))
     expect(yield* read).toBe(true)
-    yield* Effect.promise(() => fs.writeFile(path, `${padded}x`))
-    expect(yield* RefusalOf(read)).toMatchObject({ reason: KeyReason.INVALID, source: KeySourceName.DATA_FILE })
+    const refused = { reason: KeyReason.INVALID, source: KeySourceName.DATA_FILE }
+    const long = key.padEnd(SecretSize + 1, "\n")
+    for (const content of [`${key.padEnd(SecretSize - 1, "\n")}x`, long, `${long}x`, long.repeat(100)]) {
+      yield* Effect.promise(() => fs.writeFile(path, content))
+      expect(yield* RefusalOf(read), String(content.length)).toMatchObject(refused)
+    }
   }).pipe(Effect.scoped)
 )
 
