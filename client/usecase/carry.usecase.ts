@@ -7,8 +7,8 @@ import type { Pane } from "./pane.usecase"
 import { Choice } from "./selection.usecase"
 
 /**
- * Rows that move with the pointer. What they are is decided when the drag starts and never again: neither a click nor
- * news from the server during the drag changes what a drop acts on.
+ * Rows that move with the pointer. What they are is decided when the drag starts and never again. When something else is
+ * highlighted by the time they are dropped, the drop is refused, because nobody sees any more what it would move.
  */
 export const Carry = Schema.Struct({
   /** Goes along with the drag, so that a drop can tell it from any other. */

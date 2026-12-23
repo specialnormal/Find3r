@@ -796,6 +796,12 @@ const lift = (model: FinderModel, row: Row, index: number): Next => {
   })
 }
 
+/** Why a drop does nothing. */
+const Refusal = {
+  CHANGED: { title: "The selection changed during the drag", detail: "Nothing was dropped. Drag the items again." },
+  UNSETTLED: { title: "The selection is still being checked", detail: "Nothing was dropped. Try again in a moment." }
+} as const
+
 /** After the rows changed places: offsets mean something else now, and a row being looked for is looked for again. */
 const resume = (model: FinderModel): Next =>
   model.quest?.seek
@@ -1075,6 +1081,11 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const { carry } = model
       if (carry?.id !== id || !CanTake(carry, target)) return stay(model)
       const source = sourceOf(carry.source, carry.choice)
+      const place = ActivePlace(model)
+      const same =
+        place && SamePlace(place, carry.source) && Equal.equals(ToSelection(model.choice), ToSelection(carry.choice))
+      if (!same) return [model, [Notify.make(Refusal.CHANGED)]]
+      if (!IsSettled(model)) return [model, [Notify.make(Refusal.UNSETTLED)]]
       // Like Finder: a drag moves within one volume and copies to another.
       const tag = IsNear(carry, target) && !model.copying ? "Move" : "Copy"
       return source ? prepare(model, JobRequest.cases[tag].make({ source, target })) : stay(model)

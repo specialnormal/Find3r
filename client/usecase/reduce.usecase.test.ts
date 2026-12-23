@@ -22,6 +22,7 @@ import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { SortField } from "@/shared/config/listing.config"
+import { FolderPrefix } from "@/shared/dto/key.dto"
 import { ListingId, ManifestId, type Listing } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
 
@@ -397,6 +398,40 @@ test("answers that arrive late", (it) => {
       expect(nameOf(race.shown().map(({ row }) => row))).toEqual(["005.txt"])
       expect(ChoiceCount(race.model.choice)).toBe(0)
       expect(yield* deleted(race)).toBeUndefined()
+    })
+  )
+
+  it.effect("does not move a dragged selection that ended with its rows, or that is not checked yet", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      const place = race.at(4)
+      if (!place) throw new Error("not there")
+      const target = { ...SampleLocation, prefix: FolderPrefix.make("trip/") }
+      const drag = Effect.andThen(race.send(M.PointedRow({ ...place, pick: false })), race.send(M.DraggedRow(place)))
+      const drop = Effect.gen(function* () {
+        const from = race.order.length
+        yield* race.send(M.DroppedRow({ target, id: race.model.carry?.id ?? "" }))
+        return race.order.slice(from)
+      })
+      yield* race.act(Action.SELECT_ALL)
+      yield* race.settle
+      yield* drag
+      expect(yield* drop).toEqual(["PrepareJob"])
+      yield* race.act(Action.REFRESH)
+      yield* race.only("ChangedListing")
+      expect(ChoiceCount(race.model.choice)).toBe(0)
+      expect(yield* drop).toEqual(["find3r/Notify"])
+
+      // One row that is named survives the refresh, but only the server knows that yet.
+      yield* race.settle
+      yield* race.send(M.EndedDrag())
+      yield* race.click(4)
+      yield* drag
+      yield* race.act(Action.REFRESH)
+      yield* race.only("ChangedListing")
+      expect(yield* drop).toEqual(["find3r/Notify"])
+      yield* race.settle
+      expect(yield* drop).toEqual(["PrepareJob"])
     })
   )
 
