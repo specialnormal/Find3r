@@ -295,3 +295,54 @@ fn a_question_about_everything_names_the_first_rows(cx: &mut TestAppContext) {
     let (_, name, more) = stage.read(said).unwrap();
     assert_eq!((name, more), (first, 9));
 }
+
+#[gpui::test]
+fn a_select_all_nobody_answers_is_asked_again_and_then_the_user_can(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.key("home");
+    stage.steer("Stall", json!("SelectionFreeze"));
+    stage.key("cmd-a");
+    refuses(&mut stage);
+    stage.until("the end of the tries", Finder::unsure);
+    refuses(&mut stage);
+    // Something else can still be chosen.
+    stage.key("home");
+    assert!(stage.read(|finder| finder.settled() && !finder.unsure()));
+    assert!(!stage.has("check-again"));
+
+    stage.key("cmd-a");
+    stage.until("the end once more", Finder::unsure);
+    // It is still wanted, so an answer that comes even now is welcome.
+    stage.steer("Flush", Value::Null);
+    stage.until("everything", |finder| finder.selection.count() == 12);
+    stage.steer("Echo", Value::Null);
+    assert!(stage.read(|finder| finder.settled() && !finder.unsure()));
+    assert_eq!(
+        stage.steer("Manifests", Value::Null),
+        json!(1),
+        "the answers of the other tries are released"
+    );
+}
+
+#[gpui::test]
+fn a_select_all_nobody_answers_is_asked_again_with_the_button(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.steer("Stall", json!("SelectionFreeze"));
+    stage.key("cmd-a");
+    stage.until("the end of the tries", Finder::unsure);
+    stage.press("check-again");
+    assert!(stage.read(|finder| !finder.unsure() && !finder.settled()));
+    stage.steer("Flush", Value::Null);
+    stage.until("everything", |finder| finder.selection.count() == 12);
+}
+
+#[gpui::test]
+fn an_order_nobody_answers_for_stops_no_action(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.pick("sun", "sunset.jpg");
+    stage.steer("Stall", json!("ListingArrange"));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.sort(SortField::Size, cx));
+    deletes(&mut stage, "sunset.jpg");
+}

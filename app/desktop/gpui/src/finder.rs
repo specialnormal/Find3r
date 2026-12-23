@@ -7,7 +7,7 @@ use crate::{
     gallery::Large,
     pane::Pane,
     press::{Press, Spot},
-    proof::{CHECKING, Proof},
+    proof::{CHECKING, Freeze, Proof},
     search::Search,
     service::Service,
     state::{
@@ -169,9 +169,9 @@ pub struct Finder {
     pub selection: Selection<Row>,
     pub(crate) awaited: Option<Await>,
     /// Grows whenever the user points somewhere else, so that a late reply cannot move the selection.
-    aim: u64,
-    /// The aim a manifest was asked for. Until it arrives, what is selected is not known.
-    freezing: Option<u64>,
+    pub(crate) aim: u64,
+    /// A manifest that was asked for. Until it arrives, what is selected is not known.
+    pub(crate) freezing: Option<Freeze>,
     pub(crate) proof: Proof,
     /// The selected row to bring back into sight once the check has found it in the new order.
     pub(crate) stay: Option<String>,
@@ -1223,11 +1223,7 @@ impl Finder {
         }
         known
     }
-    /// What is selected is on its way as a manifest.
-    pub(crate) fn freezes(&self) -> bool {
-        self.freezing == Some(self.aim)
-    }
-    fn release(&self, manifest: String, cx: &mut Context<Self>) {
+    pub(crate) fn release(&self, manifest: String, cx: &mut Context<Self>) {
         let copied = matches!(
             &self.clip,
             Some(Clip { source: JobSource { selection: Picked::Manifest { manifest_id, .. }, .. }, .. })
@@ -1311,37 +1307,6 @@ impl Finder {
             self.freeze(0..count, cx);
         }
     }
-    /// Asks for exactly the rows listed here. The helper may have read more by now, and those nobody has seen.
-    fn freeze(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let Some(id) = self.pane().listing_id().map(str::to_owned) else {
-            return;
-        };
-        self.intend();
-        let (aim, revision) = (self.aim, self.pane().listing.revision());
-        self.freezing = Some(aim);
-        let ask = self.client.freeze(&id, revision, &range);
-        self.ask(ask, cx, move |this, reply, cx| {
-            this.freezing.take_if(|asked| *asked == aim);
-            let wanted = this.aim == aim;
-            match reply {
-                Ok(manifest)
-                    if wanted
-                        && manifest.count > 0
-                        && this.shows(&manifest.listing_id, manifest.revision) =>
-                {
-                    this.select(cx, |selection, _| selection.freeze(manifest));
-                    return;
-                }
-                Ok(manifest) => this.release(manifest.manifest_id, cx),
-                Err(failure) if failure.tag() == "RevisionStale" => {}
-                Err(failure) => return this.report(&failure),
-            }
-            if wanted {
-                this.note = Some(CHANGED.into());
-            }
-        });
-    }
-
     pub fn step(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
         self.intend();
         let pane = self.pane();
@@ -1564,7 +1529,7 @@ impl Finder {
             self.filter
                 .update(cx, |field, cx| field.set_value("", window, cx));
             self.leave_search(cx);
-        } else if self.awaited.is_some() || self.freezing == Some(self.aim) {
+        } else if self.awaited.is_some() || self.freezes() {
             self.intend();
         } else {
             self.intend();

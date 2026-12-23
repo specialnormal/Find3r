@@ -327,7 +327,11 @@ impl Finder {
         let unsure = self.unsure().then(|| {
             line(
                 tone.caution,
-                "Find3r could not check whether the selected items are still there. Until it can, nothing is done with them.".into(),
+                if self.stuck() {
+                    "Find3r could not select these items. Try again, or select others.".into()
+                } else {
+                    "Find3r could not check whether the selected items are still there. Until it can, nothing is done with them.".into()
+                },
             )
             .child(button(
                 "check-again",
@@ -335,10 +339,7 @@ impl Finder {
                 Weight::Plain,
                 true,
                 tone,
-                cx.listener(|this, _, _, cx| {
-                    this.prove(cx);
-                    cx.notify()
-                }),
+                cx.listener(|this, _, _, cx| this.check_again(cx)),
             ))
         });
         let note = self.note.clone().map(|note| {

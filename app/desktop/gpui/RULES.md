@@ -94,6 +94,9 @@ question keeps its plan, even if the highlight changes or ends meanwhile. These 
   stops half way, the window says that it is unsure.
 - A failure or a missing answer says nothing about any key. A check may take 4 seconds and is tried three times. Then
   the window says so, with a button to try again, and the next news of the listing starts another try.
+- Select All and a range wait for their manifest in the same way. An answer that comes late is taken while it is still
+  wanted, and released if not. Choosing anything else ends the wait. A sort or a filter that is not answered stops no
+  action, since rows are named by key.
 - A check belongs to one selection in one order of the rows. Another one drops it, and its answer with it.
 - An answer counts only for the listing and revision it names, and only if the user has not pointed elsewhere since
   (`aim`). Revisions count from one in every listing, so a number alone proves nothing. A late manifest is released.
