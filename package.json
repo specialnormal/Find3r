@@ -24,6 +24,7 @@
     "smoke:page": "bash deploy/page.sh",
     "smoke:gpui": "bash deploy/drive.sh",
     "smoke:windows": "bun cmd/windows.bun.ts look",
+    "scene:windows": "bun cmd/windows.bun.ts scene",
     "check:parity": "bun cmd/parity-check.bun.ts",
     "check:large": "bash deploy/large.sh",
     "check:live": "bash deploy/live.sh"

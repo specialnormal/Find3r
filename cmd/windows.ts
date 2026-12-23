@@ -131,19 +131,32 @@ export const AnswerProblem = (output: string, version: string): string | undefin
   return `The unpacked helper did not answer with version ${version}: ${line || "nothing"}`
 }
 
-const Look = Schema.Struct({
-  title: Schema.String,
+const Shot = {
   width: Schema.Int,
   height: Schema.Int,
   /** How many colours the picture has, and the share of the most common one. */
   color: Schema.Int,
-  share: Schema.Finite,
+  share: Schema.Finite
+}
+const SceneLook = Schema.Struct({
+  ...Shot,
+  name: Schema.String,
+  /** How wide the window is inside its frame. */
+  client: Schema.Int,
+  /** The share of the picture that differs from the one before. */
+  change: Schema.Finite
+})
+export type SceneLook = typeof SceneLook.Type
+const Look = Schema.Struct({
+  ...Shot,
+  title: Schema.String,
   /** Whether the app still ran after its picture was taken. */
   alive: Schema.Boolean,
   /** What the app ended with when its window was closed. Null when it went on. */
   exit: Schema.NullOr(Schema.Int),
   /** Helpers that were still there some seconds later. */
-  left: Schema.Int
+  left: Schema.Int,
+  scene: Schema.Array(SceneLook)
 })
 export type Look = typeof Look.Type
 
@@ -156,15 +169,18 @@ export const ReadLook = (text: string) =>
   )
 
 /** A blank window has one to three colours. Drawn text alone brings more shades than this. */
-const Drawn = { COLOR: 24, SHARE: 0.98 } as const
+const Drawn = { COLOR: 24, SHARE: 0.98, CHANGE: 0.001 } as const
+
+const blank = ({ color, share }: { readonly color: number; readonly share: number }) =>
+  color < Drawn.COLOR || share > Drawn.SHARE
+    ? [`the window is blank: ${color} colours, ${(share * 100).toFixed(1)}% of it in one.`]
+    : []
 
 /** `data` names the files in the data folder afterwards. Only a helper that came up makes its lock there. */
 export const LookProblem = (look: Look, data: ReadonlyArray<string>): ReadonlyArray<string> => {
   const problem: string[] = []
   if (look.width === 0 || look.height === 0) problem.push("There was no window.")
-  else if (look.color < Drawn.COLOR || look.share > Drawn.SHARE) {
-    problem.push(`The window is blank: ${look.color} colours, ${(look.share * 100).toFixed(1)}% of it in one.`)
-  }
+  else problem.push(...blank(look))
   if (!look.alive) problem.push("The window ended by itself.")
   else if (look.exit === null) problem.push("Closing the window did not end the app.")
   else if (look.exit !== 0) problem.push(`Closing the window ended the app with ${look.exit}.`)
@@ -172,3 +188,73 @@ export const LookProblem = (look: Look, data: ReadonlyArray<string>): ReadonlyAr
   if (!data.includes(DataPath.LOCK)) problem.push("The window's helper never opened its data folder.")
   return problem
 }
+
+/** Keys as Windows numbers them. Ctrl and Alt are the left ones, because the right Alt types letters in some countries. */
+const Key = {
+  escape: 0x1b,
+  up: 0x26,
+  down: 0x28,
+  delete: 0x2e,
+  o: 0x4f,
+  s: 0x53,
+  y: 0x59,
+  ctrl: 0xa2,
+  alt: 0xa4
+} as const
+
+/** What is done to the window before its next picture: its new width, then a click, then keys. */
+export interface Scene {
+  readonly name: string
+  readonly width: number
+  readonly click?: readonly [x: number, y: number]
+  readonly key: ReadonlyArray<ReadonlyArray<keyof typeof Key>>
+}
+
+const Width = { USUAL: 1080, SMALLEST: 960 } as const
+/** The middle of the menu button, which stands in the upper left corner. */
+const MenuButton = [28, 26] as const
+
+/**
+ * A walk through the window over the scripted helper, whose bucket `photo` has long names in Latin and Thai letters.
+ * Rows are reached by arrows: the second one is a Thai folder, the fifth a long Latin name and the tenth `notes.txt`.
+ */
+export const Scene: ReadonlyArray<Scene> = [
+  { name: "sidebar", width: Width.USUAL, key: [["down"], ["down"], ["down"], ["ctrl", "o"]] },
+  { name: "sidebar-hidden", width: Width.USUAL, key: [["ctrl", "alt", "s"]] },
+  { name: "smallest-sidebar-hidden", width: Width.SMALLEST, key: [] },
+  { name: "smallest-sidebar", width: Width.SMALLEST, key: [["ctrl", "alt", "s"]] },
+  { name: "menu", width: Width.SMALLEST, click: MenuButton, key: [] },
+  { name: "question-thai", width: Width.SMALLEST, key: [["escape"], ["down"], ["down"], ["delete"]] },
+  { name: "question-long", width: Width.SMALLEST, key: [["escape"], ["down"], ["down"], ["down"], ["delete"]] },
+  {
+    name: "preview",
+    width: Width.SMALLEST,
+    key: [["escape"], ["down"], ["down"], ["down"], ["down"], ["down"], ["ctrl", "y"]]
+  },
+  {
+    name: "preview-long",
+    width: Width.SMALLEST,
+    key: [["escape"], ["up"], ["up"], ["up"], ["up"], ["up"], ["ctrl", "y"]]
+  }
+]
+
+/** The same for `deploy/window.ps1`, which knows numbers only. */
+export const ScenePlay = (scene: ReadonlyArray<Scene>) =>
+  scene.map(({ click = [], key, name, width }) => ({
+    name,
+    width,
+    click,
+    key: key.map((chord) => chord.map((one) => Key[one]))
+  }))
+
+/** Says which pictures need a second look. It cannot say whether they are right. */
+export const SceneProblem = (wanted: ReadonlyArray<Scene>, seen: ReadonlyArray<SceneLook>): ReadonlyArray<string> =>
+  wanted.flatMap(({ name, width }) => {
+    const look = seen.find((one) => one.name === name)
+    if (!look) return [`${name}: there is no picture.`]
+    return [
+      ...blank(look),
+      ...(look.change < Drawn.CHANGE ? ["it looks like the picture before it."] : []),
+      ...(look.client === width ? [] : [`the window is ${look.client} wide and not ${width}.`])
+    ].map((problem) => `${name}: ${problem}`)
+  })

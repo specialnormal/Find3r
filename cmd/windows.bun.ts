@@ -19,6 +19,9 @@ import {
   PackageFolder,
   ProgramProblem,
   ReadLook,
+  Scene,
+  ScenePlay,
+  SceneProblem,
   WindowsError
 } from "./windows"
 
@@ -29,6 +32,7 @@ import {
  *   build  the window, the compiled helper and the licences into .build/windows/Find3r
  *   pack   that folder into .build/release/Find3r-<version>-windows-x64.zip, and checks what a person unpacks
  *   look   opens the unpacked app, takes its picture into .eval/windows and closes it
+ *   scene  opens it again with the scripted helper, uses it and takes more pictures into .eval/windows
  */
 
 const root = resolve(import.meta.dirname, "..")
@@ -36,6 +40,7 @@ const Folder = {
   WORK: join(root, ".build/windows"),
   RELEASE: join(root, ".build/release"),
   EVIDENCE: join(root, ".eval/windows"),
+  TARGET: process.env["CARGO_TARGET_DIR"] ?? join(homedir(), ".cache", "find3r-gpui-target"),
   /** Where the package is unpacked: people have spaces and other scripts in their folder names. */
   UNPACKED: join(root, ".build/windows/แกะแล้ว new folder"),
   KIT: "C:\\Program Files (x86)\\Windows Kits\\10\\bin"
@@ -63,6 +68,8 @@ const HelperFlag = [
   "--windows-description=Find3r helper"
 ]
 const ScriptFlag = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+const LiveFlag = ["x", "--bun", "vitest", "run", "--config", "vitest.live.config.ts", "cmd/helper.bun.test.ts"]
+const FakeFlag = ["build", "--locked", "--quiet", "--manifest-path", Source.MANIFEST, "--bin", "find3r-fake"]
 /** Good only for the empty data folders of these checks. It keeps them away from the user's own key. */
 const CheckKey = "0".repeat(64)
 
@@ -82,6 +89,21 @@ const plainEnv = (own: Readonly<Record<string, string>>) => ({
   ...own
 })
 
+const run = Effect.fnUntraced(function* (
+  command: string,
+  option: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>
+) {
+  const child = yield* ChildProcess.make(command, option, {
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+    env
+  })
+  const code = yield* child.exitCode
+  if (code !== 0) return yield* new WindowsError({ message: `${command} ended with ${code}.` })
+}, Effect.scoped)
+
 /** The shader compiler of the newest Windows SDK. GPUI itself looks for one version only. */
 const findShaderCompiler = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
@@ -96,18 +118,13 @@ const findShaderCompiler = Effect.gen(function* () {
 const buildWindow = Effect.fnUntraced(function* (output: string) {
   const file = yield* FileSystem.FileSystem
   const shader = process.env["GPUI_FXC_PATH"] ?? (yield* findShaderCompiler)
-  const target = process.env["CARGO_TARGET_DIR"] ?? join(homedir(), ".cache", "find3r-gpui-target")
-  const child = yield* ChildProcess.make("cargo", ["build", ...CargoFlag], {
-    stdin: "ignore",
-    stdout: "inherit",
-    stderr: "inherit",
-    env: { CARGO_TARGET_DIR: target, GPUI_FXC_PATH: shader },
-    extendEnv: true
+  yield* run("cargo", ["build", ...CargoFlag], {
+    ...process.env,
+    CARGO_TARGET_DIR: Folder.TARGET,
+    GPUI_FXC_PATH: shader
   })
-  const code = yield* child.exitCode
-  if (code !== 0) return yield* new WindowsError({ message: `cargo ended with ${code}.` })
-  yield* file.copyFile(join(target, "release", "find3r-gpui.exe"), output)
-}, Effect.scoped)
+  yield* file.copyFile(join(Folder.TARGET, "release", "find3r-gpui.exe"), output)
+})
 
 const build = Effect.gen(function* () {
   yield* windowsOnly
@@ -197,6 +214,8 @@ const pack = Effect.gen(function* () {
   yield* Console.log("The package holds its four files, of this version. Now its helper answers.")
   const answer = AnswerProblem(yield* askHelper(Folder.UNPACKED), version)
   yield* refuse(answer === undefined ? [] : [answer])
+  // The same program again, with a real provider and a download.
+  yield* run("bun", LiveFlag, { ...process.env, FIND3R_HELPER: unpacked(PackageFile.HELPER) })
 
   yield* file.makeDirectory(Folder.RELEASE, { recursive: true })
   yield* file.rename(archive, join(Folder.RELEASE, name))
@@ -204,39 +223,67 @@ const pack = Effect.gen(function* () {
   yield* Console.log(`${join(Folder.RELEASE, name)} ${Math.round(Number(size) / 1_000_000)} MB`)
 })
 
-const look = Effect.gen(function* () {
+const requirePackage = Effect.gen(function* () {
   yield* windowsOnly
   const file = yield* FileSystem.FileSystem
   const window = join(Folder.UNPACKED, PackageFolder, PackageFile.WINDOW)
   if (!(yield* file.exists(window))) return yield* new WindowsError({ message: "Run bun run pack:windows first." })
-  const [picture, report] = [join(Folder.EVIDENCE, "window.png"), join(Folder.EVIDENCE, "window.json")]
-  yield* file.remove(Folder.EVIDENCE, { recursive: true, force: true })
   yield* file.makeDirectory(Folder.EVIDENCE, { recursive: true })
-  const data = join(Folder.UNPACKED, "look")
+  return window
+})
+
+/** Opens the unpacked app, and leaves `<name>.png` and `<name>.json`. */
+const photograph = Effect.fnUntraced(function* (
+  name: string,
+  option: ReadonlyArray<string>,
+  own: Readonly<Record<string, string>>
+) {
+  const file = yield* FileSystem.FileSystem
+  const window = yield* requirePackage
+  const [picture, report] = [join(Folder.EVIDENCE, `${name}.png`), join(Folder.EVIDENCE, `${name}.json`)]
+  yield* Effect.forEach([picture, report], (path) => file.remove(path, { force: true }), { discard: true })
+  const data = join(Folder.UNPACKED, name)
   yield* file.remove(data, { recursive: true, force: true })
-  const child = yield* ChildProcess.make(
+  yield* run(
     "powershell.exe",
-    [...ScriptFlag, join(root, Source.CAMERA), "-Program", window, "-Picture", picture, "-Report", report],
-    {
-      stdin: "ignore",
-      stdout: "inherit",
-      stderr: "inherit",
-      env: plainEnv({ FIND3R_DATA_DIR: data, FIND3R_MASTER_KEY: CheckKey, RUST_BACKTRACE: "1" })
-    }
+    [...ScriptFlag, join(root, Source.CAMERA), "-Program", window, "-Picture", picture, "-Report", report, ...option],
+    plainEnv({ FIND3R_DATA_DIR: data, FIND3R_MASTER_KEY: CheckKey, RUST_BACKTRACE: "1", ...own })
   )
-  const code = yield* child.exitCode
-  if (code !== 0) return yield* new WindowsError({ message: `${Source.CAMERA} ended with ${code}.` })
   const seen = yield* ReadLook(yield* file.readFileString(report))
   yield* Console.log(`${picture} ${JSON.stringify(seen)}`)
-  yield* refuse(LookProblem(seen, yield* file.readDirectory(data).pipe(Effect.orElseSucceed(() => []))))
-}).pipe(Effect.scoped, Effect.timeout("3 minutes"))
+  return { seen, data: yield* file.readDirectory(data).pipe(Effect.orElseSucceed(() => [])) }
+}, Effect.timeout("3 minutes"))
+
+const look = Effect.gen(function* () {
+  const { data, seen } = yield* photograph("window", [], {})
+  yield* refuse(LookProblem(seen, data))
+})
+
+/**
+ * For a person to look at. Real keys depend on the window being in front, so a picture that seems wrong is only said.
+ * A window that ends by itself is a fault whatever happened to the keys.
+ */
+const scene = Effect.gen(function* () {
+  yield* requirePackage
+  const file = yield* FileSystem.FileSystem
+  yield* run("cargo", FakeFlag, { ...process.env, CARGO_TARGET_DIR: Folder.TARGET })
+  const play = join(Folder.WORK, "scene.json")
+  yield* file.writeFileString(play, JSON.stringify(ScenePlay(Scene)))
+  const { seen } = yield* photograph("scene", ["-Scene", play], {
+    FIND3R_SERVICE: join(Folder.TARGET, "debug", "find3r-fake.exe")
+  })
+  for (const problem of SceneProblem(Scene, seen.scene))
+    yield* Console.log(`::warning title=Windows picture::${problem}`)
+  if (!seen.alive) return yield* new WindowsError({ message: "The window ended by itself." })
+})
 
 const program = Effect.gen(function* () {
   const name = Bun.argv[2]
   if (name === "build") yield* build
   else if (name === "pack") yield* pack
   else if (name === "look") yield* look
-  else return yield* new WindowsError({ message: "Name a step: build, pack or look." })
+  else if (name === "scene") yield* scene
+  else return yield* new WindowsError({ message: "Name a step: build, pack, look or scene." })
 })
 
 BunRuntime.runMain(Effect.provide(program, BunServices.layer))

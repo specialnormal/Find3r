@@ -1,0 +1,35 @@
+# Fills the Cargo cache of the Windows job. A cache counts for every branch only when main saved it, and while
+# deploy/release.json leaves Windows out, no release runs that job on main. No other workflow waits for this one, so it
+# can hold up nothing. After a new Rust version in build.yml, start it by hand.
+name: Cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - app/desktop/gpui/Cargo.lock
+      - .cargo/config.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build.yml
+    with:
+      lint: false
+      test: false
+      smoke: false
+      server: false
+      mac: false
+      windows: true
+      windows_archive: false
+      collect: false
+      trial_version: false
+      save_cache: true

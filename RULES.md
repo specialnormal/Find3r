@@ -589,19 +589,29 @@ only call them and the scripts in `deploy/`.
   and opens it. The window's icon and version come from the crate's own `build.rs`, the helper's from Bun. The C runtime is
   linked in ([`.cargo/config.toml`](.cargo/config.toml)), because not every Windows has it. The check unpacks the zip into
   a folder with a space and Thai letters, and wants exactly four files, the right version, no console, no import of the C
-  runtime, and an answer from the helper. Enforced by [`windows.test.ts`](cmd/windows.test.ts) and `pack:windows`.
+  runtime, an answer from the helper, and a download by it ([`helper.bun.test.ts`](cmd/helper.bun.test.ts)). Enforced by [`windows.test.ts`](cmd/windows.test.ts) and `pack:windows`.
 - **One picture of the unpacked Windows app is required.** `smoke:windows` starts it with the real helper, asks the window
   to draw itself ([`window.ps1`](deploy/window.ps1)), refuses a blank picture, and closes it. The app must end with 0 and
   take its helper with it. The helper's lock in the data folder proves that the window really started it, since a window
   that shows an error is not blank either.
+- **More pictures are for a person to look at.** `scene:windows` opens the unpacked app with `find3r-fake`, walks through
+  `Scene` in [`windows.ts`](cmd/windows.ts) and takes a picture after each step. The keys are real, because GPUI asks the
+  keyboard whether Ctrl is held, and a posted message does not say so. Real keys go to whatever is in front, so a picture
+  that is blank or did not change is a warning. Only an app that ends by itself or a script that breaks fails the job. Dragging
+  from Explorer, the system's file dialog and Snap are not in it, because other programs own them.
+  [`column.rs`](app/desktop/gpui/tests/column.rs) and [`host.rs`](app/desktop/gpui/tests/host.rs) check our side.
 - `deploy/icon.ico` is tracked, because Windows has no tool that draws an SVG. [`icon.ts`](cmd/icon.ts) holds the digest of
   the drawing it was made from, and a test compares them.
+- **[`cache.yml`](.github/workflows/cache.yml) fills the Cargo cache of the Windows job.** Branches read only what `main`
+  saved, and `main` runs that job in a release alone, which leaves Windows out for now. So it runs there when `Cargo.lock`
+  or `.cargo/config.toml` changes, and by hand after a new Rust version. Nothing waits for it. Enforced by
+  [`ci.test.ts`](cmd/ci.test.ts).
 - **[`deploy/release.json`](deploy/release.json) is the one switch for the Windows archive.** While `windows` is false, a
   release neither builds nor waits for Windows, a version pull request leaves its job out, and `collect` refuses the
   archive. Every other pull request still runs the job behind `Gate`. The switch is a file, because `release.bun.ts` must
-  read it from the commit it releases: a version that is published late is judged by its own files. To turn it on, empty
-  `PENDING` in the `windows` job of [`build.yml`](.github/workflows/build.yml), set it to true, and move the Windows part
-  of the README's download section into its table. Enforced by [`release.test.ts`](cmd/release.test.ts) and
+  read it from the commit it releases: a version that is published late is judged by its own files. To turn it on, set it
+  to true and move the Windows part of the README's download section into its table. `PENDING` in the `windows` job of
+  [`build.yml`](.github/workflows/build.yml) must be empty then. Enforced by [`release.test.ts`](cmd/release.test.ts) and
   [`ci.test.ts`](cmd/ci.test.ts).
 - **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real
   bundle and from the crates linked for that system, and the build fails for a package without a text or with a licence

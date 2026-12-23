@@ -16,7 +16,8 @@ import {
   PlanScope,
   ShardFile,
   VerifyCoverageMap,
-  VerifyShardUnion
+  VerifyShardUnion,
+  TraceImport
 } from "./ci"
 import { ReadSwitch, SwitchFile } from "./release"
 
@@ -237,6 +238,30 @@ it("lets a Windows step fail only while it waits for another branch, and never i
   expect(excused).toEqual(expect.arrayContaining(waiting ?? []))
   expect(job.match(/continue-on-error:/g)?.length).toBe(excused.length)
   if (Effect.runSync(ReadSwitch(readFileSync(SwitchFile, "utf8"))).windows) expect(waiting).toEqual([])
+})
+
+it("fills the Windows cache without running anything else, and only from main", () => {
+  const cache = readFileSync(".github/workflows/cache.yml", "utf8")
+  expect(cache).toContain("if: github.ref == 'refs/heads/main'")
+  expect(cache).toContain("uses: ./.github/workflows/build.yml")
+  const call = readFileSync(".github/workflows/build.yml", "utf8").split("\npermissions:")[0] ?? ""
+  const input = [...call.matchAll(/^ {6}(\w+):\n.*\n {8}type: boolean/gm)].map(([, name = ""]) => name)
+  expect(input).toEqual(expect.arrayContaining(Object.keys(allSlow)))
+  // Named one by one, because most of them are on when nobody says anything.
+  for (const name of input) expect(cache).toContain(`${name}: ${name === "windows" || name === "save_cache"}\n`)
+  // The cache belongs to these files, by the key in build.yml.
+  const key = /hashFiles\(([^)]+)\)/.exec(jobOf("build", "windows"))?.[1] ?? ""
+  for (const [, path = ""] of key.matchAll(/'([^']+)'/g)) expect(cache).toContain(`- ${path}\n`)
+})
+
+it("runs the live suites for whatever they import", () => {
+  const graph = buildRepoGraph()
+  const suite = walkFiles("cmd").filter((path) => path.endsWith(".bun.test.ts") && path !== "cmd/stop.bun.test.ts")
+  expect(suite.length).toBeGreaterThan(3)
+  for (const path of TraceImport(suite, readRepoFile)) {
+    const scope = PlanScope({ changed: [path], baseVerified: true, graph })
+    expect([scope.smoke, scope.windows], path).toEqual([true, true])
+  }
 })
 
 it("classifies every file imported or read by real tests and scripts as affecting that job", () => {

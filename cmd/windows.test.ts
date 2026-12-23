@@ -11,7 +11,10 @@ import {
   PackageFile,
   ProgramProblem,
   ReadLook,
-  ReadProgram
+  ReadProgram,
+  Scene,
+  SceneProblem,
+  ScenePlay
 } from "./windows"
 
 /** The parts of a Windows program that the checks read: its headers, and its version somewhere behind them. */
@@ -109,11 +112,22 @@ it("wants the first line of the helper to be the right answer", () => {
   }
 })
 
-const look = { title: "Find3r", width: 1096, height: 689, color: 353, share: 0.66, alive: true, exit: 0, left: 0 }
+const scene = { name: "menu", client: 960, width: 976, height: 689, color: 400, share: 0.6, change: 0.04 }
+const look = {
+  title: "Find3r",
+  width: 1096,
+  height: 689,
+  color: 353,
+  share: 0.66,
+  alive: true,
+  exit: 0,
+  left: 0,
+  scene: [scene]
+}
 it("tells a drawn window from a blank one", () => {
   expect(LookProblem(look, ["find3r.lock"])).toEqual([])
-  expect(LookProblem({ ...look, color: 2 }, ["find3r.lock"])[0]).toContain("blank")
-  expect(LookProblem({ ...look, share: 0.999 }, ["find3r.lock"])[0]).toContain("blank")
+  expect(LookProblem({ ...look, color: 2 }, ["find3r.lock"])[0]).toContain("the window is blank")
+  expect(LookProblem({ ...look, share: 0.999 }, ["find3r.lock"])[0]).toContain("the window is blank")
   expect(LookProblem({ ...look, width: 0, height: 0 }, ["find3r.lock"])[0]).toContain("no window")
   expect(LookProblem({ ...look, alive: false }, ["find3r.lock"])).toEqual(["The window ended by itself."])
   expect(LookProblem({ ...look, exit: 101 }, ["find3r.lock"])).toEqual(["Closing the window ended the app with 101."])
@@ -131,3 +145,26 @@ it.effect("reads the report of the photographer", () =>
     expect((yield* Effect.flip(ReadLook("Exception"))).message).toContain("report")
   })
 )
+
+it("tells the photographer which keys to press", () => {
+  const play = ScenePlay([
+    { name: "open", width: 1080, key: [["down"], ["ctrl", "o"]] },
+    { name: "menu", width: 960, click: [28, 26], key: [] }
+  ])
+  expect(play).toEqual([
+    { name: "open", width: 1080, click: [], key: [[0x28], [0xa2, 0x4f]] },
+    { name: "menu", width: 960, click: [28, 26], key: [] }
+  ])
+  // Each name becomes a file.
+  expect(new Set(Scene.map(({ name }) => name)).size).toBe(Scene.length)
+  for (const { name } of Scene) expect(name).toMatch(/^[a-z-]+$/)
+})
+
+it("doubts a scene that is blank, looks like the one before it or has another width", () => {
+  const wanted = [{ name: "menu", width: 960, key: [] }]
+  expect(SceneProblem(wanted, [scene])).toEqual([])
+  expect(SceneProblem(wanted, [])).toEqual(["menu: there is no picture."])
+  expect(SceneProblem(wanted, [{ ...scene, color: 1 }])[0]).toContain("menu: the window is blank")
+  expect(SceneProblem(wanted, [{ ...scene, change: 0.0001 }])).toEqual(["menu: it looks like the picture before it."])
+  expect(SceneProblem(wanted, [{ ...scene, client: 1080 }])).toEqual(["menu: the window is 1080 wide and not 960."])
+})

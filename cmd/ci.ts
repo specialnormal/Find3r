@@ -86,13 +86,21 @@ export const TraceImport = (
   return seen
 }
 
+/** What `bun run test:live` plays, without `cmd/stop.bun.test.ts`: that one imports the web app's server. */
+const LiveSuite = [
+  "cmd/adapter.bun.test.ts",
+  "cmd/gift.bun.test.ts",
+  "cmd/helper.bun.test.ts",
+  "cmd/start.bun.test.ts"
+] as const
+
 /** Entrypoints whose transitive local imports determine which slow CI jobs a `cmd/` or app file affects. */
 export const BuildImportGraph = (readFile: (path: string) => string | undefined): ImportGraph => ({
   smoke: TraceImport(
     [
       "cmd/smoke.bun.ts",
       "cmd/seed.bun.ts",
-      "cmd/adapter.bun.test.ts",
+      ...LiveSuite,
       "cmd/stop.bun.test.ts",
       "cmd/build-web.bun.ts",
       "cmd/notice.bun.ts",
@@ -106,16 +114,8 @@ export const BuildImportGraph = (readFile: (path: string) => string | undefined)
     readFile
   ),
   mac: TraceImport(["app/desktop/main.bun.ts", "cmd/notice.bun.ts"], readFile),
-  // It also runs the live suites. What cmd/stop.bun.test.ts imports is the web app's, which this job is not for.
   windows: TraceImport(
-    [
-      "app/desktop/main.bun.ts",
-      "cmd/notice.bun.ts",
-      "cmd/windows.bun.ts",
-      "cmd/icon.bun.ts",
-      "cmd/adapter.bun.test.ts",
-      "cmd/gift.bun.test.ts"
-    ],
+    ["app/desktop/main.bun.ts", "cmd/notice.bun.ts", "cmd/windows.bun.ts", "cmd/icon.bun.ts", ...LiveSuite],
     readFile
   )
 })
