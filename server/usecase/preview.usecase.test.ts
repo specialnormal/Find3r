@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest"
 import { Deferred, Effect, Fiber, Layer, Redacted } from "effect"
+import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { PreviewBound, PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
@@ -171,11 +172,15 @@ it.effect("never gives another app a cut copy, whatever was looked at before", (
     expect(new Set(path).size).toBe(3)
     // Every copy is reused.
     expect(yield* reads).toBe(3)
-    // What fits is the whole object, so one copy serves everybody.
+    // What fits is the whole object, so one copy serves both previews. Another app never gets that one.
     yield* seed("short.txt", 5)
-    const short = yield* Effect.forEach(Object.values(PreviewBound), (bound) => fetch("short.txt", bound))
-    expect(new Set(short.map((copy) => copy.path)).size).toBe(1)
-    expect(yield* reads).toBe(4)
+    const short = yield* Effect.forEach([PreviewBound.GALLERY, PreviewBound.LOOK, PreviewBound.NONE], (bound) =>
+      fetch("short.txt", bound)
+    )
+    const [gallery, look, given] = short.map((copy) => copy.path)
+    expect(look).toBe(gallery)
+    expect(given).not.toBe(gallery)
+    expect(yield* reads).toBe(5)
   }).pipe(Effect.provide(layer))
 )
 
@@ -211,7 +216,7 @@ it.effect("holds no more copies than it may, and never drops one that somebody m
     // A dropped one is read again.
     yield* fetch("0.png", PreviewBound.GALLERY)
     expect(yield* left).toEqual(["0.png", "e.png", "n.png"])
-    // What another app was given stays, also when a preview had made it.
+    // What another app was given stays.
     yield* fetch("0.png")
     for (const key of name.slice(5)) yield* fetch(key, PreviewBound.GALLERY)
     expect(yield* left).toContain("0.png")
@@ -220,24 +225,68 @@ it.effect("holds no more copies than it may, and never drops one that somebody m
   )
 )
 
+it.effect("leaves a file alone once another app was given it", () =>
+  Effect.gen(function* () {
+    const disk = yield* DiskMemory
+    const text = (path: string) => Effect.map(disk.byte(path), (byte) => new TextDecoder().decode(byte))
+    const write = (path: string, value: string) =>
+      Effect.andThen(TestClock.adjust("1 second"), disk.plant(path, new TextEncoder().encode(value)))
+    const upload = (value: string) =>
+      Effect.flatMap(S3Memory, (memory) =>
+        memory.seed(endpoint, bucket, [{ key: ObjectKey.make("a.txt"), byte: new TextEncoder().encode(value) }])
+      )
+    yield* upload("hello")
+    // Whether a preview or the other app comes first.
+    const early = yield* fetch("a.txt", PreviewBound.GALLERY)
+    const first = yield* fetch("a.txt")
+    expect((yield* fetch("a.txt")).path).toBe(first.path)
+    yield* write(first.path, "edits")
+    for (const bound of [PreviewBound.GALLERY, PreviewBound.LOOK]) {
+      const shown = yield* fetch("a.txt", bound)
+      expect([shown.path, yield* text(shown.path)]).toEqual([early.path, "hello"])
+    }
+    // Opened again it is the object, and the edited file is still there, as it is after a change at the provider.
+    const second = yield* fetch("a.txt")
+    expect([second.path === first.path, yield* text(second.path)]).toEqual([false, "hello"])
+    yield* upload("other")
+    for (const bound of Object.values(PreviewBound)) {
+      expect(yield* text((yield* fetch("a.txt", bound)).path)).toBe("other")
+    }
+    expect([yield* text(first.path), yield* text(second.path)]).toEqual(["edits", "hello"])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("leaves nothing behind when a file for another app does not arrive", () =>
+  Effect.gen(function* () {
+    const [disk, memory] = [yield* DiskMemory, yield* S3Memory]
+    yield* seed("a.txt", 5)
+    yield* memory.fail({ after: 1 })
+    expect(yield* Effect.flip(fetch("a.txt"))).toMatchObject({ _tag: "ProviderError" })
+    expect(yield* disk.path).toEqual([])
+    yield* memory.heal
+    expect(yield* disk.byte((yield* fetch("a.txt")).path)).toHaveLength(5)
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("downloads once and again only after a change, under a safe name", () =>
   Effect.gen(function* () {
     yield* seed("x/a%5Cb.png", 5)
     const disk = yield* DiskMemory
-    const [first, second] = yield* Effect.all([fetch("x/a%5Cb.png"), fetch("x/a%5Cb.png")], { concurrency: 2 })
+    const show = (key: string) => fetch(key, PreviewBound.LOOK)
+    const [first, second] = yield* Effect.all([show("x/a%5Cb.png"), show("x/a%5Cb.png")], { concurrency: 2 })
     expect(second).toEqual(first)
     expect(first.path).toMatch(/\/a_b\.png$/)
     expect(yield* disk.byte(first.path)).toEqual(new Uint8Array(5))
     expect(yield* reads).toBe(1)
     yield* seed("x/a%5Cb.png", 6)
-    expect((yield* fetch("x/a%5Cb.png")).path).toBe(first.path)
+    expect((yield* show("x/a%5Cb.png")).path).toBe(first.path)
     expect(yield* disk.byte(first.path)).toHaveLength(6)
-    // Another app wrote over the copy.
+    // Somebody cut the copy short.
     yield* disk.plant(first.path, new Uint8Array(1))
-    yield* fetch("x/a%5Cb.png")
+    yield* show("x/a%5Cb.png")
     expect(yield* disk.byte(first.path)).toHaveLength(6)
     yield* seed("y/a%5Cb.png", 1)
-    expect((yield* fetch("y/a%5Cb.png")).path).not.toBe(first.path)
+    expect((yield* show("y/a%5Cb.png")).path).not.toBe(first.path)
   }).pipe(Effect.provide(layer))
 )
 

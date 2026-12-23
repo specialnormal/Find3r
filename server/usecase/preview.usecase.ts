@@ -8,7 +8,7 @@ import type { ObjectRef } from "@/shared/dto/object.dto"
 import type { PreviewRequest } from "@/shared/dto/preview.dto"
 
 import type { Call } from "../entity/call.entity"
-import type { DiskError } from "../entity/disk.entity"
+import type { DiskError, DiskVersion } from "../entity/disk.entity"
 import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -28,18 +28,31 @@ export class PreviewUsecase extends Context.Service<PreviewUsecase, PreviewUseca
 
 const toStateError = ({ detail }: DiskError) => new StateError({ reason: StateReason.WRITE, detail })
 
-/** One temporary copy, in a folder of its own so that every file keeps its name. */
-interface Copy {
+/** Every file has a folder of its own, so that it keeps its name. */
+interface Folder {
   readonly directory: string
   /** Closing it deletes the folder. */
   readonly scope: Scope.Closeable
+}
+
+/** One temporary copy for previews. */
+interface Copy extends Folder {
   /** Undefined until all bytes are there. */
   etag: string | undefined
   size: number
-  /** Another app was given it and may open it at any time, so it stays until the program ends. */
-  given: boolean
   /** Requests that write or answer with it now. */
   user: number
+}
+
+/**
+ * A file that another app was given. It belongs to the user from then on and may hold their edits, so nothing here
+ * shows it, writes to it or drops it before the program ends.
+ */
+interface Gift {
+  readonly directory: string
+  readonly etag: string
+  /** How it was when it was given. */
+  readonly written: DiskVersion
 }
 
 export interface PreviewCache {
@@ -60,6 +73,8 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
    * of it. The least recently used comes first.
    */
   const copy = new Map<string, Copy>()
+  /** The last file given for each object address. */
+  const gift = new Map<string, Gift>()
 
   /** Makes a copy the most recent one. */
   const touch = (address: string, own: Copy) => {
@@ -67,12 +82,12 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     copy.set(address, own)
   }
 
-  /** Makes room. What is in use, was given to another app or was only just shown stays. */
+  /** Makes room. What is in use or was only just shown stays. */
   const trim = Effect.gen(function* () {
     let [byte, count] = [0, 0]
     for (const [address, one] of Array.from(copy).toReversed()) {
       // Another request may have been here while the last folder was being deleted.
-      if (one.given || one.user > 0 || copy.get(address) !== one) continue
+      if (one.user > 0 || copy.get(address) !== one) continue
       byte += one.size
       if (one.etag !== undefined && (++count <= cache.count || byte <= cache.byte)) continue
       byte -= one.size
@@ -81,16 +96,17 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     }
   })
 
-  const makeCopy = Effect.gen(function* () {
+  const makeFolder = Effect.gen(function* () {
     const own = yield* Scope.fork(scope)
     const directory = yield* path.temporary.pipe(
       Scope.provide(own),
       Effect.mapError(toStateError),
       Effect.tapError(() => Scope.close(own, Exit.void))
     )
-    const fresh: Copy = { directory, scope: own, etag: undefined, size: 0, given: false, user: 0 }
-    return fresh
+    const folder: Folder = { directory, scope: own }
+    return folder
   })
+  const makeCopy = Effect.map(makeFolder, (folder): Copy => ({ ...folder, etag: undefined, size: 0, user: 0 }))
 
   /** The copy at an address while somebody works with it. The web server never comes here, so it makes no folder. */
   const hold = (address: string) =>
@@ -131,6 +147,32 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     const place = object.locate(connection, { bucket, key })
     const address = cut ? `${place}\n${size}` : place
     const name = SafeName(preview.name)
+    /** Writes exactly `size` bytes or fails. */
+    const write = Effect.fnUntraced(function* (directory: string, replace: DiskVersion | null) {
+      const range = cut ? { range: { start: 0, end: size - 1 } } : {}
+      const { body } = yield* object.read(connection, { bucket, key, version: head, ...range })
+      return yield* path.save({ directory, name, size, replace }, body)
+    }, Effect.scoped)
+    const fileIn = (directory: string) => Effect.map(path.exist(directory, [name]), ([found]) => found)
+
+    if (request.bound === PreviewBound.NONE) {
+      const give = Effect.gen(function* () {
+        const known = gift.get(place)
+        // Opening an object twice shows the file that is open already, unless the user has changed that one.
+        if (known?.etag === head.etag) {
+          const { size, modifiedEpoch } = known.written
+          const found = yield* fileIn(known.directory)
+          if (found?.size === size && found.modifiedEpoch === modifiedEpoch) return known.directory
+        }
+        const { directory, scope } = yield* makeFolder
+        const written = yield* write(directory, null).pipe(Effect.onError(() => Scope.close(scope, Exit.void)))
+        gift.set(place, { directory, etag: head.etag, written })
+        return directory
+      })
+      const directory = yield* mutex.run(`${place}\ngift`, give)
+      return { path: `${directory}/${name}`, preview }
+    }
+
     // Two spellings may be one object, and two remotes may lead to it. Its copy has one place.
     return yield* mutex.run(
       address,
@@ -138,20 +180,14 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
         Effect.gen(function* () {
           const own = yield* hold(address)
           const { directory } = own
-          const file = { path: `${directory}/${name}`, preview }
-          const [found] = yield* path.exist(directory, [name])
-          // Another app may have moved or changed the file it was given.
+          const found = yield* fileIn(directory)
           if (own.etag !== head.etag || found?.size !== size) {
             own.etag = undefined
-            const range = cut ? { range: { start: 0, end: size - 1 } } : {}
-            const { body } = yield* object.read(connection, { bucket, key, version: head, ...range })
-            // It writes exactly `size` bytes or fails.
-            yield* path.save({ directory, name, size, replace: found ?? null }, body)
+            yield* write(directory, found ?? null)
             own.etag = head.etag
             own.size = size
           }
-          if (request.bound === PreviewBound.NONE) own.given = true
-          return file
+          return { path: `${directory}/${name}`, preview }
         })
       )
     )
