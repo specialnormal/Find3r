@@ -1,0 +1,2 @@
+{"_tag":"Request","id":"1","tag":"JobResolve","payload":{"jobId":"3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22","resolution":{"questionId":"00000005-0000-4000-8000-000000000009","choice":"replace","everyItem":true}},"headers":[]}
+{"_tag":"Request","id":"2","tag":"JobResolve","payload":{"jobId":"3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22","resolution":{"questionId":"00000005-0000-4000-8000-000000000001","choice":"keep-both","everyItem":false}},"headers":[]}

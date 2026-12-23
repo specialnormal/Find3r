@@ -1,0 +1,3 @@
+# LF on every system. Git for Windows would otherwise turn it into CRLF, and the recorded frames, the notices and the
+# texts that are compared by their digest would then differ from what was recorded.
+* text=auto eol=lf

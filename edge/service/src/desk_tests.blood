@@ -1,0 +1,105 @@
+namespace service
+
+const HOME_ID: str = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
+
+fn save_line(place: str, look: str) -> str {
+    "{\"_tag\":\"Request\",\"id\":\"7\",\"tag\":\"DeskSave\",\"payload\":{\"place\":$place,\"look\":$look},\"headers\":[]}"
+}
+
+const LOOK: str = "{\"view\":\"gallery\",\"field\":\"size\",\"order\":\"descending\",\"group\":\"modified\",\"iconSize\":\"large\",\"itemInfo\":false,\"detail\":true}"
+
+test "a sent desk comes back the same" {
+    let place = "{\"_tag\":\"Folder\",\"location\":{\"remoteId\":\"$HOME_ID\",\"bucket\":\"photo\",\"prefix\":\"trip/%E0%B8%81/\"}}"
+    let .Some(desk) = desk_sent(save_line(place, LOOK)) else { assert false; return }
+    assert desk_json(desk) == "{\"place\":$place,\"look\":$LOOK}"
+    assert desk_saved(desk_json(desk)) == desk
+}
+
+test "a payload that breaks the contract is not ours" {
+    assert desk_sent(save_line("null", LOOK)).is_some()
+    assert desk_sent(save_line("{\"_tag\":\"Remote\",\"remoteId\":\"x\"}", LOOK)).is_none()
+    assert desk_sent(save_line("null", LOOK.replace("gallery", "tree"))).is_none()
+    assert desk_sent(save_line("null", LOOK.replace("false", "0"))).is_none()
+    assert !needs_lock(save_line("null", "{}"))
+}
+
+test "one unknown value of a saved desk costs only itself" {
+    let desk = desk_saved("{\"place\":{\"_tag\":\"Tab\"},\"look\":{\"view\":\"tree\",\"group\":\"kind\",\"detail\":false}}")
+    assert desk.place == Place.Nowhere
+    assert desk.look.view == "list"
+    assert desk.look.group == "kind"
+    assert desk.look.detail == false
+    assert desk.look.item_info
+    assert desk_saved("") == Desk {}
+    assert desk_saved("no document") == Desk {}
+}
+
+test "a prefix has one spelling" {
+    assert is_prefix("")
+    assert is_prefix("a/b-c_d.e~/")
+    assert is_prefix("%20/")
+    assert !is_prefix("a")
+    assert !is_prefix("%2f/")
+    assert !is_prefix("%41/")
+    assert !is_prefix(" /")
+    assert !is_prefix("%2")
+}
+
+test "names are checked as in the contract" {
+    assert is_uuid(HOME_ID)
+    assert !is_uuid("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d1g")
+    assert !is_uuid("0b9f2c5e-6d0a-0c57-9a53-0f3c3c1a7d11")
+    assert !is_uuid("0b9f2c5e-6d0a-4c57-7a53-0f3c3c1a7d11")
+    assert is_uuid("00000000-0000-0000-0000-000000000000")
+    assert is_uuid("FFFFFFFF-FFFF-FFFF-FFFF-ffffffffffff")
+    assert is_bucket("217-cluster.postgres")
+    assert !is_bucket("a")
+    assert !is_bucket("-ab")
+    assert !is_bucket("a/b")
+}
+
+test "lines are taken whole and the rest is kept" {
+    let held = std.bytes.Bytes.new()
+    held.push_str("one\ntwo\nth")
+    let first = drain_lines(mut held)
+    assert first.len() == 2
+    assert std.text.from_utf8_slice(first[1])? == "two\n"
+    held.push_str("ree\n")
+    let second = drain_lines(mut held)
+    assert std.text.from_utf8_slice(second[0])? == "three\n"
+    assert held.is_empty()
+}
+
+test "only requests are calls, and only the named exit ends one" {
+    assert call_of("{\"_tag\":\"Ack\",\"requestId\":\"1\"}").is_none()
+    assert call_of("no frame").is_none()
+    let .Some(call) = call_of(request("9", "AppStatus")) else { assert false; return }
+    assert call.id == "9" && call.tag == "AppStatus"
+    assert ends(success("edge:ready", "null"), "edge:ready")
+    assert !ends(success("1", "null"), "edge:ready")
+    assert !ends("{\"_tag\":\"Chunk\",\"requestId\":\"edge:ready\"}", "edge:ready")
+}
+
+test "the desk is written privately and answered" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("find3r")?
+        let path = folder.path().clone()
+        provide { DeskRepository.Disk(path.clone()) } {
+            assert answer(request("1", "DeskRecall")) == .Some(success("1", desk_json(Desk {})))
+            assert answer(save_line("null", LOOK)) == .Some(success("7", "null"))
+            assert answer(request("2", "DeskRecall")) == .Some(success("2", "{\"place\":null,\"look\":$LOOK}"))
+            assert answer(request("3", "RemoteList")).is_none()
+        }
+        let kept = std.sys.Fs.list(path) ?? []
+        assert kept.len() == 1
+        std.r#test.TempDir.close(move folder)?
+    }
+}
+
+test "a write that fails is told without its path" {
+    provide { std.sys.Host } {
+        provide { DeskRepository.Disk("/nowhere/at/all") } {
+            assert answer(save_line("null", LOOK)) == .Some(state_failure("7", "write", "Cannot write desk.json"))
+        }
+    }
+}

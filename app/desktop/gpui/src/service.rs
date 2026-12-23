@@ -1,0 +1,306 @@
+//! The helper process: one writer thread, one reader thread, requests multiplexed by id.
+use crate::wire::{self, Failure, Reply};
+use async_channel::{Receiver, Sender};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+};
+
+/// Replaces the bundled helper during development.
+pub const OVERRIDE: &str = "FIND3R_SERVICE";
+/// Where the package puts the helper, seen from the folder of the window's program.
+const BUNDLED: &str = if cfg!(windows) {
+    "find3r-service.exe"
+} else {
+    "../Resources/find3r-service"
+};
+
+pub fn program() -> PathBuf {
+    if let Some(path) = std::env::var_os(OVERRIDE).filter(|path| !path.is_empty()) {
+        return path.into();
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(BUNDLED)))
+        .unwrap_or_else(|| BUNDLED.into())
+}
+
+/// Windows would open a console beside the window for a helper that is a console program.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static SPAWN: Mutex<()> = Mutex::new(());
+
+type Event = Result<Vec<Value>, Result<Value, Failure>>;
+
+/// The request that takes back what an unwanted answer made.
+pub type Undo = fn(&Value) -> Option<(&'static str, Value)>;
+
+#[derive(Default)]
+struct Table {
+    open: HashMap<String, Sender<Event>>,
+    /// Interrupted requests whose answer may already be on its way.
+    late: HashMap<String, Undo>,
+    dead: bool,
+}
+
+struct Shared {
+    table: Mutex<Table>,
+    line: mpsc::Sender<String>,
+    next: AtomicU64,
+}
+
+impl Shared {
+    /// A panic elsewhere must not take the connection down with it.
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Sends a request nobody waits for.
+    fn tell(&self, (tag, payload): (&str, Value)) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
+        let _ = self.line.send(wire::request(&id, tag, payload));
+    }
+}
+
+/// Dropping the last handle closes the helper's stdin, which ends the helper.
+#[derive(Clone)]
+pub struct Service(Arc<Shared>);
+
+impl Service {
+    /// The receiver yields once, when this helper dies. The reason is for a log.
+    pub fn start(program: PathBuf) -> (Self, Receiver<String>) {
+        let (line, lines) = mpsc::channel::<String>();
+        let (death, died) = async_channel::bounded(1);
+        let shared = Arc::new(Shared {
+            table: Mutex::default(),
+            line,
+            next: AtomicU64::new(1),
+        });
+        // macOS cannot open a pipe and close it to other children in one step. Without the lock, a helper started at
+        // the same moment could inherit this one's output, and its end would go unnoticed.
+        let alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut command = Command::new(&program);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        let child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // Diagnostics go where the app's own go, never into the window.
+            .stderr(Stdio::inherit())
+            .spawn();
+        drop(alone);
+        match child {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    std::thread::spawn(move || {
+                        for line in lines {
+                            if writeln!(stdin, "{line}")
+                                .and_then(|()| stdin.flush())
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                }
+                // Weak, so that a running reader does not keep the helper alive.
+                let table = Arc::downgrade(&shared);
+                std::thread::spawn(move || {
+                    let reason = read(&mut child, |reply| {
+                        if let Some(shared) = table.upgrade() {
+                            let back = shared.table().route(reply);
+                            if let Some(back) = back {
+                                shared.tell(back);
+                            }
+                        }
+                    });
+                    let status = child.wait();
+                    if let Some(shared) = table.upgrade() {
+                        shared.table().end();
+                    }
+                    let _ = death.try_send(format!("{reason} ({status:?})"));
+                });
+            }
+            Err(error) => {
+                shared.table().end();
+                let _ = death.try_send(format!("{}: {error}", program.display()));
+            }
+        }
+        (Self(shared), died)
+    }
+
+    fn open(&self, tag: &str, payload: Value) -> Stream {
+        let id = self.0.next.fetch_add(1, Ordering::Relaxed).to_string();
+        let (tx, events) = async_channel::unbounded();
+        let mut table = self.0.table();
+        if table.dead {
+            let _ = tx.try_send(Err(Err(Failure::Dead)));
+        } else {
+            table.open.insert(id.clone(), tx);
+            let _ = self.0.line.send(wire::request(&id, tag, payload));
+        }
+        drop(table);
+        Stream {
+            shared: self.0.clone(),
+            id,
+            events,
+            done: false,
+            undo: None,
+        }
+    }
+
+    /// Dropping the future interrupts the request.
+    pub fn call(
+        &self,
+        tag: &str,
+        payload: Value,
+    ) -> impl Future<Output = Result<Value, Failure>> + use<> {
+        self.call_or_undo(tag, payload, None)
+    }
+    /// As [`Self::call`], for a request that makes something. An answer that comes when nobody waits any more is undone.
+    pub fn call_or_undo(
+        &self,
+        tag: &str,
+        payload: Value,
+        undo: Option<Undo>,
+    ) -> impl Future<Output = Result<Value, Failure>> + use<> {
+        let mut stream = self.open(tag, payload);
+        stream.undo = undo;
+        async move {
+            loop {
+                match stream.event().await {
+                    Ok(_) => {}
+                    Err(exit) => return exit,
+                }
+            }
+        }
+    }
+
+    pub fn stream(&self, tag: &str, payload: Value) -> Stream {
+        self.open(tag, payload)
+    }
+}
+
+/// An open request. Dropping it before the end interrupts it in the helper.
+pub struct Stream {
+    shared: Arc<Shared>,
+    id: String,
+    events: Receiver<Event>,
+    done: bool,
+    undo: Option<Undo>,
+}
+
+impl Stream {
+    async fn event(&mut self) -> Event {
+        let event = self.events.recv().await.unwrap_or(Err(Err(Failure::Dead)));
+        match event {
+            // Acknowledged on arrival here, so an idle consumer holds the helper back.
+            Ok(_) => {
+                let _ = self.shared.line.send(wire::ack(&self.id));
+            }
+            Err(_) => self.done = true,
+        }
+        event
+    }
+
+    /// `None` after a normal end. An error is always the last item.
+    pub async fn next(&mut self) -> Option<Result<Vec<Value>, Failure>> {
+        if self.done {
+            return None;
+        }
+        match self.event().await {
+            Ok(values) => Some(Ok(values)),
+            Err(Ok(_)) => None,
+            Err(Err(failure)) => Some(Err(failure)),
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let mut table = self.shared.table();
+        if table.open.remove(&self.id).is_some() {
+            if let Some(undo) = self.undo {
+                table.late.insert(self.id.clone(), undo);
+            }
+            let _ = self.shared.line.send(wire::interrupt(&self.id));
+        } else if let Some(undo) = self.undo {
+            // It came, but nobody has read it.
+            while let Ok(event) = self.events.try_recv() {
+                if let Err(Ok(value)) = event
+                    && let Some(back) = undo(&value)
+                {
+                    self.shared.tell(back);
+                }
+            }
+        }
+    }
+}
+
+impl Table {
+    /// Returns what must be sent to undo an answer that nobody waits for any more.
+    fn route(&mut self, reply: Reply) -> Option<(&'static str, Value)> {
+        match reply {
+            Reply::Chunk(id, values) => {
+                if let Some(tx) = self.open.get(&id) {
+                    let _ = tx.try_send(Ok(values));
+                }
+            }
+            Reply::Exit(id, exit) => {
+                if let Some(undo) = self.late.remove(&id) {
+                    return undo(&exit.ok()?);
+                }
+                self.finish(&id, exit)
+            }
+            Reply::Broken(ids, failure) => {
+                let ids = ids.unwrap_or_else(|| self.open.keys().cloned().collect());
+                for id in ids {
+                    self.finish(&id, Err(failure.clone()));
+                }
+            }
+            Reply::Ignored => {}
+        }
+        None
+    }
+    fn finish(&mut self, id: &str, exit: Result<Value, Failure>) {
+        if let Some(tx) = self.open.remove(id) {
+            let _ = tx.try_send(Err(exit));
+        }
+    }
+    fn end(&mut self) {
+        self.dead = true;
+        self.route(Reply::Broken(None, Failure::Dead));
+    }
+}
+
+/// Returns when the helper can no longer be trusted. Anything that is not a frame
+/// means replies may be lost, so it ends the helper rather than leaving a request open.
+fn read(child: &mut Child, mut route: impl FnMut(Reply)) -> String {
+    let Some(stdout) = child.stdout.take() else {
+        return "no stdout".into();
+    };
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let reason = loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break "closed".into(),
+            Ok(_) if line.trim().is_empty() => {}
+            Ok(_) => match wire::decode(&line) {
+                Ok(reply) => route(reply),
+                Err(error) => break format!("unreadable frame: {error}"),
+            },
+            Err(error) => break error.to_string(),
+        }
+    };
+    let _ = child.kill();
+    reason
+}

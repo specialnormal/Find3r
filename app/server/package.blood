@@ -1,9 +1,0 @@
-Package {
-    name: "web_server"
-    entry: "web_server.main"
-    deps: [
-        Dep { name: "shared", source: .Path { path: "../../shared" } }
-        Dep { name: "server", source: .Path { path: "../../server" } }
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    ]
-}

@@ -1,4 +1,6 @@
-name: Edge Prerelease
+# The Edge line: the app of the main line whose service is written in Blood. A push to `edge` publishes a prerelease.
+# ci.yml judges everything that Edge shares with the main line. RULES.md, "Edge", explains the parts.
+name: Edge
 
 on:
   push:
@@ -12,122 +14,101 @@ permissions:
 
 concurrency:
   group: edge-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
 
 env:
   BLOOD_VERSION: "0.0.19"
-  FIND3R_EDGE_VERSION: "0.3.0-edge.1"
+  FIND3R_EDGE_VERSION: "0.3.0-edge.2"
+  RUST: 1.100.1
 
 jobs:
-  check-and-test:
+  check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - name: Install Clang and Blood ${{ env.BLOOD_VERSION }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Blood
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o /tmp/blood-install.sh
-          sh /tmp/blood-install.sh --version "${BLOOD_VERSION}"
-          rm -f /tmp/blood-install.sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Verify toolchain
-        run: blood --version
-      - name: Check and test workspace
-        run: |
-          blood pkg fetch
-          blood check
-          blood test
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o "$RUNNER_TEMP/blood.sh"
+          sh "$RUNNER_TEMP/blood.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >>"$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
 
-  build-mac:
-    needs: check-and-test
-    runs-on: macos-15
+  mac:
+    needs: check
+    # As in build.yml: our own Mac, but never for a fork.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      vars.FIND3R_MAC_RUNNER || 'macos-15' }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
-      - name: Install Blood ${{ env.BLOOD_VERSION }}
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o /tmp/blood-install.sh
-          sh /tmp/blood-install.sh --version "${BLOOD_VERSION}"
-          rm -f /tmp/blood-install.sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Build, sign, and pack Find3r-Edge.app
-        run: |
-          blood pkg fetch
-          bash deploy/edge-mac.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: find3r-edge-mac
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Metal compiler
+        run: xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; }
+      - name: Rust
+        run: |
+          if ! rustc --version 2>/dev/null | grep -q " $RUST "; then
+            rustup toolchain install "$RUST" --profile minimal --no-self-update
+            rustup default "$RUST"
+          fi
+      - name: Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o "$RUNNER_TEMP/blood.sh"
+          sh "$RUNNER_TEMP/blood.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >>"$GITHUB_PATH"
+      - run: bun run build:edge
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: edge-mac
           path: |
-            .build/release/Find3r-Edge-*-macos-arm64.zip
+            .build/release/Find3r-Edge-*.zip
             .build/release/SHA256SUMS
-
-  build-linux:
-    needs: check-and-test
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install Clang and Blood ${{ env.BLOOD_VERSION }}
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o /tmp/blood-install.sh
-          sh /tmp/blood-install.sh --version "${BLOOD_VERSION}"
-          rm -f /tmp/blood-install.sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Build find3r-edge-server (Linux x64)
-        run: |
-          blood pkg fetch
-          mkdir -p .build/linux/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64 .build/release
-          blood build web_server.main --release -o .build/linux/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64/find3r-edge-server
-          cp LICENSE .build/linux/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64/LICENSE
-          tar -C .build/linux -czf .build/release/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64.tar.gz find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64
-          (cd .build/release && sha256sum find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64.tar.gz > SHA256SUMS.linux)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: find3r-edge-linux
-          path: |
-            .build/release/find3r-edge-server-*-linux-x64.tar.gz
-            .build/release/SHA256SUMS.linux
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
   release:
-    needs: [build-mac, build-linux]
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: mac
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/edge'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: artifacts
-      - name: Collect release assets and SHA256SUMS
-        id: meta
-        run: |
-          mkdir -p dist
-          cp artifacts/find3r-edge-mac/Find3r-Edge-*-macos-arm64.zip dist/
-          cp artifacts/find3r-edge-linux/find3r-edge-server-*-linux-x64.tar.gz dist/
-          (cd dist && sha256sum Find3r-Edge-*-macos-arm64.zip find3r-edge-server-*-linux-x64.tar.gz > SHA256SUMS)
-          DATE=$(date -u +%Y%m%d)
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
-          echo "tag=edge-${DATE}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-      - name: Publish GitHub prerelease
+          name: edge-mac
+          path: dist
+      - run: cd dist && sha256sum --check SHA256SUMS
+      - name: Publish the prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          cat > NOTES.md <<'EOF'
-          # Find3r Edge (Pre-alpha — Full-stack Blood 0.0.19)
+          tag="edge-$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}"
+          cat >NOTES.md <<'EOF'
+          Find3r Edge has the window and the features of Find3r. Its service is being rewritten in Blood 0.0.19, part by part.
 
-          > **Pre-alpha / Edge build**: Built from the `edge` branch using Blood 0.0.19 (`pkg/ui` native Metal GPU desktop app + `pkg/http` server).
-          > Not notarized on macOS (ad-hoc signed `dev.snco.find3r.edge`); remove quarantine with `xattr -dr com.apple.quarantine /Applications/Find3r-Edge.app` if downloaded via a browser.
-          >
-          > **Known pre-alpha caveats**:
-          > - Uses in-memory `S3Adapter.Memory` (Garage & Versity sample remotes) while Blood's TLS/crypto stack remains early pre-alpha and unaudited.
-          > - `pkg/http` listens on IPv4 loopback (`127.0.0.1`).
-          > - Verify downloads with `shasum -a 256 --check --ignore-missing SHA256SUMS`.
+          - In Blood now: the connection between the window and the service, and what the window remembers between starts.
+          - Still in the TypeScript helper, which ships inside the app: remotes, listings, previews and transfers.
+          - It keeps its own data and its own Keychain item, so it starts without the remotes of Find3r and cannot harm them.
+          - It needs macOS 15 on Apple silicon. It is not notarized. After a download in a browser, run
+            `xattr -dr com.apple.quarantine /Applications/Find3r-Edge.app`.
+          - Check the download with `shasum -a 256 --check SHA256SUMS`.
           EOF
-          gh release create "${{ steps.meta.outputs.tag }}" \
-            dist/* \
-            --title "Find3r Edge (${{ steps.meta.outputs.tag }})" \
-            --notes-file NOTES.md \
-            --prerelease \
-            --latest=false
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Find3r Edge $FIND3R_EDGE_VERSION" \
+            --notes-file NOTES.md --prerelease --latest=false
