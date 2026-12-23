@@ -106,10 +106,13 @@ const failed: Job = {
   detail: "One item could not be copied."
 }
 
-const http = Layer.succeed(
-  HttpClient.HttpClient,
-  HttpClient.make((request) => Effect.sync(() => HttpClientResponse.fromWeb(request, new Response("hello world"))))
-)
+const httpLayer = (read: (version: string | null) => Response = () => new Response("hello world")) =>
+  Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request, url) =>
+      Effect.sync(() => HttpClientResponse.fromWeb(request, read(url.searchParams.get("version"))))
+    )
+  )
 
 type Client = typeof FinderClient.Service
 
@@ -117,6 +120,8 @@ interface Setup {
   /** Answers over HTTP that differ from the memory server's. */
   readonly answer?: Partial<typeof Content.Service>
   readonly password?: string
+  /** The bytes of a preview, for the version the page asks for. */
+  readonly read?: (version: string | null) => Response
   /** Calls that answer differently from the memory server. */
   readonly change?: (memory: Client) => Layer.Layer<never>
   readonly row?: ReadonlyArray<Row>
@@ -133,7 +138,7 @@ const storeOf = (look: Setup["look"]) =>
   })
 
 /** The server and the browser as twins in memory. */
-const serverLayer = ({ change = () => Layer.empty, password, answer }: Setup, ended: Ref.Ref<boolean>) => {
+const serverLayer = ({ change = () => Layer.empty, password, answer, read }: Setup, ended: Ref.Ref<boolean>) => {
   const content = Layer.effect(
     Content,
     Effect.map(Content, (memory) => ({ ...memory, ...answer }))
@@ -152,7 +157,7 @@ const serverLayer = ({ change = () => Layer.empty, password, answer }: Setup, en
       )
     })
   ).pipe(Layer.provideMerge(FinderMemoryLayer))
-  return Layer.mergeAll(finder, content, ConnectionLayer, http)
+  return Layer.mergeAll(finder, content, ConnectionLayer, httpLayer(read))
 }
 
 const open = (setup: Setup = {}) =>
@@ -1282,6 +1287,125 @@ test("the web window", (it) => {
       yield* play.click(row("b.txt"))
       expect(yield* memory.call).toContain("JobPlan")
       yield* play.expect(HtmlLocator.label("New name for a.txt")).toBeAbsent()
+    })
+  )
+})
+
+test("a file that changes while it is shown", (it) => {
+  const look = role("dialog", { name: /^Quick Look/ })
+  /** Another program writes the file `write` times: each time after it was described and before it is read. */
+  const openChanging = Effect.fnUntraced(function* (
+    write: number,
+    setup: Pick<Setup, "look"> & { readonly kind?: PreviewKind } = {}
+  ) {
+    let now = 1
+    let left = write
+    const asked: Array<string | null> = []
+    const described: string[] = []
+    const change = () => {
+      if (left === 0) return
+      left--
+      now++
+    }
+    const window = yield* openBucket({
+      ...setup,
+      read: (version) => {
+        asked.push(version)
+        change()
+        return version === `v${now}` ? new Response(`text ${now}`) : new Response(null, { status: 409 })
+      },
+      change: (client) =>
+        FinderRpc.toLayerHandler("PreviewDescribe", (request) =>
+          Effect.map(Effect.orDie(client.PreviewDescribe(request)), (one) => {
+            described.push(`v${now}`)
+            return { ...one, kind: setup.kind ?? one.kind, version: `v${now}` }
+          })
+        )
+    })
+    yield* window.play.click(role(setup.look ? "option" : "row", { name: /^a\.txt/ }))
+    if (!setup.look) {
+      yield* window.play.focus(files)
+      yield* window.play.press(" ")
+    }
+    yield* window.later("1 second")
+    return { ...window, asked, change, described }
+  })
+
+  it.effect("is described again and shown as it is now", () =>
+    Effect.gen(function* () {
+      const { asked, play } = yield* openChanging(1)
+      yield* play.expect(look).toHaveText(/text 2/)
+      expect(asked).toEqual(["v1", "v2"])
+    })
+  )
+
+  it.effect("is loaded twice at most, then the panel says that it changed, and a new look tries again", () =>
+    Effect.gen(function* () {
+      const { asked, later, play } = yield* openChanging(2)
+      yield* play.expect(look).toHaveText(/changed while it was opened/)
+      yield* later("1 minute")
+      expect(asked).toEqual(["v1", "v2"])
+      yield* play.press(" ")
+      yield* play.expect(look).toBeAbsent()
+      yield* play.press(" ")
+      yield* later("1 second")
+      yield* play.expect(look).toHaveText(/text 3/)
+    })
+  )
+
+  it.effect("is followed in the gallery too", () =>
+    Effect.gen(function* () {
+      const large = role("group", { name: "Preview" })
+      const one = yield* openChanging(1, { look: { view: ViewMode.GALLERY } })
+      yield* one.play.expect(large).toHaveText(/text 2/)
+      const two = yield* openChanging(2, { look: { view: ViewMode.GALLERY } })
+      yield* two.play.expect(large).toHaveText(/changed while it was opened/)
+    })
+  )
+
+  it.effect.each([
+    [PreviewKind.IMAGE, "img"],
+    [PreviewKind.VIDEO, "video"],
+    [PreviewKind.AUDIO, "audio"]
+  ] as const)("is noticed when the page itself loads the %s", ([kind, tag]) =>
+    Effect.gen(function* () {
+      const { change, described, later, play } = yield* openChanging(2, { kind })
+      const part = Locator.tag(tag)
+      yield* play.expect(part).toHaveAttribute("src", /version=v1/)
+      change()
+      yield* play.fire(part, "error")
+      yield* later("1 second")
+      yield* play.expect(part).toHaveAttribute("src", /version=v2/)
+      change()
+      yield* play.fire(part, "error")
+      yield* later("1 second")
+      yield* play.expect(part).toBeAbsent()
+      yield* play.expect(look).toHaveText(/changed while it was opened/)
+      expect(described[0]).toBe("v1")
+    })
+  )
+
+  it.effect("is not blamed for an image that cannot be drawn", () =>
+    Effect.gen(function* () {
+      const { later, play } = yield* openChanging(0, { kind: PreviewKind.IMAGE })
+      yield* play.fire(Locator.tag("img"), "error")
+      yield* later("1 second")
+      yield* play.expect(look).toHaveText(/could not be loaded/)
+    })
+  )
+
+  it.effect("is looked for after a PDF was loaded, because its frame does not tell", () =>
+    Effect.gen(function* () {
+      const { change, described, later, play } = yield* openChanging(1, { kind: PreviewKind.PDF })
+      const part = Locator.tag("iframe")
+      yield* play.fire(part, "load")
+      yield* later("1 second")
+      yield* play.expect(part).toHaveAttribute("src", /version=v1/)
+      expect(described).toEqual(["v1", "v1"])
+      change()
+      yield* play.fire(part, "load")
+      yield* later("1 second")
+      yield* play.expect(part).toHaveAttribute("src", /version=v2/)
     })
   )
 })
