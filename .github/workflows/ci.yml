@@ -1,28 +1,81 @@
-# Pull requests only: release.yml runs the same checks on main, and stops early when there is nothing to release.
+# Pull requests and merge queue groups. Runs only jobs affected by the diff, runs everything (including release archive
+# collection) for a release candidate in merge_group, and always reports a single Gate status.
 name: CI
 
-on: pull_request
+on:
+  pull_request:
+  merge_group:
 
 permissions:
   contents: read
+  actions: read
 
-# A newer push to a pull request replaces its running checks.
+# A newer push to a pull request cancels its earlier run; merge queue groups are never cancelled.
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event.merge_group.head_sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  changeset:
+  plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      check: ${{ steps.plan.outputs.check }}
+      smoke: ${{ steps.plan.outputs.smoke }}
+      server: ${{ steps.plan.outputs.server }}
+      mac: ${{ steps.plan.outputs.mac }}
+      release: ${{ steps.plan.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/prepare
-      # `bun changeset add --empty` satisfies it when a change needs no release.
-      - run: bunx changeset status --since="origin/$GITHUB_BASE_REF"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: bun cmd/ci.bun.ts plan
 
   build:
+    needs: plan
+    if: >-
+      needs.plan.outputs.check == 'true' ||
+      needs.plan.outputs.smoke == 'true' ||
+      needs.plan.outputs.server == 'true' ||
+      needs.plan.outputs.mac == 'true'
     uses: ./.github/workflows/build.yml
+    with:
+      check: ${{ needs.plan.outputs.check == 'true' }}
+      smoke: ${{ needs.plan.outputs.smoke == 'true' }}
+      server: ${{ needs.plan.outputs.server == 'true' }}
+      mac: ${{ needs.plan.outputs.mac == 'true' }}
+      collect: ${{ needs.plan.outputs.release == 'true' }}
+      save_cache: false
+
+  gate:
+    name: Gate
+    needs: [plan, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify applicable checks
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          if [[ "$PLAN_RESULT" != "success" ]]; then
+            echo "plan finished with: $PLAN_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$BUILD_RESULT" != "success" && "$BUILD_RESULT" != "skipped" ]]; then
+            echo "build finished with: $BUILD_RESULT" >&2
+            exit 1
+          fi
+          echo "Gate passed (plan=$PLAN_RESULT, build=$BUILD_RESULT)."

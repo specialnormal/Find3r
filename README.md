@@ -145,11 +145,18 @@ both. A table shows which conditions the provider enforces.
 ### Release
 
 Merge to `main`. If a changeset is waiting, [release.yml](.github/workflows/release.yml) raises the version in
-`package.json`, writes `CHANGELOG.md`, builds and checks every file, and only then pushes the version commit with its tag
-and publishes the release. Do not edit a version by hand.
+`package.json`, writes `CHANGELOG.md` on the branch `release/version`, and opens or updates a version pull request to
+`main` so the version commit reaches `main` through the merge queue. Merging that pull request builds and checks every
+file (reusing the verified `merge_group` build when its Git tree matches `main` and the Cargo cache is warm), tags the
+merged commit, and publishes the release. Do not edit a version by hand.
+
+Automatic pull-request creation needs **Settings → Actions → General → Workflow permissions → Allow GitHub Actions to
+create and approve pull requests**; without it the workflow still pushes `release/version` and prints a link to open
+the pull request.
 
 If a release fails, open it under Actions and choose "Re-run failed jobs". That is safe at any point, also when the tag
-exists already. A run that says main has moved needs nothing: the newer run releases its work too.
+exists already. If `main` moved before a version pull request was pushed, the older run yields cleanly and the newer
+run releases the same changesets.
 
 ## Run in Docker
 

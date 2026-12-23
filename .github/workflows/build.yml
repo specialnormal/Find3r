@@ -1,19 +1,34 @@
-# Every check and every archive. ci.yml calls it as a trial, release.yml before it publishes, so a pull request already
-# runs all but the publishing.
+# Shared checks and archive builds. ci.yml calls it with only the jobs affected by a change (and everything for a
+# release candidate in merge_group); release.yml calls it when main needs a fresh build or cache warm-up.
 name: Build
 
 on:
   workflow_call:
     inputs:
-      release:
-        description: Stop early when there is nothing to release, and refuse a run that a newer one replaces
+      check:
+        description: Run lint, typecheck and sharded unit tests with one merged 90% coverage gate
+        type: boolean
+        default: true
+      smoke:
+        description: Build the Docker image and run live adapter suites and smoke tests
+        type: boolean
+        default: true
+      server:
+        description: Build and verify the Linux x64 and arm64 server archives
+        type: boolean
+        default: true
+      mac:
+        description: Run Rust checks, build and verify the macOS arm64 app archive
+        type: boolean
+        default: true
+      collect:
+        description: Assemble SHA256SUMS, NOTES.md and the verified release artifact
         type: boolean
         default: false
-    outputs:
-      action:
-        value: ${{ jobs.plan.outputs.action }}
-      tree:
-        value: ${{ jobs.plan.outputs.tree }}
+      save_cache:
+        description: Save Cargo, Rustup and Docker layer caches (only enabled on refs/heads/main)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,40 +38,28 @@ defaults:
     shell: bash
 
 env:
+  # Keep in sync with release.yml (used to check whether main's Cargo cache is warm).
   RUST: 1.100.1
 
 jobs:
-  plan:
+  lint:
+    if: inputs.check
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      action: ${{ steps.plan.outputs.action }}
-      tree: ${{ steps.plan.outputs.tree }}
     steps:
-      # v6.0.3 and later can check out a SHA-256 repository.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: ./.github/actions/prepare
-      - id: plan
-        env:
-          RELEASE: ${{ inputs.release }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: bun cmd/release.bun.ts plan
-      - if: steps.plan.outputs.tree == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tree
-          path: .build/release/tree.bundle
-          include-hidden-files: true
-          if-no-files-found: error
-          overwrite: true
+      - run: bun run lint
+      - run: bun run typecheck
 
-  check:
-    needs: plan
-    if: needs.plan.outputs.action == 'build'
+  test:
+    if: inputs.check
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -64,15 +67,37 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare
+      - run: bun cmd/ci.bun.ts shard ${{ matrix.shard }} 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          tree: ${{ needs.plan.outputs.tree }}
-      - run: bun run lint
-      - run: bun run typecheck
-      - run: bun run test --coverage
+          name: coverage-${{ matrix.shard }}
+          path: .eval/coverage-shard-${{ matrix.shard }}/coverage-final.json
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
+  coverage:
+    needs: test
+    if: inputs.check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: .eval/coverage-merged
+      - run: >-
+          bun cmd/ci.bun.ts coverage
+          .eval/coverage-merged/coverage-1
+          .eval/coverage-merged/coverage-2
+          .eval/coverage-merged/coverage-3
 
   smoke:
-    needs: plan
-    if: needs.plan.outputs.action == 'build'
+    if: inputs.smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -80,9 +105,34 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare
+      - id: docker_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          tree: ${{ needs.plan.outputs.tree }}
-      - run: bun run smoke
+          path: /tmp/find3r-docker-cache
+          key: docker-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'deploy/Dockerfile') }}
+          restore-keys: docker-${{ runner.os }}-${{ runner.arch }}-
+      - name: Prepare BuildKit builder
+        run: docker buildx create --name find3r-builder --driver docker-container --use
+      - name: Run smoke suite
+        env:
+          SAVE_CACHE: ${{ inputs.save_cache && github.ref == 'refs/heads/main' && steps.docker_cache.outputs.cache-hit != 'true' }}
+        run: |
+          if [[ -f /tmp/find3r-docker-cache/index.json ]]; then
+            export SMOKE_BUILD_CACHE_FROM=/tmp/find3r-docker-cache
+          fi
+          if [[ "$SAVE_CACHE" == "true" ]]; then
+            export SMOKE_BUILD_CACHE_TO=/tmp/find3r-docker-cache-next
+          fi
+          bun run smoke
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.docker_cache.outputs.cache-hit != 'true'
+        run: |
+          rm -rf /tmp/find3r-docker-cache
+          mv /tmp/find3r-docker-cache-next /tmp/find3r-docker-cache
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.docker_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/find3r-docker-cache
+          key: ${{ steps.docker_cache.outputs.cache-primary-key }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -92,8 +142,7 @@ jobs:
           overwrite: true
 
   server:
-    needs: plan
-    if: needs.plan.outputs.action == 'build'
+    if: inputs.server
     strategy:
       matrix:
         # Each processor builds and runs its own archive.
@@ -107,10 +156,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare
-        with:
-          tree: ${{ needs.plan.outputs.tree }}
       - run: bun run pack:server
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: inputs.collect
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-server-${{ matrix.arch }}
           path: .build/release/*.tar.gz
@@ -120,41 +168,63 @@ jobs:
           overwrite: true
 
   mac:
-    needs: plan
-    if: needs.plan.outputs.action == 'build'
+    if: inputs.mac
     # Its Xcode 16.4 still contains the Metal compiler GPUI needs. Xcode 26 made that a separate download.
     runs-on: macos-15
     timeout-minutes: 75
     env:
       CARGO_INCREMENTAL: "0"
+      # Drops ~3 GB of DWARF debug info from test/clippy builds and speeds up linking and cache restore.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare
-        with:
-          tree: ${{ needs.plan.outputs.tree }}
       - name: Metal compiler
         run: xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; }
-      - name: Rust
+      - id: rust_check
+        name: Check preinstalled Rust
         run: |
-          rustup toolchain install "$RUST" --profile minimal --component clippy --component rustfmt --no-self-update
-          rustup default "$RUST"
+          if rustc --version 2>/dev/null | grep -q " $RUST "; then
+            echo "preinstalled=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "preinstalled=false" >>"$GITHUB_OUTPUT"
+          fi
+      - id: rust_cache
+        if: steps.rust_check.outputs.preinstalled != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ env.RUST }}-aarch64-apple-darwin
+          key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}
+      - name: Rust
+        env:
+          PREINSTALLED: ${{ steps.rust_check.outputs.preinstalled }}
+        run: |
+          if [[ "$PREINSTALLED" != "true" ]]; then
+            if ! rustup toolchain list | grep -q "^${RUST}-"; then
+              rustup toolchain install "$RUST" --profile minimal --component clippy --component rustfmt --no-self-update
+            fi
+            rustup default "$RUST"
+          fi
           echo "CARGO_TARGET_DIR=$HOME/.cache/find3r-gpui-target" >>"$GITHUB_ENV"
       - id: cargo
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cache/find3r-gpui-target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-
+          key: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-
       - run: cargo fmt --check --manifest-path app/desktop/gpui/Cargo.toml
       - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path app/desktop/gpui/Cargo.toml
       - run: bun run build:gpui
       - run: bun run pack:mac
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: inputs.collect
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-mac
           path: .build/release/*.zip
@@ -162,18 +232,48 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-      # Saved on main only: pull requests can read that copy, and theirs would push it out of the 10 GB limit.
-      - if: github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+      # Saved on main only: pull requests read that copy without poisoning it or filling the 10 GB cache quota.
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        name: Prune workspace artifacts before caching
+        run: |
+          rm -rf \
+            "$CARGO_TARGET_DIR/tmp" \
+            "$CARGO_TARGET_DIR"/debug/incremental \
+            "$CARGO_TARGET_DIR"/release/incremental \
+            "$CARGO_TARGET_DIR"/debug/build/find3r-gpui \
+            "$CARGO_TARGET_DIR"/release/build/find3r-gpui \
+            "$CARGO_TARGET_DIR"/debug/find3r-* \
+            "$CARGO_TARGET_DIR"/release/find3r-* \
+            "$CARGO_TARGET_DIR"/debug/libfind3r_* \
+            "$CARGO_TARGET_DIR"/release/libfind3r_*
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cache/find3r-gpui-target
           key: ${{ steps.cargo.outputs.cache-primary-key }}
+      - if: >-
+          inputs.save_cache &&
+          github.ref == 'refs/heads/main' &&
+          steps.rust_check.outputs.preinstalled != 'true' &&
+          steps.rust_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ env.RUST }}-aarch64-apple-darwin
+          key: ${{ steps.rust_cache.outputs.cache-primary-key }}
 
-  # Fails unless every archive exists. Publishing takes what this job leaves and builds nothing itself.
+  # Fails unless every check and every archive succeeded. Publishing takes what this job leaves and builds nothing itself.
   collect:
-    needs: [plan, check, smoke, server, mac]
+    needs: [lint, coverage, smoke, server, mac]
+    if: >-
+      inputs.collect &&
+      needs.lint.result == 'success' &&
+      needs.coverage.result == 'success' &&
+      needs.smoke.result == 'success' &&
+      needs.server.result == 'success' &&
+      needs.mac.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -181,8 +281,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare
-        with:
-          tree: ${{ needs.plan.outputs.tree }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: archive-*
@@ -194,9 +292,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
-          path: |
-            .build/release
-            !.build/release/tree.bundle
+          path: .build/release
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
