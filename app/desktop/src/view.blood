@@ -1,0 +1,627 @@
+namespace desktop;
+
+fn c_bg_app() -> ui.Color { ui.Color.srgb(22, 24, 29, 1.0) }
+fn c_bg_sidebar() -> ui.Color { ui.Color.srgb(28, 31, 38, 1.0) }
+fn c_bg_toolbar() -> ui.Color { ui.Color.srgb(32, 35, 43, 1.0) }
+fn c_bg_panel() -> ui.Color { ui.Color.srgb(26, 28, 34, 1.0) }
+fn c_bg_card() -> ui.Color { ui.Color.srgb(36, 40, 50, 1.0) }
+fn c_bg_hover() -> ui.Color { ui.Color.srgb(44, 49, 61, 1.0) }
+fn c_bg_stripe() -> ui.Color { ui.Color.srgb(26, 29, 36, 1.0) }
+fn c_border() -> ui.Color { ui.Color.srgb(48, 53, 66, 1.0) }
+fn c_accent() -> ui.Color { ui.Color.srgb(37, 99, 235, 1.0) }
+fn c_accent_soft() -> ui.Color { ui.Color.srgb(37, 99, 235, 0.24) }
+fn c_text() -> ui.Color { ui.Color.srgb(236, 240, 248, 1.0) }
+fn c_text_muted() -> ui.Color { ui.Color.srgb(148, 158, 178, 1.0) }
+fn c_text_dim() -> ui.Color { ui.Color.srgb(108, 118, 138, 1.0) }
+fn c_folder() -> ui.Color { ui.Color.srgb(79, 172, 254, 1.0) }
+fn c_ok() -> ui.Color { ui.Color.srgb(52, 211, 153, 1.0) }
+fn c_warn() -> ui.Color { ui.Color.srgb(251, 191, 36, 1.0) }
+
+fn kind_color(k: shared.MediaKind) -> ui.Color {
+    match k {
+        shared.MediaKind.Folder => c_folder(),
+        shared.MediaKind.Image => ui.Color.srgb(168, 85, 247, 1.0),
+        shared.MediaKind.Movie => ui.Color.srgb(236, 72, 153, 1.0),
+        shared.MediaKind.Audio => ui.Color.srgb(245, 158, 11, 1.0),
+        shared.MediaKind.Pdf => ui.Color.srgb(239, 68, 68, 1.0),
+        shared.MediaKind.Document => ui.Color.srgb(96, 165, 250, 1.0),
+        shared.MediaKind.Code => ui.Color.srgb(52, 211, 153, 1.0),
+        shared.MediaKind.Archive => ui.Color.srgb(148, 163, 184, 1.0),
+        shared.MediaKind.Other => ui.Color.srgb(120, 130, 148, 1.0),
+    }
+}
+
+fn pad_xy(x: f32, y: f32) -> ui.Insets {
+    ui.Insets { left: x, top: y, right: x, bottom: y, specified: true }
+}
+
+fn pad_all(p: f32) -> ui.Insets {
+    ui.Insets { left: p, top: p, right: p, bottom: p, specified: true }
+}
+
+fn font_pt(pt: f32, face: u8) -> ui.Font {
+    ui.Font { scale: 1.0, face: face, size_pt: pt, align: ui.TextAlign.Left, explicit_face: true }
+}
+
+fn active_remote_name(s: AppState) -> str {
+    let i = 0u64
+    while i < s.remotes.len() {
+        if s.remotes[i].remote.id == s.active_remote {
+            return s.remotes[i].remote.name.clone()
+        }
+        i = i + 1
+    }
+    s.active_remote.clone()
+}
+
+fn prefix_display(prefix: str) -> str {
+    if prefix.is_empty() {
+        return ""
+    }
+    if prefix.ends_with("/") && prefix.len() > 1 {
+        let view_p: view str = prefix[0..(prefix.len() - 1)]
+        return view_p.to_owned()
+    }
+    prefix.clone()
+}
+
+fn draw_pill_btn(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
+    let bg = if active { c_accent() } else { c_bg_card() }
+    let border_c = if active { c_accent() } else { c_border() }
+    let st = v.style(ui.Style {
+        pad: pad_xy(10.0, 5.0),
+        radius: 6.0,
+        border_w: 1.0,
+        bg: .Some(bg),
+        hover_bg: .Some(if active { c_accent() } else { c_bg_hover() }),
+        border: .Some(border_c),
+        color: .Some(c_text()),
+        font: font_pt(12.0, ui.FACE_MEDIUM),
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
+    let sidebar_st = v.style(ui.Style {
+        bg: .Some(c_bg_sidebar()),
+        border_w: 1.0,
+        border: .Some(c_border()),
+        pad: pad_xy(12.0, 14.0),
+    })
+    let header_st = v.style(ui.Style {
+        color: .Some(c_text_muted()),
+        font: font_pt(11.0, ui.FACE_SEMIBOLD),
+    })
+    let remote_title_st = v.style(ui.Style {
+        color: .Some(c_text()),
+        font: font_pt(12.5, ui.FACE_SEMIBOLD),
+    })
+    let remote_sub_st = v.style(ui.Style {
+        color: .Some(c_text_dim()),
+        font: font_pt(10.5, ui.FACE_REGULAR),
+    })
+    let footer_st = v.style(ui.Style {
+        color: .Some(c_text_dim()),
+        font: font_pt(11.0, ui.FACE_REGULAR),
+    })
+
+    v.col("sidebar", ui.Box { w: ui.Sizing.Fixed { pt: 224.0 }, h: ui.Sizing.Fill, gap: 12.0, style: sidebar_st }) { mut v =>
+        v.row("sb-head", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, justify: ui.Justify.SpaceBetween, align: ui.Align.Center }) { mut v =>
+            v.text("sb-title", "REMOTES", header_st)
+            v.text("sb-count", "${s.remotes.len()} connected", remote_sub_st)
+        }
+
+        v.col("sb-remotes", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, gap: 14.0 }) { mut v =>
+            let ri = 0u64
+            while ri < s.remotes.len() {
+                let rg = s.remotes[ri].clone()
+                v.col("rem-${rg.remote.id}", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 4.0 }) { mut v =>
+                    v.row("rem-h-${rg.remote.id}", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 6.0, align: ui.Align.Center }) { mut v =>
+                        let dot_st = v.style(ui.Style { bg: .Some(c_ok()), radius: 4.0 })
+                        v.rect("rem-dot-${rg.remote.id}", ui.Box { w: ui.Sizing.Fixed { pt: 7.0 }, h: ui.Sizing.Fixed { pt: 7.0 }, style: dot_st })
+                        v.text("rem-name-${rg.remote.id}", rg.remote.name, remote_title_st)
+                        v.text("rem-reg-${rg.remote.id}", rg.remote.r#region, remote_sub_st)
+                    }
+
+                    let bi = 0u64
+                    while bi < rg.buckets.len() {
+                        let b = rg.buckets[bi].clone()
+                        let is_active = s.active_remote == rg.remote.id && s.active_bucket == b.name
+                        let row_st = v.style(ui.Style {
+                            pad: pad_xy(10.0, 6.0),
+                            radius: 6.0,
+                            bg: if is_active { .Some(c_accent()) } else { .None },
+                            hover_bg: .Some(if is_active { c_accent() } else { c_bg_hover() }),
+                        })
+                        let b_text_st = v.style(ui.Style {
+                            color: .Some(if is_active { c_text() } else { c_text_muted() }),
+                            font: font_pt(12.5, if is_active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }),
+                        })
+                        let b_cnt_st = v.style(ui.Style {
+                            color: .Some(if is_active { c_text() } else { c_text_dim() }),
+                            font: font_pt(11.0, ui.FACE_MONO),
+                        })
+                        v.row("bkt-${rg.remote.id}-${b.name}", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, justify: ui.Justify.SpaceBetween, align: ui.Align.Center, style: row_st }) { mut v =>
+                            v.on_click(Msg.SelectBucket { remote_id: rg.remote.id.clone(), bucket: b.name.clone() })
+                            v.text("bkt-lbl-${rg.remote.id}-${b.name}", b.name, b_text_st)
+                            v.text("bkt-cnt-${rg.remote.id}-${b.name}", "${b.object_count}", b_cnt_st)
+                        }
+                        bi = bi + 1
+                    }
+                }
+                ri = ri + 1
+            }
+        }
+
+        v.text("sb-footer", "In-process S3Adapter.Memory", footer_st)
+    }
+}
+
+fn draw_toolbar(s: AppState, mut v: ui.View<Msg>) {
+    let tb_st = v.style(ui.Style {
+        bg: .Some(c_bg_toolbar()),
+        border_w: 1.0,
+        border: .Some(c_border()),
+        pad: pad_xy(14.0, 8.0),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(c_text()),
+        font: font_pt(13.5, ui.FACE_SEMIBOLD),
+    })
+    let crumb_dim_st = v.style(ui.Style {
+        color: .Some(c_text_muted()),
+        font: font_pt(12.5, ui.FACE_REGULAR),
+    })
+
+    let dir_arrow = match s.dir {
+        shared.SortDir.Asc => "Asc",
+        shared.SortDir.Desc => "Desc",
+    }
+    let search_label = if s.search.is_empty() {
+        "Search"
+    } else {
+        "Filter: ${s.search}"
+    }
+
+    v.row("toolbar", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 46.0 }, gap: 10.0, align: ui.Align.Center, justify: ui.Justify.SpaceBetween, style: tb_st }) { mut v =>
+        v.row("tb-left", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, gap: 6.0, align: ui.Align.Center }) { mut v =>
+            draw_pill_btn(mut v, "btn-back", "<", false, Msg.NavigateBack)
+            draw_pill_btn(mut v, "btn-fwd", ">", false, Msg.NavigateForward)
+            v.text("tb-rem", active_remote_name(s), crumb_dim_st)
+            v.text("tb-sep1", "/", crumb_dim_st)
+            v.text("tb-bkt", s.active_bucket, if s.active_prefix.is_empty() { title_st } else { crumb_dim_st })
+            if !s.active_prefix.is_empty() {
+                v.text("tb-sep2", "/", crumb_dim_st)
+                v.text("tb-pfx", prefix_display(s.active_prefix), title_st)
+            }
+        }
+
+        v.row("tb-mid", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, gap: 4.0, align: ui.Align.Center }) { mut v =>
+            draw_pill_btn(mut v, "vm-icons", "Icons", s.view_mode == shared.ViewMode.Icons, Msg.SetViewMode { mode: shared.ViewMode.Icons })
+            draw_pill_btn(mut v, "vm-list", "List", s.view_mode == shared.ViewMode.List, Msg.SetViewMode { mode: shared.ViewMode.List })
+            draw_pill_btn(mut v, "vm-cols", "Columns", s.view_mode == shared.ViewMode.Columns, Msg.SetViewMode { mode: shared.ViewMode.Columns })
+            draw_pill_btn(mut v, "vm-gal", "Gallery", s.view_mode == shared.ViewMode.Gallery, Msg.SetViewMode { mode: shared.ViewMode.Gallery })
+        }
+
+        v.row("tb-right", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, gap: 6.0, align: ui.Align.Center }) { mut v =>
+            draw_pill_btn(mut v, "btn-grp", "Group: ${shared.group_field_label(s.group)}", s.group != shared.GroupField.None, Msg.CycleGroup)
+            draw_pill_btn(mut v, "btn-sort", "Sort: ${shared.sort_field_label(s.sort)}", false, Msg.CycleSort)
+            draw_pill_btn(mut v, "btn-dir", dir_arrow, false, Msg.ToggleSortDir)
+            draw_pill_btn(mut v, "btn-search", search_label, !s.search.is_empty(), Msg.CycleSearch)
+            draw_pill_btn(mut v, "btn-info", "Info", s.show_info, Msg.ToggleInfo)
+        }
+    }
+}
+
+fn draw_object_row(mut v: ui.View<Msg>, prefix_key: str, entry: shared.ObjectEntry, selected: bool, striped: bool, show_kind_col: bool) {
+    let row_bg: Option<ui.Color> = if selected {
+        .Some(c_accent())
+    } else if striped {
+        .Some(c_bg_stripe())
+    } else {
+        .None
+    }
+    let row_st = v.style(ui.Style {
+        pad: pad_xy(10.0, 6.0),
+        radius: 5.0,
+        bg: row_bg,
+        hover_bg: .Some(if selected { c_accent() } else { c_bg_hover() }),
+    })
+    let badge_pill_st = v.style(ui.Style {
+        bg: .Some(if selected { ui.Color.srgb(255, 255, 255, 0.22) } else { kind_color(entry.kind) }),
+        radius: 4.0,
+        pad: pad_xy(5.0, 2.0),
+    })
+    let badge_txt_st = v.style(ui.Style {
+        color: .Some(if selected { c_text() } else { ui.Color.srgb(15, 18, 24, 1.0) }),
+        font: font_pt(9.5, ui.FACE_BOLD),
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(c_text()),
+        font: font_pt(12.5, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }),
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(if selected { c_text() } else { c_text_muted() }),
+        font: font_pt(11.5, ui.FACE_MONO),
+    })
+
+    let click_msg = if entry.is_folder {
+        Msg.OpenFolder { prefix: entry.key.clone() }
+    } else {
+        Msg.SelectRow { key: entry.key.clone() }
+    }
+
+    v.row("${prefix_key}-${entry.key}", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 8.0, align: ui.Align.Center, justify: ui.Justify.SpaceBetween, style: row_st }) { mut v =>
+        v.on_click(move click_msg)
+        v.row("l-${prefix_key}-${entry.key}", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, gap: 8.0, align: ui.Align.Center }) { mut v =>
+            v.row("bp-${prefix_key}-${entry.key}", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, align: ui.Align.Center, justify: ui.Justify.Center, style: badge_pill_st }) { mut v =>
+                v.text("bdg-${prefix_key}-${entry.key}", shared.media_kind_badge(entry.kind), badge_txt_st)
+            }
+            v.text("nm-${prefix_key}-${entry.key}", entry.name, name_st)
+        }
+        v.row("r-${prefix_key}-${entry.key}", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, gap: 16.0, align: ui.Align.Center }) { mut v =>
+            if show_kind_col {
+                v.text("kd-${prefix_key}-${entry.key}", shared.media_kind_display(entry.kind), meta_st)
+            }
+            let size_lbl = if entry.is_folder { ">" } else { shared.format_bytes(entry.size) }
+            v.text("sz-${prefix_key}-${entry.key}", size_lbl, meta_st)
+        }
+    }
+}
+
+fn draw_grouped_rows(s: AppState, mut v: ui.View<Msg>, pane_key: str, show_kind_col: bool) {
+    let grp_hdr_st = v.style(ui.Style {
+        pad: pad_xy(10.0, 5.0),
+        color: .Some(c_text_muted()),
+        font: font_pt(11.0, ui.FACE_SEMIBOLD),
+    })
+
+    if s.listing.groups.len() == 0 {
+        let i = 0u64
+        while i < s.listing.rows.len() {
+            let entry = s.listing.rows[i].clone()
+            let sel = entry.key == s.selected_key
+            draw_object_row(mut v, pane_key, entry, sel, (i % 2) == 1, show_kind_col)
+            i = i + 1
+        }
+    } else {
+        let row_idx = 0u64
+        let gi = 0u64
+        while gi < s.listing.groups.len() {
+            let sp = s.listing.groups[gi].clone()
+            v.text("gh-${pane_key}-${gi}", "${sp.label} (${sp.count})", grp_hdr_st)
+            let c = 0u64
+            while c < sp.count && row_idx < s.listing.rows.len() {
+                let entry = s.listing.rows[row_idx].clone()
+                let sel = entry.key == s.selected_key
+                draw_object_row(mut v, pane_key, entry, sel, (c % 2) == 1, show_kind_col)
+                row_idx = row_idx + 1
+                c = c + 1
+            }
+            gi = gi + 1
+        }
+    }
+}
+
+fn draw_details_pane(s: AppState, mut v: ui.View<Msg>) {
+    let pane_st = v.style(ui.Style {
+        bg: .Some(c_bg_panel()),
+        border_w: 1.0,
+        border: .Some(c_border()),
+        pad: pad_all(18.0),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(c_text()),
+        font: font_pt(14.0, ui.FACE_SEMIBOLD),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(c_text_muted()),
+        font: font_pt(12.0, ui.FACE_REGULAR),
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(c_text_dim()),
+        font: font_pt(11.0, ui.FACE_MEDIUM),
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(c_text()),
+        font: font_pt(11.5, ui.FACE_MONO),
+    })
+
+    v.col("details-pane", ui.Box { w: ui.Sizing.Fixed { pt: 290.0 }, h: ui.Sizing.Fill, gap: 14.0, style: pane_st }) { mut v =>
+        match selected_entry(s) {
+            .Some(entry) => {
+                let card_st = v.style(ui.Style {
+                    bg: .Some(c_bg_card()),
+                    border_w: 1.0,
+                    border: .Some(kind_color(entry.kind)),
+                    radius: 12.0,
+                    pad: pad_xy(20.0, 24.0),
+                })
+                let big_badge_st = v.style(ui.Style {
+                    color: .Some(kind_color(entry.kind)),
+                    font: font_pt(24.0, ui.FACE_BOLD),
+                })
+                v.col("det-hero", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 8.0, align: ui.Align.Center, style: card_st }) { mut v =>
+                    v.text("det-kind-big", shared.media_kind_badge(entry.kind), big_badge_st)
+                    v.text("det-name", entry.name, title_st)
+                    let size_txt = if entry.is_folder { "Folder" } else { "${shared.media_kind_display(entry.kind)} - ${shared.format_bytes(entry.size)}" }
+                    v.text("det-sub", size_txt, sub_st)
+                }
+
+                let div_st = v.style(ui.Style { bg: .Some(c_border()) })
+                v.rect("det-div", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 1.0 }, style: div_st })
+
+                v.col("det-meta", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 8.0 }) { mut v =>
+                    v.row("dm-1", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, justify: ui.Justify.SpaceBetween }) { mut v =>
+                        v.text("dm-1l", "Remote", lbl_st)
+                        v.text("dm-1v", active_remote_name(s), val_st)
+                    }
+                    v.row("dm-2", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, justify: ui.Justify.SpaceBetween }) { mut v =>
+                        v.text("dm-2l", "Bucket", lbl_st)
+                        v.text("dm-2v", s.active_bucket, val_st)
+                    }
+                    v.row("dm-3", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, justify: ui.Justify.SpaceBetween }) { mut v =>
+                        v.text("dm-3l", "Kind", lbl_st)
+                        v.text("dm-3v", shared.media_kind_display(entry.kind), val_st)
+                    }
+                    v.row("dm-4", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, justify: ui.Justify.SpaceBetween }) { mut v =>
+                        v.text("dm-4l", "Size", lbl_st)
+                        v.text("dm-4v", shared.format_bytes(entry.size), val_st)
+                    }
+                    if !entry.etag.is_empty() {
+                        v.row("dm-5", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, justify: ui.Justify.SpaceBetween }) { mut v =>
+                            v.text("dm-5l", "ETag", lbl_st)
+                            v.text("dm-5v", entry.etag, val_st)
+                        }
+                    }
+                }
+            },
+            .None => {
+                v.text("det-empty", "No item selected", sub_st)
+            },
+        }
+    }
+}
+
+fn draw_columns_view(s: AppState, mut v: ui.View<Msg>) {
+    let col_pane_st = v.style(ui.Style {
+        bg: .Some(c_bg_app()),
+        border_w: 1.0,
+        border: .Some(c_border()),
+        pad: pad_all(8.0),
+    })
+    let pane_hdr_st = v.style(ui.Style {
+        pad: pad_xy(8.0, 4.0),
+        color: .Some(c_text_dim()),
+        font: font_pt(10.5, ui.FACE_SEMIBOLD),
+    })
+
+    v.row("columns-root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, gap: 0.0 }) { mut v =>
+        v.col("col-folders", ui.Box { w: ui.Sizing.Fixed { pt: 230.0 }, h: ui.Sizing.Fill, gap: 3.0, style: col_pane_st }) { mut v =>
+            v.text("col-f-hdr", "${s.active_bucket} /", pane_hdr_st)
+            let i = 0u64
+            while i < s.root_listing.rows.len() {
+                let item = s.root_listing.rows[i].clone()
+                if item.is_folder {
+                    let is_open = item.key == s.active_prefix
+                    draw_object_row(mut v, "rootcol", item, is_open, false, false)
+                }
+                i = i + 1
+            }
+        }
+
+        v.col("col-files", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, gap: 3.0, style: col_pane_st }) { mut v =>
+            let col_title = if s.active_prefix.is_empty() { s.active_bucket.clone() } else { prefix_display(s.active_prefix) }
+            v.text("col-m-hdr", "${col_title} (${s.listing.rows.len()} items)", pane_hdr_st)
+            draw_grouped_rows(s, mut v, "midcol", false)
+        }
+
+        if s.show_info {
+            draw_details_pane(s, mut v)
+        }
+    }
+}
+
+fn draw_list_view(s: AppState, mut v: ui.View<Msg>) {
+    let list_st = v.style(ui.Style {
+        bg: .Some(c_bg_app()),
+        pad: pad_all(10.0),
+    })
+    let hdr_row_st = v.style(ui.Style {
+        pad: pad_xy(10.0, 6.0),
+        bg: .Some(c_bg_panel()),
+        radius: 5.0,
+    })
+    let hdr_txt_st = v.style(ui.Style {
+        color: .Some(c_text_dim()),
+        font: font_pt(11.0, ui.FACE_SEMIBOLD),
+    })
+
+    v.row("list-wrap", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+        v.col("list-main", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, gap: 4.0, style: list_st }) { mut v =>
+            v.row("list-hdr", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, justify: ui.Justify.SpaceBetween, style: hdr_row_st }) { mut v =>
+                v.text("lh-name", "Name", hdr_txt_st)
+                v.row("lh-r", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, gap: 24.0 }) { mut v =>
+                    v.text("lh-kind", "Kind", hdr_txt_st)
+                    v.text("lh-size", "Size", hdr_txt_st)
+                }
+            }
+            draw_grouped_rows(s, mut v, "listrow", true)
+        }
+        if s.show_info {
+            draw_details_pane(s, mut v)
+        }
+    }
+}
+
+fn draw_icons_view(s: AppState, mut v: ui.View<Msg>) {
+    let wrap_st = v.style(ui.Style {
+        bg: .Some(c_bg_app()),
+        pad: pad_all(14.0),
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(c_text()),
+        font: font_pt(11.5, ui.FACE_MEDIUM),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(c_text_muted()),
+        font: font_pt(10.5, ui.FACE_MONO),
+    })
+
+    v.row("icons-wrap", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+        v.col("icons-grid", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, gap: 10.0, style: wrap_st }) { mut v =>
+            let i = 0u64
+            let row_num = 0u64
+            while i < s.listing.rows.len() {
+                v.row("ic-row-${row_num}", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 10.0 }) { mut v =>
+                    let col = 0u64
+                    while col < 3 && i < s.listing.rows.len() {
+                        let entry = s.listing.rows[i].clone()
+                        let sel = entry.key == s.selected_key
+                        let card_st = v.style(ui.Style {
+                            bg: .Some(if sel { c_accent_soft() } else { c_bg_card() }),
+                            border_w: 1.0,
+                            border: .Some(if sel { c_accent() } else { c_border() }),
+                            radius: 8.0,
+                            pad: pad_all(12.0),
+                        })
+                        let bdg_st = v.style(ui.Style {
+                            color: .Some(kind_color(entry.kind)),
+                            font: font_pt(16.0, ui.FACE_BOLD),
+                        })
+                        let click_msg = if entry.is_folder {
+                            Msg.OpenFolder { prefix: entry.key.clone() }
+                        } else {
+                            Msg.SelectRow { key: entry.key.clone() }
+                        }
+                        v.col("ic-${entry.key}", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 6.0, align: ui.Align.Center, style: card_st }) { mut v =>
+                            v.on_click(move click_msg)
+                            v.text("ic-b-${entry.key}", shared.media_kind_badge(entry.kind), bdg_st)
+                            v.text("ic-n-${entry.key}", entry.name, name_st)
+                            v.text("ic-s-${entry.key}", shared.format_bytes(entry.size), sub_st)
+                        }
+                        i = i + 1
+                        col = col + 1
+                    }
+                }
+                row_num = row_num + 1
+            }
+        }
+        if s.show_info {
+            draw_details_pane(s, mut v)
+        }
+    }
+}
+
+fn draw_gallery_view(s: AppState, mut v: ui.View<Msg>) {
+    let gal_st = v.style(ui.Style {
+        bg: .Some(c_bg_app()),
+        pad: pad_all(16.0),
+    })
+    let stage_st = v.style(ui.Style {
+        bg: .Some(c_bg_panel()),
+        border_w: 1.0,
+        border: .Some(c_border()),
+        radius: 10.0,
+        pad: pad_all(24.0),
+    })
+    let strip_st = v.style(ui.Style {
+        bg: .Some(c_bg_panel()),
+        border_w: 1.0,
+        border: .Some(c_border()),
+        radius: 8.0,
+        pad: pad_all(8.0),
+    })
+    let title_st = v.style(ui.Style { color: .Some(c_text()), font: font_pt(18.0, ui.FACE_SEMIBOLD) })
+    let sub_st = v.style(ui.Style { color: .Some(c_text_muted()), font: font_pt(12.5, ui.FACE_REGULAR) })
+    let tile_lbl_st = v.style(ui.Style { color: .Some(c_text()), font: font_pt(10.5, ui.FACE_MEDIUM) })
+
+    v.row("gal-wrap", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+        v.col("gal-main", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, gap: 12.0, style: gal_st }) { mut v =>
+            v.col("gal-stage", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, justify: ui.Justify.Center, style: stage_st }) { mut v =>
+                match selected_entry(s) {
+                    .Some(entry) => {
+                        let hero_st = v.style(ui.Style {
+                            color: .Some(kind_color(entry.kind)),
+                            font: font_pt(36.0, ui.FACE_BOLD),
+                        })
+                        v.text("gal-hero", shared.media_kind_badge(entry.kind), hero_st)
+                        v.text("gal-title", entry.name, title_st)
+                        v.text("gal-meta", "${shared.media_kind_display(entry.kind)} - ${shared.format_bytes(entry.size)}", sub_st)
+                    },
+                    .None => {
+                        v.text("gal-empty", "No preview available", sub_st)
+                    },
+                }
+            }
+
+            v.row("gal-strip", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 76.0 }, gap: 8.0, align: ui.Align.Center, style: strip_st }) { mut v =>
+                let i = 0u64
+                while i < s.listing.rows.len() && i < 6 {
+                    let entry = s.listing.rows[i].clone()
+                    let sel = entry.key == s.selected_key
+                    let tile_st = v.style(ui.Style {
+                        bg: .Some(if sel { c_accent() } else { c_bg_card() }),
+                        radius: 6.0,
+                        pad: pad_xy(10.0, 8.0),
+                    })
+                    v.col("gt-${entry.key}", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, gap: 4.0, align: ui.Align.Center, justify: ui.Justify.Center, style: tile_st }) { mut v =>
+                        v.on_click(Msg.SelectRow { key: entry.key.clone() })
+                        v.text("gt-k-${entry.key}", shared.media_kind_badge(entry.kind), tile_lbl_st)
+                        v.text("gt-n-${entry.key}", entry.name, tile_lbl_st)
+                    }
+                    i = i + 1
+                }
+            }
+        }
+        if s.show_info {
+            draw_details_pane(s, mut v)
+        }
+    }
+}
+
+fn draw_status_bar(s: AppState, mut v: ui.View<Msg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(c_bg_toolbar()),
+        border_w: 1.0,
+        border: .Some(c_border()),
+        pad: pad_xy(14.0, 6.0),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(c_text_muted()),
+        font: font_pt(11.5, ui.FACE_REGULAR),
+    })
+    let badge_st = v.style(ui.Style {
+        color: .Some(c_warn()),
+        font: font_pt(11.0, ui.FACE_SEMIBOLD),
+    })
+
+    let path_str = if s.active_prefix.is_empty() {
+        "${active_remote_name(s)} > ${s.active_bucket}"
+    } else {
+        "${active_remote_name(s)} > ${s.active_bucket} > ${prefix_display(s.active_prefix)}"
+    }
+
+    v.row("status-bar", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 32.0 }, align: ui.Align.Center, justify: ui.Justify.SpaceBetween, style: bar_st }) { mut v =>
+        v.text("st-path", path_str, txt_st)
+        v.text("st-count", "${s.listing.rows.len()} items, ${shared.format_bytes(s.listing.total_size)}", txt_st)
+        v.text("st-badge", "Find3r Edge ${s.status.version} (Blood)", badge_st)
+    }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: .Some(c_bg_app()) })
+    v.row("find3r-root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: root_st }) { mut v =>
+        draw_sidebar(s, mut v)
+        v.col("main-area", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            draw_toolbar(s, mut v)
+            match s.view_mode {
+                shared.ViewMode.Columns => draw_columns_view(s, mut v),
+                shared.ViewMode.List => draw_list_view(s, mut v),
+                shared.ViewMode.Icons => draw_icons_view(s, mut v),
+                shared.ViewMode.Gallery => draw_gallery_view(s, mut v),
+            }
+            draw_status_bar(s, mut v)
+        }
+    }
+}

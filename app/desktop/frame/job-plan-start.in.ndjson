@@ -1,3 +1,0 @@
-{"_tag":"Request","id":"1","tag":"JobPlan","payload":{"jobId":"3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","request":{"_tag":"Copy","source":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","selection":{"_tag":"Pick","key":["a.txt"]}},"target":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}}},"headers":[]}
-{"_tag":"Ack","requestId":"1"}
-{"_tag":"Request","id":"2","tag":"JobStart","payload":{"jobId":"3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","count":1,"conflict":"ask"},"headers":[]}

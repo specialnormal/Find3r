@@ -3,6 +3,23 @@
 Why Find3r is shaped as it is. The [specification](plan/spec/finder/spec.md) holds the full requirements, and the
 [project-rules skill](.agents/skills/project-rules/SKILL.md) says how to maintain this file.
 
+## Edge Release Line (Blood 0.0.19)
+
+The `edge` branch implements Find3r as a single full-stack Blood `0.0.19` workspace ([`workspace.blood`](workspace.blood)) while preserving the domain semantics of [view.md](plan/spec/finder/view.md):
+
+- **Zero-capability shared contract ([`shared/`](shared/src/shared.blood))**: `shared/package.blood` declares `caps: []`. Every DTO (`ViewMode`, `GroupField`, `SortField`, `SortDir`, `MediaKind`, `Remote`, `Bucket`, `ObjectEntry`, `GroupSpan`, `Listing`, `ListingQuery`, `AppStatus`) and pure formatter (`media_kind_of`, `format_bytes`) is guaranteed to perform zero host I/O.
+- **Clean Architecture via Blood `service` / `needs` / `layer` / `provide` ([`server/`](server/src/usecase.blood))**:
+  - `S3Adapter` (`adapter.blood`) is a Blood `service` with swappable layers (`S3Adapter.Memory` pre-seeded with Garage & Versity sample remotes, `S3Adapter.Empty` for isolated layer-swapping tests).
+  - `repository.blood` holds the thin boundary to `S3Adapter` with no business logic.
+  - `usecase.blood` owns natural/case-insensitive Finder sorting (`compare_natural_ci`), Finder grouping (`group_rows`: Folders always first, no empty groups, span counts sum to `rows.len()`, reversing sort direction on the same field reverses non-folder groups while keeping Folders first), case-insensitive substring search, and `StatusUsecase` (`0.3.0-edge.1`).
+- **Single-process native desktop ([`app/desktop/`](app/desktop/src/desktop_main.blood))**: Links `server` directly in-process inside the Blood binary — there is no stdio helper process, no JSON-RPC framing overhead, and no separate runtime bundle.
+- **Elm-style `pkg/ui` loop & headless Metal verification ([`view.blood`](app/desktop/src/view.blood))**:
+  - `draw(s: AppState, mut v: ui.View<Msg>)` is a pure declaration of the Finder UI (Sidebar, Toolbar, Columns/List/Icons/Gallery views, Details pane, Status bar).
+  - `reduce(mut s: AppState, move msg: Msg) needs { server.S3Adapter }` is tested headlessly alongside `ui.FakeShell` + `ui.Scene.step_outline_with`.
+  - `--headless-render <out.png> [--frames N]` opens `ui.Window.open(..., ui.SurfaceMode.Headless)`, steps the Metal frame, and writes a real GPU PNG via `Window.screenshot`.
+- **Native HTTP server ([`app/server/`](app/server/src/web_server.blood))**: Implements `http.App` (`Find3rHttpApp`) over `server.S3Adapter` serving `/`, `/health`, `/api/status`, `/api/remotes`, and `/api/listing`.
+- **Pre-alpha caveats**: Blood's `tls` and `std.crypto` are early pre-alpha and unaudited, so `edge` defaults to `S3Adapter.Memory` and binds `pkg/http` to IPv4 loopback (`127.0.0.1`). `pkg/ui/web` Wasm builds require `wasm-ld`, which is optional and not required for native desktop or HTTP server builds.
+
 ## One contract
 
 [`finder.dto.ts`](shared/dto/finder.dto.ts) is the only definition of a call. The web app reaches it over WebSocket

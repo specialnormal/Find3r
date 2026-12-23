@@ -1,0 +1,329 @@
+namespace server;
+
+fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn compare_u64(a: u64, b: u64) -> Ordering {
+    if a < b {
+        Ordering.Less
+    } else if a > b {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+fn compare_i64(a: i64, b: i64) -> Ordering {
+    if a < b {
+        Ordering.Less
+    } else if a > b {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+fn reverse_ord(o: Ordering) -> Ordering {
+    match o {
+        Ordering.Less => Ordering.Greater,
+        Ordering.Greater => Ordering.Less,
+        Ordering.Equal => Ordering.Equal,
+    }
+}
+
+pub fn compare_natural_ci(a: str, b: str) -> Ordering {
+    let al = a.len()
+    let bl = b.len()
+    let i = 0u64
+    let j = 0u64
+
+    while i < al && j < bl {
+        let ca = a.byte(i)
+        let cb = b.byte(j)
+
+        if is_ascii_digit(ca) && is_ascii_digit(cb) {
+            let za = i
+            while za < al && a.byte(za) == 48u8 {
+                za = za + 1
+            }
+            let zb = j
+            while zb < bl && b.byte(zb) == 48u8 {
+                zb = zb + 1
+            }
+            let ea = za
+            while ea < al && is_ascii_digit(a.byte(ea)) {
+                ea = ea + 1
+            }
+            let eb = zb
+            while eb < bl && is_ascii_digit(b.byte(eb)) {
+                eb = eb + 1
+            }
+
+            let len_a = ea - za
+            let len_b = eb - zb
+            if len_a != len_b {
+                return compare_u64(len_a, len_b)
+            }
+
+            let k = 0u64
+            while k < len_a {
+                let da = a.byte(za + k)
+                let db = b.byte(zb + k)
+                if da != db {
+                    return compare_u64(da.to_u64(), db.to_u64())
+                }
+                k = k + 1
+            }
+
+            let raw_a = ea - i
+            let raw_b = eb - j
+            if raw_a != raw_b {
+                return compare_u64(raw_a, raw_b)
+            }
+
+            i = ea
+            j = eb
+        } else {
+            let la = shared.ascii_lower_byte(ca)
+            let lb = shared.ascii_lower_byte(cb)
+            if la != lb {
+                return compare_u64(la.to_u64(), lb.to_u64())
+            }
+            i = i + 1
+            j = j + 1
+        }
+    }
+
+    compare_u64(al, bl)
+}
+
+fn compare_entries(a: shared.ObjectEntry, b: shared.ObjectEntry, field: shared.SortField, dir: shared.SortDir) -> Ordering {
+    let base = match field {
+        shared.SortField.Name => compare_natural_ci(a.name, b.name),
+        shared.SortField.Kind => {
+            let kr = compare_u64(shared.media_kind_rank(a.kind), shared.media_kind_rank(b.kind))
+            if kr == Ordering.Equal {
+                compare_natural_ci(a.name, b.name)
+            } else {
+                kr
+            }
+        },
+        shared.SortField.Modified => {
+            let mr = compare_i64(a.modified_epoch, b.modified_epoch)
+            if mr == Ordering.Equal {
+                compare_natural_ci(a.name, b.name)
+            } else {
+                mr
+            }
+        },
+        shared.SortField.Size => {
+            let sr = compare_u64(a.size, b.size)
+            if sr == Ordering.Equal {
+                compare_natural_ci(a.name, b.name)
+            } else {
+                sr
+            }
+        },
+    }
+
+    match dir {
+        shared.SortDir.Asc => base,
+        shared.SortDir.Desc => reverse_ord(base),
+    }
+}
+
+fn same_group_and_sort(group: shared.GroupField, sort: shared.SortField) -> bool {
+    match group {
+        shared.GroupField.Name => sort == shared.SortField.Name,
+        shared.GroupField.Kind => sort == shared.SortField.Kind,
+        shared.GroupField.Modified => sort == shared.SortField.Modified,
+        shared.GroupField.Size => sort == shared.SortField.Size,
+        shared.GroupField.None => false,
+    }
+}
+
+fn group_key_of(entry: shared.ObjectEntry, group: shared.GroupField, now_epoch: i64) -> (u64, str) {
+    if entry.is_folder {
+        return (0, "Folders")
+    }
+    match group {
+        shared.GroupField.None => (0, ""),
+        shared.GroupField.Name => {
+            if entry.name.is_empty() {
+                return (28, "Other")
+            }
+            let b = entry.name.byte(0)
+            if is_ascii_digit(b) {
+                return (1, "0-9")
+            }
+            let lower = shared.ascii_lower_byte(b)
+            if lower >= 97u8 && lower <= 122u8 {
+                let idx = (lower - 97u8).to_u64() + 2
+                let up = lower - 32u8
+                let buf = std.bytes.Bytes.with_capacity(1)
+                buf.push_byte(up)
+                let label = try { buf.to_str()? } catch { std.Malformed { .. } => "Other" }
+                return (idx, label)
+            }
+            (28, "Other")
+        },
+        shared.GroupField.Kind => {
+            (shared.media_kind_rank(entry.kind), shared.media_kind_group_label(entry.kind))
+        },
+        shared.GroupField.Size => {
+            if entry.size >= 1000000000 {
+                (1, "1 GB or more")
+            } else if entry.size >= 100000000 {
+                (2, "100 MB to 1 GB")
+            } else if entry.size >= 10000000 {
+                (3, "10 to 100 MB")
+            } else if entry.size >= 1000000 {
+                (4, "1 to 10 MB")
+            } else if entry.size >= 100000 {
+                (5, "100 KB to 1 MB")
+            } else if entry.size > 0 {
+                (6, "Under 100 KB")
+            } else {
+                (7, "Zero bytes")
+            }
+        },
+        shared.GroupField.Modified => {
+            let day_secs = 86400i64
+            let today_start = (now_epoch / day_secs) * day_secs
+            let tomorrow_start = today_start + day_secs
+            let yesterday_start = today_start - day_secs
+            let prev7_start = today_start - (7i64 * day_secs)
+            let prev30_start = today_start - (30i64 * day_secs)
+            let ts = entry.modified_epoch
+            if ts >= tomorrow_start {
+                (1, "Future")
+            } else if ts >= today_start {
+                (2, "Today")
+            } else if ts >= yesterday_start {
+                (3, "Yesterday")
+            } else if ts >= prev7_start {
+                (4, "Previous 7 Days")
+            } else if ts >= prev30_start {
+                (5, "Previous 30 Days")
+            } else {
+                (6, "Earlier")
+            }
+        },
+    }
+}
+
+pub fn sort_rows(mut rows: Vec<shared.ObjectEntry>, field: shared.SortField, dir: shared.SortDir) {
+    rows.sort_by { (a: shared.ObjectEntry, b: shared.ObjectEntry) -> Ordering =>
+        compare_entries(a, b, field, dir)
+    }
+}
+
+pub fn group_rows(
+    mut rows: Vec<shared.ObjectEntry>,
+    group: shared.GroupField,
+    sort: shared.SortField,
+    dir: shared.SortDir,
+    now_epoch: i64,
+) -> Vec<shared.GroupSpan> {
+    if group == shared.GroupField.None {
+        return []
+    }
+
+    let reverse_groups = same_group_and_sort(group, sort) && dir != shared.default_sort_dir(sort)
+
+    rows.sort_by { (a: shared.ObjectEntry, b: shared.ObjectEntry) -> Ordering =>
+        let (ra, _) = group_key_of(a, group, now_epoch)
+        let (rb, _) = group_key_of(b, group, now_epoch)
+        if ra != rb {
+            if ra == 0 {
+                Ordering.Less
+            } else if rb == 0 {
+                Ordering.Greater
+            } else if reverse_groups {
+                compare_u64(rb, ra)
+            } else {
+                compare_u64(ra, rb)
+            }
+        } else {
+            compare_entries(a, b, sort, dir)
+        }
+    }
+
+    let spans: Vec<shared.GroupSpan> = []
+    let i = 0u64
+    while i < rows.len() {
+        let (_, label) = group_key_of(rows[i], group, now_epoch)
+        let count = 1u64
+        let j = i + 1
+        while j < rows.len() {
+            let (_, next_label) = group_key_of(rows[j], group, now_epoch)
+            if next_label == label {
+                count = count + 1
+                j = j + 1
+            } else {
+                break
+            }
+        }
+        spans.push(shared.GroupSpan { label: label, count: count })
+        i = j
+    }
+    spans
+}
+
+pub fn list_remotes() -> Vec<shared.Remote> needs { S3Adapter } {
+    repo_remotes()
+}
+
+pub fn list_buckets(remote_id: str) -> Vec<shared.Bucket> needs { S3Adapter } fails { S3Error } {
+    repo_buckets(remote_id)?
+}
+
+pub fn list_objects(query: shared.ListingQuery, now_epoch: i64 = 1794240000) -> shared.Listing needs { S3Adapter } fails { S3Error } {
+    let raw = repo_objects(query.remote_id, query.bucket, query.prefix)?
+    let needle = shared.ascii_lower(query.search.trim())
+
+    let rows: Vec<shared.ObjectEntry> = []
+    let i = 0u64
+    while i < raw.len() {
+        let item = raw[i].clone()
+        let keep = if needle.is_empty() {
+            true
+        } else {
+            shared.ascii_lower(item.name).contains(needle)
+        }
+        if keep {
+            rows.push(move item)
+        }
+        i = i + 1
+    }
+
+    sort_rows(mut rows, query.sort, query.dir)
+    let groups = group_rows(mut rows, query.group, query.sort, query.dir, now_epoch)
+
+    let total_size = 0u64
+    let k = 0u64
+    while k < rows.len() {
+        total_size = total_size + rows[k].size
+        k = k + 1
+    }
+
+    shared.Listing {
+        remote_id: query.remote_id.clone(),
+        bucket: query.bucket.clone(),
+        prefix: query.prefix.clone(),
+        rows: rows,
+        groups: groups,
+        total_size: total_size,
+        revision: 1,
+    }
+}
+
+pub fn app_status(host: str, time_zone: str) -> shared.AppStatus {
+    shared.AppStatus {
+        version: shared.APP_VERSION,
+        host: host.clone(),
+        time_zone: time_zone.clone(),
+        engine: shared.APP_ENGINE,
+    }
+}

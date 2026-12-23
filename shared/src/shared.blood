@@ -1,0 +1,308 @@
+namespace shared;
+
+pub const APP_VERSION: str = "0.3.0-edge.1";
+pub const APP_ENGINE: str = "Blood 0.0.19";
+
+@derive(Copy, Eq, std.Json)
+pub enum ViewMode {
+    Icons,
+    List,
+    Columns,
+    Gallery,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum GroupField {
+    None,
+    Name,
+    Kind,
+    Modified,
+    Size,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum SortField {
+    Name,
+    Kind,
+    Modified,
+    Size,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum SortDir {
+    Asc,
+    Desc,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum MediaKind {
+    Folder,
+    Image,
+    Movie,
+    Audio,
+    Pdf,
+    Document,
+    Code,
+    Archive,
+    Other,
+}
+
+@derive(Eq, std.Json)
+pub struct Remote {
+    pub id: str,
+    pub name: str,
+    pub provider: str,
+    pub endpoint: str,
+    pub r#region: str,
+}
+
+@derive(Eq, std.Json)
+pub struct Bucket {
+    pub name: str,
+    pub remote_id: str,
+    pub r#region: str,
+    pub object_count: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct ObjectEntry {
+    pub key: str,
+    pub name: str,
+    pub is_folder: bool,
+    pub size: u64,
+    pub modified_epoch: i64,
+    pub etag: str,
+    pub kind: MediaKind,
+}
+
+@derive(Eq, std.Json)
+pub struct GroupSpan {
+    pub label: str,
+    pub count: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct Listing {
+    pub remote_id: str,
+    pub bucket: str,
+    pub prefix: str,
+    pub rows: Vec<ObjectEntry>,
+    pub groups: Vec<GroupSpan>,
+    pub total_size: u64,
+    pub revision: u64,
+}
+
+@derive(Eq, std.Json)
+pub struct ListingQuery {
+    pub remote_id: str,
+    pub bucket: str,
+    pub prefix: str,
+    pub sort: SortField = SortField.Name,
+    pub dir: SortDir = SortDir.Asc,
+    pub group: GroupField = GroupField.None,
+    pub search: str = "",
+}
+
+@derive(Eq, std.Json)
+pub struct AppStatus {
+    pub version: str,
+    pub host: str,
+    pub time_zone: str,
+    pub engine: str,
+}
+
+pub fn view_mode_label(mode: ViewMode) -> str {
+    match mode {
+        ViewMode.Icons => "Icons",
+        ViewMode.List => "List",
+        ViewMode.Columns => "Columns",
+        ViewMode.Gallery => "Gallery",
+    }
+}
+
+pub fn group_field_label(field: GroupField) -> str {
+    match field {
+        GroupField.None => "None",
+        GroupField.Name => "Name",
+        GroupField.Kind => "Kind",
+        GroupField.Modified => "Date Modified",
+        GroupField.Size => "Size",
+    }
+}
+
+pub fn sort_field_label(field: SortField) -> str {
+    match field {
+        SortField.Name => "Name",
+        SortField.Kind => "Kind",
+        SortField.Modified => "Date Modified",
+        SortField.Size => "Size",
+    }
+}
+
+pub fn default_sort_dir(field: SortField) -> SortDir {
+    match field {
+        SortField.Name => SortDir.Asc,
+        SortField.Kind => SortDir.Asc,
+        SortField.Modified => SortDir.Desc,
+        SortField.Size => SortDir.Desc,
+    }
+}
+
+pub fn media_kind_rank(k: MediaKind) -> u64 {
+    match k {
+        MediaKind.Folder => 0,
+        MediaKind.Image => 1,
+        MediaKind.Movie => 2,
+        MediaKind.Audio => 3,
+        MediaKind.Pdf => 4,
+        MediaKind.Document => 5,
+        MediaKind.Code => 6,
+        MediaKind.Archive => 7,
+        MediaKind.Other => 8,
+    }
+}
+
+pub fn media_kind_group_label(k: MediaKind) -> str {
+    match k {
+        MediaKind.Folder => "Folders",
+        MediaKind.Image => "Images",
+        MediaKind.Movie => "Movies",
+        MediaKind.Audio => "Audio",
+        MediaKind.Pdf => "PDF Documents",
+        MediaKind.Document => "Documents",
+        MediaKind.Code => "Code and Data",
+        MediaKind.Archive => "Archives",
+        MediaKind.Other => "Other",
+    }
+}
+
+pub fn media_kind_badge(k: MediaKind) -> str {
+    match k {
+        MediaKind.Folder => "DIR",
+        MediaKind.Image => "IMG",
+        MediaKind.Movie => "MOV",
+        MediaKind.Audio => "AUD",
+        MediaKind.Pdf => "PDF",
+        MediaKind.Document => "DOC",
+        MediaKind.Code => "CODE",
+        MediaKind.Archive => "ARC",
+        MediaKind.Other => "FILE",
+    }
+}
+
+pub fn media_kind_display(k: MediaKind) -> str {
+    match k {
+        MediaKind.Folder => "Folder",
+        MediaKind.Image => "Image",
+        MediaKind.Movie => "Movie",
+        MediaKind.Audio => "Audio",
+        MediaKind.Pdf => "PDF Document",
+        MediaKind.Document => "Document",
+        MediaKind.Code => "Code / Data",
+        MediaKind.Archive => "Archive",
+        MediaKind.Other => "File",
+    }
+}
+
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 {
+        b + 32u8
+    } else {
+        b
+    }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i = 0u64
+    while i < s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+        i = i + 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn file_extension_lower(name: str) -> str {
+    let n = name.len()
+    if n == 0 {
+        return ""
+    }
+    let i = n
+    let dot = n
+    while i > 0 {
+        i = i - 1
+        let b = name.byte(i)
+        if b == 46u8 {
+            dot = i
+            break
+        }
+    }
+    if dot == n || dot == 0 || dot + 1 >= n {
+        return ""
+    }
+    let ext_bytes = std.bytes.Bytes.with_capacity(n - dot - 1)
+    let j = dot + 1
+    while j < n {
+        ext_bytes.push_byte(ascii_lower_byte(name.byte(j)))
+        j = j + 1
+    }
+    try { ext_bytes.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn media_kind_of(name: str, is_folder: bool) -> MediaKind {
+    if is_folder {
+        return MediaKind.Folder
+    }
+    let ext = file_extension_lower(name)
+    if ext.is_empty() {
+        return MediaKind.Document
+    }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "webp" || ext == "svg" || ext == "heic" || ext == "bmp" || ext == "tiff" || ext == "ico" {
+        return MediaKind.Image
+    }
+    if ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "avi" || ext == "webm" || ext == "m4v" {
+        return MediaKind.Movie
+    }
+    if ext == "mp3" || ext == "wav" || ext == "flac" || ext == "aac" || ext == "m4a" || ext == "ogg" || ext == "opus" {
+        return MediaKind.Audio
+    }
+    if ext == "pdf" {
+        return MediaKind.Pdf
+    }
+    if ext == "txt" || ext == "rtf" || ext == "doc" || ext == "docx" || ext == "pages" || ext == "odt" || ext == "md" {
+        return MediaKind.Document
+    }
+    if ext == "blood" || ext == "ts" || ext == "tsx" || ext == "js" || ext == "jsx" || ext == "json" || ext == "yaml" || ext == "yml" || ext == "toml" || ext == "rs" || ext == "py" || ext == "sh" || ext == "html" || ext == "css" || ext == "sql" || ext == "xml" || ext == "csv" || ext == "parquet" {
+        return MediaKind.Code
+    }
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" || ext == "bz2" || ext == "xz" || ext == "7z" || ext == "rar" || ext == "zst" || ext == "snapshot" || ext == "dmg" {
+        return MediaKind.Archive
+    }
+    MediaKind.Other
+}
+
+fn format_scaled_decimal(bytes: u64, unit: u64, suffix: str) -> str {
+    let whole = bytes / unit
+    let rem = ((bytes % unit) * 10) / unit
+    if rem == 0 {
+        "${whole} ${suffix}"
+    } else {
+        "${whole}.${rem} ${suffix}"
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes == 0 {
+        return "Zero bytes"
+    }
+    if bytes < 1000 {
+        return "${bytes} B"
+    }
+    if bytes < 1000000 {
+        return format_scaled_decimal(bytes, 1000, "KB")
+    }
+    if bytes < 1000000000 {
+        return format_scaled_decimal(bytes, 1000000, "MB")
+    }
+    format_scaled_decimal(bytes, 1000000000, "GB")
+}

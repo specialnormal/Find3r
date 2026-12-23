@@ -1,0 +1,140 @@
+namespace server;
+
+test "natural case-insensitive sorting orders numbers numerically" {
+    assert compare_natural_ci("pg-g2", "pg-g10") == Ordering.Less
+    assert compare_natural_ci("pg-g002", "pg-g010") == Ordering.Less
+    assert compare_natural_ci("alpha.txt", "Beta.txt") == Ordering.Less
+    assert compare_natural_ci("file10.png", "file2.png") == Ordering.Greater
+}
+
+test "memory adapter lists Garage and Versity remotes and buckets" {
+    provide { S3Adapter.Memory } {
+        let remotes = list_remotes()
+        assert remotes.len() == 2
+        assert remotes[0].name == "Garage"
+        assert remotes[1].name == "Versity"
+
+        let garage_buckets = list_buckets("garage")?
+        assert garage_buckets.len() == 2
+        assert garage_buckets[0].name == "find3r"
+
+        let versity_buckets = list_buckets("versity")?
+        assert versity_buckets.len() == 2
+        assert versity_buckets[0].name == "217-cluster-postgres"
+    }
+}
+
+test "provide-swapped S3Adapter.Empty returns empty remotes and listings" {
+    provide { S3Adapter.Empty } {
+        let remotes = list_remotes()
+        assert remotes.len() == 0
+        let listing = list_objects(shared.ListingQuery {
+            remote_id: "garage",
+            bucket: "find3r",
+            prefix: "",
+        })?
+        assert listing.rows.len() == 0
+        assert listing.groups.len() == 0
+        assert listing.total_size == 0
+    }
+}
+
+test "grouping invariants: Folders first, no empty groups, counts sum to row count" {
+    provide { S3Adapter.Memory } {
+        let fields: Vec<shared.GroupField> = [
+            shared.GroupField.Name,
+            shared.GroupField.Kind,
+            shared.GroupField.Size,
+            shared.GroupField.Modified,
+        ]
+        let fi = 0u64
+        while fi < fields.len() {
+            let listing = list_objects(shared.ListingQuery {
+                remote_id: "garage",
+                bucket: "find3r",
+                prefix: "",
+                sort: shared.SortField.Name,
+                dir: shared.SortDir.Asc,
+                group: fields[fi],
+            }, 1794240000)?
+            assert listing.groups.len() > 0
+            assert listing.groups[0].label == "Folders"
+            let sum = 0u64
+            let gi = 0u64
+            while gi < listing.groups.len() {
+                assert listing.groups[gi].count > 0
+                sum = sum + listing.groups[gi].count
+                gi = gi + 1
+            }
+            assert sum == listing.rows.len()
+            fi = fi + 1
+        }
+    }
+}
+
+test "grouping by None returns empty groups" {
+    provide { S3Adapter.Memory } {
+        let listing = list_objects(shared.ListingQuery {
+            remote_id: "garage",
+            bucket: "find3r",
+            prefix: "etcd-snapshots/",
+            sort: shared.SortField.Name,
+            dir: shared.SortDir.Asc,
+            group: shared.GroupField.None,
+        })?
+        assert listing.rows.len() == 10
+        assert listing.groups.len() == 0
+    }
+}
+
+test "reversing sort direction on same field reverses non-folder groups while keeping Folders first" {
+    provide { S3Adapter.Memory } {
+        let asc = list_objects(shared.ListingQuery {
+            remote_id: "garage",
+            bucket: "find3r",
+            prefix: "",
+            sort: shared.SortField.Kind,
+            dir: shared.SortDir.Asc,
+            group: shared.GroupField.Kind,
+        })?
+        let desc = list_objects(shared.ListingQuery {
+            remote_id: "garage",
+            bucket: "find3r",
+            prefix: "",
+            sort: shared.SortField.Kind,
+            dir: shared.SortDir.Desc,
+            group: shared.GroupField.Kind,
+        })?
+        assert asc.groups[0].label == "Folders"
+        assert desc.groups[0].label == "Folders"
+        assert asc.groups.len() == desc.groups.len()
+        assert asc.groups.len() >= 3
+        let last = asc.groups.len() - 1
+        assert asc.groups[1].label == desc.groups[last].label
+    }
+}
+
+test "search filter matches case-insensitive substring" {
+    provide { S3Adapter.Memory } {
+        let listing = list_objects(shared.ListingQuery {
+            remote_id: "garage",
+            bucket: "find3r",
+            prefix: "etcd-snapshots/",
+            search: "SNAPSHOT",
+        })?
+        assert listing.rows.len() == 8
+        let i = 0u64
+        while i < listing.rows.len() {
+            assert shared.ascii_lower(listing.rows[i].name).contains("snapshot")
+            i = i + 1
+        }
+    }
+}
+
+test "status usecase reports edge version and timezone" {
+    let st = app_status("mini-2025", "Asia/Bangkok")
+    assert st.version == "0.3.0-edge.1"
+    assert st.host == "mini-2025"
+    assert st.time_zone == "Asia/Bangkok"
+    assert st.engine == "Blood 0.0.19"
+}

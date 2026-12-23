@@ -1,1 +1,0 @@
-{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{"path":"/private/tmp/find3r/a.txt","preview":{"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"a.txt"},"name":"a.txt","kind":"text","contentType":"text/plain","size":12,"previewSize":12,"automatic":true,"version":"\"00000000\" 12"}}}}

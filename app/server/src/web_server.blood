@@ -1,0 +1,174 @@
+namespace web_server;
+
+pub const ROUTE_INDEX: u32 = 1u32;
+pub const ROUTE_HEALTH: u32 = 2u32;
+pub const ROUTE_STATUS: u32 = 3u32;
+pub const ROUTE_REMOTES: u32 = 4u32;
+pub const ROUTE_LISTING: u32 = 5u32;
+
+@derive(Eq, std.Json)
+pub struct HealthPayload {
+    pub ok: bool,
+    pub version: str,
+    pub engine: str,
+}
+
+@derive(Eq, std.Json)
+pub struct ErrorPayload {
+    pub error: str,
+    pub message: str,
+}
+
+fn parse_group(raw: str) -> shared.GroupField {
+    let k = shared.ascii_lower(raw)
+    if k == "name" {
+        shared.GroupField.Name
+    } else if k == "kind" {
+        shared.GroupField.Kind
+    } else if k == "size" {
+        shared.GroupField.Size
+    } else if k == "modified" {
+        shared.GroupField.Modified
+    } else {
+        shared.GroupField.None
+    }
+}
+
+fn parse_sort(raw: str) -> shared.SortField {
+    let k = shared.ascii_lower(raw)
+    if k == "kind" {
+        shared.SortField.Kind
+    } else if k == "size" {
+        shared.SortField.Size
+    } else if k == "modified" {
+        shared.SortField.Modified
+    } else {
+        shared.SortField.Name
+    }
+}
+
+fn parse_dir(raw: str) -> shared.SortDir {
+    let k = shared.ascii_lower(raw)
+    if k == "desc" {
+        shared.SortDir.Desc
+    } else {
+        shared.SortDir.Asc
+    }
+}
+
+fn query_param_or(query: str, key: str, fallback: str) -> str {
+    try {
+        std.url.query_param(query, key)?
+    } catch {
+        NotFound { .. } => fallback.clone(),
+        std.Malformed { .. } => fallback.clone(),
+    }
+}
+
+fn request_query_string(req: http.Request) -> str {
+    let sp = req.query_span()
+    if sp.len == 0 {
+        return ""
+    }
+    let bytes = req.rx.view_of()
+    let start = sp.off.to_u64()
+    let end = start + sp.len.to_u64()
+    if end > bytes.len() {
+        return ""
+    }
+    try {
+        std.text.from_utf8_slice(bytes[start..end])?
+    } catch {
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn landing_html() -> str {
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Find3r Edge</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#16181d;color:#ecf0f8;margin:40px auto;max-width:720px;line-height:1.5}code{background:#242832;padding:2px 6px;border-radius:4px}a{color:#60a5fa}.card{background:#1c1f26;border:1px solid #303542;border-radius:10px;padding:20px;margin-top:16px}</style></head><body><h1>Find3r Edge</h1><p>Full-stack Blood 0.0.19 release line (<code>0.3.0-edge.1</code>).</p><div class=\"card\"><h2>API Endpoints</h2><ul><li><a href=\"/health\"><code>GET /health</code></a></li><li><a href=\"/api/status\"><code>GET /api/status</code></a></li><li><a href=\"/api/remotes\"><code>GET /api/remotes</code></a></li><li><a href=\"/api/listing?remote=garage&amp;bucket=find3r&amp;prefix=etcd-snapshots/&amp;group=kind\"><code>GET /api/listing</code></a></li></ul></div></body></html>"
+}
+
+pub fn handle_route(route_id: u32, query: str) -> http.Response needs { server.S3Adapter } {
+    if route_id == ROUTE_INDEX {
+        return http.Response.ok(landing_html()).with_content_type("text/html; charset=utf-8")
+    }
+    if route_id == ROUTE_HEALTH {
+        return http.Response.json(200u16, HealthPayload {
+            ok: true,
+            version: shared.APP_VERSION,
+            engine: shared.APP_ENGINE,
+        })
+    }
+    if route_id == ROUTE_STATUS {
+        let st = server.app_status("find3r-edge-server", "UTC")
+        return http.Response.json(200u16, st)
+    }
+    if route_id == ROUTE_REMOTES {
+        let remotes = server.list_remotes()
+        return http.Response.json(200u16, remotes)
+    }
+    if route_id == ROUTE_LISTING {
+        let q = shared.ListingQuery {
+            remote_id: query_param_or(query, "remote", "garage"),
+            bucket: query_param_or(query, "bucket", "find3r"),
+            prefix: query_param_or(query, "prefix", ""),
+            sort: parse_sort(query_param_or(query, "sort", "name")),
+            dir: parse_dir(query_param_or(query, "dir", "asc")),
+            group: parse_group(query_param_or(query, "group", "none")),
+            search: query_param_or(query, "search", ""),
+        }
+        return try {
+            let listing = server.list_objects(q)?
+            http.Response.json(200u16, listing)
+        } catch {
+            server.S3Error { code, message } => {
+                http.Response.json(404u16, ErrorPayload { error: code, message: message })
+            },
+        }
+    }
+    http.Response.json(404u16, ErrorPayload { error: "NotFound", message: "Route not found" })
+}
+
+pub layer Find3rHttpApp: http.App needs { server.S3Adapter } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/", ROUTE_INDEX)?
+        b.add(http.Method.Get, "/health", ROUTE_HEALTH)?
+        b.add(http.Method.Get, "/api/status", ROUTE_STATUS)?
+        b.add(http.Method.Get, "/api/remotes", ROUTE_REMOTES)?
+        b.add(http.Method.Get, "/api/listing", ROUTE_LISTING)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let query = request_query_string(req)
+        handle_route(req.route_id, query)
+    }
+}
+
+fn parse_port(raw: Option<str>) -> u16 {
+    match raw {
+        .Some(v) => {
+            let parsed = try { std.num.parse_u64(v)? } catch {
+                std.Malformed { .. } => 8080u64,
+                std.Overflow { .. } => 8080u64,
+            }
+            if parsed == 0 || parsed > 65535 {
+                8080u16
+            } else {
+                parsed.to_u16()
+            }
+        },
+        .None => 8080u16,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, server.S3Adapter.Memory, Find3rHttpApp } {
+        let port = parse_port(std.sys.Env.var("FIND3R_PORT"))
+        try {
+            http.serve(port)?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => 1u8,
+            _ => 2u8,
+        }
+    }
+}

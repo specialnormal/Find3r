@@ -1,0 +1,120 @@
+name: Edge Prerelease
+
+on:
+  push:
+    branches: [edge]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_VERSION: "0.0.19"
+  FIND3R_EDGE_VERSION: "0.3.0-edge.1"
+
+jobs:
+  check-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Clang and Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          curl -fsSL https://get.blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Verify toolchain
+        run: blood --version
+      - name: Check and test workspace
+        run: |
+          blood check
+          blood test
+
+  build-mac:
+    needs: check-and-test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://get.blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build, sign, and pack Find3r-Edge.app
+        run: bash deploy/edge-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: find3r-edge-mac
+          path: |
+            .build/release/Find3r-Edge-*-macos-arm64.zip
+            .build/release/SHA256SUMS
+
+  build-linux:
+    needs: check-and-test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Clang and Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          curl -fsSL https://get.blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build find3r-edge-server (Linux x64)
+        run: |
+          mkdir -p .build/linux/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64 .build/release
+          blood build web_server.main --release -o .build/linux/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64/find3r-edge-server
+          cp LICENSE .build/linux/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64/LICENSE
+          tar -C .build/linux -czf .build/release/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64.tar.gz find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64
+          (cd .build/release && sha256sum find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64.tar.gz > SHA256SUMS.linux)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: find3r-edge-linux
+          path: |
+            .build/release/find3r-edge-server-*-linux-x64.tar.gz
+            .build/release/SHA256SUMS.linux
+
+  release:
+    needs: [build-mac, build-linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect release assets and SHA256SUMS
+        id: meta
+        run: |
+          mkdir -p dist
+          cp artifacts/find3r-edge-mac/Find3r-Edge-*-macos-arm64.zip dist/
+          cp artifacts/find3r-edge-linux/find3r-edge-server-*-linux-x64.tar.gz dist/
+          (cd dist && sha256sum Find3r-Edge-*-macos-arm64.zip find3r-edge-server-*-linux-x64.tar.gz > SHA256SUMS)
+          DATE=$(date -u +%Y%m%d)
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          echo "tag=edge-${DATE}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > NOTES.md <<'EOF'
+          # Find3r Edge (Pre-alpha — Full-stack Blood 0.0.19)
+
+          > **Pre-alpha / Edge build**: Built from the `edge` branch using Blood 0.0.19 (`pkg/ui` native Metal GPU desktop app + `pkg/http` server).
+          > Not notarized on macOS (ad-hoc signed `dev.snco.find3r.edge`); remove quarantine with `xattr -dr com.apple.quarantine /Applications/Find3r-Edge.app` if downloaded via a browser.
+          >
+          > **Known pre-alpha caveats**:
+          > - Uses in-memory `S3Adapter.Memory` (Garage & Versity sample remotes) while Blood's TLS/crypto stack remains early pre-alpha and unaudited.
+          > - `pkg/http` listens on IPv4 loopback (`127.0.0.1`).
+          > - Verify downloads with `shasum -a 256 --check --ignore-missing SHA256SUMS`.
+          EOF
+          gh release create "${{ steps.meta.outputs.tag }}" \
+            dist/* \
+            --title "Find3r Edge (${{ steps.meta.outputs.tag }})" \
+            --notes-file NOTES.md \
+            --prerelease \
+            --latest=false
