@@ -1,5 +1,5 @@
-# Pull requests and merge queue groups. Runs only jobs affected by the diff, runs everything (including release archive
-# collection) for a release candidate in merge_group, and always reports a single Gate status.
+# Pull requests and merge queue groups. Always runs lint, format and typecheck; runs only the slow jobs affected by the
+# diff (or everything if main's base commit has no verified Gate, or if release inputs changed); always reports Gate.
 name: CI
 
 on:
@@ -8,7 +8,7 @@ on:
 
 permissions:
   contents: read
-  actions: read
+  checks: read
 
 # A newer push to a pull request cancels its earlier run; merge queue groups are never cancelled.
 concurrency:
@@ -24,17 +24,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      check: ${{ steps.plan.outputs.check }}
+      test: ${{ steps.plan.outputs.test }}
       smoke: ${{ steps.plan.outputs.smoke }}
       server: ${{ steps.plan.outputs.server }}
       mac: ${{ steps.plan.outputs.mac }}
-      release: ${{ steps.plan.outputs.release }}
+      collect: ${{ steps.plan.outputs.collect }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/prepare
+      - run: bun run lint
+      - run: bun run typecheck
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,17 +47,19 @@ jobs:
   build:
     needs: plan
     if: >-
-      needs.plan.outputs.check == 'true' ||
+      needs.plan.outputs.test == 'true' ||
       needs.plan.outputs.smoke == 'true' ||
       needs.plan.outputs.server == 'true' ||
-      needs.plan.outputs.mac == 'true'
+      needs.plan.outputs.mac == 'true' ||
+      needs.plan.outputs.collect == 'true'
     uses: ./.github/workflows/build.yml
     with:
-      check: ${{ needs.plan.outputs.check == 'true' }}
+      lint: false
+      test: ${{ needs.plan.outputs.test == 'true' }}
       smoke: ${{ needs.plan.outputs.smoke == 'true' }}
       server: ${{ needs.plan.outputs.server == 'true' }}
       mac: ${{ needs.plan.outputs.mac == 'true' }}
-      collect: ${{ needs.plan.outputs.release == 'true' }}
+      collect: ${{ needs.plan.outputs.collect == 'true' }}
       save_cache: false
 
   gate:
@@ -65,17 +69,40 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Verify applicable checks
+      - name: Verify plan outputs and applicable checks
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          RUN_TEST: ${{ needs.plan.outputs.test }}
+          RUN_SMOKE: ${{ needs.plan.outputs.smoke }}
+          RUN_SERVER: ${{ needs.plan.outputs.server }}
+          RUN_MAC: ${{ needs.plan.outputs.mac }}
+          RUN_COLLECT: ${{ needs.plan.outputs.collect }}
         run: |
           if [[ "$PLAN_RESULT" != "success" ]]; then
             echo "plan finished with: $PLAN_RESULT" >&2
             exit 1
           fi
-          if [[ "$BUILD_RESULT" != "success" && "$BUILD_RESULT" != "skipped" ]]; then
-            echo "build finished with: $BUILD_RESULT" >&2
-            exit 1
+          requested=0
+          for name in RUN_TEST RUN_SMOKE RUN_SERVER RUN_MAC RUN_COLLECT; do
+            value="${!name}"
+            if [[ "$value" != "true" && "$value" != "false" ]]; then
+              echo "Missing or malformed plan output: $name='$value'" >&2
+              exit 1
+            fi
+            if [[ "$value" == "true" ]]; then
+              requested=1
+            fi
+          done
+          if [[ "$requested" -eq 1 ]]; then
+            if [[ "$BUILD_RESULT" != "success" ]]; then
+              echo "build was required but finished with: $BUILD_RESULT" >&2
+              exit 1
+            fi
+          else
+            if [[ "$BUILD_RESULT" != "skipped" && "$BUILD_RESULT" != "success" ]]; then
+              echo "build finished with: $BUILD_RESULT" >&2
+              exit 1
+            fi
           fi
-          echo "Gate passed (plan=$PLAN_RESULT, build=$BUILD_RESULT)."
+          echo "Gate passed (plan=$PLAN_RESULT, build=$BUILD_RESULT, requested=$requested)."

@@ -4,10 +4,15 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      skip_unpublished:
+        description: Skip an unpublished broken/impure version on main and open the next version PR from pending changesets
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-  actions: read
 
 # One at a time, and never cancelled. Without `max`, rerunning an old run would cancel the newest one while it waits.
 concurrency:
@@ -19,21 +24,18 @@ defaults:
   run:
     shell: bash
 
-env:
-  # Keep in sync with build.yml.
-  RUST: 1.100.1
-
 jobs:
   plan:
     # GitHub starts no workflow for a push made with GITHUB_TOKEN. This holds even if another token is used one day.
     if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 10
     outputs:
       action: ${{ steps.plan.outputs.action }}
       version: ${{ steps.plan.outputs.version }}
-      run_id: ${{ steps.plan.outputs.run_id }}
+      target_commit: ${{ steps.plan.outputs.target_commit }}
       follow_up: ${{ steps.plan.outputs.follow_up }}
+      close_obsolete: ${{ steps.plan.outputs.close_obsolete }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,15 +46,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CARGO_CACHE_KEY: cargo-v2-macOS-ARM64-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
+          SKIP_UNPUBLISHED: ${{ github.event.inputs.skip_unpublished == 'true' }}
         run: bun cmd/release.bun.ts plan
 
   build:
     needs: plan
-    if: needs.plan.outputs.action == 'publish' && needs.plan.outputs.run_id == ''
+    if: needs.plan.outputs.action == 'publish'
     uses: ./.github/workflows/build.yml
     with:
-      check: true
+      ref: ${{ needs.plan.outputs.target_commit }}
+      lint: true
+      test: true
       smoke: true
       server: true
       mac: true
@@ -61,32 +65,19 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: >-
-      always() &&
-      needs.plan.result == 'success' &&
-      needs.plan.outputs.action == 'publish' &&
-      (needs.build.result == 'success' || (needs.plan.outputs.run_id != '' && needs.build.result == 'skipped'))
+    if: needs.plan.outputs.action == 'publish'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
-      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.plan.outputs.target_commit }}
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/prepare
-      - if: needs.plan.outputs.run_id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-          path: .build/release
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ needs.plan.outputs.run_id }}
-      - if: needs.plan.outputs.run_id == ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
           path: .build/release
@@ -101,6 +92,7 @@ jobs:
       always() &&
       needs.plan.result == 'success' &&
       (needs.plan.outputs.action == 'version' ||
+        (needs.plan.outputs.action == 'nothing' && needs.plan.outputs.close_obsolete == 'true') ||
         (needs.plan.outputs.action == 'publish' &&
           needs.plan.outputs.follow_up == 'true' &&
           needs.publish.result == 'success'))
@@ -115,7 +107,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/prepare
-      - env:
+      - if: needs.plan.outputs.action == 'version' || needs.plan.outputs.follow_up == 'true'
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: bun cmd/release.bun.ts version
+      - if: needs.plan.outputs.action == 'nothing' && needs.plan.outputs.close_obsolete == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bun cmd/release.bun.ts close

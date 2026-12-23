@@ -2,26 +2,28 @@ import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Config, Console, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
+import { IsVersionPullShape } from "./ci"
 import {
   ArchiveProblem,
+  CloseObsolete,
+  FindIntroducing,
   Forge,
   NoteOf,
   OpenVersion,
   Plan,
   Publish,
   ReleaseError,
-  RunOutcome,
-  RunState,
   SumOf,
-  type ForgeInterface
+  type ForgeInterface,
+  type HistoryEntry
 } from "./release"
 
 /**
  * The release steps the workflows call.
  *
- *   plan      decides whether main needs a version PR, a release publish (reusing a verified merge_group run when
- *             available), or nothing
- *   version   turns pending changesets into a commit on `release/version` and opens/updates its PR to main
+ *   plan      finds the introducing commit for an unpublished version (or pending changesets) on main
+ *   version   turns pending changesets into a commit on `release/version` and opens/updates this repo's PR to main
+ *   close     closes an obsolete open `release/version` PR owned by this repo when no changesets remain
  *   collect   checks that every archive exists, and adds their sums and the notes
  *   publish   verifies sums and notes, pushes ONLY the release tag on HEAD, then publishes the GitHub release
  */
@@ -65,28 +67,27 @@ const Package = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
 const Listed = Schema.fromJsonString(
   Schema.Array(Schema.Array(Schema.Struct({ id: Schema.Int, tag_name: Schema.String, draft: Schema.Boolean })))
 )
-const WorkflowRun = Schema.Struct({
-  id: Schema.Int,
-  event: Schema.String,
-  status: Schema.NullOr(Schema.String),
-  conclusion: Schema.NullOr(Schema.String),
-  head_sha: Schema.String,
-  path: Schema.String
-})
-const WorkflowRunList = Schema.fromJsonString(Schema.Struct({ workflow_runs: Schema.Array(WorkflowRun) }))
-const WorkflowRunSingle = Schema.fromJsonString(WorkflowRun)
-const GitCommit = Schema.fromJsonString(Schema.Struct({ tree: Schema.Struct({ sha: Schema.String }) }))
-const ArtifactList = Schema.fromJsonString(
-  Schema.Struct({
-    artifacts: Schema.Array(Schema.Struct({ name: Schema.String, expired: Schema.Boolean }))
-  })
+const PullList = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      number: Schema.Int,
+      isCrossRepository: Schema.Boolean,
+      headRefName: Schema.String,
+      headRepositoryOwner: Schema.Struct({ login: Schema.String })
+    })
+  )
 )
-const CacheList = Schema.fromJsonString(
-  Schema.Struct({
-    actions_caches: Schema.Array(Schema.Struct({ key: Schema.String }))
-  })
-)
-const PullList = Schema.fromJsonString(Schema.Array(Schema.Struct({ number: Schema.Int })))
+
+const parseNameStatus = (output: string) =>
+  output
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .flatMap((line) => {
+      const part = line.split("\t")
+      const status = part[0]?.[0] ?? ""
+      const path = part.at(-1) ?? ""
+      return status && path ? [{ status, path }] : []
+    })
 
 const ForgeLayer = Layer.effect(
   Forge,
@@ -94,20 +95,35 @@ const ForgeLayer = Layer.effect(
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const file = yield* FileSystem.FileSystem
     const repo = yield* Config.String("GH_REPO").pipe(Config.withDefault(""))
+    const owner = repo.split("/")[0] ?? ""
     const own = Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
     const remote = (name: string) =>
       Effect.map(git(...Credential, "ls-remote", "origin", name), (line) => line.split("\t")[0] ?? "")
 
-    const hasReleaseArtifact = (runId: number) =>
+    /** Finds open PRs from THIS repository's `branch` to `main` (never a fork's branch of the same name). */
+    const findOwnPull = (branch: string) =>
       own(
         Effect.gen(function* () {
-          const body = yield* run("gh", "api", `repos/{owner}/{repo}/actions/runs/${runId}/artifacts?per_page=100`)
-          const { artifacts } = yield* Schema.decodeEffect(ArtifactList)(body)
-          return artifacts.some((one) => one.name === "release" && !one.expired)
-        }).pipe(
-          Effect.catchTag("SchemaError", (cause) => Effect.fail(new ReleaseError({ message: cause.message }))),
-          Effect.orElseSucceed(() => false)
-        )
+          if (owner === "")
+            return yield* new ReleaseError({ message: "GH_REPO is required to identify this repository's PR." })
+          const listText = yield* run(
+            "gh",
+            "pr",
+            "list",
+            "--head",
+            `${owner}:${branch}`,
+            "--base",
+            "main",
+            "--state",
+            "open",
+            "--json",
+            "number,isCrossRepository,headRefName,headRepositoryOwner"
+          )
+          const open = yield* Schema.decodeEffect(PullList)(listText)
+          return open.filter(
+            (one) => !one.isCrossRepository && one.headRefName === branch && one.headRepositoryOwner.login === owner
+          )
+        }).pipe(Effect.catchTag("SchemaError", (cause) => Effect.fail(new ReleaseError({ message: cause.message }))))
       )
 
     const forge: ForgeInterface = {
@@ -131,72 +147,15 @@ const ForgeLayer = Layer.effect(
           return list.flat().map(({ draft, id, tag_name }) => ({ id, tag: tag_name, draft }))
         }).pipe(Effect.catchTag("SchemaError", (cause) => Effect.fail(new ReleaseError({ message: cause.message }))))
       ),
-      verifiedRun: (tree) =>
-        own(
-          Effect.gen(function* () {
-            // Only merge_group runs of ci.yml are eligible — never pull_request runs.
-            const text = yield* run(
-              "gh",
-              "api",
-              "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=merge_group&per_page=20"
-            )
-            const { workflow_runs } = yield* Schema.decodeEffect(WorkflowRunList)(text)
-            for (const one of workflow_runs) {
-              if (one.path !== ".github/workflows/ci.yml" || one.event !== "merge_group") continue
-              const active = one.status === "in_progress" || one.status === "queued"
-              const succeeded = one.status === "completed" && one.conclusion === "success"
-              if (!active && !succeeded) continue
-              const commit = yield* run("gh", "api", `repos/{owner}/{repo}/git/commits/${one.head_sha}`).pipe(
-                Effect.flatMap((body) => Schema.decodeEffect(GitCommit)(body)),
-                Effect.option
-              )
-              if (Option.isNone(commit) || commit.value.tree.sha !== tree) continue
-              if (succeeded) {
-                if (yield* hasReleaseArtifact(one.id)) return Option.some({ id: one.id, state: RunState.SUCCESS })
-                continue
-              }
-              return Option.some({ id: one.id, state: RunState.ACTIVE })
-            }
-            return Option.none()
-          }).pipe(
-            Effect.catchTag("SchemaError", (cause) => Effect.fail(new ReleaseError({ message: cause.message }))),
-            Effect.orElseSucceed(() => Option.none())
-          )
-        ),
-      awaitRun: (id) =>
-        own(
-          Effect.gen(function* () {
-            yield* Console.log(`Waiting for merge_group CI run #${id}...`)
-            yield* Effect.ignore(run("gh", "run", "watch", String(id), "--interval", "15"))
-            const body = yield* run("gh", "api", `repos/{owner}/{repo}/actions/runs/${id}`)
-            const detail = yield* Schema.decodeEffect(WorkflowRunSingle)(body)
-            if (detail.conclusion === "success") {
-              return (yield* hasReleaseArtifact(id)) ? RunOutcome.SUCCESS : RunOutcome.CANCELLED
-            }
-            if (detail.conclusion === "cancelled") return RunOutcome.CANCELLED
-            return RunOutcome.FAILED
-          }).pipe(Effect.catchTag("SchemaError", (cause) => Effect.fail(new ReleaseError({ message: cause.message }))))
-        ),
       openVersionPull: ({ branch, note, version }) =>
         own(
           Effect.gen(function* () {
-            yield* git(...Credential, "push", "--force", "origin", `HEAD:refs/heads/${branch}`)
+            const ref = `refs/heads/${branch}`
+            const previous = yield* remote(ref)
+            yield* git(...Credential, "push", `--force-with-lease=${ref}:${previous}`, "origin", `HEAD:${ref}`)
             yield* file.makeDirectory(ReleasePath.FOLDER, { recursive: true })
             yield* file.writeFileString(ReleasePath.PR_BODY, note)
-            const listText = yield* run(
-              "gh",
-              "pr",
-              "list",
-              "--head",
-              branch,
-              "--base",
-              "main",
-              "--state",
-              "open",
-              "--json",
-              "number"
-            )
-            const open = yield* Schema.decodeEffect(PullList)(listText)
+            const open = yield* findOwnPull(branch)
             const title = `release(find3r): v${version}`
             const existing = open[0]
             if (existing) {
@@ -216,7 +175,7 @@ const ForgeLayer = Layer.effect(
                 "pr",
                 "create",
                 "--head",
-                branch,
+                `${owner}:${branch}`,
                 "--base",
                 "main",
                 "--title",
@@ -237,11 +196,31 @@ const ForgeLayer = Layer.effect(
               )
             }
           }).pipe(
-            Effect.catchTags({
-              SchemaError: (cause) => Effect.fail(new ReleaseError({ message: cause.message })),
-              PlatformError: (cause) => Effect.fail(new ReleaseError({ message: cause.message }))
-            })
+            Effect.catchTag("PlatformError", (cause) => Effect.fail(new ReleaseError({ message: cause.message })))
           )
+        ),
+      closeVersionPull: (branch) =>
+        own(
+          Effect.gen(function* () {
+            const open = yield* findOwnPull(branch)
+            for (const one of open) {
+              yield* run(
+                "gh",
+                "pr",
+                "close",
+                String(one.number),
+                "--comment",
+                "No pending changesets remain on main; closing obsolete release pull request."
+              )
+            }
+            const ref = `refs/heads/${branch}`
+            const previous = yield* remote(ref)
+            if (previous !== "") {
+              yield* Effect.ignore(
+                git(...Credential, "push", `--force-with-lease=${ref}:${previous}`, "origin", `:${ref}`)
+              )
+            }
+          })
         ),
       pushTag: ({ commit, tag }) =>
         own(git(...Credential, "push", "origin", `${commit}:refs/tags/${tag}`)).pipe(
@@ -284,38 +263,58 @@ const hasPendingChangeset = Effect.gen(function* () {
   return (yield* file.readDirectory(".changeset")).some((name) => name.endsWith(".md") && name !== "README.md")
 })
 
-const hasChangelogNote = Effect.fnUntraced(function* (version: string) {
-  const file = yield* FileSystem.FileSystem
-  if (!(yield* file.exists("CHANGELOG.md"))) return false
-  const text = yield* file.readFileString("CHANGELOG.md")
-  return text.split("\n").includes(`## ${version}`)
-})
+const hasChangelogNoteAt = (commit: string, version: string) =>
+  git("show", `${commit}:CHANGELOG.md`).pipe(
+    Effect.map((text) => text.split("\n").includes(`## ${version}`)),
+    Effect.orElseSucceed(() => false)
+  )
 
-const isMainCacheWarm = (key: string) =>
-  key === ""
-    ? Effect.succeed(true)
-    : Effect.gen(function* () {
-        const body = yield* run(
-          "gh",
-          "api",
-          `repos/{owner}/{repo}/actions/caches?ref=refs/heads/main&key=${encodeURIComponent(key)}&per_page=10`
+/** Walks main's first-parent commits to locate the exact commit that introduced `current` and whether it was pure. */
+const inspectIntroducing = (current: string) =>
+  Effect.gen(function* () {
+    const revText = yield* git("rev-list", "--first-parent", "--max-count=200", "HEAD")
+    const commits = revText.split("\n").filter((line) => line.length > 0)
+    const history: HistoryEntry[] = []
+    for (const commit of commits) {
+      const pkgText = yield* git("show", `${commit}:package.json`).pipe(Effect.option)
+      if (Option.isNone(pkgText)) break
+      const decoded = yield* Schema.decodeEffect(Package)(pkgText.value).pipe(Effect.option)
+      if (Option.isNone(decoded)) break
+      const version = decoded.value.version
+      if (version !== current) break
+      const parent = yield* git("rev-parse", "--verify", `${commit}^1`).pipe(Effect.option)
+      let pure = false
+      if (Option.isSome(parent)) {
+        const parentPkg = yield* git("show", `${parent.value}:package.json`).pipe(
+          Effect.flatMap((text) => Schema.decodeEffect(Package)(text)),
+          Effect.option
         )
-        const { actions_caches } = yield* Schema.decodeEffect(CacheList)(body)
-        return actions_caches.some((one) => one.key === key)
-      }).pipe(Effect.orElseSucceed(() => true))
+        if (Option.isSome(parentPkg)) {
+          const diff = yield* git("diff", "--no-renames", "--name-status", parent.value, commit)
+          pure = IsVersionPullShape({
+            file: parseNameStatus(diff),
+            baseVersion: parentPkg.value.version,
+            headVersion: version
+          })
+        }
+      }
+      history.push({ commit, version, pure })
+    }
+    return FindIntroducing(history, current)
+  })
 
 const plan = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
   const output = yield* Config.String("GITHUB_OUTPUT")
-  const cargoCacheKey = yield* Config.String("CARGO_CACHE_KEY").pipe(Config.withDefault(""))
+  const skipUnpublished = yield* Config.Boolean("SKIP_UNPUBLISHED").pipe(Config.withDefault(false))
   if ((yield* git("status", "--porcelain")) !== "") {
     return yield* new ReleaseError({ message: "This checkout has changes. Plan a release in a clean clone." })
   }
   const base = yield* git("rev-parse", "HEAD")
-  const tree = yield* git("rev-parse", "HEAD^{tree}")
   const current = yield* readVersion
-  const hasNote = yield* hasChangelogNote(current)
-  const cacheWarm = yield* isMainCacheWarm(cargoCacheKey)
+  const introduced = yield* inspectIntroducing(current)
+  const noteCommit = Option.isSome(introduced) ? introduced.value.commit : base
+  const hasNote = yield* hasChangelogNoteAt(noteCommit, current)
 
   let next = Option.none<string>()
   if (yield* hasPendingChangeset) {
@@ -326,15 +325,17 @@ const plan = Effect.gen(function* () {
     yield* git("checkout", "--", ".")
   }
 
-  const decision = yield* Plan({ base, tree, current, hasNote, cacheWarm, next }).pipe(Effect.provide(ForgeLayer))
-  const runId = Option.getOrElse(Option.map(decision.runId, String), () => "")
+  const decision = yield* Plan({ base, current, hasNote, introduced, next, skipUnpublished }).pipe(
+    Effect.provide(ForgeLayer)
+  )
+  const targetCommit = Option.getOrElse(decision.targetCommit, () => "")
   yield* file.writeFileString(
     output,
-    `action=${decision.action}\nversion=${decision.version}\nrun_id=${runId}\nfollow_up=${decision.followUp}\n`,
+    `action=${decision.action}\nversion=${decision.version}\ntarget_commit=${targetCommit}\nfollow_up=${decision.followUp}\nclose_obsolete=${decision.closeObsolete}\n`,
     { flag: "a" }
   )
   yield* Console.log(
-    `${decision.action} ${decision.version}${runId ? ` (reusing merge_group run #${runId})` : ""}${decision.followUp ? " + follow-up version PR" : ""}`
+    `${decision.action} ${decision.version}${targetCommit ? ` at ${targetCommit.slice(0, 12)}` : ""}${decision.followUp ? " + follow-up version PR" : ""}${decision.closeObsolete ? " (check obsolete version PR)" : ""}`
   )
 })
 
@@ -368,6 +369,14 @@ const versionStep = Effect.gen(function* () {
     opened
       ? `Opened or updated ${ReleasePath.BRANCH} pull request for v${version}.`
       : "main has moved; newer release run supersedes this version PR."
+  )
+})
+
+const closeStep = Effect.gen(function* () {
+  const base = yield* git("rev-parse", "HEAD")
+  const closed = yield* CloseObsolete({ base, branch: ReleasePath.BRANCH }).pipe(Effect.provide(ForgeLayer))
+  yield* Console.log(
+    closed ? `Checked and closed any obsolete ${ReleasePath.BRANCH} pull request.` : "main has moved; skipping close."
   )
 })
 
@@ -420,11 +429,12 @@ const publish = Effect.gen(function* () {
   yield* Console.log(`Released v${version}.`)
 })
 
-const usage = new ReleaseError({ message: "Name a step: plan, version, collect or publish." })
+const usage = new ReleaseError({ message: "Name a step: plan, version, close, collect or publish." })
 const program = Effect.gen(function* () {
   const name = Bun.argv[2]
   if (name === "plan") yield* plan
   else if (name === "version") yield* versionStep
+  else if (name === "close") yield* closeStep
   else if (name === "collect") yield* collect
   else if (name === "publish") yield* publish
   else return yield* usage

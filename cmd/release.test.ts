@@ -3,6 +3,8 @@ import { Effect, Layer, Option, Ref } from "effect"
 
 import {
   ArchiveProblem,
+  CloseObsolete,
+  FindIntroducing,
   Forge,
   NoteOf,
   OpenVersion,
@@ -10,24 +12,20 @@ import {
   Publish,
   ReleaseAction,
   ReleaseError,
-  RunOutcome,
-  RunState,
   SumOf,
   type Draft,
-  type Tagged,
-  type VerifiedRun
+  type Introduced,
+  type Tagged
 } from "./release"
 
 interface Remote {
   readonly main: string
   readonly tag: Readonly<Record<string, Tagged>>
   readonly release: ReadonlyArray<Draft>
-  readonly verified: Readonly<Record<string, VerifiedRun>>
-  readonly outcome: Readonly<Record<number, RunOutcome>>
   readonly log: ReadonlyArray<string>
 }
 
-const empty: Remote = { main: "base", tag: {}, release: [], verified: {}, outcome: {}, log: [] }
+const empty: Remote = { main: "base", tag: {}, release: [], log: [] }
 
 /** A repository host in memory. `broken` names the one call that fails. */
 const make = (start: Partial<Remote>, broken?: string) => {
@@ -42,9 +40,8 @@ const make = (start: Partial<Remote>, broken?: string) => {
       main: Effect.map(Ref.get(state), ({ main }) => main),
       tag: (name) => Effect.map(Ref.get(state), ({ tag }) => Option.fromNullishOr(tag[name])),
       release: Effect.map(Ref.get(state), ({ release }) => release),
-      verifiedRun: (tree) => Effect.map(Ref.get(state), ({ verified }) => Option.fromNullishOr(verified[tree])),
-      awaitRun: (id) => Effect.map(Ref.get(state), ({ outcome }) => outcome[id] ?? RunOutcome.FAILED),
       openVersionPull: ({ branch, version }) => act(`open:${branch}:${version}`, () => ({})),
+      closeVersionPull: (branch) => act(`close:${branch}`, () => ({})),
       pushTag: ({ commit, tag }) =>
         act("pushTag", (remote) => ({
           tag: { ...remote.tag, [tag]: { commit, version: tag.slice(1) } }
@@ -59,169 +56,174 @@ const make = (start: Partial<Remote>, broken?: string) => {
   return { layer, state: Ref.get(state) }
 }
 
-const tagged = { "v0.1.0": { commit: "base", version: "0.1.0" } }
-const published = [{ id: 1, tag: "v0.1.0", draft: false }]
+const published011 = [{ id: 1, tag: "v0.1.1", draft: false }]
+const pureIntro = (commit: string): Introduced => ({ commit, pure: true })
 
 const plan = (
   start: Partial<Remote>,
   input: {
+    readonly base?: string
     readonly current?: string
     readonly hasNote?: boolean
-    readonly cacheWarm?: boolean
+    readonly introduced?: Introduced | undefined
     readonly next?: string | undefined
+    readonly skipUnpublished?: boolean
   } = {}
 ) =>
   Plan({
-    base: "base",
-    tree: "tree-hash",
-    current: input.current ?? "0.1.0",
+    base: input.base ?? "base",
+    current: input.current ?? "0.1.2",
     hasNote: input.hasNote ?? true,
-    cacheWarm: input.cacheWarm ?? true,
-    next: Option.fromNullishOr(input.next)
+    introduced: Option.fromNullishOr("introduced" in input ? input.introduced : pureIntro(input.base ?? "base")),
+    next: Option.fromNullishOr(input.next),
+    skipUnpublished: input.skipUnpublished ?? false
   }).pipe(Effect.provide(make(start).layer))
 
-it.effect("does nothing when the current version is already published and no changeset is waiting", () =>
-  Effect.gen(function* () {
-    expect(yield* plan({ release: published })).toEqual({
-      action: ReleaseAction.NOTHING,
-      version: "0.1.0",
-      runId: Option.none(),
-      followUp: false
-    })
-  })
-)
-
-it.effect("does nothing when no changelog entry exists yet and no changeset is waiting", () =>
-  Effect.gen(function* () {
-    expect(yield* plan({}, { hasNote: false })).toEqual({
-      action: ReleaseAction.NOTHING,
-      version: "0.1.0",
-      runId: Option.none(),
-      followUp: false
-    })
-  })
-)
-
-it.effect("plans a version pull request when pending changesets bump the version", () =>
-  Effect.gen(function* () {
-    expect(yield* plan({ release: published }, { next: "0.2.0" })).toEqual({
-      action: ReleaseAction.VERSION,
-      version: "0.2.0",
-      runId: Option.none(),
-      followUp: false
-    })
-  })
-)
-
-it.effect("yields cleanly when main has moved before opening a version pull request", () =>
-  Effect.gen(function* () {
-    expect(yield* plan({ main: "later", release: published }, { next: "0.2.0" })).toEqual({
-      action: ReleaseAction.NOTHING,
-      version: "0.1.0",
-      runId: Option.none(),
-      followUp: false
-    })
-  })
-)
-
-it.effect("refuses to plan a version pull request when the target tag already exists", () =>
-  Effect.gen(function* () {
-    const error = yield* Effect.flip(
-      plan({ release: published, tag: { "v0.2.0": { commit: "other", version: "0.2.0" } } }, { next: "0.2.0" })
+it("walks first-parent history to find the oldest contiguous commit that introduced a version", () => {
+  expect(
+    FindIntroducing(
+      [
+        { commit: "B", version: "0.1.2", pure: false },
+        { commit: "A", version: "0.1.2", pure: true },
+        { commit: "prev", version: "0.1.1", pure: true }
+      ],
+      "0.1.2"
     )
-    expect(error.message).toContain("v0.2.0 already exists")
-  })
-)
+  ).toEqual(Option.some({ commit: "A", pure: true }))
 
-it.effect("plans a full build and publish when main holds an unpublished version with no verified run", () =>
-  Effect.gen(function* () {
-    expect(yield* plan({ main: "later" })).toEqual({
-      action: ReleaseAction.PUBLISH,
-      version: "0.1.0",
-      runId: Option.none(),
-      followUp: false
-    })
-  })
-)
+  expect(
+    FindIntroducing(
+      [
+        { commit: "M", version: "0.1.2", pure: false },
+        { commit: "prev", version: "0.1.1", pure: true }
+      ],
+      "0.1.2"
+    )
+  ).toEqual(Option.some({ commit: "M", pure: false }))
 
-it.effect("reuses a completed green merge_group run with an identical tree hash when main cache is warm", () =>
-  Effect.gen(function* () {
-    const verified = { "tree-hash": { id: 42, state: RunState.SUCCESS } }
-    expect(yield* plan({ verified })).toEqual({
-      action: ReleaseAction.PUBLISH,
-      version: "0.1.0",
-      runId: Option.some(42),
-      followUp: false
-    })
-    // When main lacks the Cargo cache for this Cargo.lock, rebuild once on main to warm it for future PRs.
-    expect(yield* plan({ verified }, { cacheWarm: false })).toEqual({
-      action: ReleaseAction.PUBLISH,
-      version: "0.1.0",
-      runId: Option.none(),
-      followUp: false
-    })
-  })
-)
-
-it.effect("awaits an active merge_group run and handles success, cancellation and failure", () =>
-  Effect.gen(function* () {
-    const verified = { "tree-hash": { id: 77, state: RunState.ACTIVE } }
-    expect(yield* plan({ verified, outcome: { 77: RunOutcome.SUCCESS } })).toEqual({
-      action: ReleaseAction.PUBLISH,
-      version: "0.1.0",
-      runId: Option.some(77),
-      followUp: false
-    })
-    expect(yield* plan({ verified, outcome: { 77: RunOutcome.CANCELLED } })).toEqual({
-      action: ReleaseAction.PUBLISH,
-      version: "0.1.0",
-      runId: Option.none(),
-      followUp: false
-    })
-    const error = yield* Effect.flip(plan({ verified, outcome: { 77: RunOutcome.FAILED } }))
-    expect(error.message).toContain("77")
-  })
-)
-
-it.effect("signals followUp when main holds both an unpublished version and a batched changeset", () =>
-  Effect.gen(function* () {
-    const verified = { "tree-hash": { id: 42, state: RunState.SUCCESS } }
-    expect(yield* plan({ verified }, { next: "0.2.0" })).toEqual({
-      action: ReleaseAction.PUBLISH,
-      version: "0.1.0",
-      runId: Option.some(42),
-      followUp: true
-    })
-  })
-)
+  expect(FindIntroducing([], "0.1.2")).toEqual(Option.none())
+})
 
 it.effect(
-  "continues publishing on rerun when the tag already points to this commit and the release is missing or draft",
+  "first run after this change (v0.1.1 published, only empty changesets) does nothing and closes obsolete PR",
   () =>
     Effect.gen(function* () {
-      const draft = [{ id: 1, tag: "v0.1.0", draft: true }]
-      expect(yield* plan({ main: "later", tag: tagged, release: draft })).toEqual({
-        action: ReleaseAction.PUBLISH,
-        version: "0.1.0",
-        runId: Option.none(),
-        followUp: false
+      expect(yield* plan({ release: published011 }, { current: "0.1.1", next: undefined })).toEqual({
+        action: ReleaseAction.NOTHING,
+        version: "0.1.1",
+        targetCommit: Option.none(),
+        followUp: false,
+        closeObsolete: true
       })
     })
 )
 
-it.effect("refuses an unpublished version whose tag already points to other work", () =>
+it.effect("does nothing without closing when main has already moved", () =>
   Effect.gen(function* () {
-    const other = { "v0.1.0": { commit: "other", version: "0.1.0" } }
-    const error = yield* Effect.flip(plan({ tag: other }))
-    expect(error.message).toContain("v0.1.0 already exists")
-
-    const wrong = { "v0.1.0": { commit: "base", version: "0.0.9" } }
-    const mismatch = yield* Effect.flip(plan({ tag: wrong }))
-    expect(mismatch.message).toContain("v0.1.0 already exists")
+    expect(yield* plan({ main: "later", release: published011 }, { current: "0.1.1", next: undefined })).toEqual({
+      action: ReleaseAction.NOTHING,
+      version: "0.1.1",
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false
+    })
   })
 )
 
-it.effect("opens a version pull request only while main has not moved and the tag is free", () =>
+it.effect("plans a version PR when pending changesets bump the version and main has not moved", () =>
+  Effect.gen(function* () {
+    expect(yield* plan({ release: published011 }, { current: "0.1.1", next: "0.1.2" })).toEqual({
+      action: ReleaseAction.VERSION,
+      version: "0.1.2",
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false
+    })
+    // Yields cleanly if main moved before opening.
+    expect(yield* plan({ main: "later", release: published011 }, { current: "0.1.1", next: "0.1.2" })).toEqual({
+      action: ReleaseAction.NOTHING,
+      version: "0.1.1",
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false
+    })
+  })
+)
+
+it.effect("publishes exactly commit A when 0.1.2 landed at A, failed, and a fix with changeset landed at B", () =>
+  Effect.gen(function* () {
+    // Even if tag v0.1.2 was already pushed to A by an earlier attempt, B recovers A and then opens 0.1.3.
+    const tagOnA = { "v0.1.2": { commit: "A", version: "0.1.2" } }
+    expect(
+      yield* plan(
+        { main: "B", tag: tagOnA, release: published011 },
+        { base: "B", current: "0.1.2", introduced: pureIntro("A"), next: "0.1.3" }
+      )
+    ).toEqual({
+      action: ReleaseAction.PUBLISH,
+      version: "0.1.2",
+      targetCommit: Option.some("A"),
+      followUp: true,
+      closeObsolete: false
+    })
+  })
+)
+
+it.effect("refuses to publish an impure commit whose changelog does not describe its tree", () =>
+  Effect.gen(function* () {
+    const error = yield* Effect.flip(
+      plan(
+        { main: "M", release: published011 },
+        { base: "M", current: "0.1.2", introduced: { commit: "M", pure: false }, next: "0.1.3" }
+      )
+    )
+    expect(error.message).toContain("non-version changes")
+    expect(error.message).toContain("skip_unpublished")
+  })
+)
+
+it.effect("provides a way forward over a broken or impure unpublished version via skipUnpublished", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* plan(
+        { main: "B", release: published011 },
+        { base: "B", current: "0.1.2", introduced: pureIntro("A"), next: "0.1.3", skipUnpublished: true }
+      )
+    ).toEqual({
+      action: ReleaseAction.VERSION,
+      version: "0.1.3",
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false
+    })
+
+    // Without a pending changeset to advance to, skipUnpublished fails clearly instead of doing nothing silently.
+    const error = yield* Effect.flip(
+      plan(
+        { main: "A", release: published011 },
+        { base: "A", current: "0.1.2", introduced: pureIntro("A"), next: undefined, skipUnpublished: true }
+      )
+    )
+    expect(error.message).toContain("no pending changesets")
+  })
+)
+
+it.effect("refuses an unpublished version whose tag already points to a different commit or version", () =>
+  Effect.gen(function* () {
+    const other = { "v0.1.2": { commit: "other", version: "0.1.2" } }
+    const error = yield* Effect.flip(plan({ tag: other }, { introduced: pureIntro("A") }))
+    expect(error.message).toContain("v0.1.2 already exists")
+
+    const wrong = { "v0.1.2": { commit: "A", version: "0.0.9" } }
+    const mismatch = yield* Effect.flip(plan({ tag: wrong }, { introduced: pureIntro("A") }))
+    expect(mismatch.message).toContain("v0.1.2 already exists")
+
+    const missingIntro = yield* Effect.flip(plan({}, { introduced: undefined }))
+    expect(missingIntro.message).toContain("Could not locate")
+  })
+)
+
+it.effect("opens a version PR only while main has not moved and closes obsolete version PRs only at HEAD", () =>
   Effect.gen(function* () {
     const first = make({})
     expect(
@@ -239,24 +241,29 @@ it.effect("opens a version pull request only while main has not moved and the ta
     ).toBe(false)
     expect((yield* moved.state).log).toEqual([])
 
-    const taken = make({ tag: { "v0.2.0": { commit: "other", version: "0.2.0" } } })
-    const error = yield* Effect.flip(
-      OpenVersion({ base: "base", branch: "release/version", version: "0.2.0", note: "notes" }).pipe(
-        Effect.provide(taken.layer)
-      )
+    const obsolete = make({})
+    expect(yield* CloseObsolete({ base: "base", branch: "release/version" }).pipe(Effect.provide(obsolete.layer))).toBe(
+      true
     )
-    expect(error.message).toContain("v0.2.0 already exists")
+    expect((yield* obsolete.state).log).toEqual(["close:release/version"])
+
+    const staleClose = make({ main: "later" })
+    expect(
+      yield* CloseObsolete({ base: "base", branch: "release/version" }).pipe(Effect.provide(staleClose.layer))
+    ).toBe(false)
+    expect((yield* staleClose.state).log).toEqual([])
   })
 )
 
-const release = { commit: "base", version: "0.1.0", note: "note.md", file: ["a.zip"] }
+const tagged = { "v0.1.0": { commit: "A", version: "0.1.0" } }
+const release = { commit: "A", version: "0.1.0", note: "note.md", file: ["a.zip"] }
 
-it.effect("pushes only the tag first and publishes last without pushing to main", () =>
+it.effect("pushes only the tag on commit A and publishes last without pushing to main", () =>
   Effect.gen(function* () {
-    const { layer, state } = make({})
+    const { layer, state } = make({ main: "B" })
     yield* Publish(release).pipe(Effect.provide(layer))
     const { log, main, tag } = yield* state
-    expect({ log, main, tag }).toEqual({ log: ["pushTag", "publish"], main: "base", tag: tagged })
+    expect({ log, main, tag }).toEqual({ log: ["pushTag", "publish"], main: "B", tag: tagged })
   })
 )
 
@@ -268,7 +275,7 @@ it.effect("publishes nothing when pushing the tag is refused", () =>
   })
 )
 
-it.effect("a second try continues after the tag push and removes the draft an earlier one left", () =>
+it.effect("a second try continues after the tag push and removes only drafts of that tag", () =>
   Effect.gen(function* () {
     const { layer, state } = make({
       main: "later",

@@ -1,12 +1,20 @@
-# Shared checks and archive builds. ci.yml calls it with only the jobs affected by a change (and everything for a
-# release candidate in merge_group); release.yml calls it when main needs a fresh build or cache warm-up.
+# Shared checks and archive builds. ci.yml calls it for affected slow jobs (and archive collection trials when release
+# inputs change); release.yml calls it on the exact introducing commit on main before tagging and publishing.
 name: Build
 
 on:
   workflow_call:
     inputs:
-      check:
-        description: Run lint, typecheck and sharded unit tests with one merged 90% coverage gate
+      ref:
+        description: Optional git ref or commit SHA to check out (defaults to the triggering commit)
+        type: string
+        default: ""
+      lint:
+        description: Run oxlint, oxfmt --check and tsc --noEmit
+        type: boolean
+        default: true
+      test:
+        description: Run sharded unit tests and merge coverage through Vitest's own threshold gate
         type: boolean
         default: true
       smoke:
@@ -38,24 +46,24 @@ defaults:
     shell: bash
 
 env:
-  # Keep in sync with release.yml (used to check whether main's Cargo cache is warm).
   RUST: 1.100.1
 
 jobs:
   lint:
-    if: inputs.check
+    if: inputs.lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - run: bun run lint
       - run: bun run typecheck
 
   test:
-    if: inputs.check
+    if: inputs.test
     strategy:
       fail-fast: false
       matrix:
@@ -65,36 +73,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - run: bun cmd/ci.bun.ts shard ${{ matrix.shard }} 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-${{ matrix.shard }}
-          path: .eval/coverage-shard-${{ matrix.shard }}/coverage-final.json
+          name: blob-${{ matrix.shard }}
+          path: .eval/blob/shard-${{ matrix.shard }}.json
           include-hidden-files: true
           if-no-files-found: error
           overwrite: true
 
   coverage:
     needs: test
-    if: inputs.check
+    if: inputs.test
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: coverage-*
-          path: .eval/coverage-merged
-      - run: >-
-          bun cmd/ci.bun.ts coverage
-          .eval/coverage-merged/coverage-1
-          .eval/coverage-merged/coverage-2
-          .eval/coverage-merged/coverage-3
+          pattern: blob-*
+          merge-multiple: true
+          path: .eval/blob
+      - run: bun cmd/ci.bun.ts coverage .eval/blob 3
 
   smoke:
     if: inputs.smoke
@@ -103,6 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - id: docker_cache
@@ -154,6 +162,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - run: bun run pack:server
@@ -180,6 +189,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - name: Metal compiler
@@ -268,8 +278,9 @@ jobs:
   collect:
     needs: [lint, coverage, smoke, server, mac]
     if: >-
+      always() &&
       inputs.collect &&
-      needs.lint.result == 'success' &&
+      (needs.lint.result == 'success' || (!inputs.lint && needs.lint.result == 'skipped')) &&
       needs.coverage.result == 'success' &&
       needs.smoke.result == 'success' &&
       needs.server.result == 'success' &&
@@ -279,6 +290,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

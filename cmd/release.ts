@@ -6,23 +6,10 @@ export const ReleaseAction = {
   NOTHING: "nothing",
   /** Main holds pending changesets: open or update the version pull request so it lands via the merge queue. */
   VERSION: "version",
-  /** Main holds an unpublished version: build (or reuse a verified merge_group run), tag and publish. */
+  /** Main holds an unpublished version: build, tag and publish the exact commit that introduced it. */
   PUBLISH: "publish"
 } as const
 export type ReleaseAction = ValueOf<typeof ReleaseAction>
-
-export const RunState = {
-  SUCCESS: "success",
-  ACTIVE: "active"
-} as const
-export type RunState = ValueOf<typeof RunState>
-
-export const RunOutcome = {
-  SUCCESS: "success",
-  CANCELLED: "cancelled",
-  FAILED: "failed"
-} as const
-export type RunOutcome = ValueOf<typeof RunOutcome>
 
 export class ReleaseError extends Schema.TaggedError<ReleaseError>()("ReleaseError", { message: Schema.String }) {}
 
@@ -38,18 +25,28 @@ export interface Draft {
   readonly draft: boolean
 }
 
-export interface VerifiedRun {
-  readonly id: number
-  readonly state: RunState
+export interface Introduced {
+  /** First-parent commit on main where `package.json` first held this version. */
+  readonly commit: string
+  /** True only when `commit^1..commit` changed strictly `package.json`, `CHANGELOG.md` and deleted changesets. */
+  readonly pure: boolean
+}
+
+export interface HistoryEntry {
+  readonly commit: string
+  readonly version: string
+  readonly pure: boolean
 }
 
 export interface PlanResult {
   readonly action: ReleaseAction
   readonly version: string
-  /** A verified merge_group CI run whose release artifact matches HEAD^{tree}. */
-  readonly runId: Option.Option<number>
-  /** True when main holds both an unpublished version and a batched pending changeset. */
+  /** Exact first-parent commit on main to build, tag and publish when `action === PUBLISH`. */
+  readonly targetCommit: Option.Option<string>
+  /** True when `action === PUBLISH` and current `main` also has pending changesets for a follow-up version PR. */
   readonly followUp: boolean
+  /** True when `action === NOTHING` at current `main` and any open version PR should be closed as obsolete. */
+  readonly closeObsolete: boolean
 }
 
 export interface ForgeInterface {
@@ -58,19 +55,14 @@ export interface ForgeInterface {
   readonly tag: (name: string) => Effect.Effect<Option.Option<Tagged>, ReleaseError>
   /** Every release. Drafts are visible only to a token that may write. */
   readonly release: Effect.Effect<ReadonlyArray<Draft>, ReleaseError>
-  /**
-   * A trusted merge_group CI run for this exact Git tree hash, either already green with its release artifact or
-   * currently active. Never returns pull_request runs.
-   */
-  readonly verifiedRun: (tree: string) => Effect.Effect<Option.Option<VerifiedRun>, ReleaseError>
-  /** Waits for an active merge_group CI run to finish and verifies its release artifact. */
-  readonly awaitRun: (id: number) => Effect.Effect<RunOutcome, ReleaseError>
-  /** Pushes the version branch and opens or updates its pull request to main. Never pushes directly to main. */
+  /** Pushes the version branch with a lease and opens or updates this repository's pull request to main. */
   readonly openVersionPull: (target: {
     readonly branch: string
     readonly version: string
     readonly note: string
   }) => Effect.Effect<void, ReleaseError>
+  /** Closes any obsolete open version pull request owned by this repository. */
+  readonly closeVersionPull: (branch: string) => Effect.Effect<void, ReleaseError>
   /** Creates the release tag on a commit that is already on main. Never pushes to main. */
   readonly pushTag: (target: { readonly commit: string; readonly tag: string }) => Effect.Effect<void, ReleaseError>
   readonly discard: (id: number) => Effect.Effect<void, ReleaseError>
@@ -95,65 +87,94 @@ const isAbove = (tag: string, version: string) => {
 }
 
 /**
+ * Walks main's first-parent commits (newest first) to find the oldest contiguous commit holding `version` — the exact
+ * commit that introduced `version` onto main.
+ */
+export const FindIntroducing = (history: ReadonlyArray<HistoryEntry>, version: string): Option.Option<Introduced> => {
+  let found: HistoryEntry | undefined
+  for (const entry of history) {
+    if (entry.version !== version) break
+    found = entry
+  }
+  return found ? Option.some({ commit: found.commit, pure: found.pure }) : Option.none()
+}
+
+/**
  * Decides what a release run on `main` at `base` must do:
- * 1. If `current` has changelog notes and no published release yet, publish it (reusing a verified merge_group CI run
- *    for the exact same Git tree when available, otherwise building fresh on `main`).
+ * 1. Unless `skipUnpublished` is set, if `current` has changelog notes and no published release yet, verify the exact
+ *    first-parent commit that introduced `current` is a pure version bump and publish that commit (never absorbing
+ *    later commits on `main`).
  * 2. Otherwise, if pending changesets bump the version and `main` has not moved, open or update the version PR so the
  *    version commit reaches `main` through the merge queue.
+ * 3. When nothing is pending and `main` is still at `base`, signal closing any obsolete open version PR.
  */
 export const Plan = Effect.fn("Release.plan")(function* (from: {
   readonly base: string
-  readonly tree: string
   readonly current: string
   readonly hasNote: boolean
-  readonly cacheWarm: boolean
+  readonly introduced: Option.Option<Introduced>
   readonly next: Option.Option<string>
+  readonly skipUnpublished: boolean
 }) {
   const forge = yield* Forge
-  const nothing: PlanResult = {
-    action: ReleaseAction.NOTHING,
-    version: from.current,
-    runId: Option.none(),
-    followUp: false
-  }
 
-  if (from.hasNote) {
+  if (!from.skipUnpublished && from.hasNote) {
     const currentTag = tagOf(from.current)
     const published = (yield* forge.release).some((one) => one.tag === currentTag && !one.draft)
     if (!published) {
-      const found = yield* forge.tag(currentTag)
-      if (Option.isSome(found) && (found.value.commit !== from.base || found.value.version !== from.current)) {
-        return yield* new ReleaseError({ message: `${currentTag} already exists and was made from other work.` })
+      if (Option.isNone(from.introduced)) {
+        return yield* new ReleaseError({
+          message: `Could not locate the first-parent commit on main that introduced v${from.current}.`
+        })
       }
-      let runId = Option.none<number>()
-      if (from.cacheWarm) {
-        const verified = yield* forge.verifiedRun(from.tree)
-        if (Option.isSome(verified)) {
-          if (verified.value.state === RunState.SUCCESS) {
-            runId = Option.some(verified.value.id)
-          } else {
-            const outcome = yield* forge.awaitRun(verified.value.id)
-            if (outcome === RunOutcome.SUCCESS) {
-              runId = Option.some(verified.value.id)
-            } else if (outcome === RunOutcome.FAILED) {
-              return yield* new ReleaseError({
-                message: `Merge queue CI run #${verified.value.id} failed for this tree. Fix or rerun to rebuild on main.`
-              })
-            }
-          }
-        }
+      const { commit, pure } = from.introduced.value
+      if (!pure) {
+        return yield* new ReleaseError({
+          message:
+            `Commit ${commit} introduced v${from.current} alongside non-version changes, so CHANGELOG.md does not ` +
+            `describe its tree. Dispatch Release with skip_unpublished=true (with a pending changeset) or merge a ` +
+            `next version pull request to move forward.`
+        })
+      }
+      const found = yield* forge.tag(currentTag)
+      if (Option.isSome(found) && (found.value.commit !== commit || found.value.version !== from.current)) {
+        return yield* new ReleaseError({ message: `${currentTag} already exists and was made from other work.` })
       }
       return {
         action: ReleaseAction.PUBLISH,
         version: from.current,
-        runId,
-        followUp: Option.isSome(from.next)
+        targetCommit: Option.some(commit),
+        followUp: Option.isSome(from.next),
+        closeObsolete: false
       }
     }
   }
 
-  if (Option.isNone(from.next)) return nothing
-  if ((yield* forge.main) !== from.base) return nothing
+  if (Option.isNone(from.next)) {
+    if (from.skipUnpublished) {
+      return yield* new ReleaseError({
+        message: "skip_unpublished was set, but no pending changesets exist on main to create a next version."
+      })
+    }
+    const atHead = (yield* forge.main) === from.base
+    return {
+      action: ReleaseAction.NOTHING,
+      version: from.current,
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: atHead
+    }
+  }
+
+  if ((yield* forge.main) !== from.base) {
+    return {
+      action: ReleaseAction.NOTHING,
+      version: from.current,
+      targetCommit: Option.none(),
+      followUp: false,
+      closeObsolete: false
+    }
+  }
   const nextTag = tagOf(from.next.value)
   if (Option.isSome(yield* forge.tag(nextTag))) {
     return yield* new ReleaseError({ message: `${nextTag} already exists and was made from other work.` })
@@ -161,8 +182,9 @@ export const Plan = Effect.fn("Release.plan")(function* (from: {
   return {
     action: ReleaseAction.VERSION,
     version: from.next.value,
-    runId: Option.none(),
-    followUp: false
+    targetCommit: Option.none(),
+    followUp: false,
+    closeObsolete: false
   }
 })
 
@@ -183,6 +205,17 @@ export const OpenVersion = Effect.fn("Release.openVersion")(function* (target: {
     return yield* new ReleaseError({ message: `${tag} already exists and was made from other work.` })
   }
   yield* forge.openVersionPull({ branch: target.branch, version: target.version, note: target.note })
+  return true
+})
+
+/** Closes an obsolete open version PR only while `main` is still at `base`. */
+export const CloseObsolete = Effect.fn("Release.closeObsolete")(function* (target: {
+  readonly base: string
+  readonly branch: string
+}) {
+  const forge = yield* Forge
+  if ((yield* forge.main) !== target.base) return false
+  yield* forge.closeVersionPull(target.branch)
   return true
 })
 

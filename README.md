@@ -146,17 +146,27 @@ both. A table shows which conditions the provider enforces.
 
 Merge to `main`. If a changeset is waiting, [release.yml](.github/workflows/release.yml) raises the version in
 `package.json`, writes `CHANGELOG.md` on the branch `release/version`, and opens or updates a version pull request to
-`main` so the version commit reaches `main` through the merge queue. Merging that pull request builds and checks every
-file (reusing the verified `merge_group` build when its Git tree matches `main` and the Cargo cache is warm), tags the
-merged commit, and publishes the release. Do not edit a version by hand.
+`main` so the version commit reaches `main` through the merge queue. Once that version pull request merges to `main`,
+[release.yml](.github/workflows/release.yml) locates the exact first-parent commit that introduced the unpublished
+version, builds and checks every file from that commit, tags it, and publishes the release. Do not edit a version by
+hand.
 
-Automatic pull-request creation needs **Settings → Actions → General → Workflow permissions → Allow GitHub Actions to
-create and approve pull requests**; without it the workflow still pushes `release/version` and prints a link to open
-the pull request.
-
-If a release fails, open it under Actions and choose "Re-run failed jobs". That is safe at any point, also when the tag
-exists already. If `main` moved before a version pull request was pushed, the older run yields cleanly and the newer
-run releases the same changesets.
+- **Automatic version pull requests** require **Settings → Actions → General → Workflow permissions → Allow GitHub
+  Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
+  link to open the pull request).
+- **Enforcing CI in the merge queue** is optional and controlled by the repository ruleset: under **Settings → Rules →
+  Rulesets → `main` → Require status checks to pass**, add the check **`Gate`** (from workflow `CI`). Because events
+  made with `GITHUB_TOKEN` do not start `pull_request` workflows, when `Gate` is required a version pull request made by
+  `GITHUB_TOKEN` will wait for `Gate` until a maintainer triggers its workflows (or adds it to the merge queue, where
+  `merge_group` runs `Gate` as the maintainer) or uses a GitHub App / PAT token. Without `Gate` required on `main`,
+  `ci.yml` still runs and reports `Gate`, and conservatively runs every slow check whenever `main`'s base commit has no
+  verified `Gate`.
+- **Recovering a failed release.** Open the failed run under Actions and choose "Re-run failed jobs" (safe at any point,
+  including after the tag exists). If a fix PR merges on top of an unpublished release commit `A`, the next run builds
+  and publishes `A` first and then opens the next version pull request from current `main`. If `A` itself is broken and
+  cannot pass the build (or contains non-version changes), merge a fix with a changeset and manually dispatch
+  [release.yml](.github/workflows/release.yml) with **`skip_unpublished = true`** (or merge a `changeset version` pull
+  request for the next version) to move forward to a clean next version.
 
 ## Run in Docker
 
