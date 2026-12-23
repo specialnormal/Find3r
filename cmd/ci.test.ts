@@ -131,6 +131,29 @@ it("skips Mac for web/client/api/Docker changes and skips server/smoke for Rust-
   ).toEqual({ test: false, smoke: false, server: false, mac: true })
 })
 
+it("has both apps judged when the parity check or what it plays changes", () => {
+  const graph = buildRepoGraph()
+  const parity = [...walkFiles("cmd").filter((path) => path.startsWith("cmd/parity")), ...walkFiles("app/parity")]
+  expect(parity).toEqual(
+    expect.arrayContaining(["cmd/parity-check.bun.ts", "cmd/parity-web.test.ts", "app/parity/scenario.json"])
+  )
+  for (const path of [...parity, "app/parity/new.json"]) {
+    expect(PlanScope({ changed: [path], baseVerified: true, graph }), path).toEqual({
+      test: true,
+      smoke: false,
+      server: false,
+      mac: true
+    })
+  }
+})
+
+it("judges each half of the parity check in the job that can play it", () => {
+  const build = readFileSync(".github/workflows/build.yml", "utf8")
+  const job = (name: string) => new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [a-z]+:\\n|$)`).exec(build)?.[1] ?? ""
+  expect(job("test")).toContain("run: bun run check:parity web")
+  expect(job("mac")).toMatch(/- run: cargo test .*\n\s+- run: bun run check:parity mac\n/)
+})
+
 it("classifies every file imported or read by real tests and scripts as affecting that job", () => {
   const graph = buildRepoGraph()
   const expectAffects = (path: string, job: keyof typeof allSlow) => {

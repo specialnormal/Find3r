@@ -81,6 +81,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - run: bun cmd/ci.bun.ts shard ${{ matrix.shard }} 3
+      # Outside the shards, because Vitest only plays the scenarios. This judges what was seen.
+      - if: matrix.shard == 1
+        name: Judge the web half of the parity check
+        run: bun run check:parity web
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: blob-${{ matrix.shard }}
@@ -237,6 +241,7 @@ jobs:
       - run: cargo fmt --check --manifest-path app/desktop/gpui/Cargo.toml
       - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path app/desktop/gpui/Cargo.toml
+      - run: bun run check:parity mac
       - if: inputs.trial_version
         run: bun ./node_modules/.bin/changeset version
       - run: bun run build:gpui

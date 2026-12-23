@@ -103,6 +103,10 @@ export const BuildImportGraph = (readFile: (path: string) => string | undefined)
 
 const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
   if (InertExact.has(path)) return NoSlow
+  // Each app is judged in a job of its own, against the same scenarios and by the same rules.
+  if (path.startsWith("cmd/parity") || path.startsWith("app/parity/")) {
+    return { test: true, smoke: false, server: false, mac: true }
+  }
   if (/^(?:docs|plan|\.agents|\.claude|\.changeset)\/.+\.(?:md|png|svg)$/.test(path)) return NoSlow
 
   if (

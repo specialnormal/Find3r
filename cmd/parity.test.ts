@@ -7,6 +7,7 @@ import {
   Command,
   FileProblem,
   Gesture,
+  PlayedBy,
   ReportProblem,
   ScenarioProblem,
   type Observation,
@@ -123,4 +124,12 @@ it("finds features without a scenario, names used twice, idle acts and gaps that
   expect(problem).toContain('No scenario plays "gallery-preview".')
   expect(problem).toContain('"plays open-app" never comes to "open-app", which web is said to lack.')
   expect(problem.filter((one) => one.includes("copy"))).toHaveLength(2)
+})
+
+it("plays one app when it is named, and otherwise both", () => {
+  expect(PlayedBy([])).toEqual([Platform.WEB, Platform.MAC])
+  expect(PlayedBy(["web"])).toEqual([Platform.WEB])
+  expect(PlayedBy(["mac"])).toEqual([Platform.MAC])
+  // A misspelt name must not pass for a check that found nothing.
+  for (const wrong of [["ios"], ["Web"], [""], ["web", "mac"]]) expect(PlayedBy(wrong), wrong.join()).toBeUndefined()
 })

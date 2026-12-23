@@ -325,7 +325,13 @@ does and what is then seen, both real interfaces play it, and `bun run check:par
 are recorded from the real `ListingUsecase`. In both apps every command must name its feature or the code does not
 compile, and a feature without a scenario fails. A difference is declared in
 [`feature.config.ts`](shared/config/feature.config.ts) with a reason, and must fail in exactly the declared way: a gap
-that has been closed fails too. The check needs a Mac, so a person runs it. Vitest plays the web half every time.
+that has been closed fails too.
+
+Each app is judged alone against the same expectation, so no job needs both. In
+[`build.yml`](.github/workflows/build.yml) a unit test job judges the web app (`check:parity web`) and the Mac job the Mac
+app (`check:parity mac`), with what its `cargo test` has just built. A change to the scenarios or to the check starts both
+([`ci.ts`](cmd/ci.ts)). The players in Vitest and in `cargo test` only write down what they saw and pass whatever it is,
+so a green test run alone says nothing about parity. On a Mac, `bun run check:parity` judges both.
 
 ## Secrets
 

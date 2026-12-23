@@ -111,7 +111,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 |---|---|
 | `bun run frame` | Rewrites the golden RPC frames after an intended contract change. Review the diff. |
 | `bun run parity` | Records the parity scenarios again after an intended change. Review the diff. |
-| `bun run check:parity` | Plays every feature in the web app and in the Mac app, and compares what is seen. Needs macOS and Rust. |
+| `bun run check:parity` | Plays every feature in the web app and in the Mac app, and compares what is seen. Add `web` or `mac` for one app. Only the Mac app needs macOS and Rust. Every pull request runs the half it can break. |
 | `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
