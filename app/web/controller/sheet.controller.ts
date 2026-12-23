@@ -86,11 +86,12 @@ export const SheetHost = Html.component({
                 h.div.class("sheet-foot").children(h.span.class("grow"), cancel(h))
               ]
             case "Confirm": {
-              const said = ConfirmationOf(open.plan, TargetOf(open.request))
+              const said = ConfirmationOf(open.plan, TargetOf(open.request), open.held)
               const asks = open.plan.conflictCount > 0
               return [
                 alert(said.destructive ? "danger" : "plain", [
                   part.title(h.h2.class("alert-title")).children(said.title),
+                  said.name !== null && h.p.class("alert-name").children(said.name),
                   part.description(h.p).children(said.body),
                   ...said.notice.map((one) => h.p.key(one).class("alert-note").children(one)),
                   asks &&

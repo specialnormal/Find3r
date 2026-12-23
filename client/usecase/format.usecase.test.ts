@@ -68,7 +68,7 @@ it("never lets Select All sound like the whole bucket", () => {
     size: 0,
     moreExist: true
   }
-  const all = Freeze(NoChoice, manifest)
+  const all = Freeze(NoChoice, manifest, [])
   const loading = holding(ListingPhase.LOADING, 42_000)
   expect(StatusText(loading, all)).toBe("42,000 loaded items selected, more exist")
   expect(StatusText(loading, ToggleRow(all, ObjectRow("a", 1), 0) ?? all)).toBe("41,999 of 42,000 selected, more exist")

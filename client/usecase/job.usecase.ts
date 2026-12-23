@@ -5,9 +5,9 @@ import { ConflictPolicy } from "@/shared/config/transfer.config"
 import type { Job, JobPlan, JobRequest } from "@/shared/dto/job.dto"
 import { Location } from "@/shared/dto/object.dto"
 
-import { CountText, ItemText, SizeText } from "./format.usecase"
+import { CountText, ItemText, ShortName, SizeText } from "./format.usecase"
 import { PlaceName } from "./place.usecase"
-import { Choice } from "./selection.usecase"
+import { Choice, type Held } from "./selection.usecase"
 
 interface Verb {
   readonly doing: string
@@ -38,6 +38,8 @@ const notice = {
 export interface Confirmation {
   readonly title: string
   readonly body: string
+  /** What several items are called, or some of them. One item is in the title already. */
+  readonly name: string | null
   readonly notice: ReadonlyArray<string>
   readonly button: string
   readonly destructive: boolean
@@ -48,8 +50,14 @@ export interface Confirmation {
 
 const quoted = ({ count, label }: JobPlan) => (count === 1 ? `“${label}”` : label)
 
-/** The words of the confirmation. Every number comes from the frozen plan, never from the screen. */
-export const ConfirmationOf = (plan: JobPlan, target: Location | null): Confirmation => {
+const nameOf = ({ count, name }: Held): string | null => {
+  if (count <= 1 || name.length === 0) return null
+  const known = name.map((one) => `“${ShortName(one)}”`).join(", ")
+  return count > name.length ? `${known} and ${CountText(count - name.length)} more` : known
+}
+
+/** The words of the confirmation. They come from the frozen plan and what it was made for, never from the screen. */
+export const ConfirmationOf = (plan: JobPlan, target: Location | null, held: Held): Confirmation => {
   const { button } = verb[plan.kind]
   const destructive = plan.kind === JobKind.DELETE
   const size = plan.size > 0 ? ` (${SizeText(plan.size)})` : ""
@@ -59,6 +67,7 @@ export const ConfirmationOf = (plan: JobPlan, target: Location | null): Confirma
     body: destructive
       ? `${plan.count === 1 ? "1 item" : ItemText(plan.count)}${size} will be deleted from the bucket. You cannot undo this.`
       : `${ItemText(plan.count)}${size}.`,
+    name: nameOf(held),
     notice: plan.notice.map((item) => notice[item]),
     button,
     destructive,
