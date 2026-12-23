@@ -16,11 +16,27 @@ export const WebIcon = [
   { path: "app/web/icon-96.png", size: 96 }
 ] as const
 
+/** The picture that everything is drawn from, and the icon of the Windows app. */
+export const IconPath = { SOURCE: "deploy/icon.png", WINDOWS: "deploy/icon.ico" } as const
+
 /**
- * SHA-256 of the `deploy/icon.png` that `deploy/icon.ico` and the files of `WebIcon` were drawn from. Only a Mac can
- * draw them, so a test on any machine compares this instead.
+ * SHA-256 of the source and of every file that `bun run icon` drew from it. That command writes these lines. Only a Mac
+ * can draw, so a test on any machine compares this instead.
  */
-export const IconSource = "fb7f7127fd5295947d11605220fd73ba163739a281f152ea6241f05fa1ee8968"
+export const IconDigest = {
+  "deploy/icon.png": "fb7f7127fd5295947d11605220fd73ba163739a281f152ea6241f05fa1ee8968",
+  "deploy/icon.ico": "e361b70c9eeb4bc949ded919696946d5f9847699e1b2290b3f257f0929156a6f",
+  "app/web/icon-32.png": "2618f0eae47b8cfb1759288085226a4f976026e52a9d6313c0538a0f8406b87e",
+  "app/web/icon-96.png": "a2aa82054719e16b86b152d4fd8f17e787724c3f7816db1e29e54379406f57ca"
+} as const
+
+/** The code of this file with another digest for `path`. */
+export const RecordOf = Effect.fnUntraced(function* (code: string, path: string, digest: string) {
+  const start = `  "${path}": "`
+  const at = code.indexOf(start)
+  if (at < 0) return yield* new IconError({ message: `IconDigest has no line for ${path}.` })
+  return code.slice(0, at + start.length) + digest + code.slice(at + start.length + digest.length)
+})
 
 /** Four bytes for each pixel: red, green, blue and alpha. */
 export interface Bitmap {
@@ -125,12 +141,13 @@ export const ReadPng = Effect.fnUntraced(function* (file: Uint8Array) {
   return picture
 })
 
-/** Alpha of the body, and the most that its shadow has. Between them lies only the soft edge of the body. */
-const Alpha = { BODY: 250, SHADOW: 128 } as const
+/** Only the body of the icon is opaque, and its shadow is never above the other. Between them is the body's soft edge. */
+const Alpha = { BODY: 255, SHADOW: 128 } as const
 
 /**
- * The body of a Mac icon as a square, for Windows and browsers: without the empty margin and without the shadow, also
- * where that shows beside a round corner.
+ * The body of a Mac icon as a square, for Windows and browsers, without the empty margin and without the shadow. The
+ * shadow is mixed into the soft edge of the body too, in its colour and in its alpha. So the edge keeps only how much of
+ * the body is there, and takes its colour from the opaque pixels that it touches.
  */
 export const CutOf = Effect.fnUntraced(function* ({ height, pixel, width }: Bitmap) {
   const view = Buffer.from(pixel.buffer, pixel.byteOffset, pixel.length)
@@ -152,8 +169,23 @@ export const CutOf = Effect.fnUntraced(function* ({ height, pixel, width }: Bitm
   for (let y = 0; y < tall; y++) {
     for (let x = 0; x < wide; x++) {
       const from = ((bound.top + y) * width + bound.left + x) * Png.PIXEL
-      if (view.readUInt8(from + 3) <= Alpha.SHADOW) continue
-      cut.pixel.set(pixel.subarray(from, from + Png.PIXEL), ((y + moveY) * size + x + moveX) * Png.PIXEL)
+      const to = ((y + moveY) * size + x + moveX) * Png.PIXEL
+      const alpha = view.readUInt8(from + 3)
+      if (alpha === Alpha.BODY) cut.pixel.set(pixel.subarray(from, from + Png.PIXEL), to)
+      if (alpha === Alpha.BODY || alpha <= Alpha.SHADOW) continue
+      const sum = [0, 0, 0]
+      let count = 0
+      for (let nextY = Math.max(0, y - 1); nextY <= Math.min(tall - 1, y + 1); nextY++) {
+        for (let nextX = Math.max(0, x - 1); nextX <= Math.min(wide - 1, x + 1); nextX++) {
+          const next = ((bound.top + nextY) * width + bound.left + nextX) * Png.PIXEL
+          if (view.readUInt8(next + 3) < Alpha.BODY) continue
+          count++
+          for (const [at, value] of sum.entries()) sum[at] = value + view.readUInt8(next + at)
+        }
+      }
+      if (count === 0) continue
+      const share = (alpha - Alpha.SHADOW) / (Alpha.BODY - Alpha.SHADOW)
+      cut.pixel.set([...sum.map((value) => Math.round(value / count)), Math.round(share * 255)], to)
     }
   }
   return cut

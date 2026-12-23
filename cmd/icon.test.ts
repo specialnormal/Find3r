@@ -5,7 +5,19 @@ import { join } from "node:path"
 import { expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 
-import { type Bitmap, CutOf, IconSize, IconSource, IcoOf, PngFile, PngOf, ReadPng, WebIcon } from "./icon"
+import {
+  type Bitmap,
+  CutOf,
+  IconDigest,
+  IconPath,
+  IconSize,
+  IcoOf,
+  PngFile,
+  PngOf,
+  ReadPng,
+  RecordOf,
+  WebIcon
+} from "./icon"
 
 const file = (path: string) => readFileSync(join(import.meta.dirname, "..", path))
 
@@ -29,6 +41,44 @@ const bitmap = (alpha: ReadonlyArray<ReadonlyArray<number>>): Bitmap => ({
 })
 const alphaOf = ({ height, pixel, width }: Bitmap) =>
   Array.from({ length: height }, (_, y) => Array.from({ length: width }, (_, x) => pixel[(y * width + x) * 4 + 3]))
+
+/**
+ * How much darker a partly transparent pixel is than the darkest of the opaque pixels closest to it, at worst.
+ * `sips` keeps a colour times its alpha in whole numbers and so loses up to one, which is `255 / alpha` in the file. That
+ * much nobody sees, and it does not count.
+ */
+const fringeOf = ({ height, pixel, width }: Bitmap) => {
+  const view = Buffer.from(pixel.buffer, pixel.byteOffset, pixel.length)
+  const alpha = (x: number, y: number) => view.readUInt8((y * width + x) * 4 + 3)
+  const light = (x: number, y: number) => {
+    const at = (y * width + x) * 4
+    return (view.readUInt8(at) + view.readUInt8(at + 1) + view.readUInt8(at + 2)) / 3
+  }
+  const closest = (x: number, y: number) => {
+    let [distance, darkest] = [Infinity, Infinity]
+    for (let otherY = Math.max(0, y - 4); otherY < Math.min(height, y + 5); otherY++) {
+      for (let otherX = Math.max(0, x - 4); otherX < Math.min(width, x + 5); otherX++) {
+        const away = (otherX - x) ** 2 + (otherY - y) ** 2
+        if (away > distance || alpha(otherX, otherY) < 255) continue
+        darkest = away < distance ? light(otherX, otherY) : Math.min(darkest, light(otherX, otherY))
+        distance = away
+      }
+    }
+    return darkest
+  }
+  let worst = 0
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const own = alpha(x, y)
+      if (own === 0 || own === 255) continue
+      worst = Math.max(worst, closest(x, y) - light(x, y) - 255 / own)
+    }
+  }
+  return worst
+}
+
+/** The picture's own colours differ by less than this from one pixel to the next. Shadow in the edge made it 140. */
+const FRINGE = 24
 
 it("finds each picture again where the file says it is", () => {
   const [small, large] = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])]
@@ -84,7 +134,7 @@ it.effect("reads every way in which a PNG stores a row", () =>
   })
 )
 
-it.effect("cuts out the body, without the margin, and without the shadow in its corners", () =>
+it.effect("cuts out the body, without the margin, and without the shadow in its corners and its edge", () =>
   Effect.gen(function* () {
     const cut = yield* CutOf(
       bitmap([
@@ -93,19 +143,26 @@ it.effect("cuts out the body, without the margin, and without the shadow in its 
         [0, 60, 255, 255, 60, 0],
         [0, 255, 255, 255, 255, 0],
         [0, 190, 255, 255, 120, 0],
-        [0, 120, 255, 255, 120, 0],
+        [0, 129, 200, 255, 120, 0],
+        [0, 200, 129, 255, 120, 0],
         [0, 90, 120, 120, 90, 0]
       ])
     )
     expect(alphaOf(cut)).toEqual([
-      [0, 255, 255, 0],
-      [255, 255, 255, 255],
-      // What is more than half there is the soft edge of the body, and stays.
-      [190, 255, 255, 0],
-      [0, 255, 255, 0]
+      [0, 255, 255, 0, 0],
+      [255, 255, 255, 255, 0],
+      // From the most that a shadow has to opaque is from nothing to all of the body.
+      [124, 255, 255, 0, 0],
+      [2, 145, 255, 0, 0],
+      [0, 2, 255, 0, 0]
     ])
-    expect([...cut.pixel.subarray(4, 8)]).toEqual([2, 2, 7, 255])
-    expect([...cut.pixel.subarray(0, 4)]).toEqual([0, 0, 0, 0])
+    const at = (x: number, y: number) => [...cut.pixel.subarray((y * cut.width + x) * 4, (y * cut.width + x) * 4 + 4)]
+    expect(at(1, 0)).toEqual([2, 2, 7, 255])
+    expect(at(0, 0)).toEqual([0, 0, 0, 0])
+    // The edge has the mean colour of the opaque pixels that it touches, and none of its own. Here (1,3) (2,3) (2,4).
+    expect(at(0, 2)).toEqual([2, 3, 7, 124])
+    // What touches no opaque pixel is not the edge of the body.
+    expect(at(0, 4)).toEqual([0, 0, 0, 0])
   })
 )
 
@@ -138,9 +195,10 @@ it.effect("has made the icon of the Windows app in every size, filled to its edg
   Effect.gen(function* () {
     const icon = read(file("deploy/icon.ico"))
     expect(icon.map(({ width }) => width)).toEqual([...IconSize])
-    for (const { png, width } of icon) {
+    for (const { height, png, width } of icon) {
       const picture = yield* ReadPng(png)
-      expect([picture.width, picture.height]).toEqual([width, width])
+      expect([picture.width, picture.height]).toEqual([width, height])
+      expect(height).toBe(width)
       const alpha = alphaOf(picture)
       const [last, middle] = [width - 1, width / 2]
       const edge = [alpha[0]?.[middle], alpha[last]?.[middle], alpha[middle]?.[0], alpha[middle]?.[last]]
@@ -171,7 +229,33 @@ it.effect("has the same picture for the browser, and the page and its build name
   })
 )
 
-it("was drawn from today's icon.png", () => {
-  const digest = createHash("sha256").update(file("deploy/icon.png")).digest("hex")
-  expect(digest, "draw it again on a Mac: bun run icon").toBe(IconSource)
+it.effect("has no shadow left in the edge of any picture", () =>
+  Effect.gen(function* () {
+    // This pixel was in the round corner of the first cut: half shadow, half body.
+    const wrong = { width: 2, height: 1, pixel: new Uint8Array([95, 75, 104, 142, 159, 133, 175, 255]) }
+    expect(fringeOf(wrong)).toBeGreaterThan(50)
+    const cut = yield* CutOf(yield* ReadPng(file(IconPath.SOURCE)))
+    expect(fringeOf(cut)).toBeLessThan(FRINGE)
+    for (const { png, width } of read(file(IconPath.WINDOWS))) {
+      expect(fringeOf(yield* ReadPng(png)), `${width}`).toBeLessThan(FRINGE)
+    }
+    for (const { path } of WebIcon) expect(fringeOf(yield* ReadPng(file(path))), path).toBeLessThan(FRINGE)
+  })
+)
+
+it("has the source and every file as the last drawing left them", () => {
+  const path = [IconPath.SOURCE, IconPath.WINDOWS, ...WebIcon.map((one) => one.path)]
+  expect(Object.keys(IconDigest)).toEqual(path)
+  const digest = path.map((one) => [one, createHash("sha256").update(file(one)).digest("hex")])
+  expect(Object.fromEntries(digest), "draw them again on a Mac: bun run icon").toEqual(IconDigest)
 })
+
+it.effect("records a digest in its own line, and refuses a path that has none", () =>
+  Effect.gen(function* () {
+    const [old, next] = ["0".repeat(64), "f".repeat(64)]
+    const code = `{\n  "a.png": "${old}",\n  "b.png": "${old}"\n}`
+    expect(yield* RecordOf(code, "b.png", next)).toBe(`{\n  "a.png": "${old}",\n  "b.png": "${next}"\n}`)
+    expect((yield* Effect.flip(RecordOf(code, "c.png", next))).message).toContain("c.png")
+    expect(yield* RecordOf(`${file("cmd/icon.ts")}`, IconPath.WINDOWS, next)).toContain(next)
+  })
+)
