@@ -1,6 +1,6 @@
 # Find3r
 
-<img src="deploy/icon.svg" width="128" alt="The icon of Find3r: a 3 made of three folders">
+<img src="deploy/icon.png" width="128" alt="The icon of Find3r: its name in white on soft lilac waves">
 
 A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native app for macOS and Windows.
 The [specification](plan/spec/finder/spec.md) and its [views](plan/spec/finder/view.md) define the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
@@ -125,7 +125,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run frame` | Rewrites the golden RPC frames after an intended contract change. Review the diff. |
 | `bun run parity` | Records the parity scenarios again after an intended change. Review the diff. |
 | `bun run check:parity` | Plays every feature in the web app and in this computer's desktop app, and compares what is seen. Add `web`, `mac` or `windows` for one app. `mac` needs macOS and Rust, `windows` needs Windows and Rust. Every pull request runs the part it can break. |
-| `bun run icon` | On a Mac, draws the icon of the Windows app again after a change to `deploy/icon.svg`. |
+| `bun run icon` | On a Mac, draws the icons of the Windows app and of the page again after a change to `deploy/icon.png`. |
 | `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
