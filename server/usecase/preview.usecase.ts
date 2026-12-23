@@ -5,6 +5,7 @@ import { PreviewBound, PreviewLimit } from "@/shared/config/preview.config"
 import { ObjectNotFound, ObjectUnaddressable, StateError } from "@/shared/dto/error.dto"
 import { IsAddressable } from "@/shared/dto/key.dto"
 import type { ObjectRef } from "@/shared/dto/object.dto"
+import { JoinPath } from "@/shared/dto/path.dto"
 import type { PreviewRequest } from "@/shared/dto/preview.dto"
 
 import type { Call } from "../entity/call.entity"
@@ -140,7 +141,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     const preview = cut ? { ...described, previewSize: size } : described
     const place = object.locate(connection, { bucket, key })
     const address = cut ? `${place}\n${size}` : place
-    const name = SafeName(preview.name)
+    const name = SafeName(preview.name, path.fit)
     const { version } = described
     /** Whether a copy of `known` still has the bytes of the object. */
     const isCurrent = (known: string | undefined) => known === version && IsStrongEtag(head.etag)
@@ -155,7 +156,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
       // It belongs to the user from then on and may hold their edits, so nothing here shows it, writes to it or gives it
       // again. `gift.usecase.ts` decides what becomes of it when the program ends.
       const { directory } = yield* give(name, size, read)
-      return { path: `${directory}/${name}`, preview }
+      return { path: JoinPath(directory, name), preview }
     }
 
     // Two spellings may be one object, and two remotes may lead to it. Its copy has one place.
@@ -173,7 +174,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
             own.version = version
             own.size = size
           }
-          return { path: `${directory}/${name}`, preview }
+          return { path: JoinPath(directory, name), preview }
         })
       )
     )

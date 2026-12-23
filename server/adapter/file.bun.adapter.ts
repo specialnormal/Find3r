@@ -1,4 +1,4 @@
-import { Database, SQLiteError } from "bun:sqlite"
+import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 
@@ -11,68 +11,67 @@ import {
   CodeOf,
   IsTemporary,
   PlaceNew,
-  PrivateMode,
+  PlaceOver,
   SyncFolder,
   SyncHandle,
   TemporaryIn,
+  WhileShared,
   WriteWhole
 } from "./durable.bun.adapter"
 import { File, FileError, FileReason } from "./file.adapter"
+import { HostBun } from "./host.bun.adapter"
+import { Privacy, PrivacyCode, PrivacyKind, type PrivacyError, type PrivacyInterface } from "./privacy.adapter"
+import { PrivacyBunLayer } from "./privacy.bun.adapter"
 
 const encoder = new TextEncoder()
 
-const reasonOf = (error: unknown, otherwise: FileError["reason"]) =>
-  CodeOf(error) === "EEXIST" ? FileReason.EXISTS : otherwise
+const reasonOf = (code: string, otherwise: FileError["reason"]) => (code === "EEXIST" ? FileReason.EXISTS : otherwise)
 
 /** Error codes only. System messages quote the absolute path. */
-const failure = (reason: FileError["reason"], name: string, error: unknown) =>
-  new FileError({ reason: reasonOf(error, reason), name, detail: `Cannot ${reason} ${name}: ${CodeOf(error)}` })
+const failure = (reason: FileError["reason"], name: string, code: string) =>
+  new FileError({ reason: reasonOf(code, reason), name, detail: `Cannot ${reason} ${name}: ${code}` })
 
-/** Creates missing folders and makes their entries durable, from the first new one down. */
-const ensureFolder = async (folder: string) => {
-  const first = await fs.mkdir(folder, { recursive: true, mode: PrivateMode.FOLDER })
-  if (first === undefined) return
-  const top = dirname(first)
-  for (let path = dirname(folder); ; path = dirname(path)) {
-    await SyncFolder(path)
-    if (path === top) return
-  }
-}
+/** Fails with the code of the system. */
+const step = <A>(work: () => Promise<A>) => Effect.tryPromise({ try: work, catch: CodeOf })
+const coded = <A>(work: Effect.Effect<A, PrivacyError>) => Effect.mapError(work, ({ code }) => code)
+const orThere = (work: Effect.Effect<void, string>) =>
+  Effect.catchIf(
+    work,
+    (code) => code === PrivacyCode.EXISTS,
+    () => Effect.void
+  )
 
-/** Leaves the whole content under a temporary name, then hands it to `place`. */
-const store = async (path: string, content: string, place: (temporary: string) => Promise<void>) => {
-  const folder = dirname(path)
-  await ensureFolder(folder)
-  const temporary = TemporaryIn(folder)
+const isThere = async (path: string) => {
   try {
-    const handle = await fs.open(temporary, "wx", PrivateMode.FILE)
-    try {
-      await WriteWhole(handle, encoder.encode(content))
-      await SyncHandle(handle)
-    } finally {
-      await handle.close()
-    }
-    await place(temporary)
+    await fs.stat(path)
+    return true
   } catch (error) {
-    await fs.rm(temporary, { force: true })
+    if (CodeOf(error) === "ENOENT") return false
     throw error
   }
-  await SyncFolder(folder)
 }
 
-const append = async (path: string, content: string) => {
-  const folder = dirname(path)
-  await ensureFolder(folder)
-  const handle = await fs.open(path, "a", PrivateMode.FILE)
-  let fresh: boolean
+/** Writes into a file that is there and still empty. */
+const fill = async (path: string, content: string) => {
+  const handle = await fs.open(path, "r+")
   try {
-    fresh = (await handle.stat()).size === 0
     await WriteWhole(handle, encoder.encode(content))
     await SyncHandle(handle)
   } finally {
     await handle.close()
   }
-  if (fresh) await SyncFolder(folder)
+}
+
+const addTo = async (path: string, content: string) => {
+  const handle = await fs.open(path, "a")
+  try {
+    const fresh = (await handle.stat()).size === 0
+    await WriteWhole(handle, encoder.encode(content))
+    await SyncHandle(handle)
+    return fresh
+  } finally {
+    await handle.close()
+  }
 }
 
 const read = async (path: string) => {
@@ -105,7 +104,7 @@ const list = async (path: string) => {
 
 const remove = async (path: string) => {
   try {
-    await fs.unlink(path)
+    await WhileShared(() => fs.unlink(path))
   } catch (error) {
     if (CodeOf(error) === "ENOENT") return
     throw error
@@ -113,68 +112,8 @@ const remove = async (path: string) => {
   await SyncFolder(dirname(path))
 }
 
-/**
- * Makes everything of ours private that somebody or something, such as a restored backup, has opened to others. The
- * data directory itself stays as the user made it. It shows our names only. Returns the names of what is still open.
- */
-const close = async (directory: string) => {
-  const folder: ReadonlySet<string> = new Set(Object.values(DataFolder))
-  const left: DataPath[] = []
-  for (const name of Object.values(DataPath)) {
-    const path = join(directory, name)
-    const found = await fs.lstat(path).catch(() => undefined)
-    if (!found || !(folder.has(name) ? found.isDirectory() : found.isFile()) || (found.mode & 0o077) === 0) continue
-    // Whoever may use the directory without owning it can only leave that to its owner.
-    await fs.chmod(path, folder.has(name) ? PrivateMode.FOLDER : PrivateMode.FILE).catch(() => left.push(name))
-  }
-  return left
-}
-
-/**
- * Refusing to start would lock out everybody whose key was restored by another user, so they are told how to repair it.
- * The path is for the log of the machine alone.
- */
-const warnOfKey = (directory: string) => {
-  const path = `'${join(directory, DataPath.MASTER_KEY).replaceAll("'", String.raw`'\''`)}'`
-  const repair = `chown ${process.getuid?.() ?? "<user>"} ${path} && chmod 600 ${path}`
-  return Effect.logWarning(
-    `The master key is open to other users or groups, and Find3r could not close it, usually because another user owns the file. Run this as an administrator: ${repair}`
-  )
-}
-
 /** Directories this process holds. SQLite's lock does not exclude a second holder within one process everywhere. */
 const held = new Set<string>()
-
-/**
- * The kernel drops the lock with the process, however it ends, so there is no stale lock to judge. A file with a
- * process id could not tell a dead holder from a new process with the same id, and in a container every id is 1.
- * SQLite is used only for its portable lock call. The file stays empty.
- */
-const acquire = async (directory: string) => {
-  await ensureFolder(directory)
-  const real = await fs.realpath(directory)
-  if (held.has(real)) return undefined
-  held.add(real)
-  let database: Database | undefined
-  try {
-    const path = join(real, DataPath.LOCK)
-    await (await fs.open(path, "a", PrivateMode.FILE)).close()
-    const left = await close(real)
-    database = new Database(path)
-    database.run("PRAGMA busy_timeout = 0")
-    database.run("PRAGMA journal_mode = MEMORY")
-    database.run("BEGIN EXCLUSIVE")
-    // Only the holder may do this: elsewhere a temporary file can be a write in progress.
-    const place = [DataPath.REMOTE, DataPath.JOB, DataPath.GIFT].map((name) => join(real, name))
-    for (const folder of [real, ...place]) await sweep(folder)
-    return { real, database, keyIsOpen: left.includes(DataPath.MASTER_KEY) }
-  } catch (error) {
-    database?.close()
-    held.delete(real)
-    if (error instanceof SQLiteError && /^SQLITE_(?:BUSY|LOCKED)/.test(error.code ?? "")) return undefined
-    throw error
-  }
-}
 
 /** Removes what a killed process left. Such files can hold a master key or sealed credentials. */
 const sweep = async (folder: string) => {
@@ -185,42 +124,159 @@ const sweep = async (folder: string) => {
 const locked = () =>
   new FileError({ reason: FileReason.LOCKED, name: "", detail: "Another Find3r process uses this data directory." })
 
-export const FileBunFrom = (directory: string) =>
-  Layer.sync(File, () => {
-    const root = resolve(directory)
-    /** Runs to the end once started, so an interrupted fiber never leaves a half-done write behind. */
-    const at = <A>(name: string, reason: FileError["reason"], work: (path: string) => Promise<A>) =>
-      Effect.suspend(() =>
-        IsPlainName(name)
-          ? Effect.uninterruptible(
-              Effect.tryPromise({ try: () => work(join(root, name)), catch: (error) => failure(reason, name, error) })
-            )
-          : Effect.fail(new FileError({ reason: FileReason.NAME, name, detail: "The name leaves the data directory." }))
-      )
+const makeStep = (privacy: PrivacyInterface) => {
+  const create = (path: string, kind: PrivacyKind) => coded(privacy.create(path, kind))
 
-    return File.of({
-      lock: Effect.acquireRelease(
-        Effect.tryPromise({
-          try: () => acquire(root),
-          catch: (error) => failure(FileReason.WRITE, DataPath.LOCK, error)
-        }).pipe(
-          Effect.filterOrFail((lock) => lock !== undefined, locked),
-          Effect.tap(({ keyIsOpen, real }) => (keyIsOpen ? warnOfKey(real) : Effect.void))
-        ),
-        ({ database, real }) =>
-          Effect.sync(() => {
-            database.close()
-            held.delete(real)
-          })
-      ).pipe(Effect.asVoid),
-      read: (name) => at(name, FileReason.READ, read),
-      modified: (name) => at(name, FileReason.READ, modified),
-      write: (name, content) =>
-        at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => fs.rename(temporary, path))),
-      create: (name, content) =>
-        at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => PlaceNew(temporary, path))),
-      append: (name, content) => at(name, FileReason.WRITE, (path) => append(path, content)),
-      list: (folder) => at(folder, FileReason.READ, list),
-      remove: (name) => at(name, FileReason.WRITE, remove)
-    })
+  /** Creates missing folders and makes their entries durable, from the first new one down. */
+  const ensureFolder = Effect.fnUntraced(function* (folder: string) {
+    const missing: string[] = []
+    // The top is its own parent. On Windows it may be a drive that is not there.
+    for (let path = folder; !(yield* step(() => isThere(path))); path = dirname(path)) {
+      missing.push(path)
+      if (path === dirname(path)) break
+    }
+    for (const path of missing.reverse()) {
+      yield* orThere(create(path, PrivacyKind.FOLDER))
+      yield* step(() => SyncFolder(dirname(path)))
+    }
   })
+
+  /** Leaves the whole content under a temporary name, then hands it to `place`. */
+  const store = Effect.fnUntraced(function* (
+    path: string,
+    content: string,
+    place: (temporary: string) => Promise<void>
+  ) {
+    const folder = dirname(path)
+    yield* ensureFolder(folder)
+    const temporary = TemporaryIn(folder)
+    yield* create(temporary, PrivacyKind.FILE).pipe(
+      Effect.andThen(step(() => fill(temporary, content))),
+      Effect.andThen(step(() => place(temporary))),
+      Effect.onError(() => Effect.ignore(step(() => fs.rm(temporary, { force: true }))))
+    )
+    yield* step(() => SyncFolder(folder))
+  })
+
+  const append = Effect.fnUntraced(function* (path: string, content: string) {
+    const folder = dirname(path)
+    yield* ensureFolder(folder)
+    if (!(yield* step(() => isThere(path)))) yield* orThere(create(path, PrivacyKind.FILE))
+    if (yield* step(() => addTo(path, content))) yield* step(() => SyncFolder(folder))
+  })
+
+  /**
+   * Makes everything of ours private that somebody or something, such as a restored backup, has opened to others. The
+   * data directory itself stays as the user made it. It shows our names only. Returns the names of what is still open.
+   */
+  const close = Effect.fnUntraced(function* (directory: string) {
+    const folder: ReadonlySet<string> = new Set(Object.values(DataFolder))
+    const left: DataPath[] = []
+    for (const name of Object.values(DataPath)) {
+      const path = join(directory, name)
+      const kind = folder.has(name) ? PrivacyKind.FOLDER : PrivacyKind.FILE
+      const found = yield* Effect.promise(() => fs.lstat(path).catch(() => undefined))
+      if (!found || !(kind === PrivacyKind.FOLDER ? found.isDirectory() : found.isFile())) continue
+      if (yield* Effect.orElseSucceed(privacy.isClosed(path), () => false)) continue
+      // Whoever may use the directory without owning it can only leave that to its owner.
+      yield* Effect.catch(privacy.close(path, kind), () => Effect.sync(() => void left.push(name)))
+    }
+    return left
+  })
+
+  /**
+   * The kernel drops the lock with the process, however it ends, so there is no stale lock to judge. A file with a
+   * process id could not tell a dead holder from a new process with the same id, and in a container every id is 1.
+   * SQLite is used only for its portable lock call. The file stays empty. None when somebody else holds it.
+   */
+  const acquire = Effect.fnUntraced(function* (directory: string) {
+    yield* ensureFolder(directory)
+    const real = yield* step(() => fs.realpath(directory))
+    if (held.has(real)) return Option.none()
+    held.add(real)
+    let database: Database | undefined
+    return yield* Effect.gen(function* () {
+      const path = join(real, DataPath.LOCK)
+      if (!(yield* step(() => isThere(path)))) yield* orThere(create(path, PrivacyKind.FILE))
+      const left = yield* close(real)
+      const opened = yield* step(async () => {
+        database = new Database(path)
+        database.run("PRAGMA busy_timeout = 0")
+        database.run("PRAGMA journal_mode = MEMORY")
+        database.run("BEGIN EXCLUSIVE")
+        // Only the holder may do this: elsewhere a temporary file can be a write in progress.
+        const place = [DataPath.REMOTE, DataPath.JOB, DataPath.GIFT].map((name) => join(real, name))
+        for (const folder of [real, ...place]) await sweep(folder)
+        return database
+      })
+      return Option.some({ real, database: opened, keyIsOpen: left.includes(DataPath.MASTER_KEY) })
+    }).pipe(
+      Effect.onError(() =>
+        Effect.sync(() => {
+          database?.close()
+          held.delete(real)
+        })
+      ),
+      Effect.catchIf(
+        (code) => /^SQLITE_(?:BUSY|LOCKED)/.test(code),
+        () => Effect.succeedNone
+      )
+    )
+  })
+  return { store, append, acquire }
+}
+
+/** `privacy` decides how the files are kept to the user. An entrypoint takes `FileBunFrom`. */
+export const FileFrom = (directory: string) =>
+  Layer.effect(
+    File,
+    Effect.map(Privacy, (privacy) => {
+      const root = resolve(directory)
+      const { acquire, append, store } = makeStep(privacy)
+      /** Runs to the end once started, so an interrupted fiber never leaves a half-done write behind. */
+      const at = <A>(name: string, reason: FileError["reason"], work: (path: string) => Effect.Effect<A, string>) =>
+        Effect.suspend(() =>
+          IsPlainName(name, HostBun)
+            ? Effect.uninterruptible(Effect.mapError(work(join(root, name)), (code) => failure(reason, name, code)))
+            : Effect.fail(
+                new FileError({ reason: FileReason.NAME, name, detail: "The name leaves the data directory." })
+              )
+        )
+      /**
+       * Refusing to start would lock out everybody whose key was restored by another user, so they are told how to
+       * repair it. The path is for the log of the machine alone.
+       */
+      const warnOfKey = (real: string) =>
+        Effect.logWarning(
+          `The master key is open to other users or groups, and Find3r could not close it, usually because another user owns the file. Run this as an administrator: ${privacy.repair(join(real, DataPath.MASTER_KEY))}`
+        )
+
+      return File.of({
+        lock: Effect.acquireRelease(
+          acquire(root).pipe(
+            Effect.mapError((code) => failure(FileReason.WRITE, DataPath.LOCK, code)),
+            Effect.flatMap(
+              Option.match({ onNone: () => Effect.fail(locked()), onSome: (lock) => Effect.succeed(lock) })
+            ),
+            Effect.tap(({ keyIsOpen, real }) => (keyIsOpen ? warnOfKey(real) : Effect.void))
+          ),
+          ({ database, real }) =>
+            Effect.sync(() => {
+              database.close()
+              held.delete(real)
+            })
+        ).pipe(Effect.asVoid),
+        read: (name) => at(name, FileReason.READ, (path) => step(() => read(path))),
+        modified: (name) => at(name, FileReason.READ, (path) => step(() => modified(path))),
+        write: (name, content) =>
+          at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => PlaceOver(temporary, path))),
+        create: (name, content) =>
+          at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => PlaceNew(temporary, path))),
+        append: (name, content) => at(name, FileReason.WRITE, (path) => append(path, content)),
+        list: (folder) => at(folder, FileReason.READ, (path) => step(() => list(path))),
+        remove: (name) => at(name, FileReason.WRITE, (path) => step(() => remove(path)))
+      })
+    })
+  )
+
+export const FileBunFrom = (directory: string) => FileFrom(directory).pipe(Layer.provide(PrivacyBunLayer))

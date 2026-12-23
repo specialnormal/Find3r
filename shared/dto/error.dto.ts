@@ -84,7 +84,12 @@ export class UploadRejected extends Schema.TaggedError<UploadRejected>()("Upload
 export class StateError extends Schema.TaggedError<StateError>()("StateError", {
   reason: Schema.Enum(StateReason),
   detail: Schema.String
-}) {}
+}) {
+  /** What a log shows. */
+  override get message() {
+    return this.detail
+  }
+}
 
 /** The session ended or was never opened. Show the login page. */
 export class SessionExpired extends Schema.TaggedError<SessionExpired>()("SessionExpired", {}) {}

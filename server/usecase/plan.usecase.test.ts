@@ -1,19 +1,21 @@
 import { expect, it } from "@effect/vitest"
-import { DateTime, Effect, Layer, Redacted, Stream } from "effect"
+import { DateTime, Deferred, Effect, Layer, Redacted, Stream } from "effect"
 import { Digest, SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { JobReason } from "@/shared/config/error.config"
-import { JobKind, JobLimit, JobNotice } from "@/shared/config/job.config"
+import { HostName } from "@/shared/config/host.config"
+import { JobKind, JobLimit, JobNotice, JobState } from "@/shared/config/job.config"
 import { GroupField, ListingLimit, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
+import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobId, JobRequest, PathRequest, type PlanEvent } from "@/shared/dto/job.dto"
 import { BucketName, EntryName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingTarget } from "@/shared/dto/listing.dto"
 import type { Selection } from "@/shared/dto/object.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
-import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
+import { DiskMemory, DiskMemoryFrom } from "../adapter/disk.memory.adapter"
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import type { Journal } from "../entity/job.entity"
 import { JobMemoryFrom } from "../repository/job.memory.repository"
@@ -33,6 +35,7 @@ const endpoint = { [one]: "https://one.test", [two]: "https://two.test", [alias]
 const bucket = BucketName.make("photo")
 const jobId = JobId.make("11111111-1111-4111-8111-111111111111")
 const other = JobId.make("22222222-2222-4222-8222-222222222222")
+const third = JobId.make("33333333-3333-4333-8333-333333333333")
 
 const remote = [one, two, alias].map((id) => ({
   setting: {
@@ -47,25 +50,30 @@ const remote = [one, two, alias].map((id) => ({
   credential: { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 }))
 const store = new Map<JobId, Journal>()
-const layer = JobUsecaseLayer.pipe(
-  Layer.provideMerge(ListingUsecaseLayer),
-  Layer.provideMerge(
-    Layer.mergeAll(
-      RemoteMemoryFrom({ remote }),
-      ObjectMemoryLayer,
-      JobMemoryFrom(store),
-      PathLayer.pipe(Layer.provideMerge(DiskMemoryLayer)),
-      SecureRandom.layerWebCrypto,
-      Digest.layerWebCrypto,
-      DateTime.layerCurrentZoneNamed("Asia/Bangkok")
+const layerOn = (host: HostName) =>
+  JobUsecaseLayer.pipe(
+    Layer.provideMerge(ListingUsecaseLayer),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        RemoteMemoryFrom({ remote }),
+        ObjectMemoryLayer,
+        JobMemoryFrom(store),
+        PathLayer.pipe(Layer.provideMerge(DiskMemoryFrom(host))),
+        SecureRandom.layerWebCrypto,
+        Digest.layerWebCrypto,
+        DateTime.layerCurrentZoneNamed("Asia/Bangkok")
+      )
     )
   )
-)
-const check = (name: string, body: Effect.Effect<void, unknown, Layer.Success<typeof layer>>) =>
+const check = (
+  name: string,
+  body: Effect.Effect<void, unknown, Layer.Success<ReturnType<typeof layerOn>>>,
+  host: HostName = HostName.POSIX
+) =>
   it.effect(name, () =>
     Effect.suspend(() => {
       store.clear()
-      return Effect.andThen(Effect.andThen(seed(one, []), seed(two, [])), body).pipe(Effect.provide(layer))
+      return Effect.andThen(Effect.andThen(seed(one, []), seed(two, [])), body).pipe(Effect.provide(layerOn(host)))
     })
   )
 
@@ -111,8 +119,10 @@ const last = (event: ReadonlyArray<PlanEvent>) => {
 }
 const plan = (request: JobRequest, id = jobId) =>
   Effect.flatMap(JobUsecase, (job) => Stream.runCollect(job.plan({ jobId: id, request }))).pipe(Effect.flatMap(last))
-const planPath = (request: PathRequest) =>
-  Effect.flatMap(JobUsecase, (job) => Stream.runCollect(job.planPath({ jobId, request }))).pipe(Effect.flatMap(last))
+const planPath = (request: PathRequest, id = jobId) =>
+  Effect.flatMap(JobUsecase, (job) => Stream.runCollect(job.planPath({ jobId: id, request }))).pipe(
+    Effect.flatMap(last)
+  )
 /** The frozen items: from, to, and whether something is in the way. */
 const manifest = (id = jobId) =>
   (store.get(id)?.entry ?? []).flatMap((line) => {
@@ -122,6 +132,17 @@ const manifest = (id = jobId) =>
     )
     return [`${source} > ${target}${line.existing ? " !" : ""}`]
   })
+/** The job once it neither runs nor is about to, or after a long time in the queue. */
+const settled = Effect.fnUntraced(function* (id: JobId) {
+  const job = yield* JobUsecase
+  for (let turn = 0; ; turn++) {
+    const found = (yield* job.list()).find((one) => one.jobId === id)
+    if (!found) return yield* Effect.die("The job is not there.")
+    if (found.state !== JobState.RUNNING && (found.state !== JobState.QUEUED || turn > 200)) return found
+    yield* Effect.yieldNow
+    yield* TestClock.adjust(200)
+  }
+})
 const refuse = (request: JobRequest, reason: JobReason) =>
   Effect.gen(function* () {
     expect(yield* Effect.flip(plan(request))).toMatchObject({ _tag: "JobRejected", reason })
@@ -370,8 +391,8 @@ check(
 )
 
 const upload = (...path: ReadonlyArray<string>) => PathRequest.cases.UploadPath.make({ path, target: at("to/") })
-const download = (selection: Selection) =>
-  PathRequest.cases.DownloadPath.make({ source: from(selection), directory: "/Users/h/Downloads" })
+const download = (selection: Selection, directory = "/Users/h/Downloads") =>
+  PathRequest.cases.DownloadPath.make({ source: from(selection), directory })
 
 check(
   "local folders keep their names, and only empty ones need a marker",
@@ -448,4 +469,118 @@ check(
       expect(yield* Effect.flip(planPath(download(pick(key))))).toMatchObject({ reason: JobReason.UNSAFE_PATH })
     }
   })
+)
+
+check(
+  "a file, a folder and a whole drive are uploaded from Windows",
+  Effect.gen(function* () {
+    const disk = yield* DiskMemory
+    yield* disk.plant("C:\\Users\\h\\web\\css\\a b.css", new Uint8Array(4))
+    yield* disk.plant("D:\\note.txt", new Uint8Array(1))
+    yield* disk.plant("E:\\card\\1.raw", new Uint8Array(1))
+    yield* disk.plant("\\\\nas\\photo\\2.raw", new Uint8Array(1))
+    const ready = yield* planPath(upload("C:\\Users\\h\\web", "D:\\note.txt", "E:\\", "\\\\nas\\photo\\2.raw"))
+    expect(ready).toMatchObject({ rootCount: 4, root: ["web", "note.txt", "E:\\"], count: 4, size: 7 })
+    expect(manifest()).toEqual([
+      "C:\\Users\\h|web/css/a b.css > to/web/css/a%20b.css",
+      "D:\\|note.txt > to/note.txt",
+      "E:\\|card/1.raw > to/card/1.raw",
+      "\\\\nas\\photo|2.raw > to/2.raw"
+    ])
+    const job = yield* JobUsecase
+    yield* job.start({ jobId, count: 4, conflict: ConflictPolicy.ASK })
+    yield* settled(jobId)
+    const memory = yield* S3Memory
+    expect(yield* memory.key(endpoint[one] ?? "", bucket)).toEqual([
+      "to/2.raw",
+      "to/card/1.raw",
+      "to/note.txt",
+      "to/web/css/a%20b.css"
+    ])
+  }),
+  HostName.WINDOWS
+)
+
+const awkward = [
+  "a/10%3A00%3A00.log",
+  "a/10_00_00.log",
+  "a/CON",
+  "a/Fine.txt",
+  "a/fine.txt",
+  "a/x.",
+  "a/x./1%7C2",
+  "a/nul/"
+]
+
+check(
+  "names that Windows cannot hold are changed, kept apart, and told",
+  Effect.gen(function* () {
+    yield* seed(one, awkward)
+    const target = "C:\\Users\\h\\Downloads"
+    const ready = yield* planPath(download(pick("a/"), target))
+    expect(ready.notice).toEqual(expect.arrayContaining([JobNotice.NAME_FITTED, JobNotice.NAME_COLLISION]))
+    expect(manifest()).toEqual([
+      `a/10%3A00%3A00.log > ${target}|a/10_00_00.log`,
+      `a/10_00_00.log > ${target}|a/10_00_00 (2).log`,
+      `a/CON > ${target}|a/_CON`,
+      `a/Fine.txt > ${target}|a/Fine.txt`,
+      `a/fine.txt > ${target}|a/fine (2).txt`,
+      `a/x. > ${target}|a/x_ (2)`,
+      `a/x./1%7C2 > ${target}|a/x_/1_2`,
+      `a/nul/ > ${target}|a/_nul`
+    ])
+    const job = yield* JobUsecase
+    yield* job.start({ jobId, count: ready.count, conflict: ConflictPolicy.ASK })
+    expect((yield* settled(jobId)).state).toBe(JobState.SUCCEEDED)
+    const disk = yield* DiskMemory
+    expect(yield* disk.path).toEqual(
+      ["10_00_00 (2).log", "10_00_00.log", "Fine.txt", "_CON", "fine (2).txt", "x_ (2)", "x_\\1_2"].map(
+        (name) => `${target}\\a\\${name}`
+      )
+    )
+    yield* job.dismiss({ jobId })
+    // What fits is not spoken of, and what fits nowhere is refused as on every host.
+    expect((yield* planPath(download(pick("a/Fine.txt"), target))).notice).not.toContain(JobNotice.NAME_FITTED)
+    yield* job.dismiss({ jobId })
+    yield* seed(one, ["b//1", "c/%00"])
+    for (const key of ["b/", "c/"]) {
+      expect(yield* Effect.flip(planPath(download(pick(key), target)))).toMatchObject({
+        reason: JobReason.UNSAFE_PATH
+      })
+    }
+  }),
+  HostName.WINDOWS
+)
+
+check(
+  "the same names stay as they are where the disk can hold them",
+  Effect.gen(function* () {
+    yield* seed(one, ["a/10%3A00%3A00.log", "a/CON", "a/x."])
+    expect((yield* planPath(download(pick("a/")))).notice).toEqual([])
+    expect(manifest().map((line) => line.split("|")[1])).toEqual(["a/10:00:00.log", "a/CON", "a/x."])
+  })
+)
+
+check(
+  "a job waits for another one in the same folder of Windows, however its path is written",
+  Effect.gen(function* () {
+    yield* seed(one, ["a/1", "a/2", "a/3"])
+    const [job, memory] = [yield* JobUsecase, yield* S3Memory]
+    const [reached, open] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* memory.before("getObject", Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(open)))
+    yield* planPath(download(pick("a/1"), "C:\\Users\\h\\Downloads"))
+    yield* job.start({ jobId, count: 1, conflict: ConflictPolicy.ASK })
+    yield* Deferred.await(reached)
+    for (const [id, key, directory, state] of [
+      [other, "a/2", "c:\\users\\H\\Downloads\\", JobState.QUEUED],
+      [third, "a/3", "C:\\Users\\h\\Desktop", JobState.SUCCEEDED]
+    ] as const) {
+      yield* planPath(download(pick(key), directory), id)
+      yield* job.start({ jobId: id, count: 1, conflict: ConflictPolicy.ASK })
+      expect((yield* settled(id)).state).toBe(state)
+    }
+    yield* Deferred.succeed(open, undefined)
+    expect((yield* settled(jobId)).state).toBe(JobState.SUCCEEDED)
+  }),
+  HostName.WINDOWS
 )

@@ -318,6 +318,10 @@ Every such file stays until the program ends, so before each one the disk must h
 arriving, and `PreviewLimit.RESERVE_BYTE` more. Otherwise it is refused. Older ones never go to make room, because an
 app may have them open.
 
+On Windows such a file also carries the mark of the web, `Zone.Identifier`, as a browser would set it. Office then opens
+it in Protected View and Windows warns before it runs a program. It is written before the time is recorded, because it
+changes the time, and the file would count as edited. When the mark cannot be written, the file is not given: a silent gap would look like a file of the user's own.
+
 ## Parity
 
 Apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person
@@ -354,18 +358,50 @@ macOS ties a Keychain item to the signature of the app that made it. Measured on
 its own item without a question, but after a rebuild macOS asks a person first. Release builds need one stable
 signing identity.
 
+On Windows the same source `keychain` is the Credential Manager. The value stays, because it is recorded on disk and
+part of the contract, so only the words differ: the helper and the desktop window name the store of their host, and what
+the web client shares with others says "the system's password store". The key is stored with `persist: "local"`. The
+default would copy it to every computer of a domain that the user signs in to, while the data it opens stays on one. Any
+program of the same user can read it there, as it can read the data itself. If the store fails at the first setup,
+`master.key` takes its place, but only when the disk proves that nobody else can read it (see
+[Data directory](#data-directory)). Otherwise the setup fails.
+
 See [Remotes and secrets](plan/spec/finder/spec.md#remotes-and-secrets).
 
 ## Data directory
 
+The desktop app keeps it in `~/Library/Application Support/Find3r` or in `%LOCALAPPDATA%\Find3r`
+([`data.config.ts`](server/config/data.config.ts)). The roaming folder of Windows would carry the data to other computers
+without the key, and the lock would not hold there.
+
 The lock is one the kernel drops when its process dies, taken through
 [SQLite](server/adapter/file.bun.adapter.ts). A file with a process id cannot be judged stale in a container, where
-every id is 1. Everything in the directory is private, folders 0700 and files 0600 from their first byte, whatever the
-umask says. Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
+every id is 1. Everything in the directory is private from its first byte, whatever the umask or the folder above says.
+Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
 `master.key` that another user owns cannot be closed. Find3r starts all the same, because refusing would lock people out
 after an update, and logs the command that repairs it. The app cannot show that without a new warning in the contract. The
-directory itself stays as the user made it and shows only our own fixed names. On macOS `fsync` leaves data in the drive's cache, so
-[`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts) asks for `F_FULLFSYNC`. It costs about 3 ms per write.
+directory itself stays as the user made it and shows only our own fixed names.
+
+[`Privacy`](server/adapter/privacy.adapter.ts) alone makes and judges what is private. On macOS and Linux that is mode
+0700 for folders and 0600 for files. On Windows it is an access list that lets in the user and `SYSTEM`, nobody else,
+and takes nothing over from the folder above.
+
+- **`chmod` never counts as proof on Windows.** Measured there: every mode reads 666 or 444, and `chmod` only sets the
+  mark "read-only". So the list is read back from the disk and judged (`IsClosedList` in
+  [`access-list.adapter.ts`](server/adapter/access-list.adapter.ts)), and whatever the judge does not know counts as open.
+- **Files and folders are made with their list, not closed afterwards**, since a moment is enough to open a file. The
+  content follows only after the check. A disk without owners, such as exFAT, accepts the list and ignores it, so what
+  was made there is removed again and the write fails. A `master.key` that others can read is worse than no start.
+- **The lists go through `advapi32` with `bun:ffi`** in [`windows.bun.adapter.ts`](server/adapter/windows.bun.adapter.ts).
+  `icacls` would start a process for each file and can only act after the file is there. The live suite asks `icacls` for
+  a second opinion. Accounts are named by number, because their names depend on the language of Windows.
+- **A closed folder on Windows does not protect what is in it**, since most accounts may pass through any folder. Closing
+  one therefore passes the list on. Rights that somebody gave directly to a file in it stay, except for our own fixed
+  files, which are closed one by one.
+
+On macOS `fsync` leaves data in the drive's cache, so [`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts)
+asks for `F_FULLFSYNC`. It costs about 3 ms per write. Windows syncs a folder only when it is opened for writing, which
+macOS refuses, and a share may refuse it altogether. So there a folder that cannot be synced is no failure.
 
 ## HTTP
 
@@ -383,12 +419,39 @@ untouched. A resumed download whose `If-Range` names another version gets the wh
 
 ## Local disk
 
-Only the Mac helper provides `PathLayer`. The web server provides `PathAbsentLayer`, which refuses every path, so a
+Only the desktop helper provides `PathLayer`. The web server provides `PathAbsentLayer`, which refuses every path, so a
 forged job cannot read the server's own files.
 
 A download may take an hour, so Replace names the size and time of the file that the user saw. They are compared again
 right before the rename, and another file there is a new question. No system call renames on a condition, so an edit
 within that last moment can still be lost. The [disk suite](server/adapter/disk.suite.adapter.ts) checks the rest.
+
+macOS and Windows differ in how a path is written, which names fit and which are one name. `HostName` in
+[`host.config.ts`](shared/config/host.config.ts) stands for that, and every such rule is a pure function of it, so both
+systems are tested on any machine.
+
+- **A path is joined and cut only by [`path.dto.ts`](shared/dto/path.dto.ts)**, never with `/` or by text length: that
+  gave `C:` for the folder of `C:\a.txt`, which means "where the program stands on that drive". An absolute path tells
+  by its start whose it is, so no caller passes a host. The contract accepts paths of both, and the disk refuses the
+  other's. `\\.\` and `\\?\` are refused, since they name devices and skip every check, and so is a later colon, which
+  names a hidden stream of a file. Names below a folder have `/` on every host, as in the journal. Enforced by
+  [`path.dto.test.ts`](shared/dto/path.dto.test.ts).
+- **A name that the disk cannot hold is changed in the plan and refused by the disk** (`FitName` and `IsPlainName` in
+  [`disk-name.adapter.ts`](server/adapter/disk-name.adapter.ts)). One refused name would refuse its whole folder, and
+  `10:00:00.log` is an ordinary key. Measured on Windows: writing `a:b` makes a file `a`, and writing `NUL` reports
+  success and leaves nothing. So the second barrier must stay. The plan refuses `..`, NUL and empty parts first, or they
+  would get a name, and looks for collisions last, since two names may become one. The user is told with
+  `JobNotice.NAME_FITTED` before the start.
+- **NTFS folds other names than APFS**: letter by letter, no Unicode forms, and `ß`, the final sigma and the dotless i
+  are letters of their own. The suite asks the real disk about each pair.
+- **Windows moves nothing over a file that is open or read-only.** A virus scanner opens every new file for a moment, so
+  a refused move is tried again for about a second, and the file is compared with what the user saw before each try. A
+  file that stays open is `denied`. The wait uses the real clock, because the live suites run on a test clock, on which
+  it would never end. A read-only file is unlocked first, and locked again if the move fails.
+- **Neither system moves a folder onto one that is there.** macOS replaces an empty one, so a folder of ours claims the
+  name first. Windows never replaces one, so the claim itself would be in the way.
+- **A link is recognised before a file is opened.** Windows has no `O_NOFOLLOW`, and a junction needs no rights to make.
+  Between the look and the opening somebody could still swap the file, which macOS and Linux rule out.
 
 ## Web app
 
@@ -418,7 +481,8 @@ that returns the next state and the orders to carry out. So every behaviour is t
 ## Layers
 
 `server/entity` holds types shared by adapters, repositories and usecases, since a usecase must not import an adapter.
-Only entrypoints choose implementations. Runtime APIs stay in `.bun` files so everything else is tested in memory.
+Only entrypoints choose implementations. The desktop helper reports a failed start itself, on stderr: `runMain` writes it
+to stdout, where the window expects frames and nothing else ([`start.bun.test.ts`](cmd/start.bun.test.ts)). Runtime APIs stay in `.bun` files so everything else is tested in memory.
 [`lint/plugin.test.ts`](lint/plugin.test.ts) shows what is refused.
 
 ## Tests
@@ -426,6 +490,10 @@ Only entrypoints choose implementations. Runtime APIs stay in `.bun` files so ev
 A memory layer and the real implementation pass the same `.suite` file; otherwise tests would prove things about the
 stand-in only. Bun files cannot load in Vitest, so coverage leaves them out and `deploy/smoke.sh` must exercise
 them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/finder/spec.md#tests).
+
+`bun run test:live` runs unchanged on macOS and Windows. What differs is in [`stage.bun.ts`](cmd/stage.bun.ts), and a
+test asks the privacy judge rather than mode bits. [`helper.bun.test.ts`](cmd/helper.bun.test.ts) compiles the desktop
+helper and downloads names with it that Windows cannot hold, because a compiled program loads its libraries differently.
 
 Two checks are too slow or need an account, so a person runs them:
 

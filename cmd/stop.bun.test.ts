@@ -1,9 +1,5 @@
-import fs from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-
 import { expect, it } from "@effect/vitest"
-import { Clock, Config, Effect, Fiber, Layer, Redacted, Schedule } from "effect"
+import { Clock, Effect, Fiber, Layer, Redacted, Schedule } from "effect"
 import { Socket } from "effect/socket"
 import { TestClock } from "effect/testing"
 
@@ -14,6 +10,8 @@ import { Addressing, Provider } from "@/shared/config/remote.config"
 import { HttpRoute } from "@/shared/config/transfer.config"
 import { BucketName, EntryName, FolderPrefix } from "@/shared/dto/key.dto"
 import { RemoteDraft, RemoteId } from "@/shared/dto/remote.dto"
+
+import { Environment, Folder } from "./stage.bun"
 
 /** Docker kills a container this long after it asked it to stop. */
 const GRACE = 10_000
@@ -47,12 +45,7 @@ const running = Effect.fnUntraced(function* (directory: string) {
     await probe.stop(true)
     return free
   })
-  const env = {
-    PATH: yield* Config.String("PATH"),
-    FIND3R_DATA_DIR: directory,
-    FIND3R_HOST: "127.0.0.1",
-    FIND3R_PORT: port
-  }
+  const env = Environment({ FIND3R_DATA_DIR: directory, FIND3R_HOST: "127.0.0.1", FIND3R_PORT: port })
   const child = yield* Effect.acquireRelease(
     Effect.sync(() =>
       Bun.spawn(["bun", "--no-env-file", "app/api/main.bun.ts"], { env, stdout: "ignore", stderr: "ignore" })
@@ -76,10 +69,7 @@ it.effect(
   "a server whose provider never answers a write stops in time, and keeps the name reserved after a restart",
   () =>
     Effect.gen(function* () {
-      const directory = yield* Effect.acquireRelease(
-        Effect.promise(() => fs.mkdtemp(join(tmpdir(), "find3r-stop-"))),
-        (path) => Effect.promise(() => fs.rm(path, { recursive: true, force: true }))
-      )
+      const directory = yield* Folder
       const { endpoint, written } = yield* silent
       const remoteId = RemoteId.make(crypto.randomUUID())
       const secret = Redacted.make("find3r-local-test")

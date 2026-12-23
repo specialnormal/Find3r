@@ -68,7 +68,9 @@ it("accepts absolute local paths only", () => {
       source: { remoteId: id, bucket: "photo", selection: { _tag: "Pick", key: ["a"] } },
       directory
     })
-  expect([accepts("/Users/me/Downloads"), accepts("Downloads"), accepts("/a\0b")]).toEqual([true, false, false])
+  for (const path of ["/Users/me/Downloads", "C:\\Users\\me\\Downloads", "\\\\nas\\photo"])
+    expect(accepts(path)).toBe(true)
+  for (const path of ["Downloads", "/a\0b", "C:Downloads", "\\\\?\\C:\\a"]) expect(accepts(path)).toBe(false)
 })
 
 it("reads part numbers from the route and refuses impossible uploads", () => {

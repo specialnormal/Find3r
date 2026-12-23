@@ -55,7 +55,7 @@ it("tells every failure in words, and knows an outage from a refusal", () => {
     [new RemoteInvalid({ reason: RemoteReason.BROKEN, detail: "broken" }), "broken", false],
     [new StateError({ reason: StateReason.READ, detail: "unreadable" }), "unreadable", false],
     [disk(DiskReason.CHANGED), "The file changed after you confirmed.", false],
-    [disk(DiskReason.FULL), "This Mac: The disk is full.", false],
+    [disk(DiskReason.FULL), "This computer: The disk is full.", false],
     [provider(ProviderReason.TIMEOUT), "timeout", true],
     [provider(ProviderReason.ACCESS_DENIED), "access-denied", false]
   ] as const) {

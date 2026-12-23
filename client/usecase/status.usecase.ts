@@ -28,7 +28,7 @@ const source = {
   [KeySourceName.ENV_FILE]: "The master key comes from the file named by FIND3R_MASTER_KEY_FILE.",
   [KeySourceName.ENV]: "The master key comes from FIND3R_MASTER_KEY.",
   [KeySourceName.DATA_FILE]: "The master key is master.key in the data directory.",
-  [KeySourceName.KEYCHAIN]: "The master key is in the macOS Keychain."
+  [KeySourceName.KEYCHAIN]: "The master key is in the system's password store."
 } as const satisfies Record<KeySourceName, string>
 
 /** What the user should know about the open remote and this installation, the most pressing first. */

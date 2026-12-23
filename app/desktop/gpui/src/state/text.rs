@@ -98,6 +98,7 @@ pub fn notice(notice: JobNotice) -> &'static str {
             "Some names differ only by case or accents and would collide on this Mac.",
             "Some names differ only by upper and lower case and would collide on this PC.",
         ),
+        JobNotice::NameFitted => "Some names are changed, because this disk cannot hold them.",
         JobNotice::Unaddressable => "Items with “.” or “..” in their path are left out.",
     }
 }

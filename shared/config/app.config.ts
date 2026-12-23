@@ -4,7 +4,7 @@ export const AppConfig = {
   NAME: "Find3r",
   HOST: "127.0.0.1",
   PORT: 8080,
-  /** macOS Keychain service that holds the master key. */
+  /** The name of the master key in the macOS Keychain and the Windows Credential Manager. */
   KEYCHAIN_SERVICE: "homelab.find3r",
   KEYCHAIN_NAME: "master-key"
 } as const
@@ -18,7 +18,9 @@ export const EnvName = {
   PASSWORD_FILE: "FIND3R_PASSWORD_FILE",
   MASTER_KEY: "FIND3R_MASTER_KEY",
   MASTER_KEY_FILE: "FIND3R_MASTER_KEY_FILE",
-  TIME_ZONE: "TZ"
+  TIME_ZONE: "TZ",
+  /** Set by Windows: the folder for what a program keeps on this computer. */
+  LOCAL_DATA: "LOCALAPPDATA"
 } as const
 export type EnvName = ValueOf<typeof EnvName>
 
@@ -30,6 +32,7 @@ export const KeySourceName = {
   ENV: "env",
   /** `DATA_DIR/master.key`, stored beside the data it protects. */
   DATA_FILE: "data-file",
+  /** The macOS Keychain, or the Credential Manager on Windows. The value is on disk already, so it stays. */
   KEYCHAIN: "keychain"
 } as const
 export type KeySourceName = ValueOf<typeof KeySourceName>
@@ -47,7 +50,7 @@ export const WarningText = {
   [AppWarning.KEY_BESIDE_DATA]:
     "This key is stored beside the data it protects. Anyone who copies this volume can read the credentials.",
   [AppWarning.KEYCHAIN_UNAVAILABLE]:
-    "The macOS Keychain was unavailable at first setup, so the key is stored in a file only you can read.",
+    "The system's password store was unavailable at first setup, so the key is stored in a file only you can read.",
   [AppWarning.NO_PASSWORD]: "No operator password is set. Find3r only accepts connections from this machine."
 } as const satisfies Record<AppWarning, string>
 

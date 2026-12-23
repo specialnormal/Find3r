@@ -1,6 +1,10 @@
 import { Clock, Context, Effect, Layer, Stream } from "effect"
 
+import { HostName } from "@/shared/config/host.config"
+import { IsRooted, JoinPath, NameBelow, SlashPath } from "@/shared/dto/path.dto"
+
 import { DiskError, DiskReason, type DiskFile } from "../entity/disk.entity"
+import { CollideName, FitName, FoldName, IsPlainName } from "./disk-name.adapter"
 import { Disk } from "./disk.adapter"
 
 export interface DiskMemoryInterface {
@@ -34,11 +38,14 @@ interface Node {
   readonly locked?: boolean
 }
 
-const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"))
-// APFS compares names without regard to case or Unicode form.
-const fold = (path: string) => path.normalize("NFC").toLowerCase()
+const parentOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("/"), 0))
 
-const make = Effect.sync(() => {
+/** Inside, every path has `/` separators and none at its end. Whoever asks gets it as the host writes it. */
+const make = (host: HostName) => {
+  const plain = (path: string) => SlashPath(path).replace(/\/$/, "")
+  const fold = (path: string) => FoldName(plain(path), host)
+  const written = (path: string) =>
+    host === HostName.WINDOWS ? path.replaceAll("/", "\\").replace(/^[A-Za-z]:$/, "$&\\") : path
   const node = new Map<string, Node & { readonly path: string }>()
   const link = new Map<string, string>()
   const touched = new Set<string>()
@@ -46,7 +53,11 @@ const make = Effect.sync(() => {
   let serial = 0
   let room = Number.POSITIVE_INFINITY
 
-  const failure = (reason: DiskReason, path: string) => new DiskError({ reason, path, detail: `${reason}: ${path}` })
+  const failure = (reason: DiskReason, path: string) =>
+    new DiskError({ reason, path: written(path), detail: `${reason}: ${written(path)}` })
+  /** Refuses a path of another host. */
+  const own = (path: string) =>
+    IsRooted(path, host) ? Effect.succeed(plain(path)) : Effect.fail(failure(DiskReason.UNSAFE, path))
   const get = (path: string) => node.get(fold(path))
   const addFolder = (path: string, modifiedEpoch: number): void => {
     if (path === "" || get(path)) return
@@ -59,42 +70,44 @@ const make = Effect.sync(() => {
     node.set(fold(path), { path: get(path)?.path ?? path, byte: byte.slice(), modifiedEpoch })
   }
   const describe = (path: string, found: Node, name: string): DiskFile => ({
-    path,
+    path: written(path),
     name,
     folder: found.byte === null,
     size: found.byte?.length ?? 0,
     modifiedEpoch: found.modifiedEpoch
   })
-  const resolve = (directory: string, name: string) =>
-    Effect.suspend(() => {
-      const part = name.split("/")
-      const plain = !name.includes("\0") && part.every((value) => value !== "" && value !== "." && value !== "..")
-      const path = `${directory}/${name}`
-      const leaves = part.some((_, index) => {
-        const target = link.get(fold(`${directory}/${part.slice(0, index + 1).join("/")}`))
-        return target !== undefined && !`${target}/`.startsWith(`${directory}/`)
-      })
-      return plain && !leaves ? Effect.succeed(path) : Effect.fail(failure(DiskReason.UNSAFE, path))
+  const resolve = Effect.fnUntraced(function* (chosen: string, name: string) {
+    const directory = yield* own(chosen)
+    const part = name.split("/")
+    const path = SlashPath(JoinPath(chosen, name))
+    const leaves = part.some((_, index) => {
+      const target = link.get(fold(`${directory}/${part.slice(0, index + 1).join("/")}`))
+      return target !== undefined && !`${plain(target)}/`.startsWith(`${directory}/`)
     })
+    return IsPlainName(name, host) && !leaves ? path : yield* failure(DiskReason.UNSAFE, path)
+  })
 
   const disk = Disk.of({
-    walk: (path) =>
+    walk: (chosen) =>
       Stream.suspend(() => {
+        if (!IsRooted(chosen, host)) return Stream.fail(failure(DiskReason.UNSAFE, chosen))
+        const path = plain(chosen)
         const root = get(path)
         if (!root) return Stream.fail(failure(DiskReason.NOT_FOUND, path))
         for (const one of denied) {
           if (`${one}/`.startsWith(`${fold(path)}/`)) return Stream.fail(failure(DiskReason.DENIED, one))
         }
-        const base = parentOf(root.path).length + 1
+        const base = written(parentOf(root.path) || root.path)
         return Stream.fromIterable(
           Array.from(node.values())
             .filter((item) => item.path === root.path || item.path.startsWith(`${root.path}/`))
             .sort((left, right) => (left.path < right.path ? -1 : 1))
-            .map((item) => describe(item.path, item, item.path.slice(base)))
+            .map((item) => describe(item.path, item, NameBelow(base, written(item.path))))
         )
       }),
-    child: (path) =>
-      Effect.suspend(() => {
+    child: Effect.fnUntraced(function* (chosen) {
+      const path = yield* own(chosen)
+      return yield* Effect.suspend(() => {
         if (denied.has(fold(path))) return Effect.fail(failure(DiskReason.DENIED, path))
         const found = get(path)
         if (!found) return Effect.fail(failure(DiskReason.NOT_FOUND, path))
@@ -105,14 +118,15 @@ const make = Effect.sync(() => {
         const other = Array.from(link.keys())
           .filter((one) => parentOf(one) === fold(found.path))
           .map((one) => ({
-            path: one,
+            path: written(one),
             name: one.slice(one.lastIndexOf("/") + 1),
             folder: false,
             size: 0,
             modifiedEpoch: 0
           }))
         return Effect.succeed([...file, ...other].sort((left, right) => (left.name < right.name ? -1 : 1)))
-      }),
+      })
+    }),
     read: (file, { end, start }) => {
       const check = Effect.suspend(() => {
         const now = get(file.path)
@@ -133,11 +147,12 @@ const make = Effect.sync(() => {
     exist: (directory, name) =>
       Effect.sync(() =>
         name.flatMap((value) => {
-          const found = get(`${directory}/${value}`)
+          const found = get(JoinPath(directory, value))
           return found ? [describe(found.path, found, value)] : []
         })
       ),
-    collide: (name) => Array.from(Map.groupBy(name, fold).values()).filter((group) => group.length > 1),
+    fit: (name) => FitName(name, host),
+    collide: (name) => CollideName(name, host),
     save: Effect.fnUntraced(function* (input, body) {
       const path = yield* resolve(input.directory, input.name)
       const chunk = yield* Stream.runCollect(body)
@@ -149,7 +164,7 @@ const make = Effect.sync(() => {
       if (found && !(found.byte && replace && agreed)) return yield* failure(DiskReason.EXISTS, path)
       const now = yield* Clock.currentTimeMillis
       addFile(path, byte, now)
-      return { path, name: input.name, folder: false, size: byte.length, modifiedEpoch: now }
+      return { path: written(path), name: input.name, folder: false, size: byte.length, modifiedEpoch: now }
     }),
     makeFolder: (directory, name) =>
       Effect.gen(function* () {
@@ -193,31 +208,31 @@ const make = Effect.sync(() => {
     free: () => Effect.sync(() => room),
     temporary: Effect.acquireRelease(
       Effect.map(Clock.currentTimeMillis, (now) => {
-        const path = `/private/tmp/find3r-${++serial}`
+        const path = `${host === HostName.WINDOWS ? "C:" : ""}/private/tmp/find3r-${++serial}`
         addFolder(path, now)
-        return path
+        return written(path)
       }),
       (path) =>
         Effect.sync(() => {
-          for (const key of node.keys()) if (`${key}/`.startsWith(`${path}/`)) node.delete(key)
+          for (const key of node.keys()) if (`${key}/`.startsWith(`${fold(path)}/`)) node.delete(key)
         })
     )
   })
 
   const memory = DiskMemory.of({
-    plant: (path, byte) => Effect.map(Clock.currentTimeMillis, (now) => addFile(path, byte, now)),
+    plant: (path, byte) => Effect.map(Clock.currentTimeMillis, (now) => addFile(plain(path), byte, now)),
     link: (path, target) => Effect.sync(() => void link.set(fold(path), target)),
-    linked: Effect.sync(() => Object.fromEntries(link)),
+    linked: Effect.sync(() => Object.fromEntries(Array.from(link, ([path, target]) => [written(path), target]))),
     byte: (path) => Effect.sync(() => get(path)?.byte ?? undefined),
     path: Effect.sync(() =>
       Array.from(node.values())
         .filter(({ byte }) => byte !== null)
-        .map(({ path }) => path)
+        .map(({ path }) => written(path))
         .sort()
     ),
     locked: Effect.sync(() =>
       Array.from(node.values())
-        .flatMap(({ locked, path }) => (locked ? [path] : []))
+        .flatMap(({ locked, path }) => (locked ? [written(path)] : []))
         .sort()
     ),
     erase: (path) => Effect.sync(() => void node.delete(fold(path))),
@@ -226,7 +241,9 @@ const make = Effect.sync(() => {
     touchDuringRead: (path) => Effect.sync(() => void touched.add(fold(path)))
   })
   return Context.empty().pipe(Context.add(Disk, disk), Context.add(DiskMemory, memory))
-})
+}
 
-/** A case-insensitive disk like the Mac's default. */
-export const DiskMemoryLayer = Layer.effectContext(make)
+/** A disk that ignores case, like the usual one of this host. */
+export const DiskMemoryFrom = (host: HostName) => Layer.effectContext(Effect.sync(() => make(host)))
+
+export const DiskMemoryLayer = DiskMemoryFrom(HostName.POSIX)

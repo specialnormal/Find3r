@@ -1,23 +1,28 @@
 import fs from "node:fs/promises"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Logger, Option, Stream } from "effect"
-import { vi } from "vitest"
 
 import { Disk } from "@/server/adapter/disk.adapter"
 import { DiskBunLayer } from "@/server/adapter/disk.bun.adapter"
 import { DiskSuite } from "@/server/adapter/disk.suite.adapter"
 import { File } from "@/server/adapter/file.adapter"
-import { FileBunFrom } from "@/server/adapter/file.bun.adapter"
+import { FileBunFrom, FileFrom } from "@/server/adapter/file.bun.adapter"
 import { FileSuite } from "@/server/adapter/file.suite.adapter"
+import { HostBun } from "@/server/adapter/host.bun.adapter"
+import { KeyReason, KeySource } from "@/server/adapter/key.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
 import { KeySuite } from "@/server/adapter/key.suite.adapter"
+import { Privacy, PrivacyCode, PrivacyError, PrivacyKind } from "@/server/adapter/privacy.adapter"
+import { PrivacyBunLayer } from "@/server/adapter/privacy.bun.adapter"
+import { PrivacySuite } from "@/server/adapter/privacy.suite.adapter"
+import { DiskReason } from "@/server/entity/disk.entity"
 import { DataFolder, DataPath, KeySourceName } from "@/shared/config/app.config"
 
 import { Sample } from "./sample.bun"
+import { Expose, Folder, IsPrivate, IsWindows, IsWritable } from "./stage.bun"
 
 it("makes PNG samples a browser can open", () => {
   for (const { body, key } of Sample.file.filter(({ key }) => key.endsWith(".png"))) {
@@ -29,20 +34,30 @@ it("makes PNG samples a browser can open", () => {
   }
 })
 
-/** The suites the memory layers pass, against the real disk and Keychain. Run by `bun run test:live`. */
+/** The suites the memory layers pass, against the real disk and key store. Run by `bun run test:live`. */
 
-const folder = Effect.acquireRelease(
-  Effect.promise(async () => fs.mkdtemp(join(await fs.realpath(tmpdir()), "find3r-live-"))),
-  (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true }))
-)
-const fileLayer = Layer.unwrap(Effect.map(folder, FileBunFrom))
+const fileLayer = Layer.unwrap(Effect.map(Folder, FileBunFrom))
 const none = { masterKey: Option.none(), masterKeyFile: Option.none() }
 
-DiskSuite("Bun", DiskBunLayer)
+DiskSuite("Bun", DiskBunLayer, HostBun)
 FileSuite("Bun", fileLayer)
 KeySuite("data file", KeyBunFrom({ ...none, keychain: false }).pipe(Layer.provide(fileLayer)), KeySourceName.DATA_FILE)
+PrivacySuite(
+  "Bun",
+  PrivacyBunLayer,
+  Effect.map(Folder, (folder) => ({
+    path: (name: string) => join(folder, name),
+    expose: (path: string, kind: PrivacyKind) =>
+      Effect.andThen(
+        Effect.promise(
+          async () => void (kind === PrivacyKind.FOLDER ? await fs.mkdir(path) : await fs.writeFile(path, ""))
+        ),
+        Expose(path, kind)
+      )
+  }))
+)
 
-/** Who may do what, below a folder. */
+/** Who may do what, below a folder. Only POSIX says it in the mode. */
 const modeOf = (directory: string, name: string) =>
   Effect.promise(async () => ((await fs.lstat(join(directory, name))).mode & 0o777).toString(8))
 /** What most people have: whatever does not ask for less can be read by everybody. */
@@ -50,63 +65,88 @@ const usual = Effect.acquireRelease(
   Effect.sync(() => process.umask(0o022)),
   (before) => Effect.sync(() => process.umask(before))
 )
+const expectPrivate = Effect.fnUntraced(function* (directory: string, name: string, mode: string) {
+  expect(yield* IsPrivate(join(directory, name)), name).toBe(true)
+  if (!IsWindows) expect(yield* modeOf(directory, name), name).toBe(mode)
+})
+const expectOpen = Effect.fnUntraced(function* (directory: string, name: string, mode: string) {
+  expect(yield* IsPrivate(join(directory, name)), name).toBe(false)
+  if (!IsWindows) expect(yield* modeOf(directory, name), name).toBe(mode)
+})
 
 it.effect("shares nothing private, also in folders that are there already", () =>
   Effect.gen(function* () {
     yield* usual
     const disk = yield* Disk
-    const directory = yield* folder
-    yield* Effect.promise(() => fs.mkdir(join(directory, "open"), { mode: 0o755 }))
+    const directory = yield* Folder
+    yield* Effect.promise(() => fs.mkdir(join(directory, "open")))
+    yield* expectOpen(directory, "open", "755")
     yield* disk.makeFolder(directory, "open/one", { private: true })
-    let early = ""
     const look = Effect.gen(function* () {
       const [name = ""] = yield* Effect.promise(() => fs.readdir(join(directory, "open/one")))
-      early = yield* modeOf(directory, `open/one/${name}`)
+      yield* expectPrivate(directory, `open/one/${name}`, "600")
       return new Uint8Array(1)
     })
     const input = { directory, size: 1, replace: null }
     const saved = yield* disk.save({ ...input, name: "open/one/a", private: true }, Stream.fromEffect(look))
-    expect([early, yield* modeOf(directory, "open/one/a")]).toEqual(["600", "600"])
-    expect([yield* modeOf(directory, "open"), yield* modeOf(directory, "open/one")]).toEqual(["700", "700"])
+    yield* expectPrivate(directory, "open/one/a", "600")
+    for (const name of ["open", "open/one"]) yield* expectPrivate(directory, name, "700")
 
     // Whatever an app made of it, what is moved belongs to the user alone.
-    yield* Effect.promise(() => fs.chmod(saved.path, 0o644))
+    yield* Expose(saved.path)
     yield* disk.move(saved, { directory, name: "b", locked: true })
-    expect(yield* modeOf(directory, "b")).toBe("400")
+    yield* expectPrivate(directory, "b", "400")
+    expect(yield* IsWritable(join(directory, "b"))).toBe(false)
     yield* disk.move({ ...saved, path: join(directory, "b") }, { directory, name: "c" })
-    expect(yield* modeOf(directory, "c")).toBe("600")
+    yield* expectPrivate(directory, "c", "600")
+    expect(yield* IsWritable(join(directory, "c"))).toBe(true)
     // The user's own downloads are as the user's settings say.
     yield* disk.save({ ...input, name: "mine/a" }, Stream.make(new Uint8Array(1)))
-    expect([yield* modeOf(directory, "mine"), yield* modeOf(directory, "mine/a")]).toEqual(["755", "644"])
+    yield* expectOpen(directory, "mine", "755")
+    yield* expectOpen(directory, "mine/a", "644")
   }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
 )
 
 it.effect("closes a data directory that was open to others", () =>
   Effect.gen(function* () {
     yield* usual
-    const directory = yield* folder
+    const directory = yield* Folder
     const [inner, own] = [
       Object.values(DataFolder),
       [DataPath.VAULT, DataPath.MASTER_KEY, DataPath.DESK, DataPath.LOCK]
     ]
     yield* Effect.promise(async () => {
-      await fs.chmod(directory, 0o755)
-      for (const name of inner) await fs.mkdir(join(directory, name))
-      for (const name of own) await fs.writeFile(join(directory, name), "")
-      await fs.writeFile(join(directory, "note.txt"), "")
+      for (const name of inner) {
+        await fs.mkdir(join(directory, name))
+        await fs.writeFile(join(directory, name, "old"), "")
+      }
+      for (const name of [...own, "note.txt"]) await fs.writeFile(join(directory, name), "")
     })
     yield* Effect.flatMap(File, (file) => file.lock).pipe(Effect.provide(FileBunFrom(directory)))
-    for (const name of inner) expect(yield* modeOf(directory, name), name).toBe("700")
-    for (const name of own) expect(yield* modeOf(directory, name), name).toBe("600")
+    for (const name of inner) {
+      yield* expectPrivate(directory, name, "700")
+      // On Windows a closed folder keeps nobody from what is in it, so that must be closed as well.
+      if (IsWindows) expect(yield* IsPrivate(join(directory, name, "old")), name).toBe(true)
+    }
+    for (const name of own) yield* expectPrivate(directory, name, "600")
     // The user chose the folder itself, and this file is not ours.
-    expect([yield* modeOf(directory, "."), yield* modeOf(directory, "note.txt")]).toEqual(["755", "644"])
+    yield* expectOpen(directory, ".", "755")
+    yield* expectOpen(directory, "note.txt", "644")
   }).pipe(Effect.scoped)
 )
+
+/** A system on which only somebody else may change who can read a file. */
+const denied = Layer.effect(
+  Privacy,
+  Effect.map(Privacy, (privacy) =>
+    Privacy.of({ ...privacy, close: (path) => Effect.fail(new PrivacyError({ path, code: PrivacyCode.DENIED })) })
+  )
+).pipe(Layer.provide(PrivacyBunLayer))
 
 it.effect("says how to close a key file that belongs to somebody else, and starts all the same", () =>
   Effect.gen(function* () {
     yield* usual
-    const directory = join(yield* folder, "it's here")
+    const directory = join(yield* Folder, "it's here")
     const key = join(directory, DataPath.MASTER_KEY)
     yield* Effect.promise(async () => {
       await fs.mkdir(directory)
@@ -117,34 +157,189 @@ it.effect("says how to close a key file that belongs to somebody else, and start
     const logger = Logger.layer([
       Logger.make(({ logLevel, message }) => void said.push(`${logLevel} ${String(message)}`))
     ])
-    const start = Effect.flatMap(File, (file) => file.lock).pipe(
-      Effect.scoped,
-      Effect.provide([FileBunFrom(directory), logger])
-    )
-    // Only the owner may change who can read a file.
-    const chmod = vi.spyOn(fs, "chmod").mockRejectedValue(Object.assign(new Error(), { code: "EPERM" }))
-    yield* Effect.ensuring(
-      start,
-      Effect.sync(() => chmod.mockRestore())
-    )
+    const start = (privacy: Layer.Layer<Privacy>) =>
+      Effect.flatMap(File, (file) => file.lock).pipe(
+        Effect.scoped,
+        Effect.provide([FileFrom(directory).pipe(Layer.provide(privacy)), logger])
+      )
+    yield* start(denied)
     const real = yield* Effect.promise(() => fs.realpath(key))
-    const quoted = `'${real.replace("'", String.raw`'\''`)}'`
     expect(said).toEqual([expect.stringMatching(/^Warn The master key is open to other users or groups/)])
-    expect(said[0]).toContain(`chown ${process.getuid?.()} ${quoted} && chmod 600 ${quoted}`)
+    if (IsWindows) {
+      const command = said[0]?.split("administrator: ")[1] ?? ""
+      expect(command).toContain(`takeown /F "${real}" && icacls "${real}" /reset && `)
+      // It does what it says, in the shell that administrators have.
+      const file = join(directory, "repair.cmd")
+      yield* Effect.promise(() => fs.writeFile(file, `@${command}\r\n`))
+      expect((yield* Effect.promise(() => Bun.$`cmd.exe /c ${file}`.quiet().nothrow())).exitCode).toBe(0)
+      expect(yield* IsPrivate(key)).toBe(true)
+    } else {
+      const quoted = `'${real.replace("'", String.raw`'\''`)}'`
+      expect(said[0]).toContain(`chown ${process.getuid?.()} ${quoted} && chmod 600 ${quoted}`)
+    }
     // It is quiet once the file is closed.
-    yield* start
+    yield* start(PrivacyBunLayer)
     expect(said).toHaveLength(1)
-    expect(yield* modeOf(directory, DataPath.MASTER_KEY)).toBe("600")
+    yield* expectPrivate(directory, DataPath.MASTER_KEY, "600")
   }).pipe(Effect.scoped)
 )
 
-// An SSH session cannot open the Keychain, and Linux has none.
-if (process.platform === "darwin" && process.env["SSH_CONNECTION"] === undefined) {
+it.effect("stores no key on a disk that cannot keep others out", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const open = Layer.effect(
+      Privacy,
+      Effect.map(Privacy, (privacy) =>
+        Privacy.of({
+          ...privacy,
+          create: (path, kind) =>
+            kind === PrivacyKind.FILE
+              ? Effect.fail(new PrivacyError({ path, code: PrivacyCode.OPEN }))
+              : privacy.create(path, kind)
+        })
+      )
+    ).pipe(Layer.provide(PrivacyBunLayer))
+    const key = KeyBunFrom({ ...none, keychain: false }).pipe(Layer.provide(FileFrom(directory)), Layer.provide(open))
+    const error = yield* Effect.flip(
+      Effect.flatMap(KeySource, (source) => source.create(KeySourceName.DATA_FILE)).pipe(Effect.provide(key))
+    )
+    expect(error.reason).toBe(KeyReason.UNAVAILABLE)
+    expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual([])
+  }).pipe(Effect.scoped)
+)
+
+const text = (value: string) => Stream.make(new TextEncoder().encode(value))
+
+it.effect("replaces a file that another program has open for a moment, and gives up on one that stays open", () =>
+  Effect.gen(function* () {
+    const disk = yield* Disk
+    const directory = yield* Folder
+    const path = join(directory, "a")
+    const old = yield* disk.save({ directory, name: "a", size: 3, replace: null }, text("old"))
+    const reader = yield* Effect.promise(() => fs.open(path, "r"))
+    setTimeout(() => void reader.close(), 150)
+    const next = yield* disk.save({ directory, name: "a", size: 4, replace: old }, text("next"))
+    expect(yield* Effect.promise(() => fs.readFile(path, "utf8"))).toBe("next")
+
+    const holder = yield* Effect.acquireRelease(
+      Effect.promise(() => fs.open(path, "r")),
+      (handle) => Effect.promise(() => handle.close())
+    )
+    const last = yield* Effect.exit(disk.save({ directory, name: "a", size: 4, replace: next }, text("last")))
+    expect(yield* Effect.promise(() => fs.readFile(path, "utf8"))).toBe(IsWindows ? "next" : "last")
+    expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual(["a"])
+    if (IsWindows) expect(yield* Effect.flip(last)).toMatchObject({ reason: DiskReason.DENIED })
+    // Reading on is no concern of the one who replaced it.
+    expect(yield* Effect.promise(() => holder.readFile("utf8"))).toBe("next")
+  }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
+)
+
+it.effect("follows no link while it reads, walks or saves", () =>
+  Effect.gen(function* () {
+    const disk = yield* Disk
+    const [directory, other] = [yield* Folder, yield* Folder]
+    const mine = yield* disk.save({ directory: other, name: "mine", size: 1, replace: null }, text("1"))
+    yield* Effect.promise(async () => {
+      await fs.symlink(mine.path, join(directory, "file"))
+      await fs.symlink(other, join(directory, "folder"), "junction")
+    })
+    const link = { ...mine, path: join(directory, "file") }
+    const read = Stream.runDrain(disk.read(link, { start: 0, end: 0 }))
+    expect((yield* Effect.flip(read)).reason).toBe(DiskReason.UNSAFE)
+    expect((yield* Stream.runCollect(disk.walk(directory))).map(({ folder }) => folder)).toEqual([true])
+    const out = disk.save({ directory, name: "folder/a", size: 1, replace: null }, text("1"))
+    expect((yield* Effect.flip(out)).reason).toBe(DiskReason.UNSAFE)
+    // A link is moved as the link it is, whatever it leads to.
+    for (const file of yield* disk.child(directory)) {
+      yield* disk.move(file, { directory, name: `kept-${file.name}` })
+      const aim = yield* Effect.promise(() => fs.lstat(join(directory, `kept-${file.name}`)))
+      expect(aim.isSymbolicLink()).toBe(true)
+    }
+    expect(yield* disk.digest(mine)).toHaveLength(64)
+  }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
+)
+
+it.effect("works below a path longer than 260 characters", () =>
+  Effect.gen(function* () {
+    const disk = yield* Disk
+    const directory = yield* Folder
+    const folder = Array.from({ length: 6 }, (_, index) => `${index}`.repeat(50)).join("/")
+    const input = { directory, size: 1, replace: null, private: true, foreign: true }
+    const saved = yield* disk.save({ ...input, name: `${folder}/ไฟล์.txt` }, text("1"))
+    yield* expectPrivate(directory, `${folder}/ไฟล์.txt`, "600")
+    yield* disk.move(saved, { directory, name: `${folder}/moved.txt`, locked: true })
+    const [moved] = yield* disk.exist(directory, [`${folder}/moved.txt`])
+    expect(moved).toMatchObject({ size: 1, modifiedEpoch: saved.modifiedEpoch })
+    if (moved) yield* disk.remove(moved)
+    expect(yield* disk.exist(directory, [`${folder}/moved.txt`])).toEqual([])
+  }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
+)
+
+it.effect("tells Windows that a file came from elsewhere, and records the time after that", () =>
+  Effect.gen(function* () {
+    const disk = yield* Disk
+    const directory = yield* Folder
+    const input = { directory, size: 5, replace: null }
+    const given = yield* disk.save({ ...input, name: "given.txt", foreign: true }, text("hello"))
+    yield* disk.save({ ...input, name: "own.txt" }, text("hello"))
+    expect((yield* disk.child(directory)).map(({ name, size }) => [name, size])).toEqual([
+      ["given.txt", 5],
+      ["own.txt", 5]
+    ])
+    expect(yield* disk.digest(given)).toHaveLength(64)
+    if (!IsWindows) return
+    yield* disk.move(given, { directory, name: "moved.txt", locked: true })
+    const markOf = (name: string) =>
+      Effect.promise(() => fs.readFile(join(directory, `${name}:Zone.Identifier`), "utf8").catch(() => ""))
+    expect(yield* markOf("moved.txt")).toBe("[ZoneTransfer]\r\nZoneId=3\r\n")
+    expect(yield* markOf("own.txt")).toBe("")
+  }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
+)
+
+if (IsWindows) {
+  it.effect("another program of Windows sees the same access list", () =>
+    Effect.gen(function* () {
+      const disk = yield* Disk
+      const directory = yield* disk.temporary
+      yield* disk.save({ directory, name: "a", size: 1, replace: null, private: true }, text("1"))
+      for (const path of [directory, join(directory, "a")]) {
+        const seen = yield* Effect.promise(() => Bun.$`icacls ${path}`.quiet().text())
+        const user = (yield* Effect.promise(() =>
+          Bun.$`${process.env["SystemRoot"]}\\System32\\whoami.exe`.quiet().text()
+        ))
+          .trim()
+          .toLowerCase()
+        const who = Array.from(
+          seen
+            .toLowerCase()
+            .replace(path.toLowerCase(), "")
+            .matchAll(/(\S.*?):\(/g),
+          ([, one]) => one
+        )
+        expect(who.sort()).toEqual(["nt authority\\system", user].sort())
+      }
+    }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
+  )
+
+  it.effect("reads and writes on a network share", () =>
+    Effect.gen(function* () {
+      const disk = yield* Disk
+      const share = (yield* Folder).replace(/^([A-Za-z]):/, "\\\\localhost\\$1$")
+      const saved = yield* disk.save({ directory: share, name: "photo/a", size: 1, replace: null }, text("1"))
+      const file = yield* Stream.runCollect(disk.walk(join(share, "photo")))
+      expect(file.map(({ name }) => name)).toEqual(["photo", "photo/a"])
+      expect(yield* disk.digest(saved)).toHaveLength(64)
+    }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
+  )
+}
+
+// An SSH session cannot open the Keychain or the Credential Manager, and Linux has neither.
+if (process.platform !== "linux" && process.env["SSH_CONNECTION"] === undefined) {
   /** Never the app's own item, which holds the key to real credentials. */
   const keychainItem = { service: "homelab.find3r.test", name: crypto.randomUUID() }
   const cleaned = Layer.effectDiscard(Effect.addFinalizer(() => Effect.promise(() => Bun.secrets.delete(keychainItem))))
   KeySuite(
-    "Keychain",
+    "password store",
     KeyBunFrom({ ...none, keychain: true, keychainItem }).pipe(Layer.provide(fileLayer), Layer.merge(cleaned)),
     KeySourceName.KEYCHAIN
   )

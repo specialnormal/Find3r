@@ -18,8 +18,9 @@ export const EnvConfig = Config.all({
   port: Config.schema(Port, EnvName.PORT).pipe(Config.withDefault(AppConfig.PORT)),
   /** The public origin. It sets the Origin check and, for https, the Secure cookie. */
   origin: Config.schema(Origin, EnvName.ORIGIN).pipe(Config.option),
-  /** Required by the web server. The Mac helper has its own default. */
+  /** Required by the web server. The desktop helper has its own default, see `data.config.ts`. */
   dataDirectory: Config.String(EnvName.DATA_DIR).pipe(Config.option),
+  localData: Config.String(EnvName.LOCAL_DATA).pipe(Config.option),
   password: Config.Redacted(EnvName.PASSWORD).pipe(Config.option),
   passwordFile: Config.String(EnvName.PASSWORD_FILE).pipe(Config.option),
   masterKey: Config.Redacted(EnvName.MASTER_KEY).pipe(Config.option),

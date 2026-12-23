@@ -62,6 +62,8 @@ export const JobNotice = {
   VERSION_KEPT: "version-kept",
   /** Some names collide on a case-insensitive or Unicode-normalizing disk. */
   NAME_COLLISION: "name-collision",
+  /** Some names were changed, because this disk cannot hold them. */
+  NAME_FITTED: "name-fitted",
   /** Keys with `.` or `..` segments are left out because they cannot be addressed safely. */
   UNADDRESSABLE: "unaddressable"
 } as const
