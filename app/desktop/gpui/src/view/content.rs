@@ -44,14 +44,15 @@ impl Finder {
         tone: Tone,
         cx: &mut Context<Self>,
     ) -> Div {
-        let count = self.listing.count();
+        let at = self.active();
+        let count = self.pane().listing.count();
         let root = self.location().is_none();
-        self.across = match self.mode {
+        self.pane[at].across = match self.mode {
             Mode::List => 1,
             Mode::Icon => ((f32::from(room) - 16.) / CELL).max(1.) as usize,
         };
-        if let Some(index) = self.keep.take() {
-            self.show(index);
+        if let Some(index) = self.pane[at].keep.take() {
+            self.show(at, index);
         }
         let column = column(room, root);
         let message = |text: String| {
@@ -75,7 +76,7 @@ impl Finder {
                     cx.listener(|this, _, window, cx| this.new_remote(window, cx)),
                 ))
                 .into_any_element()
-        } else if let Some(fault) = self.fault.clone() {
+        } else if let Some(fault) = self.pane().fault.clone() {
             message(fault)
                 .child(button(
                     "retry",
@@ -86,7 +87,7 @@ impl Finder {
                     cx.listener(|this, _, _, cx| this.reload(cx)),
                 ))
                 .into_any_element()
-        } else if count == 0 && self.opening {
+        } else if count == 0 && self.pane().opening {
             message("Loading…".into()).into_any_element()
         } else if count == 0 {
             message(if self.arrangement.filter.is_empty() {
@@ -103,7 +104,7 @@ impl Finder {
                         "list",
                         count,
                         cx.processor(move |this, range: Range<usize>, window, cx| {
-                            this.need(range.clone(), cx);
+                            this.need(at, range.clone(), cx);
                             range
                                 .map(|index| this.view_line(index, &column, window, tone, cx))
                                 .collect()
@@ -111,21 +112,21 @@ impl Finder {
                     )
                 }
                 Mode::Icon => {
-                    let across = self.across;
+                    let across = self.pane().across;
                     uniform_list(
                         "grid",
                         count.div_ceil(across),
                         cx.processor(move |this, range: Range<usize>, window, cx| {
-                            this.need(range.start * across..range.end * across, cx);
+                            this.need(at, range.start * across..range.end * across, cx);
                             range
                                 .map(|line| {
                                     row()
                                         .h(px(ICON_LINE))
                                         .px(px(8.))
                                         .items_start()
-                                        .children((0..across).filter_map(|at| {
-                                            let index = line * across + at;
-                                            (index < this.listing.count())
+                                        .children((0..across).filter_map(|column| {
+                                            let index = line * across + column;
+                                            (index < this.pane().listing.count())
                                                 .then(|| this.view_cell(index, window, tone, cx))
                                         }))
                                         .into_any_element()
@@ -138,7 +139,7 @@ impl Finder {
             div()
                 .size_full()
                 .relative()
-                .child(list.size_full().track_scroll(self.scroll.clone()))
+                .child(list.size_full().track_scroll(self.pane().scroll.clone()))
                 .child(
                     div()
                         .absolute()
@@ -146,7 +147,7 @@ impl Finder {
                         .right_0()
                         .bottom_0()
                         .w(px(12.))
-                        .child(Scrollbar::vertical(&self.scroll)),
+                        .child(Scrollbar::vertical(&self.pane().scroll)),
                 )
                 .into_any_element()
         };
@@ -260,7 +261,7 @@ impl Finder {
         window: &Window,
         tone: Tone,
     ) -> (bool, Hsla, Hsla, Hsla) {
-        let on = self.selection.has(&self.listing, index, row.key());
+        let on = self.selection.has(&self.pane().listing, index, row.key());
         let lit = window.is_window_active() && self.focus.is_focused(window);
         let faint = if row.addressable() {
             tone.text
@@ -314,7 +315,7 @@ impl Finder {
             .h(px(LIST_LINE))
             .w_full()
             .when(stripe, |d| d.bg(tone.stripe));
-        let Some(item) = self.listing.row(index) else {
+        let Some(item) = self.pane().listing.row(index) else {
             // Its place is known, its content is on the way.
             return base
                 .child(
@@ -403,7 +404,7 @@ impl Finder {
             .items_center()
             .pt(px(8.))
             .gap(px(4.));
-        let Some(item) = self.listing.row(index) else {
+        let Some(item) = self.pane().listing.row(index) else {
             return base
                 .child(div().size(px(56.)).rounded(px(10.)).bg(tone.hover))
                 .into_any_element();

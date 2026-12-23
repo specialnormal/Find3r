@@ -86,7 +86,12 @@ impl Stage<'_> {
         while !self.act(|finder, _, _| done(finder))? {
             if Instant::now() > end {
                 let seen = self.act(|finder, _, _| {
-                    format!("{:?} {:?} {:?}", finder.status(), finder.note, finder.fault)
+                    format!(
+                        "{:?} {:?} {:?}",
+                        finder.status(),
+                        finder.note,
+                        finder.pane().fault
+                    )
                 })?;
                 return Err(format!("nothing happened; the window says {seen}"));
             }
@@ -168,8 +173,8 @@ impl Stage<'_> {
                     }
                 })?;
                 self.until(|finder| {
-                    finder.listing.count() == count
-                        && finder.meta.as_ref().is_some_and(|meta| meta.complete)
+                    finder.pane().listing.count() == count
+                        && finder.pane().meta.as_ref().is_some_and(|meta| meta.complete)
                 })
                 .await
             }
@@ -201,7 +206,7 @@ impl Stage<'_> {
             ["rows", count] => {
                 let count: usize = count.parse().map_err(|_| "a bad count")?;
                 self.until(|finder| {
-                    finder.listing.count() == count && finder.meta.as_ref().is_some_and(|meta| meta.complete)
+                    finder.pane().listing.count() == count && finder.pane().meta.as_ref().is_some_and(|meta| meta.complete)
                 })
                 .await
             }

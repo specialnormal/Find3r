@@ -123,18 +123,18 @@ impl Finder {
                 None => {}
             }
         } else if self.selection.is_empty() {
-            body = body
-                .child(fact("Folder", self.title()))
-                .children(self.meta.as_ref().map(|meta| {
-                    fact(
-                        if meta.complete {
-                            "Contents"
-                        } else {
-                            "Contents so far"
-                        },
-                        count(meta.loaded_count, "item"),
-                    )
-                }));
+            body =
+                body.child(fact("Folder", self.title()))
+                    .children(self.pane().meta.as_ref().map(|meta| {
+                        fact(
+                            if meta.complete {
+                                "Contents"
+                            } else {
+                                "Contents so far"
+                            },
+                            count(meta.loaded_count, "item"),
+                        )
+                    }));
         } else {
             body = body
                 .child(fact("Selected", count(self.selection.count(), "item")))
@@ -452,7 +452,7 @@ impl Finder {
             } else {
                 format!(
                     "{chosen} of {} selected",
-                    widget::number(self.listing.count() as u64)
+                    widget::number(self.pane().listing.count() as u64)
                 )
             };
             if size > 0 {
@@ -463,11 +463,11 @@ impl Finder {
             }
             return (text, None);
         }
-        let Some(meta) = &self.meta else {
-            return match (self.opening, self.place()) {
+        let Some(meta) = &self.pane().meta else {
+            return match (self.pane().opening, self.place()) {
                 (true, _) => ("Loading…".into(), None),
-                (false, Some(_)) if self.fault.is_none() => {
-                    (count(self.listing.count() as u64, "bucket"), None)
+                (false, Some(_)) if self.pane().fault.is_none() => {
+                    (count(self.pane().listing.count() as u64, "bucket"), None)
                 }
                 _ => (String::new(), None),
             };
@@ -538,7 +538,7 @@ impl Finder {
                     .text_color(tone.text)
                     .child(label)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if matches!(&this.meta, Some(meta) if meta.phase == ListingPhase::Paused) {
+                        if matches!(&this.pane().meta, Some(meta) if meta.phase == ListingPhase::Paused) {
                             this.more(cx)
                         } else {
                             this.reload(cx)

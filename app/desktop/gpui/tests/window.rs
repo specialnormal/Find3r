@@ -46,7 +46,7 @@ impl Stage {
             cx,
         };
         stage.until("the first remote's buckets", |finder| {
-            finder.listing.count() == 3 && finder.listing.row(0).is_some()
+            finder.pane().listing.count() == 3 && finder.pane().listing.row(0).is_some()
         });
         stage
     }
@@ -128,8 +128,12 @@ impl Stage {
         self.finder
             .update(self.cx, |finder, cx| finder.go(place, cx));
         self.until("a complete listing", |finder| {
-            finder.meta.as_ref().is_some_and(|meta| meta.complete)
-                && finder.listing.row(0).is_some()
+            finder
+                .pane()
+                .meta
+                .as_ref()
+                .is_some_and(|meta| meta.complete)
+                && finder.pane().listing.row(0).is_some()
         });
     }
     fn photo(cx: &mut TestAppContext) -> Self {
@@ -144,16 +148,17 @@ impl Stage {
         });
         self.until("the pause", |finder| {
             finder
+                .pane()
                 .meta
                 .as_ref()
                 .is_some_and(|meta| meta.phase == ListingPhase::Paused)
-                && finder.listing.row(0).is_some()
+                && finder.pane().listing.row(0).is_some()
         });
     }
     fn name(&mut self) -> Vec<String> {
         self.read(|finder| {
-            (0..finder.listing.count())
-                .filter_map(|index| finder.listing.row(index))
+            (0..finder.pane().listing.count())
+                .filter_map(|index| finder.pane().listing.row(index))
                 .map(|row| row.name().to_owned())
                 .collect()
         })
@@ -179,7 +184,9 @@ fn walks_in_and_out_of_folders_with_the_keyboard(cx: &mut TestAppContext) {
     let mut stage = Stage::open(cx);
     stage.key("end cmd-down");
     stage.until("the photo bucket", |finder| {
-        finder.listing.row(0).is_some() && finder.listing.count() == 12 && finder.title() == "photo"
+        finder.pane().listing.row(0).is_some()
+            && finder.pane().listing.count() == 12
+            && finder.title() == "photo"
     });
     assert_eq!(
         stage.name()[..4],
@@ -192,7 +199,7 @@ fn walks_in_and_out_of_folders_with_the_keyboard(cx: &mut TestAppContext) {
     );
     stage.key("down cmd-down");
     stage.until("the folder", |finder| {
-        finder.title() == "2026" && finder.listing.row(1).is_some()
+        finder.title() == "2026" && finder.pane().listing.row(1).is_some()
     });
     stage.key("cmd-up");
     stage.until("the folder just left, selected", |finder| {
@@ -218,10 +225,12 @@ fn sorts_filters_and_types_ahead(cx: &mut TestAppContext) {
         .update(stage.cx, |finder, cx| finder.sort(SortField::Size, cx));
     stage.until("largest first", |finder| {
         finder
+            .pane()
             .meta
             .as_ref()
             .is_some_and(|meta| meta.sorted && meta.arrangement.field == SortField::Size)
             && finder
+                .pane()
                 .listing
                 .row(2)
                 .is_some_and(|row| row.size() == 2_147_483_648)
@@ -238,13 +247,17 @@ fn sorts_filters_and_types_ahead(cx: &mut TestAppContext) {
 
     stage.key("cmd-f");
     stage.cx.simulate_input("TXT");
-    stage.until("only matching names", |finder| finder.listing.count() == 3);
+    stage.until("only matching names", |finder| {
+        finder.pane().listing.count() == 3
+    });
     // A row the filter hides is not selected: a delete would take something unseen.
     stage.until("nothing selected", |finder| {
         finder.status().0 == "3 matches in 12 items"
     });
     stage.key("escape");
-    stage.until("every row again", |finder| finder.listing.count() == 12);
+    stage.until("every row again", |finder| {
+        finder.pane().listing.count() == 12
+    });
 }
 
 #[gpui::test]
@@ -254,10 +267,11 @@ fn a_huge_folder_loads_in_windows_and_pauses(cx: &mut TestAppContext) {
         finder.go(Place::bucket(NAS, "huge"), cx)
     });
     stage.until("the first rows, long before the last", |finder| {
-        finder.listing.row(0).is_some() && finder.listing.count() < 100_000
+        finder.pane().listing.row(0).is_some() && finder.pane().listing.count() < 100_000
     });
     stage.until("the pause", |finder| {
         finder
+            .pane()
             .meta
             .as_ref()
             .is_some_and(|meta| meta.phase == ListingPhase::Paused)
@@ -277,7 +291,7 @@ fn a_huge_folder_loads_in_windows_and_pauses(cx: &mut TestAppContext) {
             .is_some_and(|row| row.key() == "log-099999.log")
     });
     assert_eq!(
-        stage.read(|finder| finder.listing.row(50_000).cloned()),
+        stage.read(|finder| finder.pane().listing.row(50_000).cloned()),
         None::<Row>
     );
 
@@ -293,7 +307,12 @@ fn a_huge_folder_loads_in_windows_and_pauses(cx: &mut TestAppContext) {
 
     stage.finder.update(stage.cx, |finder, cx| finder.more(cx));
     stage.until("the rest", |finder| {
-        finder.meta.as_ref().is_some_and(|meta| meta.complete) && finder.listing.count() == 120_000
+        finder
+            .pane()
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.complete)
+            && finder.pane().listing.count() == 120_000
     });
     assert_eq!(
         stage.read(|finder| finder.selection.count()),
@@ -331,7 +350,7 @@ fn delete_asks_with_the_count_and_escape_deletes_nothing(cx: &mut TestAppContext
     assert!(stage.read(asked));
     stage.key("escape");
     assert!(stage.read(|finder| finder.sheet.is_none()));
-    assert_eq!(stage.read(|finder| finder.listing.count()), 12);
+    assert_eq!(stage.read(|finder| finder.pane().listing.count()), 12);
 
     stage.key("cmd-backspace");
     stage.until("the question again", asked);
@@ -339,7 +358,7 @@ fn delete_asks_with_the_count_and_escape_deletes_nothing(cx: &mut TestAppContext
         .finder
         .update(stage.cx, |finder, cx| finder.confirm(cx));
     stage.until("the folder gone from the list", |finder| {
-        finder.listing.count() == 11
+        finder.pane().listing.count() == 11
     });
     assert_eq!(stage.read(|finder| finder.selection.count()), 0);
 }
@@ -356,6 +375,7 @@ fn renames_in_place(cx: &mut TestAppContext) {
     stage.until("the new name", |finder| {
         (0..12).any(|index| {
             finder
+                .pane()
                 .listing
                 .row(index)
                 .is_some_and(|row| row.name() == "บันทึก.txt")
@@ -415,7 +435,7 @@ fn moves_a_copied_item_into_another_folder(cx: &mut TestAppContext) {
     stage
         .finder
         .update(stage.cx, |finder, cx| finder.confirm(cx));
-    stage.until("the item here", |finder| finder.listing.count() == 3);
+    stage.until("the item here", |finder| finder.pane().listing.count() == 3);
     stage.go(Place::bucket(NAS, "photo"));
     assert!(!stage.name().contains(&"sunset.jpg".to_owned()));
 }
@@ -426,7 +446,9 @@ fn uploads_dropped_files_and_makes_a_folder(cx: &mut TestAppContext) {
     stage.finder.update(stage.cx, |finder, cx| {
         finder.upload(vec!["/Users/me/new picture.jpg".into()], cx)
     });
-    stage.until("the uploaded file", |finder| finder.listing.count() == 13);
+    stage.until("the uploaded file", |finder| {
+        finder.pane().listing.count() == 13
+    });
     stage.key("cmd-shift-n");
     stage.key("cmd-a");
     stage.cx.simulate_input("โฟลเดอร์ใหม่");
@@ -477,7 +499,7 @@ fn a_dead_helper_is_announced_and_restart_brings_the_place_back(cx: &mut TestApp
     });
     stage.until("the banner", |finder| finder.dead);
     assert_eq!(
-        stage.read(|finder| finder.listing.count()),
+        stage.read(|finder| finder.pane().listing.count()),
         12,
         "rows stay readable"
     );
@@ -487,8 +509,8 @@ fn a_dead_helper_is_announced_and_restart_brings_the_place_back(cx: &mut TestApp
     stage.until("the same place, alive", |finder| {
         !finder.dead
             && finder.title() == "photo"
-            && finder.listing.row(0).is_some()
-            && finder.meta.is_some()
+            && finder.pane().listing.row(0).is_some()
+            && finder.pane().meta.is_some()
     });
 }
 
@@ -544,10 +566,10 @@ fn icons_move_by_line_and_long_names_are_drawn(cx: &mut TestAppContext) {
     stage.cx.simulate_resize(size(px(900.), px(640.)));
     stage.key("cmd-1");
     stage.cx.run_until_parked();
-    let across = stage.read(|finder| finder.across);
+    let across = stage.read(|finder| finder.pane().across);
     assert!(stage.read(|finder| finder.mode == Mode::Icon) && across > 2);
     stage.key("home right down");
-    let at = stage.read(|finder| finder.selection.at(&finder.listing));
+    let at = stage.read(|finder| finder.selection.at(&finder.pane().listing));
     assert_eq!(at, Some(1 + across));
     stage.key("cmd-i cmd-2");
     stage.until("its facts", |finder| {
@@ -681,8 +703,8 @@ fn select_all_takes_the_rows_listed_here_and_none_the_helper_read_since(cx: &mut
     // News of the later pages has not come yet. They do not change the revision.
     let heard = |stage: &mut Stage, count: usize| {
         stage.finder.update(stage.cx, |finder, _| {
-            let revision = finder.listing.revision();
-            assert!(finder.listing.announce(revision, count));
+            let revision = finder.pane().listing.revision();
+            assert!(finder.pane[0].listing.announce(revision, count));
         });
     };
     heard(&mut stage, 5_000);
@@ -693,17 +715,22 @@ fn select_all_takes_the_rows_listed_here_and_none_the_helper_read_since(cx: &mut
     assert_eq!(stage.read(|finder| finder.selection.count()), 5_000);
     heard(&mut stage, 100_000);
     let lit = |finder: &Finder| {
-        (0..finder.listing.count())
-            .filter_map(|index| Some((index, finder.listing.current(index)?)))
-            .filter(|(index, row)| finder.selection.has(&finder.listing, *index, row.key()))
+        (0..finder.pane().listing.count())
+            .filter_map(|index| Some((index, finder.pane().listing.current(index)?)))
+            .filter(|(index, row)| {
+                finder
+                    .selection
+                    .has(&finder.pane().listing, *index, row.key())
+            })
             .map(|(index, _)| index)
             .max()
     };
     stage
         .finder
-        .update(stage.cx, |finder, cx| finder.need(4_990..5_010, cx));
+        .update(stage.cx, |finder, cx| finder.need(0, 4_990..5_010, cx));
     stage.until("rows on both sides of the end", |finder| {
-        finder.listing.current(4_999).is_some() && finder.listing.current(5_000).is_some()
+        finder.pane().listing.current(4_999).is_some()
+            && finder.pane().listing.current(5_000).is_some()
     });
     assert_eq!(stage.read(lit), Some(4_999));
     stage.key("cmd-backspace");
@@ -793,15 +820,15 @@ fn a_refresh_with_as_many_but_other_rows_drops_what_is_gone(cx: &mut TestAppCont
     stage.pick("notes", "notes.txt");
     stage.steer("Drop", json!("notes.txt"));
     stage.steer("Put", json!("nova.txt"));
-    let before = stage.read(|finder| finder.listing.revision());
+    let before = stage.read(|finder| finder.pane().listing.revision());
     stage
         .finder
         .update(stage.cx, |finder, cx| finder.reload(cx));
     stage.until("the new rows", |finder| {
-        finder.listing.revision() > before && finder.listing.current(0).is_some()
+        finder.pane().listing.revision() > before && finder.pane().listing.current(0).is_some()
     });
     stage.steer("Echo", Value::Null);
-    assert_eq!(stage.read(|finder| finder.listing.count()), 12);
+    assert_eq!(stage.read(|finder| finder.pane().listing.count()), 12);
     assert_eq!(stage.read(|finder| finder.selection.count()), 0);
     stage.key("cmd-backspace");
     assert!(stage.read(|finder| finder.sheet.is_none()));
@@ -814,12 +841,14 @@ fn a_refresh_with_as_many_but_other_rows_drops_what_is_gone(cx: &mut TestAppCont
 fn nothing_is_deleted_until_a_new_order_proves_the_choice(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.pick("sun", "sunset.jpg");
-    let before = stage.read(|finder| finder.listing.revision());
+    let before = stage.read(|finder| finder.pane().listing.revision());
     stage.steer("Stall", json!("ListingLocate"));
     stage
         .finder
         .update(stage.cx, |finder, cx| finder.reload(cx));
-    stage.until("the new order", |finder| finder.listing.revision() > before);
+    stage.until("the new order", |finder| {
+        finder.pane().listing.revision() > before
+    });
     stage.key("cmd-backspace");
     assert!(stage.read(|finder| finder.sheet.is_none() && finder.note.is_some()));
     stage.steer("Flush", Value::Null);
@@ -834,17 +863,19 @@ fn a_new_order_first_heard_of_from_a_refused_page_drops_the_manifest(cx: &mut Te
     stage.key("cmd-a");
     stage.until("everything", |finder| finder.selection.count() == 100_000);
     stage.steer("Stall", json!("ListingWatch"));
-    let id = stage.read(|finder| finder.meta.as_ref().unwrap().listing_id.clone());
+    let id = stage.read(|finder| finder.pane().meta.as_ref().unwrap().listing_id.clone());
     let arrangement = json!({"field":"name","order":"ascending","filter":"9"});
     stage.steer(
         "ListingArrange",
         json!({"listingId":id,"arrangement":arrangement}),
     );
-    let before = stage.read(|finder| finder.listing.revision());
+    let before = stage.read(|finder| finder.pane().listing.revision());
     stage
         .finder
-        .update(stage.cx, |finder, cx| finder.need(50_000..50_010, cx));
-    stage.until("the refusal", |finder| finder.listing.revision() > before);
+        .update(stage.cx, |finder, cx| finder.need(0, 50_000..50_010, cx));
+    stage.until("the refusal", |finder| {
+        finder.pane().listing.revision() > before
+    });
     assert_eq!(stage.read(|finder| finder.selection.count()), 0);
     assert_eq!(stage.steer("Manifests", Value::Null), json!(0), "released");
 }
@@ -861,8 +892,9 @@ fn a_late_refresh_never_shows_one_folder_as_another(cx: &mut TestAppContext) {
     stage.steer("Echo", Value::Null);
     stage.steer("Flush", Value::Null);
     stage.until("the folder's own rows", |finder| {
-        finder.listing.count() == 3
+        finder.pane().listing.count() == 3
             && finder
+                .pane()
                 .listing
                 .current(0)
                 .is_some_and(|row| row.name() == "disk-0.zip")

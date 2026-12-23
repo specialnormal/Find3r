@@ -206,9 +206,11 @@ impl Finder {
             return;
         }
         self.mode = mode;
-        self.scroll = UniformListScrollHandle::new();
+        let active = self.active();
+        let pane = &mut self.pane[active];
+        pane.scroll = UniformListScrollHandle::new();
         // Turned into a line once the new view knows how many icons fit across.
-        self.keep = self.selection.at(&self.listing);
+        pane.keep = self.selection.at(&pane.listing);
         cx.notify();
     }
 
@@ -268,7 +270,7 @@ impl Finder {
     ) -> Div {
         let now = &self.arrangement;
         // Buckets have only a name, and always come sorted by it.
-        let able = self.meta.is_some();
+        let able = self.pane().meta.is_some();
         row()
             .h(px(26.))
             .flex_none()

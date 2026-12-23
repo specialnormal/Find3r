@@ -9,6 +9,7 @@ pub mod drive;
 pub mod finder;
 pub mod flow;
 pub mod mac;
+pub mod pane;
 pub mod service;
 pub mod state;
 pub mod view;
