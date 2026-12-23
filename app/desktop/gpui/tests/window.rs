@@ -738,7 +738,7 @@ fn nothing_is_deleted_until_a_new_order_proves_the_choice(cx: &mut TestAppContex
     let mut stage = Stage::photo(cx);
     stage.pick("sun", "sunset.jpg");
     let before = stage.read(|finder| finder.pane().listing.revision());
-    stage.steer("Stall", json!("ListingLocate"));
+    stage.steer("Stall", json!("ListingCheck"));
     stage
         .finder
         .update(stage.cx, |finder, cx| finder.reload(cx));

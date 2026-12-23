@@ -78,6 +78,8 @@ pub struct Demo {
     refused: Vec<Value>,
     /// How often someone else changes an object between its description and its copy, and its size then, for tests.
     race: (u64, u64),
+    /// How many of the next calls with this name fail, for tests.
+    fault: (String, u64),
     change: u64,
     next: u64,
 }
@@ -130,6 +132,7 @@ impl Demo {
             opened: Vec::new(),
             refused: Vec::new(),
             race: (0, 0),
+            fault: (String::new(), 0),
             change: 1,
             next: 0,
         };
@@ -703,6 +706,12 @@ impl Demo {
         let expired = || Answer::Fail(json!({"_tag":"ListingExpired","listingId":id}));
         let now = |value: Value| Some(Answer::Now(value));
         let missing = || Answer::Fail(json!({"_tag":"ObjectNotFound","key":payload["key"]}));
+        if self.fault.0 == tag && self.fault.1 > 0 {
+            self.fault.1 -= 1;
+            return Some(Answer::Fail(
+                json!({"_tag":"ProviderError","reason":"unreachable","detail":"","status":null}),
+            ));
+        }
         // Calls that name a revision refuse any other one.
         if tag.starts_with("Listing") && !matches!(tag, "ListingOpen" | "ListingClose")
             || tag == "SelectionFreeze"
@@ -965,6 +974,15 @@ impl Demo {
             }
             "Refuse" => {
                 self.refused = payload.as_array().cloned().unwrap_or_default();
+                now(Value::Null)
+            }
+            "Fault" => {
+                self.fault = (text(&payload["tag"]), payload["count"].as_u64()?);
+                now(Value::Null)
+            }
+            // One more page, also while the rest stands still.
+            "Page" => {
+                self.listing.values_mut().for_each(Listing::load);
                 now(Value::Null)
             }
             "Expire" => {

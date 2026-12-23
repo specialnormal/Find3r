@@ -15,6 +15,7 @@ pub mod mac;
 pub mod pane;
 pub mod picture;
 pub mod press;
+pub mod proof;
 pub mod search;
 pub mod service;
 pub mod state;

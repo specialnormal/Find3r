@@ -148,6 +148,10 @@ impl<R: Row + Clone> Selection<R> {
             .map(|(key, _)| key.clone())
             .collect()
     }
+    /// Whether a row is picked by its name.
+    pub fn names(&self, key: &str) -> bool {
+        self.row.contains_key(key)
+    }
     /// Lets go of a row that is not in the listing any more.
     pub fn forget(&mut self, key: &str) {
         self.row.remove(key);

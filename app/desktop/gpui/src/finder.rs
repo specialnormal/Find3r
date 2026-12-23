@@ -7,6 +7,7 @@ use crate::{
     gallery::Large,
     pane::Pane,
     press::{Press, Spot},
+    proof::{CHECKING, Proof},
     search::Search,
     service::Service,
     state::{
@@ -45,8 +46,6 @@ pub fn icon_metric(size: IconSize) -> Metric {
     };
     Metric { line, head: 31. }
 }
-/// The most picked rows looked up again in a new revision. Past this, the user selects again.
-const PROVE_LIMIT: usize = 200;
 /// Opening a folder is announced only when it takes longer than this.
 const TARDY: Duration = Duration::from_millis(400);
 /// Place and look are saved after this long without another change.
@@ -169,8 +168,9 @@ pub struct Finder {
     aim: u64,
     /// The aim a manifest was asked for. Until it arrives, what is selected is not known.
     freezing: Option<u64>,
-    /// Picked keys being looked up in the current revision.
-    proving: BTreeSet<String>,
+    pub(crate) proof: Proof,
+    /// The selected row to bring back into sight once the check has found it in the new order.
+    pub(crate) stay: Option<String>,
     seek: Seek,
 
     /// A listing is being closed to make room for the active one.
@@ -257,7 +257,8 @@ impl Finder {
             awaited: None,
             aim: 0,
             freezing: None,
-            proving: BTreeSet::new(),
+            proof: Proof::default(),
+            stay: None,
             seek: Seek::default(),
             making: false,
             wide: Vec::new(),
@@ -661,7 +662,6 @@ impl Finder {
     pub(crate) fn forget(&mut self, cx: &mut Context<Self>) {
         self.commit_rename(cx);
         self.intend();
-        self.proving.clear();
         self.choose(cx, |selection, _| selection.clear());
         self.put_look(None, cx);
         cx.notify();
@@ -847,6 +847,7 @@ impl Finder {
                 self.pane[at].shift(moved);
             }
             if at == self.active {
+                self.hear(cx);
                 self.locate(cx);
                 self.make_room(cx);
             } else {
@@ -875,80 +876,32 @@ impl Finder {
         }
         let id = pane.listing_id().map(str::to_owned);
         if active {
-            self.proving.clear();
             if self.selection.manifest().is_some() {
                 self.select(cx, |selection, listing| selection.settle(listing));
                 self.note = Some(CHANGED.into());
             }
             self.prove(cx);
+            // The check asks where a selected row is, so there is no need to ask twice.
+            self.stay = stay.clone().filter(|key| self.selection.names(key));
+            if self.stay.is_some() {
+                return true;
+            }
         }
         if let Some((key, id)) = stay.zip(id) {
             let ask = self.client.locate_key(&id, revision, &key);
-            self.ask(ask, cx, move |this, reply, cx| {
+            self.ask(ask, cx, move |this, reply, _| {
                 let Some((at, place)) = this.placed(reply) else {
                     return;
                 };
-                match place.offset {
-                    Some(index) => {
-                        if at == this.active {
-                            this.selection.moved(&this.pane[at].listing, &key, index);
-                        }
-                        this.show(at, index);
+                if let Some(index) = place.offset {
+                    if at == this.active {
+                        this.selection.moved(&this.pane[at].listing, &key, index);
                     }
-                    None if at == this.active => {
-                        this.select(cx, |selection, _| selection.forget(&key))
-                    }
-                    None => {}
+                    this.show(at, index);
                 }
             });
         }
         true
-    }
-
-    /// Asks the helper for each picked row this revision is not known to contain, and lets go of those it lacks.
-    fn prove(&mut self, cx: &mut Context<Self>) {
-        let mut key = self.selection.unproved(&self.pane().listing);
-        let Some(id) = self.pane().listing_id().map(str::to_owned) else {
-            // A remote's buckets are all held here.
-            for key in key {
-                let listing = &self.pane[self.active].listing;
-                match listing.find(&key) {
-                    Some(index) => self.selection.moved(listing, &key, index),
-                    None => self.select(cx, |selection, _| selection.forget(&key)),
-                }
-            }
-            return;
-        };
-        if key.len() > PROVE_LIMIT {
-            self.select(cx, |selection, _| selection.clear());
-            self.note = Some(CHANGED.into());
-            return;
-        }
-        key.retain(|key| !self.proving.contains(key));
-        let revision = self.pane().listing.revision();
-        for key in key {
-            self.proving.insert(key.clone());
-            let ask = self.client.locate_key(&id, revision, &key);
-            let id = id.clone();
-            self.ask(ask, cx, move |this, reply, cx| {
-                if !this.shows(&id, revision) {
-                    return;
-                }
-                this.proving.remove(&key);
-                if let Err(failure) = &reply
-                    && this.outdated(&id, failure, cx)
-                {
-                    return;
-                }
-                match this.found(reply) {
-                    Some(index) => {
-                        let listing = &this.pane[this.active].listing;
-                        this.selection.moved(listing, &key, index)
-                    }
-                    None => this.select(cx, |selection, _| selection.forget(&key)),
-                }
-            });
-        }
     }
 
     /// The listing and revision the selection is about. Revisions count from one in every listing, so the number
@@ -972,7 +925,7 @@ impl Finder {
     }
 
     /// Learns of a newer revision from a refusal. The watch brings the rest of the news.
-    fn outdated(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn outdated(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) -> bool {
         let Failure::Typed(error) = failure else {
             return false;
         };
@@ -1250,15 +1203,18 @@ impl Finder {
     /// Before anything acts on the selection: what is highlighted must be exactly what is selected,
     /// and must stay so while a question about it is open.
     pub fn ready(&mut self, cx: &mut Context<Self>) -> bool {
-        let known = self.freezing != Some(self.aim)
-            && self.selection.unproved(&self.pane().listing).is_empty();
+        let known = self.settled();
         if known {
             self.intend();
-        } else {
-            self.note = Some("The selection is still being checked. Try again in a moment.".into());
+        } else if !self.unsure() {
+            self.note = Some(CHECKING.into());
             cx.notify();
         }
         known
+    }
+    /// What is selected is on its way as a manifest.
+    pub(crate) fn freezes(&self) -> bool {
+        self.freezing == Some(self.aim)
     }
     fn release(&self, manifest: String, cx: &mut Context<Self>) {
         let copied = matches!(
