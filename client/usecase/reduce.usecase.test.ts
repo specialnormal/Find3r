@@ -471,7 +471,7 @@ test("answers that arrive late", (it) => {
       expect(nameOf(choice.row)).toEqual(["005.txt"])
       expect(ConfirmationOf(sheet.plan, null)).toMatchObject({
         title: `Delete ${count - 1} items?`,
-        name: `“trip”, “002.txt”, “003.txt” and ${count - 4} more`
+        name: ["“trip”", "“002.txt”", "“003.txt”", `and ${count - 4} more`]
       })
     })
   )
