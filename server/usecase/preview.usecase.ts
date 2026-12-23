@@ -8,12 +8,15 @@ import type { ObjectRef } from "@/shared/dto/object.dto"
 import type { PreviewRequest } from "@/shared/dto/preview.dto"
 
 import type { Call } from "../entity/call.entity"
-import type { DiskError, DiskVersion } from "../entity/disk.entity"
+import type { DiskError } from "../entity/disk.entity"
+import type { Gift } from "../entity/gift.entity"
 import { IsStrongEtag } from "../entity/object.entity"
+import { GiftRepository } from "../repository/gift.repository"
 import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { BoundSize, DescribePreview } from "./bound.usecase"
+import { CareForGift } from "./gift.usecase"
 import { SafeName } from "./media.usecase"
 import { MakeMutex } from "./signal.usecase"
 
@@ -29,15 +32,11 @@ export class PreviewUsecase extends Context.Service<PreviewUsecase, PreviewUseca
 
 const toStateError = ({ detail }: DiskError) => new StateError({ reason: StateReason.WRITE, detail })
 
-/** Every file has a folder of its own, so that it keeps its name. */
-interface Folder {
+/** One temporary copy for previews. It has a folder of its own, so that it keeps its name. */
+interface Copy {
   readonly directory: string
   /** Closing it deletes the folder. */
   readonly scope: Scope.Closeable
-}
-
-/** One temporary copy for previews. */
-interface Copy extends Folder {
   /** The described version it holds. Undefined until all bytes are there. */
   version: string | undefined
   size: number
@@ -47,13 +46,10 @@ interface Copy extends Folder {
 
 /**
  * A file that another app was given. It belongs to the user from then on and may hold their edits, so nothing here
- * shows it, writes to it or drops it before the program ends.
+ * shows it or writes to it. `gift.usecase.ts` decides what becomes of it when the program ends.
  */
-interface Gift {
-  readonly directory: string
+interface Given extends Gift {
   readonly version: string
-  /** How it was when it was given. */
-  readonly written: DiskVersion
 }
 
 export interface PreviewCache {
@@ -67,7 +63,9 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
   const remote = yield* RemoteRepository
   const object = yield* ObjectRepository
   const path = yield* PathRepository
+  const gift = yield* GiftRepository
   const scope = yield* Scope.Scope
+  yield* CareForGift
   const mutex = MakeMutex<string>()
   /**
    * Copies by object address, and a cut one by its length too: whoever asks for the whole object never gets the start
@@ -75,7 +73,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
    */
   const copy = new Map<string, Copy>()
   /** The last file given for each object address. */
-  const gift = new Map<string, Gift>()
+  const given = new Map<string, Given>()
 
   /** Makes a copy the most recent one. */
   const touch = (address: string, own: Copy) => {
@@ -105,17 +103,16 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     )
   })
 
-  const makeFolder = Effect.gen(function* () {
+  const makeCopy = Effect.gen(function* () {
     const own = yield* Scope.fork(scope)
     const directory = yield* path.temporary.pipe(
       Scope.provide(own),
       Effect.mapError(toStateError),
       Effect.tapError(() => Scope.close(own, Exit.void))
     )
-    const folder: Folder = { directory, scope: own }
-    return folder
+    const fresh: Copy = { directory, scope: own, version: undefined, size: 0, user: 0 }
+    return fresh
   })
-  const makeCopy = Effect.map(makeFolder, (folder): Copy => ({ ...folder, version: undefined, size: 0, user: 0 }))
 
   /** The copy at an address while somebody works with it. The web server never comes here, so it makes no folder. */
   const hold = (address: string) =>
@@ -159,28 +156,23 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     const { version } = described
     /** Whether a copy of `known` still has the bytes of the object. */
     const isCurrent = (known: string | undefined) => known === version && IsStrongEtag(head.etag)
-    /** Writes exactly `size` bytes or fails. */
-    const write = Effect.fnUntraced(function* (directory: string, replace: DiskVersion | null) {
-      const range = cut ? { range: { start: 0, end: size - 1 } } : {}
-      const { body } = yield* object.read(connection, { bucket, key, version: head, ...range })
-      return yield* path.save({ directory, name, size, replace }, body)
-    }, Effect.scoped)
+    const range = cut ? { range: { start: 0, end: size - 1 } } : {}
+    const read = Effect.map(object.read(connection, { bucket, key, version: head, ...range }), ({ body }) => body)
     const fileIn = (directory: string) => Effect.map(path.exist(directory, [name]), ([found]) => found)
 
     if (request.bound === PreviewBound.NONE) {
       const give = Effect.gen(function* () {
-        const known = gift.get(place)
+        const known = given.get(place)
         // Opening an object twice shows the file that is open already, unless the user has changed that one.
         if (known && isCurrent(known.version)) {
           const { size, modifiedEpoch } = known.written
           const found = yield* fileIn(known.directory)
           if (found?.size === size && found.modifiedEpoch === modifiedEpoch) return known.directory
         }
-        const { directory, scope } = yield* makeFolder
-        const written = yield* write(directory, null).pipe(Effect.onError(() => Scope.close(scope, Exit.void)))
-        gift.set(place, { directory, version, written })
-        return directory
-      })
+        const fresh = yield* gift.create(name, size, yield* read)
+        given.set(place, { ...fresh, version })
+        return fresh.directory
+      }).pipe(Effect.scoped)
       const directory = yield* mutex.run(`${place}\ngift`, give)
       return { path: `${directory}/${name}`, preview }
     }
@@ -195,7 +187,8 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
           const found = yield* fileIn(directory)
           if (!isCurrent(own.version) || found?.size !== size) {
             own.version = undefined
-            yield* write(directory, found ?? null)
+            // It writes exactly `size` bytes or fails.
+            yield* path.save({ directory, name, size, replace: found ?? null }, yield* read)
             own.version = version
             own.size = size
           }

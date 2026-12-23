@@ -22,6 +22,7 @@ import { SessionControllerLayer } from "@/server/controller/http/session.control
 import { SocketControllerLayer } from "@/server/controller/http/socket.controller"
 import { FinderControllerLayer } from "@/server/controller/rpc/finder.controller"
 import { SessionGuardLayer } from "@/server/controller/rpc/session.controller"
+import { GiftAbsentLayer } from "@/server/repository/gift.repository"
 import { JobLayer } from "@/server/repository/job.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathAbsentLayer } from "@/server/repository/path.repository"
@@ -112,7 +113,8 @@ const MainLayer = Layer.unwrap(
       JobLayer,
       SessionLayer,
       ObjectLayer.pipe(Layer.provide(S3Layer), Layer.provide(S3HttpLayer)),
-      PathAbsentLayer
+      PathAbsentLayer,
+      GiftAbsentLayer
     )
     const usecase = Layer.mergeAll(
       StatusUsecaseLayer,
