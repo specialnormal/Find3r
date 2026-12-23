@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Exit } from "effect"
 
 import { DeskUsecase } from "@/server/usecase/desk.usecase"
 import { JobUsecase } from "@/server/usecase/job.usecase"
@@ -37,7 +37,13 @@ export const FinderControllerLayer = FinderRpc.toLayer(
       ListingMore: (payload) => listing.more(payload),
       ListingRefresh: (payload) => listing.refresh(payload),
       ListingClose: (payload) => listing.close(payload),
-      SelectionFreeze: (payload) => listing.freeze(payload),
+      SelectionFreeze: (payload) =>
+        Effect.acquireUseRelease(
+          listing.freeze(payload),
+          // One turn, in which it is heard that the caller went while the rows were read. Nobody else could release them.
+          (frozen) => Effect.as(Effect.yieldNow, frozen),
+          (frozen, exit) => (Exit.isSuccess(exit) ? Effect.void : listing.release(frozen))
+        ),
       SelectionRelease: (payload) => listing.release(payload),
       ObjectStat: (payload) => object.stat(payload),
       PreviewDescribe: (payload) => preview.describe(payload),

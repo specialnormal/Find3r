@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Cause, Effect, Layer, Stream } from "effect"
+import { Cause, Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 
 import { DeskUsecase } from "@/server/usecase/desk.usecase"
@@ -130,4 +130,32 @@ it.effect("forwards every call to its own usecase method", () =>
     expect(Object.keys(call).sort()).toEqual([...HelperRpc.requests.keys()].sort())
     for (const [effect, expected] of Object.values(call)) expect(yield* reached(effect)).toBe(expected)
   }).pipe(Effect.scoped, Effect.provide(layer))
+)
+
+it.effect("releases the frozen rows of a caller who has gone before the answer", () =>
+  Effect.gen(function* () {
+    const frozen = yield* Deferred.make<void>()
+    const released: string[] = []
+    const manifestId = ManifestId.make(uuid)
+    const count = { start: 0, end: 1, count: 1, folderCount: 0, size: 0, moreExist: false }
+    const freezing = Layer.mock(ListingUsecase, {
+      freeze: () => Effect.as(Deferred.succeed(frozen, undefined), { manifestId, listingId, revision, ...count }),
+      release: ({ manifestId }) => Effect.sync(() => void released.push(manifestId))
+    })
+    yield* Effect.gen(function* () {
+      const client = yield* RpcTest.makeClient(HelperRpc)
+      const freeze = client.SelectionFreeze({ listingId, revision, range: null })
+      const gone = yield* Effect.forkChild(freeze)
+      yield* Deferred.await(frozen)
+      yield* Fiber.interrupt(gone)
+      expect(released).toEqual([manifestId])
+      expect(yield* freeze).toMatchObject({ manifestId })
+      expect(released).toHaveLength(1)
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(FinderControllerLayer, NativeControllerLayer).pipe(Layer.provide(Layer.merge(usecase, freezing)))
+      )
+    )
+  })
 )

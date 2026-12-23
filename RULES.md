@@ -97,6 +97,11 @@ between the two must leave the source. The [journal](server/entity/job.entity.ts
 changing request is sent, so an unknown outcome can be checked instead of guessed. Jobs live in the application's scope and
 outlast their client. After a restart they wait for the user.
 
+A frozen selection nobody uses for `JobLimit.PLAN_MILLIS` is let go
+([`manifest.usecase.ts`](server/usecase/manifest.usecase.ts)). One whose caller left before the answer is released at
+once, because nobody else knows its name. One whose answer was lost with the connection cannot be told from one that a
+reconnecting window still holds, so it waits for that time.
+
 A plan, a run and a resume each look up a remote once and use that connection throughout. The plan records the address
 of the very connection it read with, and a run is refused when its own leads elsewhere. A second lookup in between could
 plan on one server and delete on another. A journal without addresses is refused too.
