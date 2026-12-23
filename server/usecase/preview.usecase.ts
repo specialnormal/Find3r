@@ -57,11 +57,12 @@ const make = Effect.gen(function* () {
     return { connection, head: head.value }
   })
 
-  const save = Effect.fnUntraced(function* ({ bound, ...ref }: PreviewRequest) {
+  const save = Effect.fnUntraced(function* (request: PreviewRequest) {
+    const { bucket, key, remoteId } = request
+    const ref = { remoteId, bucket, key }
     const { connection, head } = yield* look(ref)
-    const { bucket, key } = ref
     const described = DescribePreview(ref, head)
-    const size = yield* BoundSize(bound, described)
+    const size = yield* BoundSize(request, described)
     const cut = size < head.size
     const preview = cut ? { ...described, previewSize: size } : described
     const root = yield* folder
@@ -93,12 +94,11 @@ const make = Effect.gen(function* () {
       mutex.run(
         // Two spellings may be one object, whose copy has one place.
         `${request.remoteId}/${request.bucket}/${NormalKey(request.key)}`,
-        // The object may be replaced between the look and the download. The second look sees the new one.
-        Effect.catchTag(save(request), "ObjectChanged", () => save(request)).pipe(
-          Effect.catchTags({
-            ObjectChanged: () => Effect.fail(new ObjectNotFound({ key: request.key })),
-            DiskError: (error) => Effect.fail(toStateError(error))
-          })
+        save(request).pipe(
+          // Replaced between the look and the download. Whoever wants the whole object wants the new one, and a bounded
+          // request stands for the old one, which the second look refuses.
+          Effect.catchTag("ObjectChanged", () => save(request)),
+          Effect.catchTag("DiskError", (error) => Effect.fail(toStateError(error)))
         )
       )
   })

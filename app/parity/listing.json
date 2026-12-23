@@ -2769,7 +2769,8 @@
         "contentType": "text/plain",
         "size": 100000,
         "previewSize": 100000,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 100000 1786640400 text/plain 100000 true"
       }
     },
     {
@@ -2781,7 +2782,8 @@
         "contentType": "text/plain",
         "size": 99999,
         "previewSize": 99999,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 99999 1786640340 text/plain 99999 true"
       }
     },
     {
@@ -2793,7 +2795,8 @@
         "contentType": "image/jpeg",
         "size": 1000,
         "previewSize": 1000,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 1000 1786669200 image/jpeg 1000 true"
       }
     },
     {
@@ -2805,7 +2808,8 @@
         "contentType": "image/jpeg",
         "size": 2400000,
         "previewSize": 2400000,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 2400000 1786035600 image/jpeg 2400000 true"
       }
     },
     {
@@ -2817,7 +2821,8 @@
         "contentType": "image/png",
         "size": 12000000,
         "previewSize": 12000000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 12000000 1786035540 image/png 12000000 false"
       }
     },
     {
@@ -2829,7 +2834,8 @@
         "contentType": "video/mp4",
         "size": 1500000000,
         "previewSize": 1500000000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 1500000000 1784048400 video/mp4 1500000000 false"
       }
     },
     {
@@ -2841,7 +2847,8 @@
         "contentType": "audio/mpeg",
         "size": 8200000,
         "previewSize": 8200000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 8200000 1784048340 audio/mpeg 8200000 false"
       }
     },
     {
@@ -2853,7 +2860,8 @@
         "contentType": "application/pdf",
         "size": 640000,
         "previewSize": 640000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 640000 1772418600 application/pdf 640000 false"
       }
     },
     {
@@ -2865,7 +2873,8 @@
         "contentType": "application/pdf",
         "size": 48000000,
         "previewSize": 48000000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 48000000 1706763600 application/pdf 48000000 false"
       }
     },
     {
@@ -2877,7 +2886,8 @@
         "contentType": "application/octet-stream",
         "size": 31000,
         "previewSize": 0,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 31000 989013900 application/octet-stream 0 false"
       }
     },
     {
@@ -2889,12 +2899,22 @@
         "contentType": "application/octet-stream",
         "size": 240000000,
         "previewSize": 0,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 240000000 1767200340 application/octet-stream 0 false"
       }
     },
     {
       "key": "data.json",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"data.json"},"name":"data.json","kind":"text","contentType":"text/plain","size":512,"previewSize":512,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"data.json"},
+        "name": "data.json",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 512,
+        "previewSize": 512,
+        "automatic": true,
+        "version": "\"0\" 512 1786669200 text/plain 512 true"
+      }
     },
     {
       "key": "%C3%89clair.txt",
@@ -2905,13 +2925,23 @@
         "contentType": "text/plain",
         "size": 17,
         "previewSize": 17,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 17 1786669200 text/plain 17 true"
       },
       "text": "Butter and sugar."
     },
     {
       "key": "notes.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"notes.txt"},"name":"notes.txt","kind":"text","contentType":"text/plain","size":23,"previewSize":23,"automatic":true},
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"notes.txt"},
+        "name": "notes.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 23,
+        "previewSize": 23,
+        "automatic": true,
+        "version": "\"0\" 23 1786669200 text/plain 23 true"
+      },
       "text": "Bring the red umbrella."
     },
     {
@@ -2923,7 +2953,8 @@
         "contentType": "application/octet-stream",
         "size": 0,
         "previewSize": 0,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 0 1786726800 application/octet-stream 0 false"
       }
     },
     {
@@ -2935,7 +2966,8 @@
         "contentType": "text/plain",
         "size": 5,
         "previewSize": 5,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 5 1786669200 text/plain 5 true"
       }
     },
     {
@@ -2947,7 +2979,8 @@
         "contentType": "image/jpeg",
         "size": 10000,
         "previewSize": 10000,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 10000 1786669200 image/jpeg 10000 true"
       },
       "pixel": {"width":64,"height":48}
     },
@@ -2960,13 +2993,23 @@
         "contentType": "image/jpeg",
         "size": 20000,
         "previewSize": 20000,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 20000 1786669200 image/jpeg 20000 true"
       },
       "pixel": {"width":64,"height":48}
     },
     {
       "key": "trip/log.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"trip/log.txt"},"name":"log.txt","kind":"text","contentType":"text/plain","size":14,"previewSize":14,"automatic":true},
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"trip/log.txt"},
+        "name": "log.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 14,
+        "previewSize": 14,
+        "automatic": true,
+        "version": "\"0\" 14 1786669200 text/plain 14 true"
+      },
       "text": "We went north."
     },
     {
@@ -2978,7 +3021,8 @@
         "contentType": "image/png",
         "size": 40000,
         "previewSize": 40000,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 40000 1786669200 image/png 40000 true"
       },
       "pixel": {"width":640,"height":480}
     },
@@ -2991,7 +3035,8 @@
         "contentType": "image/png",
         "size": 900000,
         "previewSize": 900000,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 900000 1786669200 image/png 900000 true"
       },
       "pixel": {"width":30000,"height":30000}
     },
@@ -3004,7 +3049,8 @@
         "contentType": "image/png",
         "size": 9000000,
         "previewSize": 9000000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 9000000 1786669200 image/png 9000000 false"
       },
       "pixel": {"width":3000,"height":2000}
     },
@@ -3017,7 +3063,8 @@
         "contentType": "text/plain",
         "size": 25,
         "previewSize": 25,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 25 1786669200 text/plain 25 true"
       },
       "text": "Dear reader, all is well."
     },
@@ -3030,7 +3077,8 @@
         "contentType": "application/pdf",
         "size": 70000,
         "previewSize": 70000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 70000 1786669200 application/pdf 70000 false"
       }
     },
     {
@@ -3042,7 +3090,8 @@
         "contentType": "video/mp4",
         "size": 5000000,
         "previewSize": 5000000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 5000000 1786669200 video/mp4 5000000 false"
       }
     },
     {
@@ -3054,7 +3103,8 @@
         "contentType": "audio/mpeg",
         "size": 3000000,
         "previewSize": 3000000,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 3000000 1786669200 audio/mpeg 3000000 false"
       }
     },
     {
@@ -3066,36 +3116,100 @@
         "contentType": "application/octet-stream",
         "size": 300,
         "previewSize": 0,
-        "automatic": false
+        "automatic": false,
+        "version": "\"0\" 300 1786669200 application/octet-stream 0 false"
       }
     },
     {
       "key": "many/a.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/a.txt"},"name":"a.txt","kind":"text","contentType":"text/plain","size":10,"previewSize":10,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/a.txt"},
+        "name": "a.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 10,
+        "previewSize": 10,
+        "automatic": true,
+        "version": "\"0\" 10 1786669200 text/plain 10 true"
+      }
     },
     {
       "key": "many/b.jpg",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/b.jpg"},"name":"b.jpg","kind":"image","contentType":"image/jpeg","size":20,"previewSize":20,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/b.jpg"},
+        "name": "b.jpg",
+        "kind": "image",
+        "contentType": "image/jpeg",
+        "size": 20,
+        "previewSize": 20,
+        "automatic": true,
+        "version": "\"0\" 20 1786669200 image/jpeg 20 true"
+      }
     },
     {
       "key": "many/c.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/c.txt"},"name":"c.txt","kind":"text","contentType":"text/plain","size":30,"previewSize":30,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/c.txt"},
+        "name": "c.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 30,
+        "previewSize": 30,
+        "automatic": true,
+        "version": "\"0\" 30 1786669200 text/plain 30 true"
+      }
     },
     {
       "key": "many/d.pdf",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/d.pdf"},"name":"d.pdf","kind":"pdf","contentType":"application/pdf","size":40,"previewSize":40,"automatic":false}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/d.pdf"},
+        "name": "d.pdf",
+        "kind": "pdf",
+        "contentType": "application/pdf",
+        "size": 40,
+        "previewSize": 40,
+        "automatic": false,
+        "version": "\"0\" 40 1786669200 application/pdf 40 false"
+      }
     },
     {
       "key": "many/e.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/e.txt"},"name":"e.txt","kind":"text","contentType":"text/plain","size":50,"previewSize":50,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/e.txt"},
+        "name": "e.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 50,
+        "previewSize": 50,
+        "automatic": true,
+        "version": "\"0\" 50 1786669200 text/plain 50 true"
+      }
     },
     {
       "key": "many/f.jpg",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/f.jpg"},"name":"f.jpg","kind":"image","contentType":"image/jpeg","size":60,"previewSize":60,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/f.jpg"},
+        "name": "f.jpg",
+        "kind": "image",
+        "contentType": "image/jpeg",
+        "size": 60,
+        "previewSize": 60,
+        "automatic": true,
+        "version": "\"0\" 60 1786669200 image/jpeg 60 true"
+      }
     },
     {
       "key": "many/g.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/g.txt"},"name":"g.txt","kind":"text","contentType":"text/plain","size":70,"previewSize":70,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"many/g.txt"},
+        "name": "g.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 70,
+        "previewSize": 70,
+        "automatic": true,
+        "version": "\"0\" 70 1786669200 text/plain 70 true"
+      }
     },
     {
       "key": "many/h/one.txt",
@@ -3106,24 +3220,61 @@
         "contentType": "text/plain",
         "size": 80,
         "previewSize": 80,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 80 1786669200 text/plain 80 true"
       }
     },
     {
       "key": "slow/B.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/B.txt"},"name":"B.txt","kind":"text","contentType":"text/plain","size":10,"previewSize":10,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/B.txt"},
+        "name": "B.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 10,
+        "previewSize": 10,
+        "automatic": true,
+        "version": "\"0\" 10 1786669200 text/plain 10 true"
+      }
     },
     {
       "key": "slow/a10.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/a10.txt"},"name":"a10.txt","kind":"text","contentType":"text/plain","size":20,"previewSize":20,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/a10.txt"},
+        "name": "a10.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 20,
+        "previewSize": 20,
+        "automatic": true,
+        "version": "\"0\" 20 1786669200 text/plain 20 true"
+      }
     },
     {
       "key": "slow/a2.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/a2.txt"},"name":"a2.txt","kind":"text","contentType":"text/plain","size":30,"previewSize":30,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/a2.txt"},
+        "name": "a2.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 30,
+        "previewSize": 30,
+        "automatic": true,
+        "version": "\"0\" 30 1786669200 text/plain 30 true"
+      }
     },
     {
       "key": "slow/c.jpg",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/c.jpg"},"name":"c.jpg","kind":"image","contentType":"image/jpeg","size":40,"previewSize":40,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/c.jpg"},
+        "name": "c.jpg",
+        "kind": "image",
+        "contentType": "image/jpeg",
+        "size": 40,
+        "previewSize": 40,
+        "automatic": true,
+        "version": "\"0\" 40 1786669200 image/jpeg 40 true"
+      }
     },
     {
       "key": "slow/d/one.txt",
@@ -3134,24 +3285,61 @@
         "contentType": "text/plain",
         "size": 50,
         "previewSize": 50,
-        "automatic": true
+        "automatic": true,
+        "version": "\"0\" 50 1786669200 text/plain 50 true"
       }
     },
     {
       "key": "slow/e.pdf",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/e.pdf"},"name":"e.pdf","kind":"pdf","contentType":"application/pdf","size":60,"previewSize":60,"automatic":false}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","key":"slow/e.pdf"},
+        "name": "e.pdf",
+        "kind": "pdf",
+        "contentType": "application/pdf",
+        "size": 60,
+        "previewSize": 60,
+        "automatic": false,
+        "version": "\"0\" 60 1786669200 application/pdf 60 false"
+      }
     },
     {
       "key": "keep.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"archive","key":"keep.txt"},"name":"keep.txt","kind":"text","contentType":"text/plain","size":7,"previewSize":7,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"archive","key":"keep.txt"},
+        "name": "keep.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 7,
+        "previewSize": 7,
+        "automatic": true,
+        "version": "\"0\" 7 1786669200 text/plain 7 true"
+      }
     },
     {
       "key": "old/box.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"archive","key":"old/box.txt"},"name":"box.txt","kind":"text","contentType":"text/plain","size":8,"previewSize":8,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"archive","key":"old/box.txt"},
+        "name": "box.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 8,
+        "previewSize": 8,
+        "automatic": true,
+        "version": "\"0\" 8 1786669200 text/plain 8 true"
+      }
     },
     {
       "key": "plan.txt",
-      "preview": {"ref":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22","bucket":"paper","key":"plan.txt"},"name":"plan.txt","kind":"text","contentType":"text/plain","size":9,"previewSize":9,"automatic":true}
+      "preview": {
+        "ref": {"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22","bucket":"paper","key":"plan.txt"},
+        "name": "plan.txt",
+        "kind": "text",
+        "contentType": "text/plain",
+        "size": 9,
+        "previewSize": 9,
+        "automatic": true,
+        "version": "\"0\" 9 1786669200 text/plain 9 true"
+      }
     }
   ],
   "report": [{"job":"old-trip","item":["old-trip/lost.txt","old-trip/locked.txt"]}]

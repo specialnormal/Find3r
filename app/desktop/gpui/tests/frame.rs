@@ -154,18 +154,22 @@ fn info_and_preview() {
             ..
         }
     ));
-    let file = play("preview-fetch", |client| {
-        client.fetch(&object("a.txt"), PreviewBound::None)
-    });
+    let file = play("preview-fetch", |client| client.fetch(&object("a.txt")));
     assert_eq!(file.unwrap().preview.kind, PreviewKind::Text);
     let preview = play("preview-describe", |client| {
         client.describe(&object("a.txt"))
     });
-    assert!(preview.unwrap().automatic);
+    let mut preview = preview.unwrap();
+    assert!(preview.automatic);
     let file = play("preview-fetch-gallery", |client| {
-        client.fetch(&object("a.txt"), PreviewBound::Gallery)
+        client.fetch_shown(&object("a.txt"), &preview, PreviewBound::Gallery)
     });
     assert!(file.unwrap().preview.automatic);
+    preview.version = "old".into();
+    let changed = play("preview-fetch-changed", |client| {
+        client.fetch_shown(&object("a.txt"), &preview, PreviewBound::Look)
+    });
+    assert_eq!(changed.unwrap_err().tag(), "ObjectChanged");
 }
 
 #[test]

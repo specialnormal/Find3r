@@ -628,7 +628,7 @@ impl Demo {
         if let Some(world) = &self.world {
             return Some(world.object(&payload["key"])?["preview"].clone());
         }
-        let (name, size, _) = self.info(payload)?;
+        let (name, size, epoch) = self.info(payload)?;
         let (kind, content) = match label(&name) {
             "JPEG image" => ("image", "image/jpeg"),
             "Plain text" => ("text", "text/plain"),
@@ -638,7 +638,7 @@ impl Demo {
         let reference =
             json!({"remoteId":payload["remoteId"],"bucket":payload["bucket"],"key":payload["key"]});
         Some(
-            json!({"ref":reference,"name":name,"kind":kind,"contentType":content,"size":size.max(900),"previewSize":size.clamp(900, 512 * 1024),"automatic":automatic}),
+            json!({"ref":reference,"name":name,"kind":kind,"contentType":content,"size":size.max(900),"previewSize":size.clamp(900, 512 * 1024),"automatic":automatic,"version":format!("{size} {epoch}")}),
         )
     }
     /// The copy that a preview or another app reads, if the bound allows one.
@@ -648,6 +648,11 @@ impl Demo {
         if bound == "none" {
             let item = path(&payload["bucket"], &text(&payload["key"]));
             self.done.push(act("open-app", vec![item], Value::Null));
+        }
+        if bound != "none" && payload["version"] != preview["version"] {
+            return Some(Answer::Fail(
+                json!({"_tag":"ObjectChanged","key":payload["key"]}),
+            ));
         }
         let fits = match bound {
             "look" => preview["kind"] != "none",
