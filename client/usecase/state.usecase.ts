@@ -29,7 +29,7 @@ import { Carry } from "./carry.usecase"
 import { Clipboard } from "./job.usecase"
 import { IsMoving, Pane } from "./pane.usecase"
 import { EmptyHistory, History } from "./place.usecase"
-import { Choice, IsSeen, NoChoice } from "./selection.usecase"
+import { Choice, Held, IsSeen, NoChoice } from "./selection.usecase"
 import { UploadEvent } from "./upload.usecase"
 
 export const UploadPhase = {
@@ -66,8 +66,8 @@ export type Seek = typeof Seek.Type
 /** The one dialog on screen. */
 export const Sheet = Schema.TaggedUnion({
   /** The server is still counting. */
-  Counting: { jobId: JobId, request: JobRequest, count: Schema.Int, size: Schema.Int },
-  Confirm: { plan: JobPlan, request: JobRequest },
+  Counting: { jobId: JobId, request: JobRequest, held: Held, count: Schema.Int, size: Schema.Int },
+  Confirm: { plan: JobPlan, request: JobRequest, held: Held },
   Folder: { busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) },
   /** Null adds a remote. */
   Remote: { remote: Schema.NullOr(Remote) },
@@ -227,7 +227,7 @@ export const FinderMessage = UiSchema.TaggedEnum({
   EndedDrag: {},
   /** The drag with this id was let go of on a folder. `HeldCopy` says whether to copy it. */
   DroppedRow: { target: Location, id: Schema.String },
-  PreparedJob: { jobId: JobId, request: JobRequest },
+  PreparedJob: { jobId: JobId, request: JobRequest, held: Held },
   ChangedPlan: { jobId: JobId, event: PlanEvent },
   FailedPlan: Trouble,
   ConfirmedJob: { conflict: Schema.Enum(ConflictPolicy) },

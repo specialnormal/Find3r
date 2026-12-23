@@ -27,6 +27,7 @@ import { ListingId, ManifestId, type Listing } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
 
 import { CanDo } from "./action.usecase"
+import { ConfirmationOf } from "./job.usecase"
 import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "./order.usecase"
 import { RowAt, RowCount } from "./pane.usecase"
 import { Reduce, type FinderService } from "./reduce.usecase"
@@ -432,6 +433,27 @@ test("answers that arrive late", (it) => {
       expect(yield* drop).toEqual(["find3r/Notify"])
       yield* race.settle
       expect(yield* drop).toEqual(["PrepareJob"])
+    })
+  )
+
+  it.effect("names in the dialog what was chosen, also when nothing is highlighted any more", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.act(Action.SELECT_ALL)
+      yield* race.settle
+      yield* race.click(1, { toggle: true })
+      yield* race.act(Action.DELETE)
+      yield* race.settle
+      yield* race.act(Action.REFRESH)
+      yield* race.settle
+      yield* race.click(5)
+      const { choice, sheet } = race.model
+      if (sheet?._tag !== "Confirm") throw new Error("not asked")
+      expect(nameOf(choice.row)).toEqual(["005.txt"])
+      expect(ConfirmationOf(sheet.plan, null, sheet.held)).toMatchObject({
+        title: `Delete ${count - 1} items?`,
+        name: `“trip”, “002.txt”, “003.txt” and ${count - 4} more`
+      })
     })
   )
 

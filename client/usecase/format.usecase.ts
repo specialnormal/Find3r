@@ -87,3 +87,11 @@ export const SplitName = (name: string): readonly [head: string, tail: string] =
   const tail = end.slice(1).slice(-tailLength).join("")
   return [name.slice(0, name.length - tail.length), tail]
 }
+
+const nameLimit = 48
+/** For a name inside a sentence, where the page cannot cut it. */
+export const ShortName = (name: string): string => {
+  const [head, tail] = SplitName(name)
+  const letter = Array.from(grapheme.segment(head), ({ segment }) => segment)
+  return letter.length > nameLimit ? `${letter.slice(0, nameLimit).join("")}…${tail}` : name
+}

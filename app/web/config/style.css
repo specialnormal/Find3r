@@ -1293,6 +1293,9 @@ button.path-item:hover {
 .alert-title + p {
   margin-top: 0;
 }
+.alert-name {
+  overflow-wrap: anywhere;
+}
 .alert-note {
   padding: 7px 9px;
   border-radius: 6px;

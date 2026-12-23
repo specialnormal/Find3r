@@ -37,6 +37,6 @@ it("counts a selection that the server holds", () => {
     size: 900,
     moreExist: false
   }
-  const choice = { ...NoChoice, frozen: { manifest, except: [file.key] } }
+  const choice = { ...NoChoice, frozen: { manifest, except: [file.key], sample: [] } }
   expect(SubjectOf({ ...inside(""), choice })).toEqual({ _tag: "Many", count: 4_999, folderCount: 20, size: 900 })
 })
