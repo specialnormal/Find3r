@@ -1,0 +1,428 @@
+//! The four views, their groups and what the window keeps, against the scripted service.
+mod common;
+use common::stage::{NAS, Stage};
+use find3r_gpui::{
+    contract::{GroupField, IconSize, ListingPhase, SortField, SortOrder, ViewMode},
+    finder::{Finder, Report},
+    gallery,
+    search::Scope,
+    state::{listing::Row as _, place::Place},
+    view::sheet::Sheet,
+};
+use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+
+fn grouped(finder: &Finder) -> bool {
+    finder.pane().meta.as_ref().is_some_and(|meta| {
+        meta.arrangement.group == finder.style.group && (meta.sorted && !meta.group.is_empty())
+    }) && finder.pane().listing.row(0).is_some()
+}
+fn label(finder: &Finder) -> Vec<String> {
+    let pane = finder.pane();
+    (0..pane.span().len())
+        .map(|span| pane.label(span).to_owned())
+        .collect()
+}
+fn group(stage: &mut Stage, field: GroupField) {
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.restyle(|style| style.group = field, cx)
+    });
+    stage.until("the groups", grouped);
+}
+fn view(stage: &mut Stage, key: &str) {
+    stage.key(key);
+    stage.cx.run_until_parked();
+}
+fn middle(stage: &mut Stage, name: &str) -> Point<Pixels> {
+    stage.seen(&[name.to_owned()])[0].expect(name).center()
+}
+fn click(stage: &mut Stage, name: &str) {
+    let at = middle(stage, name);
+    stage.cx.simulate_click(at, Modifiers::default());
+}
+/// Lets time pass and every reply come in.
+fn rest(stage: &mut Stage, millis: u64) {
+    stage
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(millis));
+    for _ in 0..3 {
+        stage.steer("Sent", Value::Null);
+    }
+}
+fn large(finder: &Finder) -> Option<&'static str> {
+    Some(match &finder.large.as_ref()?.stage {
+        gallery::Stage::Waiting => "waiting",
+        gallery::Stage::Image(_) => "image",
+        gallery::Stage::Text { .. } => "text",
+        gallery::Stage::Plain { .. } => "plain",
+    })
+}
+
+#[gpui::test]
+fn the_place_and_the_look_are_saved_once_they_rest(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    rest(&mut stage, 1_000);
+    let before = stage.steer("Desk", Value::Null);
+    assert_eq!(before["place"]["location"]["bucket"], "photo");
+    assert_eq!(before["look"]["view"], "list");
+    // Passing many views saves only the one that stays.
+    stage.key("cmd-1 cmd-3 cmd-4");
+    assert_eq!(stage.steer("Desk", Value::Null), before, "not yet");
+    rest(&mut stage, 1_000);
+    assert_eq!(stage.steer("Desk", Value::Null)["look"]["view"], "gallery");
+}
+
+#[gpui::test]
+fn a_desk_with_values_nobody_knows_opens_as_if_for_the_first_time(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.steer(
+        "DeskSave",
+        json!({"place":{"_tag":"Moon"},"look":{"view":"cards"}}),
+    );
+    let recall = stage.read(|finder| finder.client.desk_recall());
+    assert!(common::wait(recall).is_err());
+    stage.key("cmd-1");
+    stage.finder.update(stage.cx, Finder::restart);
+    stage.until("a new start", |finder| {
+        finder.pane().listing.row(0).is_some() && !finder.dead
+    });
+    assert_eq!(
+        stage.read(|finder| finder.style.view),
+        ViewMode::Icon,
+        "a restarted helper changes nothing on the screen"
+    );
+}
+
+#[gpui::test]
+fn groups_have_headers_in_every_view_and_no_offset(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let count = stage.read(|finder| finder.pane().listing.count());
+    group(&mut stage, GroupField::Kind);
+    let all = stage.read(label);
+    assert_eq!(all[..3], ["Folders", "Images", "Movies"]);
+    assert_eq!(stage.read(|finder| finder.pane().listing.count()), count);
+    for key in ["cmd-1", "cmd-2", "cmd-4", "cmd-3"] {
+        view(&mut stage, key);
+        stage.until("rows", |finder| finder.pane().listing.row(3).is_some());
+        let at = stage.read(Finder::active);
+        let head: Vec<_> = all[..3]
+            .iter()
+            .map(|label| format!("head-{at}-{label}"))
+            .collect();
+        for (name, seen) in head.iter().zip(stage.seen(&head)) {
+            assert!(seen.is_some(), "{name} after {key}");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_next_day_changes_the_headers_and_moves_no_row(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    group(&mut stage, GroupField::Modified);
+    let before = stage.read(label);
+    assert!(before.contains(&"Yesterday".to_owned()), "{before:?}");
+    let name = stage.name();
+    stage.steer("Midnight", Value::Null);
+    stage.until("other names", move |finder| label(finder) != before);
+    let after = stage.read(label);
+    assert!(!after.contains(&"Today".to_owned()), "{after:?}");
+    assert_eq!(stage.name(), name);
+}
+
+#[gpui::test]
+fn a_header_is_passed_over_by_arrows_and_is_empty_space_to_a_click(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    group(&mut stage, GroupField::Kind);
+    stage.key("home down down");
+    let first = stage.chosen().unwrap();
+    assert!(first.ends_with(".jpg"), "{first} follows the header");
+    let head = middle(&mut stage, "head-0-Images");
+    stage.cx.simulate_click(head, Modifiers::default());
+    assert!(stage.read(|finder| finder.selection.is_empty()));
+    stage.key("home cmd-a");
+    stage.until("all of it", |finder| {
+        finder.selection.count() == finder.pane().listing.count() as u64
+    });
+}
+
+#[gpui::test]
+fn a_paused_folder_has_its_groups_and_loses_them_when_it_goes_on(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.steer("Freeze", json!(true));
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.restyle(|style| style.group = GroupField::Name, cx);
+        finder.go(Place::bucket(NAS, "huge"), cx);
+    });
+    stage.until(
+        "the first rows",
+        |finder| matches!(&finder.pane().meta, Some(meta) if meta.phase == ListingPhase::Loading),
+    );
+    let (text, _) = stage.read(Finder::status);
+    assert!(text.contains("Groups appear"), "{text}");
+    stage.steer("Freeze", json!(false));
+    stage.until(
+        "the pause",
+        |finder| matches!(&finder.pane().meta, Some(meta) if meta.phase == ListingPhase::Paused),
+    );
+    assert_eq!(stage.read(label), ["L"]);
+    stage.steer("Freeze", json!(true));
+    let at = stage.read(Finder::active);
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.more(at, cx));
+    stage.until("no groups", |finder| finder.pane().span().is_empty());
+    stage.steer("Freeze", json!(false));
+    stage.until("everything", |finder| {
+        matches!(&finder.pane().meta, Some(meta) if meta.complete && !meta.group.is_empty())
+    });
+}
+
+#[gpui::test]
+fn the_strip_of_a_huge_folder_holds_only_what_is_in_sight(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    view(&mut stage, "cmd-4");
+    stage.go_huge();
+    let cell = |at: usize| format!("row-0-{at}");
+    let seen = stage.seen(&[cell(0), cell(1_000)]);
+    assert!(seen[0].is_some() && seen[1].is_none());
+    stage.key("end");
+    stage.until("the last row", |finder| {
+        finder.selection.at(&finder.pane().listing) == Some(99_999)
+    });
+    let seen = stage.seen(&[cell(0), cell(99_999)]);
+    assert!(seen[0].is_none() && seen[1].is_some());
+    let held = stage.read(|finder| {
+        let listing = &finder.pane().listing;
+        (0..listing.count())
+            .filter(|at| listing.row(*at).is_some())
+            .count()
+    });
+    assert!(held < 10_000, "{held} rows are kept");
+}
+
+#[gpui::test]
+fn the_gallery_reads_a_file_only_after_a_rest_and_lets_go_of_its_image(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    view(&mut stage, "cmd-4");
+    assert!(stage.read(|finder| finder.large.is_none()), "nobody chose");
+    click(&mut stage, "name-0-sunset.jpg");
+    stage.until("the image", |finder| large(finder) == Some("image"));
+    let image = stage.read(|finder| match &finder.large.as_ref().unwrap().stage {
+        gallery::Stage::Image(image) => Arc::downgrade(image),
+        _ => unreachable!(),
+    });
+    assert!(stage.has("large-image"));
+    click(&mut stage, "name-0-notes.txt");
+    stage.until("the text", |finder| large(finder) == Some("text"));
+    // Both frames that GPUI keeps have to be drawn without it.
+    stage.has("large-text");
+    assert_eq!(image.strong_count(), 0, "only one image lives");
+
+    // Holding an arrow asks about nothing on the way.
+    let heard = |stage: &mut Stage| stage.steer("Heard", Value::Null).as_u64().unwrap();
+    rest(&mut stage, 1_000);
+    let before = heard(&mut stage);
+    stage.key("left left left");
+    let after = heard(&mut stage);
+    assert_eq!(after, before, "no question before the rest");
+    // Opened in an app, a movie needs all of itself. Here, it only gets a reason.
+    click(&mut stage, "name-0-movie.mp4");
+    stage.until("a reason", |finder| large(finder) == Some("plain"));
+    assert!(stage.has("large-open") && stage.has("large-download"));
+    assert_eq!(stage.steer("Done", Value::Null), json!([]));
+    view(&mut stage, "cmd-2");
+    assert!(stage.read(|finder| finder.large.is_none()));
+}
+
+#[gpui::test]
+fn icons_come_in_three_sizes_and_keep_the_selected_row_in_sight(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    view(&mut stage, "cmd-1");
+    stage.go_huge();
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.reach(50_000, false, cx);
+    });
+    stage.until("the row", |finder| {
+        finder.pane().listing.row(50_000).is_some()
+    });
+    let mut across = Vec::new();
+    for size in [IconSize::Large, IconSize::Medium, IconSize::Small] {
+        stage.finder.update(stage.cx, |finder, cx| {
+            finder.restyle(|style| style.icon_size = size, cx)
+        });
+        stage.cx.run_until_parked();
+        assert!(stage.has("row-0-50000"), "{size:?}");
+        across.push(stage.read(|finder| finder.pane().across));
+    }
+    assert!(across.is_sorted() && across[0] < across[2], "{across:?}");
+}
+
+#[gpui::test]
+fn view_options_show_only_what_changes_the_view(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let option = ["size-large", "item-info", "detail", "group-kind", "sort-up"];
+    let option = option.map(str::to_owned);
+    stage.key("cmd-j");
+    for (key, own) in [
+        ("cmd-1", [true, true, false, true, true]),
+        ("cmd-2", [false, false, false, true, true]),
+        ("cmd-3", [false, false, true, true, true]),
+        ("cmd-4", [false, false, false, true, true]),
+    ] {
+        view(&mut stage, key);
+        let seen: Vec<_> = stage.seen(&option).iter().map(Option::is_some).collect();
+        assert_eq!(seen, own, "{key}");
+    }
+    stage.press("close-option");
+    assert!(!stage.has("view-option"));
+}
+
+#[gpui::test]
+fn the_toolbar_keeps_every_button_inside_a_narrow_window(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let name = ["sidebar", "view-menu", "group-menu", "sort-menu", "jobs"].map(str::to_owned);
+    for filter in [false, true] {
+        for sidebar in [true, false] {
+            stage.finder.update(stage.cx, |finder, cx| {
+                finder.sidebar = sidebar;
+                cx.notify();
+            });
+            stage.cx.simulate_resize(size(px(860.), px(560.)));
+            let mut right = px(0.);
+            for (name, seen) in name.iter().zip(stage.seen(&name)) {
+                let seen = seen.expect(name);
+                assert!(seen.left() >= right, "{name} begins after the one before");
+                right = seen.right();
+            }
+            let last = if filter { "field-Filter" } else { "find" };
+            let last = stage.seen(&[last.to_owned()])[0].expect(last);
+            assert!(last.left() >= right && last.right() <= px(860.), "{last:?}");
+        }
+        stage
+            .finder
+            .update(stage.cx, |finder, _| finder.sidebar = true);
+        stage.key("cmd-f");
+    }
+}
+
+#[gpui::test]
+fn searches_every_folder_below_by_the_start_of_the_name(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    view(&mut stage, "cmd-3");
+    stage.key("cmd-f");
+    stage.cx.simulate_input("2026/may");
+    stage.until("no such name here", |finder| {
+        finder.pane().listing.count() == 0
+    });
+    stage.press("scope-prefix");
+    stage.until("what lies below", |finder| {
+        finder.searching() && finder.pane().listing.row(1).is_some()
+    });
+    assert_eq!(stage.name(), ["IMG_0001.jpg", "IMG_0002.jpg"]);
+    assert_eq!(
+        stage.read(Finder::shape),
+        ViewMode::List,
+        "results have no columns"
+    );
+    assert_eq!(stage.steer("Live", Value::Null), 1, "one listing is open");
+    stage.key("escape");
+    stage.until("the folder again", |finder| {
+        !finder.searching() && finder.pane().listing.count() == 12
+    });
+    assert_eq!(stage.read(|finder| finder.search.scope), Scope::Loaded);
+    assert_eq!(stage.read(|finder| finder.style.view), ViewMode::Column);
+}
+
+/// Presses a row and moves to a place without letting go.
+fn drag(stage: &mut Stage, from: &str, to: &str, held: Modifiers) -> Point<Pixels> {
+    let (from, to) = (middle(stage, from), middle(stage, to));
+    let none = Modifiers::default();
+    stage.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    let near = from + point(px(8.), px(2.));
+    stage.cx.simulate_mouse_move(near, MouseButton::Left, none);
+    stage.cx.simulate_mouse_move(to, MouseButton::Left, held);
+    stage.cx.run_until_parked();
+    to
+}
+
+#[gpui::test]
+fn dragging_says_what_will_happen_before_it_asks(cx: &mut TestAppContext) {
+    use find3r_gpui::state::carry::Verb;
+    let mut stage = Stage::photo(cx);
+    let none = Modifiers::default();
+    let aim = |stage: &mut Stage, copy: bool| {
+        stage.read(|finder| {
+            finder
+                .aimed(copy)
+                .map(|(to, verb)| (to.title().unwrap(), verb))
+        })
+    };
+    let to = drag(&mut stage, "name-0-notes.txt", "name-0-2026", none);
+    assert_eq!(aim(&mut stage, false), Some(("2026".into(), Verb::Move)));
+    assert_eq!(aim(&mut stage, true), Some(("2026".into(), Verb::Copy)));
+    assert!(
+        stage.cx.debug_bounds("ghost").is_some(),
+        "it follows the pointer"
+    );
+    // Escape lets go of it, and nothing happens.
+    stage.key("escape");
+    stage.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert!(stage.read(|finder| finder.sheet.is_none()));
+
+    drag(&mut stage, "name-0-notes.txt", "bucket-backup", none);
+    assert_eq!(aim(&mut stage, false), Some(("backup".into(), Verb::Copy)));
+    stage.key("escape");
+    // Its own folder takes nothing.
+    let to = drag(&mut stage, "name-0-notes.txt", "step-1-photo", none);
+    assert_eq!(aim(&mut stage, false), None);
+    stage.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert!(stage.read(|finder| finder.sheet.is_none()));
+
+    let to = drag(&mut stage, "name-0-notes.txt", "name-0-2026", none);
+    stage.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    stage.until(
+        "the question",
+        |finder| matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.is_some()),
+    );
+}
+
+#[gpui::test]
+fn the_details_of_a_job_open_and_close(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.pick("sun", "sunset.jpg");
+    stage.key("cmd-c cmd-v");
+    stage.begin();
+    stage.key("cmd-alt-j cmd-alt-j");
+    assert!(stage.read(|finder| finder.panel));
+    let id = stage.read(|finder| finder.board.job()[0].job_id.clone());
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.toggle_report(&id, cx));
+    let own = id.clone();
+    stage.until("the report", move |finder| {
+        matches!(finder.report.get(&own), Some(Report::Ready(_)))
+    });
+    assert!(stage.has("report-2026/may/IMG_0001.jpg"));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.toggle_report(&id, cx));
+    assert!(!stage.has("report-2026/may/IMG_0001.jpg"));
+}
+
+#[gpui::test]
+fn sorting_from_a_menu_starts_in_the_natural_direction_of_the_field(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    for (field, order) in [
+        (SortField::Size, SortOrder::Descending),
+        (SortField::Modified, SortOrder::Descending),
+        (SortField::Kind, SortOrder::Ascending),
+        (SortField::Name, SortOrder::Ascending),
+    ] {
+        stage
+            .finder
+            .update(stage.cx, |finder, cx| finder.sort_by(field, cx));
+        assert_eq!(stage.read(|finder| finder.style.order), order, "{field:?}");
+    }
+}

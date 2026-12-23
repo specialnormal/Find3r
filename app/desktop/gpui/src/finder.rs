@@ -469,6 +469,8 @@ impl Finder {
                     let before = this.place().cloned();
                     this.history.retain(|place| known.contains(&place.remote));
                     this.expanded.retain(|id| known.contains(id));
+                    // Going somewhere below reads the buckets there by itself.
+                    let open = this.expanded.clone();
                     this.catalog.retain(|id, _| known.contains(id));
                     match this.place().cloned() {
                         None => {
@@ -487,7 +489,7 @@ impl Finder {
                         place if place != before => this.load(cx),
                         _ => {}
                     }
-                    for id in this.expanded.clone() {
+                    for id in open {
                         this.load_bucket(&id, cx);
                     }
                 }
