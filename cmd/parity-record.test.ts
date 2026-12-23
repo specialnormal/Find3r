@@ -111,16 +111,18 @@ it.effect.each(Object.values(Platform))(
   (platform) =>
     Effect.gen(function* () {
       const { scenario } = yield* Schema.decodeUnknownEffect(ScenarioFile)(read(ParityFile.SCENARIO))
-      const gap = new Map<string, { readonly miss: string }>(Object.entries(FeatureGap[platform]))
+      const gap = new Map<string, { readonly miss: string; readonly instead?: object }>(
+        Object.entries(FeatureGap[platform])
+      )
       const play = (honest: boolean): Report["result"] =>
         scenario.map(({ act, feature, name }) => {
-          const miss = honest ? gap.get(feature)?.miss : undefined
+          const { instead, miss } = (honest ? gap.get(feature) : undefined) ?? {}
           const seen: Observation[] = []
           for (const [at, one] of act.entries()) {
             const gesture = one.do.findIndex((it) => it._tag === "Press" && it.command === miss)
             if (gesture >= 0) return { scenario: name, seen, missing: { act: at, gesture }, error: null }
             const { preview } = one.see
-            const drawn = miss === "preview" && preview ? { preview: { ...preview, text: "something else" } } : {}
+            const drawn = miss === "preview" && preview ? { preview: { ...preview, ...instead } } : {}
             seen.push({ ...one.see, ...drawn })
           }
           return { scenario: name, seen, missing: null, error: null }

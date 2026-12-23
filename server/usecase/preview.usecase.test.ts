@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Redacted } from "effect"
+import { Deferred, Effect, Fiber, Layer, Redacted } from "effect"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { PreviewBound, PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
@@ -12,7 +12,7 @@ import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { PathAbsentLayer, PathLayer } from "../repository/path.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
-import { PreviewUsecase, PreviewUsecaseLayer } from "./preview.usecase"
+import { PreviewUsecase, PreviewUsecaseFrom, PreviewUsecaseLayer } from "./preview.usecase"
 
 const endpoint = "https://one.test"
 const remoteId = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
@@ -177,6 +177,47 @@ it.effect("never gives another app a cut copy, whatever was looked at before", (
     expect(new Set(short.map((copy) => copy.path)).size).toBe(1)
     expect(yield* reads).toBe(4)
   }).pipe(Effect.provide(layer))
+)
+
+it.effect("holds no more copies than it may, and never drops one that somebody may be reading", () =>
+  Effect.gen(function* () {
+    const [disk, memory] = [yield* DiskMemory, yield* S3Memory]
+    const name = Array.from({ length: 9 }, (_, index) => `${index}.png`)
+    const left = Effect.map(disk.path, (path) => path.map((one) => one.slice(-5)).sort())
+    for (const key of [...name, "given.png", "huge.png", "slow.png"]) yield* seed(key, 10)
+    yield* seed("huge.png", 1_000)
+
+    yield* fetch("given.png")
+    // While this one is on its way, all others come and go.
+    const [arrived, wait] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* memory.before("getObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(wait)))
+    const slow = yield* Effect.forkChild(fetch("slow.png", PreviewBound.GALLERY))
+    yield* Deferred.await(arrived)
+    for (const key of name.slice(0, 5)) yield* fetch(key, PreviewBound.GALLERY)
+    expect(yield* left).toEqual(["0.png", "1.png", "2.png", "3.png", "4.png", "n.png"])
+    yield* Deferred.succeed(wait, undefined)
+    const { path } = yield* Fiber.join(slow)
+    expect(yield* disk.byte(path)).toHaveLength(10)
+    // The oldest went, and the one shown again is not the oldest any more.
+    const before = yield* reads
+    yield* fetch("1.png", PreviewBound.LOOK)
+    expect(yield* reads).toBe(before)
+    yield* fetch("5.png", PreviewBound.GALLERY)
+    expect(yield* left).toEqual(["1.png", "3.png", "4.png", "5.png", "n.png", "w.png"])
+    // One that is larger than everything it may hold still stays with the last few.
+    const huge = yield* fetch("huge.png", PreviewBound.LOOK)
+    expect(yield* left).toEqual(["5.png", "e.png", "n.png"])
+    expect(yield* disk.byte(huge.path)).toHaveLength(1_000)
+    // A dropped one is read again.
+    yield* fetch("0.png", PreviewBound.GALLERY)
+    expect(yield* left).toEqual(["0.png", "e.png", "n.png"])
+    // What another app was given stays, also when a preview had made it.
+    yield* fetch("0.png")
+    for (const key of name.slice(5)) yield* fetch(key, PreviewBound.GALLERY)
+    expect(yield* left).toContain("0.png")
+  }).pipe(
+    Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide(PathLayer), Layer.provideMerge(base)))
+  )
 )
 
 it.effect("downloads once and again only after a change, under a safe name", () =>

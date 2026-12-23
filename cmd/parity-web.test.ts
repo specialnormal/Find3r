@@ -2,7 +2,20 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { expect, it } from "@effect/vitest"
-import { Cause, Context, Data, Effect, Exit, Layer, Option, Schema, Scope, Stream, SubscriptionRef } from "effect"
+import {
+  Cause,
+  Context,
+  Data,
+  Effect,
+  Exit,
+  Latch,
+  Layer,
+  Option,
+  Schema,
+  Scope,
+  Stream,
+  SubscriptionRef
+} from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { RpcTest } from "effect/rpc"
@@ -279,6 +292,8 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
   const frozen = new Map<string, ReadonlyArray<ObjectKey>>()
   const planned = new Map<string, JobRequest>()
   const begun = new Set<string>()
+  /** Closed while a person ticks one item after the other faster than the server answers. */
+  const arranging = yield* Latch.make(true)
   let away = false
 
   const note = (act: Act, item: string | ReadonlyArray<string>, target: string | null = null) => {
@@ -328,6 +343,9 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
         Effect.tap(Effect.orDie(memory.ListingOpen(request)), ({ listingId, target }) =>
           Effect.sync(() => opened.set(listingId, pathOf(target.location)))
         )
+      ),
+      FinderRpc.toLayerHandler("ListingArrange", (request) =>
+        Effect.andThen(arranging.await, Effect.orDie(memory.ListingArrange(request)))
       ),
       FinderRpc.toLayerHandler("ListingRefresh", (request) => {
         // An app that looks again after it changed something was not asked to.
@@ -460,6 +478,7 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
   return {
     outside: Layer.succeedContext(context),
     arrive: memory.arrive,
+    arranging,
     note,
     /** What came in since the last time. */
     take: Effect.sync(() => told.splice(0)),
@@ -830,7 +849,7 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
   const act = Effect.fnUntraced(function* (gesture: Gesture) {
     switch (gesture._tag) {
       case "Press": {
-        yield* wayOf(gesture)
+        yield* gesture.attempt ? Effect.catchTag(wayOf(gesture), "Missing", () => Effect.void) : wayOf(gesture)
         if (gesture.file) yield* TestFiles.choose(fileOf(gesture.file))
         return
       }
@@ -886,7 +905,7 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
         const last = gesture.row.at(-1) ?? ""
         const row = rowNamed(last)
         const held = heldOf(gesture.hold)
-        yield* fire(row, "mousedown", held)
+        yield* fire(row, "mousedown", gesture.early ? held : heldOf([]))
         const node = yield* use(row)
         if (node._tag !== "Element" || node.attrs["draggable"] !== "true") return yield* new Missing({ what: last })
         const { data } = yield* Effect.orDie(Schema.decodeUnknownEffect(DragData)(node.eventOptions["dragstart"]))
@@ -929,7 +948,11 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
     const done = yield* server.take
     return { ...seeIn(app.play.root.container), done }
   })
-  return { play: (gesture: Gesture) => Effect.andThen(act(gesture), Effect.andThen(settle, noteDownload)), see, settle }
+  const play = (gesture: Gesture) =>
+    gesture._tag === "Choose" && gesture.quick
+      ? Effect.andThen(server.arranging.close, act(gesture))
+      : Effect.andThen(act(gesture), Effect.andThen(server.arranging.open, Effect.andThen(settle, noteDownload)))
+  return { play, see, settle }
 })
 
 // ---- The scenarios

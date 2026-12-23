@@ -180,6 +180,16 @@ const sweep = Effect.fnUntraced(function* (size: number, visit: (index: number) 
   }
 })
 
+/** The numbers below `size` by a text of theirs. */
+const byText = (size: number, read: (index: number) => string) =>
+  SortIndex(
+    Uint32Array.from({ length: size }, (_, index) => index),
+    (left, right) => {
+      const [first, second] = [read(left), read(right)]
+      return first < second ? -1 : first > second ? 1 : 0
+    }
+  )
+
 /** Row numbers of the first `size` entries that pass the filter, in the order asked for. */
 const arranged = Effect.fnUntraced(function* (load: Load, size: number, { field, filter, order }: Arrangement) {
   const { entry } = load
@@ -190,16 +200,7 @@ const arranged = Effect.fnUntraced(function* (load: Load, size: number, { field,
     }
   }
   const name = by((item) => item.order, "")
-  const base =
-    load.byName?.length === size
-      ? load.byName
-      : yield* SortIndex(
-          Uint32Array.from({ length: size }, (_, index) => index),
-          (left, right) => {
-            const [first, second] = [name(left), name(right)]
-            return first < second ? -1 : first > second ? 1 : 0
-          }
-        )
+  const base = load.byName?.length === size ? load.byName : yield* byText(size, name)
   load.byName = base
 
   const matches = matcher(filter)
@@ -217,16 +218,22 @@ const arranged = Effect.fnUntraced(function* (load: Load, size: number, { field,
   // Rows start in name order and the sort is stable, so equal rows stay by name.
   const value = new Float64Array(size)
   if (field === SortField.KIND) {
-    const label = new Map<string, number>()
-    const kind: string[] = []
+    // Almost always a few kinds, but every row may have one of its own.
+    const label: string[] = []
+    const numberOf = new Map<string, number>()
     yield* sweep(size, (index) => {
-      kind.push(KindLabel(entry[index]?.name ?? ""))
-      label.set(kind[index] ?? "", 0)
+      const text = KindLabel(entry[index]?.name ?? "")
+      const known = numberOf.get(text) ?? label.length
+      if (known === label.length) {
+        numberOf.set(text, known)
+        label.push(text)
+      }
+      value[index] = known
     })
-    Array.from(label.keys())
-      .sort()
-      .forEach((text, rank) => label.set(text, rank))
-    yield* sweep(size, (index) => void (value[index] = label.get(kind[index] ?? "") ?? 0))
+    const sorted = yield* byText(label.length, (index) => label[index] ?? "")
+    const rank = new Uint32Array(label.length)
+    yield* sweep(label.length, (at) => void (rank[sorted[at] ?? 0] = at))
+    yield* sweep(size, (index) => void (value[index] = rank[value[index] ?? 0] ?? 0))
   } else {
     const read = by((item) => (field === SortField.SIZE ? item.size : item.epoch), 0)
     yield* sweep(size, (index) => void (value[index] = read(index)))
@@ -389,7 +396,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
     view.gate.withPermit(
       Effect.gen(function* () {
         for (;;) {
-          const { arrangement, source } = view
+          const { arrangement, revision, source } = view
           const { load } = source
           const size = load.entry.length
           const sorted = isSorted(source, load)
@@ -398,6 +405,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
           // The rows or the wish changed while this yielded.
           if (source.load !== load || view.arrangement !== arrangement || isSorted(source, load) !== sorted) continue
           if (sorted && load.entry.length !== size) continue
+          // `same` was found by comparing with an order that a finished load has replaced since.
+          if (keep && view.revision !== revision) continue
           Object.assign(view, { ...next, sorted, revision: same ? view.revision : view.revision + 1 })
           if (!sorted) extend(view, size)
           return
@@ -430,8 +439,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
     }).pipe(Effect.forever)
 
   /**
-   * Ends a load. The orders of a finished reload are worked out beside the old rows, then rows and orders change
-   * in one step, so no window ever reads new rows at old offsets.
+   * Ends a load. The orders of a finished reload are worked out beside the old rows, then the rows and the orders of
+   * every view change in one step, so nobody ever reads new rows at old offsets.
    */
   const settle = (source: Source) =>
     Effect.gen(function* () {
@@ -439,29 +448,19 @@ const make = Effect.fnUntraced(function* (cache: number) {
       const sorted = isSorted(source, load)
       if (load === source.load && !sorted) return
       source.settling = true
-      const ready = yield* Effect.forEach(Array.from(source.view), (view) => {
-        const { arrangement } = view
-        return Effect.map(orderOf(load, load.entry.length, arrangement, sorted), (next) => ({
-          arrangement,
-          next,
-          view
-        }))
-      })
+      const ready = new Map<View, Pick<View, "arrangement" | "order" | "group" | "until">>()
+      for (;;) {
+        // Views may be opened or rearranged while others are being sorted, so it looks again until none is left.
+        const late = Array.from(source.view).find((view) => ready.get(view)?.arrangement !== view.arrangement)
+        if (!late) break
+        const { arrangement } = late
+        ready.set(late, { arrangement, ...(yield* orderOf(load, load.entry.length, arrangement, sorted)) })
+      }
+      // From here to the end nothing yields. A view left for later would show new rows under its old revision.
       source.load = load
       source.next = undefined
       source.settling = false
-      const done = new Set<View>()
-      for (const { arrangement, next, view } of ready) {
-        if (view.arrangement !== arrangement) continue
-        Object.assign(view, { ...next, sorted, revision: view.revision + 1 })
-        done.add(view)
-      }
-      // Views that were opened or rearranged in the meantime.
-      const late = Array.from(source.view).filter((view) => !done.has(view))
-      for (const view of late) {
-        Object.assign(view, { ...unsorted, revision: view.revision + 1 })
-        yield* arrange(view)
-      }
+      for (const view of source.view) Object.assign(view, { ...ready.get(view), sorted, revision: view.revision + 1 })
     }).pipe(Effect.uninterruptible)
 
   /** Reads again from the first page. Holds `gate`. On failure the old rows stay. */
@@ -590,11 +589,16 @@ const make = Effect.fnUntraced(function* (cache: number) {
       view.source.used = view.used
       return view
     })
-  const findExact = Effect.fnUntraced(function* (listingId: ListingId, revision: Revision) {
-    const view = yield* find(listingId)
-    if (view.revision !== revision) return yield* new RevisionStale({ listingId, current: view.revision })
-    return view
-  })
+  /**
+   * The only way to read rows for a client. The revision is compared and the rows are read in one step, because any
+   * `yield*` in between may let another request or a finished load change them.
+   */
+  const readExact = <A>(listingId: ListingId, revision: Revision, read: (view: View) => A) =>
+    Effect.flatMap(find(listingId), (view) =>
+      view.revision === revision
+        ? Effect.succeed(read(view))
+        : Effect.fail(new RevisionStale({ listingId, current: view.revision }))
+    )
 
   const toRow = (entry: Entry) =>
     Effect.gen(function* () {
@@ -692,12 +696,14 @@ const make = Effect.fnUntraced(function* (cache: number) {
       ),
 
     window: Effect.fn("Listing.window")(function* ({ limit, listingId, offset, revision }) {
-      const view = yield* findExact(listingId, revision)
-      const entry: Entry[] = []
-      for (let index = offset; index < Math.min(offset + limit, rowCount(view)); index++) {
-        const item = entryAt(view, index)
-        if (item) entry.push(item)
-      }
+      const entry = yield* readExact(listingId, revision, (view) => {
+        const entry: Entry[] = []
+        for (let index = offset; index < Math.min(offset + limit, rowCount(view)); index++) {
+          const item = entryAt(view, index)
+          if (item) entry.push(item)
+        }
+        return entry
+      })
       const row: Row[] = []
       for (const item of entry) {
         // Formatting a date costs far more than the rest of a row.
@@ -716,9 +722,11 @@ const make = Effect.fnUntraced(function* (cache: number) {
     }),
 
     locate: Effect.fn("Listing.locate")(function* ({ listingId, revision, seek }) {
-      const { order, source } = yield* findExact(listingId, revision)
-      // Taken now, so a change while this yields cannot mix two orders.
-      const { entry } = source.load
+      // Both taken at once, so a change while this yields cannot mix two orders.
+      const { entry, order } = yield* readExact(listingId, revision, ({ order, source }) => ({
+        order,
+        entry: source.load.entry
+      }))
       const wanted = seek._tag === "Name" ? fold(seek.name) : seek.key
       let found: number | null = null
       yield* sweep((order ?? entry).length, (offset) => {
@@ -753,36 +761,35 @@ const make = Effect.fnUntraced(function* (cache: number) {
     }),
 
     freeze: Effect.fn("Listing.freeze")(function* ({ listingId, range, revision }) {
-      const view = yield* findExact(listingId, revision)
       const now = yield* Clock.currentTimeMillis
       for (const [name, { used }] of manifest) if (now - used > JobLimit.PLAN_MILLIS) manifest.delete(name)
       const manifestId = ManifestId.make(yield* random.uuidV4())
-      // From here to the end nothing yields, so the selection is one moment of the listing.
-      if (view.revision !== revision) return yield* new RevisionStale({ listingId, current: view.revision })
-      const key: ObjectKey[] = []
-      let [folderCount, size] = [0, 0]
-      const count = rowCount(view)
-      const start = Math.min(range?.start ?? 0, count)
-      for (let offset = start; offset < Math.min(range?.end ?? count, count); offset++) {
-        const item = entryAt(view, offset)
-        // Never skipped: the rows after it would then answer to other offsets than the client highlights.
-        if (!item) break
-        key.push(item.key)
-        size += item.size
-        if (item.folder) folderCount++
-      }
-      manifest.set(manifestId, { key, used: now })
-      return {
-        manifestId,
-        listingId,
-        revision,
-        start,
-        end: start + key.length,
-        count: key.length,
-        folderCount,
-        size,
-        moreExist: !isComplete(view.source, view.source.load)
-      }
+      return yield* readExact(listingId, revision, (view) => {
+        const key: ObjectKey[] = []
+        let [folderCount, size] = [0, 0]
+        const count = rowCount(view)
+        const start = Math.min(range?.start ?? 0, count)
+        for (let offset = start; offset < Math.min(range?.end ?? count, count); offset++) {
+          const item = entryAt(view, offset)
+          // Never skipped: the rows after it would then answer to other offsets than the client highlights.
+          if (!item) break
+          key.push(item.key)
+          size += item.size
+          if (item.folder) folderCount++
+        }
+        manifest.set(manifestId, { key, used: now })
+        return {
+          manifestId,
+          listingId,
+          revision,
+          start,
+          end: start + key.length,
+          count: key.length,
+          folderCount,
+          size,
+          moreExist: !isComplete(view.source, view.source.load)
+        }
+      })
     }),
 
     release: ({ manifestId }) => Effect.sync(() => void manifest.delete(manifestId)),
