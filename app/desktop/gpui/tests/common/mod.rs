@@ -1,3 +1,7 @@
+// Each test program uses its own part of this.
+#![allow(dead_code)]
+pub mod stage;
+
 use std::{
     future::Future,
     pin::pin,

@@ -91,6 +91,8 @@ export const SheetHost = Html.component({
               return [
                 alert(said.destructive ? "danger" : "plain", [
                   part.title(h.h2.class("alert-title")).children(said.title),
+                  said.name.length > 0 &&
+                    h.ul.class("alert-name").children(said.name.map((name, at) => h.li.key(String(at)).children(name))),
                   part.description(h.p).children(said.body),
                   ...said.notice.map((one) => h.p.key(one).class("alert-note").children(one)),
                   asks &&

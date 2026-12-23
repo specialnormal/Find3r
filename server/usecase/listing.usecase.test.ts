@@ -2,9 +2,10 @@ import { expect, it } from "@effect/vitest"
 import { DateTime, Deferred, Effect, Fiber, Layer, Queue, Redacted, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
+import { vi } from "vitest"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingId, ListingTarget, Revision, type Arrangement, type Listing } from "@/shared/dto/listing.dto"
@@ -41,7 +42,7 @@ const layer = ListingUsecaseLayer.pipe(Layer.provideMerge(base))
 const at = (prefix = "") => ({ remoteId, bucket, prefix: FolderPrefix.make(prefix) })
 const folder = (prefix = "") => ListingTarget.cases.Folder.make({ location: at(prefix) })
 const search = (start: string) => ListingTarget.cases.Search.make({ location: at(), start: KeyPrefix.make(start) })
-const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
 const unknown = ListingId.make("11111111-1111-4111-8111-111111111111")
 
 const seed = (object: ReadonlyArray<string | S3Seed>) =>
@@ -160,17 +161,25 @@ it.effect(
     Effect.gen(function* () {
       const listing = yield* ListingUsecase
       yield* seed(many(251_000))
-      const opened = yield* listing.open({ target: folder(), arrangement: byName })
+      const arrangement: Arrangement = { ...byName, group: GroupField.KIND }
+      const opened = yield* listing.open({ target: folder(), arrangement })
+      expect(opened).toMatchObject({ sorted: false, group: [] })
       const seen = yield* watch(opened.listingId)
-      expect(yield* seen.phase(ListingPhase.PAUSED)).toMatchObject({ loadedCount: ListingLimit.PAUSE, sorted: false })
-      // Sorting what is loaded is allowed; it stays labelled partial.
-      const sorted = yield* listing.arrange({ listingId: opened.listingId, arrangement: byName })
-      expect(sorted).toMatchObject({ phase: "paused", sorted: true, complete: false })
+      // What is loaded is sorted and grouped as soon as loading rests. It stays labelled partial.
+      const paused = yield* seen.phase(ListingPhase.PAUSED)
+      expect(paused).toMatchObject({ loadedCount: ListingLimit.PAUSE, sorted: true, complete: false })
+      expect(paused.group).toEqual([{ label: "Documents", count: ListingLimit.PAUSE }])
+      // Another view of the same folder is sorted for the same reason.
+      expect(yield* listing.open({ target: folder(), arrangement })).toMatchObject({ phase: "paused", sorted: true })
       const more = yield* listing.more({ listingId: opened.listingId })
       expect(more).toMatchObject({ phase: "loading" })
+      // The groups go in a revision of their own before the first new row can come.
+      const cleared = yield* seen.until(({ revision }) => revision > paused.revision)
+      expect(cleared).toMatchObject({ loadedCount: ListingLimit.PAUSE, sorted: false, group: [] })
       expect(yield* seen.until(({ loadedCount }) => loadedCount > ListingLimit.PAUSE)).toMatchObject({ sorted: false })
       const full = yield* seen.phase(ListingPhase.FULL)
       expect(full).toMatchObject({ loadedCount: ListingLimit.MAXIMUM, complete: false, sorted: true })
+      expect(full.group).toEqual([{ label: "Documents", count: ListingLimit.MAXIMUM }])
       expect(yield* listing.more({ listingId: opened.listingId })).toMatchObject({ phase: "full" })
       expect(yield* pageCall).toBe(250)
       yield* Fiber.interrupt(seen.fiber)
@@ -200,6 +209,122 @@ it.effect("sorts by every column with folders first and filters without regard t
     expect(yield* show({ field: SortField.KIND })).toEqual(["y", "z", "a.pdf", "b.txt", "C.txt"])
     expect(yield* show({ filter: "c" })).toEqual(["C.txt"])
     expect(yield* show({ filter: "none" })).toEqual([])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("groups rows after filtering, and leaves offsets, windows and frozen ranges to the rows alone", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* seed(["z/x", "b.txt", "a.jpg", "c.jpg", "d.txt", "e.zip"])
+    const arrangement: Arrangement = { ...byName, group: GroupField.KIND }
+    const opened = yield* listing.open({ target: folder(), arrangement })
+    const count = (state: Listing) => state.group.map((one) => [one.label, one.count])
+    expect(count(opened)).toEqual([
+      ["Folders", 1],
+      ["Images", 2],
+      ["Documents", 2],
+      ["Archives", 1]
+    ])
+    expect(yield* nameOf(opened)).toEqual(["z", "a.jpg", "c.jpg", "b.txt", "d.txt", "e.zip"])
+    // From the last image to the first document. The header between them is nothing that could be chosen.
+    const chosen = yield* listing.freeze({ ...opened, range: { start: 2, end: 4 } })
+    expect(yield* listing.expand(Selection.cases.Manifest.make({ manifestId: chosen.manifestId, except: [] }))).toEqual(
+      ["c.jpg", "b.txt"]
+    )
+    const { listingId } = opened
+    const down = { ...arrangement, field: SortField.KIND, order: SortOrder.DESCENDING }
+    const turned = yield* listing.arrange({ listingId, arrangement: down })
+    expect(count(turned).map(([label]) => label)).toEqual(["Folders", "Archives", "Documents", "Images"])
+    const filtered = yield* listing.arrange({ listingId, arrangement: { ...arrangement, filter: "jpg" } })
+    expect(count(filtered)).toEqual([["Images", 2]])
+    const none = yield* listing.arrange({ listingId, arrangement: { ...arrangement, filter: "nothing" } })
+    expect(none).toMatchObject({ rowCount: 0, sorted: true, group: [] })
+    expect((yield* listing.arrange({ listingId, arrangement: byName })).group).toEqual([])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("keeps the provider's order and shows no groups until loading rests", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* seed(many(2_500))
+    const arrangement: Arrangement = { ...byName, group: GroupField.NAME }
+    const { listingId } = yield* listing.open({ target: folder(), arrangement })
+    // Nobody watches, so more pages are still to come.
+    const idle = yield* listing.arrange({ listingId, arrangement: { ...arrangement, filter: "f1" } })
+    expect(idle).toMatchObject({ phase: "idle", sorted: false, group: [] })
+    expect(yield* nameOf(idle, 0, 3)).toEqual(["f1", "f10", "f100"])
+    yield* listing.arrange({ listingId, arrangement })
+    const seen = yield* watch(listingId)
+    const done = yield* seen.phase(ListingPhase.COMPLETE)
+    expect(done).toMatchObject({ sorted: true, group: [{ label: "F", count: 2_500 }] })
+    yield* Fiber.interrupt(seen.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
+/** Local time in Bangkok, the zone of `base`. */
+const local = (text: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(`${text}+07:00`))
+const dated = (name: string, text: string): S3Seed => ({ key: ObjectKey.make(name), modifiedEpoch: local(text) })
+const labelOf = (state: Listing) => state.group.map((one) => `${one.label} ${one.count}`)
+
+it.effect("names the days anew at midnight, under the same revision while no row moves", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* TestClock.setTime(local("2026-05-20T23:50:30"))
+    yield* seed([
+      dated("a", "2026-05-20T10:00"),
+      dated("b", "2026-05-19T10:00"),
+      dated("c", "2026-05-18T10:00"),
+      dated("d", "2026-05-20T09:00")
+    ])
+    const group = GroupField.MODIFIED
+    const newest: Arrangement = { ...byName, field: SortField.MODIFIED, order: SortOrder.DESCENDING, group }
+    const same = yield* listing.open({ target: folder(), arrangement: newest })
+    const moving = yield* listing.open({ target: folder(), arrangement: { ...byName, group } })
+    const other = yield* listing.open({ target: folder(), arrangement: { ...byName, group: GroupField.NAME } })
+    const today = ["Today 2", "Yesterday 1", "Previous 7 Days 1"]
+    expect([labelOf(same), labelOf(moving)]).toEqual([today, today])
+    const seen = [yield* watch(same.listingId), yield* watch(moving.listingId), yield* watch(other.listingId)] as const
+    yield* TestClock.adjust("9 minutes")
+    expect(yield* nameOf(same)).toEqual(["a", "d", "b", "c"])
+    yield* TestClock.adjust("30 seconds")
+
+    const tomorrow = ["Yesterday 2", "Previous 7 Days 2"]
+    const renamed = yield* seen[0].until((state) => labelOf(state)[0] === tomorrow[0])
+    expect([labelOf(renamed), renamed.revision]).toEqual([tomorrow, same.revision])
+    // A selection made before midnight still means the same rows.
+    expect(yield* nameOf(same)).toEqual(["a", "d", "b", "c"])
+    const moved = yield* seen[1].until((state) => labelOf(state)[0] === tomorrow[0])
+    expect(labelOf(moved)).toEqual(tomorrow)
+    // b and c share a group now and are sorted by name inside it, which moves no row here.
+    expect(moved.revision).toBe(moving.revision)
+    const still = yield* listing.arrange({ listingId: other.listingId, arrangement: byName })
+    expect(still.revision).toBe(other.revision + 1)
+    yield* Fiber.interruptAll(seen.map(({ fiber }) => fiber))
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("takes a new revision at midnight only when joining two days moves a row", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* TestClock.setTime(local("2026-05-20T22:00"))
+    yield* seed([dated("a", "2026-05-18T10:00"), dated("b", "2026-05-19T10:00"), dated("c", "2026-05-20T10:00")])
+    const arrangement: Arrangement = { ...byName, group: GroupField.MODIFIED }
+    const opened = yield* listing.open({ target: folder(), arrangement })
+    const seen = yield* watch(opened.listingId)
+    yield* seen.phase(ListingPhase.COMPLETE)
+    expect(yield* nameOf(opened)).toEqual(["c", "b", "a"])
+    yield* TestClock.adjust("2 hours")
+    const next = yield* seen.until((state) => labelOf(state).length === 2)
+    expect([labelOf(next), next.revision]).toEqual([["Yesterday 1", "Previous 7 Days 2"], opened.revision + 1])
+    expect(yield* nameOf(next)).toEqual(["c", "a", "b"])
+    yield* Fiber.interrupt(seen.fiber)
+
+    // Nobody watches over the next two midnights, so the first look afterwards puts it right.
+    yield* TestClock.adjust("2 days")
+    yield* listing.window({ ...next, offset: 0, limit: 1 })
+    const back = yield* watch(opened.listingId)
+    expect(labelOf(yield* Queue.take(back.state))).toEqual(["Previous 7 Days 3"])
+    yield* Fiber.interrupt(back.fiber)
   }).pipe(Effect.provide(layer))
 )
 
@@ -242,6 +367,65 @@ it.effect("finds a row by key and by the start of its name", () =>
       _tag: "RevisionStale",
       current: opened.revision
     })
+  }).pipe(Effect.provide(layer))
+)
+
+const keyOf = (name: ReadonlyArray<string>) => name.map((one) => ObjectKey.make(one))
+
+it.effect("finds many rows of one revision in one pass", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* seed(["b", "a", "Card", "car"])
+    const { listingId, revision } = yield* listing.open({ target: folder(), arrangement: byName })
+    const key = keyOf(["car", "gone", "b", "car", "a"])
+    expect(yield* listing.check({ listingId, revision, key })).toEqual({
+      listingId,
+      revision,
+      offset: [2, null, 1, 2, 0],
+      finished: true
+    })
+    const filtered = yield* listing.arrange({ listingId, arrangement: { ...byName, filter: "car" } })
+    expect(yield* listing.check({ ...filtered, key })).toMatchObject({ offset: [0, null, null, 0, null] })
+    expect(yield* Effect.flip(listing.check({ listingId, revision, key }))).toMatchObject({
+      _tag: "RevisionStale",
+      current: filtered.revision
+    })
+    yield* listing.close({ listingId })
+    expect(yield* Effect.flip(listing.check({ ...filtered, key }))).toMatchObject({ _tag: "ListingExpired" })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("tells a row that is not there from one that is not there yet", () =>
+  Effect.gen(function* () {
+    const [listing, memory] = [yield* ListingUsecase, yield* S3Memory]
+    yield* seed(many(3_000))
+    const target = folder()
+    const opened = yield* listing.open({ target, arrangement: byName })
+    const key = keyOf(["f0", "f2999", "new"])
+    const check = ({ listingId, revision }: Listing) =>
+      Effect.map(listing.check({ listingId, revision, key }), ({ finished, offset }) => [finished, ...offset])
+    // Nobody watches yet, so the load rests although more is there.
+    expect(yield* check(opened)).toEqual([false, 0, null, null])
+    const seen = yield* watch(opened.listingId)
+    const done = yield* seen.phase(ListingPhase.COMPLETE)
+    expect(yield* check(done)).toEqual([true, 0, 2_999, null])
+
+    // Our own change is known before it is read, and until then the old rows answer.
+    yield* seed([...many(3_000), "new"])
+    const hold = yield* Deferred.make<void>()
+    yield* memory.before("listObject", Deferred.await(hold))
+    yield* listing.invalidate(target.location)
+    expect(yield* check(done)).toEqual([false, 0, 2_999, null])
+    yield* Deferred.succeed(hold, undefined)
+    const next = yield* seen.until(({ complete, rowCount }) => complete && rowCount === 3_001)
+    expect(yield* check(next)).toEqual([true, 0, 2_999, 3_000])
+
+    // A page that failed proves nothing about the rows it had.
+    yield* memory.fail({ after: 0 })
+    yield* Effect.ignore(listing.refresh(next))
+    const failed = yield* seen.phase(ListingPhase.FAILED)
+    expect((yield* check(failed))[0]).toBe(false)
+    yield* Fiber.interrupt(seen.fiber)
   }).pipe(Effect.provide(layer))
 )
 
@@ -358,6 +542,8 @@ it.effect("reports a failed page, keeps the rows and recovers on refresh", () =>
     const seen = yield* watch(opened.listingId)
     expect(yield* seen.phase(ListingPhase.FAILED)).toMatchObject({
       loadedCount: 1_000,
+      // Nothing more comes by itself, so the rows are put in order.
+      sorted: true,
       failure: { reason: ProviderReason.UNREACHABLE }
     })
     const { listingId } = opened
@@ -404,7 +590,7 @@ it.effect("evicts the least recent unwatched listing and never a watched one", (
 
     const d = yield* load("d")
     const crowded = yield* d.phase(ListingPhase.CROWDED)
-    expect(crowded.loadedCount).toBe(1_000)
+    expect(crowded).toMatchObject({ loadedCount: 1_000, sorted: true })
     // A reload that does not fit beside its old rows takes their place.
     yield* listing.refresh(a)
     yield* a.until(({ rowCount }) => rowCount < 1_700)
@@ -496,6 +682,120 @@ it.effect("freezes exactly the rows shown, whatever loads or changes later", () 
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("gives an equal arrangement no new revision, so that a selection outlives it", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* seed(many(20_000))
+    const { listingId } = yield* listing.open({ target: folder(), arrangement: byName })
+    const seen = yield* watch(listingId)
+    const opened = yield* seen.phase(ListingPhase.COMPLETE)
+    const all = yield* listing.freeze({ ...opened, range: null })
+    expect(yield* listing.arrange({ listingId, arrangement: { ...byName } })).toEqual(opened)
+    expect(yield* listing.freeze({ ...opened, range: null })).toMatchObject({ count: all.count })
+
+    // Asked for again while it is still being sorted, as by a client that heard nothing.
+    const down = { ...byName, order: SortOrder.DESCENDING }
+    const [first, second] = yield* Effect.all(
+      [listing.arrange({ listingId, arrangement: down }), listing.arrange({ listingId, arrangement: { ...down } })],
+      { concurrency: 2 }
+    )
+    expect(second).toEqual(first)
+    expect([first.revision, yield* nameOf(second, 0, 1)]).toEqual([opened.revision + 1, ["f19999"]])
+
+    // Whoever asked may go before it is sorted. The next one must not get the old order under the new name.
+    const gone = yield* Effect.forkChild(listing.arrange({ listingId, arrangement: byName }))
+    yield* Effect.yieldNow
+    yield* Fiber.interrupt(gone)
+    const again = yield* listing.arrange({ listingId, arrangement: byName })
+    expect([again.arrangement, yield* nameOf(again, 0, 1)]).toEqual([byName, ["f0"]])
+    yield* Fiber.interrupt(seen.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
+// Turns of the event loop into the sorting of a reload. The last ones fall just before its rows become the shown ones.
+it.effect.each([5, 25, 36, 37, 38, 39])(
+  "answers for one revision with the same rows, rearranged at turn %i",
+  (moment) =>
+    Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      const more = many(20_000)
+      yield* seed(more)
+      const target = folder()
+      const { listingId } = yield* listing.open({ target, arrangement: byName })
+      const watched = yield* watch(listingId)
+      yield* watched.phase(ListingPhase.COMPLETE)
+      const other = yield* Effect.forEach([1, 2, 3], () => listing.open({ target, arrangement: byName }))
+      const view = [listingId, ...other.map((one) => one.listingId)]
+
+      /** The first row of every revision that anybody could see. */
+      const seen = new Map<string, ReadonlyArray<string>>()
+      const look = Effect.fnUntraced(
+        function* (id: ListingId) {
+          const range = { start: 0, end: 1 }
+          const asked = yield* Effect.flip(listing.freeze({ listingId: id, revision: Revision.make(1_000_000), range }))
+          if (asked._tag !== "RevisionStale") return yield* Effect.die(asked)
+          const revision = Revision.make(asked.current)
+          const note = (key: ReadonlyArray<string>) => {
+            const name = `${view.indexOf(id)} at ${revision}`
+            const known = seen.get(name) ?? key
+            seen.set(name, known)
+            expect(key, name).toEqual(known)
+          }
+          const { row } = yield* listing.window({ listingId: id, revision, offset: 0, limit: 1 })
+          note(row.map(({ key }) => key))
+          const { manifestId } = yield* listing.freeze({ listingId: id, revision, range })
+          note(yield* listing.expand({ _tag: "Manifest", manifestId, except: [] }))
+          const seek = { _tag: "Key", key: ObjectKey.make(row[0]?.key ?? "") } as const
+          expect((yield* listing.locate({ listingId: id, revision, seek })).offset).toBe(0)
+        },
+        Effect.catchTag(["RevisionStale"], () => Effect.void)
+      )
+
+      yield* seed([...more, "a"])
+      const last = 2 * (yield* pageCall) + 1
+      let busy = true
+      const done = watched.until(({ complete, rowCount }) => complete && rowCount === 20_001)
+      const reading = yield* Effect.forkChild(Effect.tap(done, () => Effect.sync(() => (busy = false))))
+      yield* Effect.forkChild(listing.refresh({ listingId }))
+      let sorting = 0
+      while (busy) {
+        // The last page is in and the orders are being worked out.
+        if ((yield* pageCall) === last && ++sorting === moment) {
+          for (const id of view.slice(1, 3)) {
+            const arrangement = { ...byName, group: GroupField.NAME, filter: id === view[1] ? "" : "f" }
+            yield* Effect.forkChild(listing.arrange({ listingId: id, arrangement }))
+          }
+        }
+        yield* Effect.forEach(view, look, { discard: true })
+        yield* Effect.yieldNow
+      }
+      yield* Fiber.join(reading)
+      expect(sorting).toBeGreaterThanOrEqual(moment)
+      // Every view was seen before and after.
+      expect(seen.size).toBeGreaterThanOrEqual(2 * view.length)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+)
+
+it.effect("never sorts so much at once that other requests wait", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    // Every kind has a name of its own.
+    yield* seed(Array.from({ length: 20_000 }, (_, index) => `f.x${index}`))
+    const { listingId } = yield* listing.open({ target: folder(), arrangement: byName })
+    yield* (yield* watch(listingId)).phase(ListingPhase.COMPLETE)
+    const sort = vi.spyOn(Array.prototype, "sort")
+    yield* Effect.addFinalizer(() => Effect.sync(() => sort.mockRestore()))
+    const longest = Effect.fnUntraced(function* (arrangement: Arrangement) {
+      sort.mockClear()
+      const { group } = yield* listing.arrange({ listingId, arrangement })
+      return { group, size: Math.max(...sort.mock.contexts.map((list) => (Array.isArray(list) ? list.length : 0))) }
+    })
+    expect((yield* longest({ ...byName, field: SortField.KIND })).size).toBeLessThanOrEqual(1_024)
+    const grouped = yield* longest({ ...byName, group: GroupField.KIND })
+    expect(grouped.size).toBeLessThanOrEqual(1_024)
+  }).pipe(Effect.scoped, Effect.provide(layer))
+)
+
 it.effect("says when the provider holds more than was selected", () =>
   Effect.gen(function* () {
     const listing = yield* ListingUsecase
@@ -515,7 +815,7 @@ it.effect(
       const seen = yield* watch(listingId)
       yield* seen.phase(ListingPhase.COMPLETE)
       const by = (order: SortOrder) =>
-        listing.arrange({ listingId, arrangement: { field: SortField.SIZE, order, filter: "f1" } })
+        listing.arrange({ listingId, arrangement: { ...byName, field: SortField.SIZE, order, filter: "f1" } })
       const first = yield* Effect.forkChild(by(SortOrder.ASCENDING), { startImmediately: true })
       const last = yield* listing.arrange({ listingId, arrangement: { ...byName, order: SortOrder.DESCENDING } })
       yield* Fiber.join(first)

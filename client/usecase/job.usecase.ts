@@ -5,7 +5,7 @@ import { ConflictPolicy } from "@/shared/config/transfer.config"
 import type { Job, JobPlan, JobRequest } from "@/shared/dto/job.dto"
 import { Location } from "@/shared/dto/object.dto"
 
-import { CountText, ItemText, SizeText } from "./format.usecase"
+import { CountText, ItemText, ShortName, SizeText } from "./format.usecase"
 import { PlaceName } from "./place.usecase"
 import { Choice } from "./selection.usecase"
 
@@ -38,6 +38,8 @@ const notice = {
 export interface Confirmation {
   readonly title: string
   readonly body: string
+  /** A line for each of the first names, and one that counts the rest. A single item is in the title already. */
+  readonly name: ReadonlyArray<string>
   readonly notice: ReadonlyArray<string>
   readonly button: string
   readonly destructive: boolean
@@ -46,19 +48,28 @@ export interface Confirmation {
   readonly conflictMore: number
 }
 
-const quoted = ({ count, label }: JobPlan) => (count === 1 ? `“${label}”` : label)
+const quoted = ({ label, rootCount }: JobPlan) => (rootCount === 1 ? `“${label}”` : label)
 
-/** The words of the confirmation. Every number comes from the frozen plan, never from the screen. */
+const nameOf = ({ root, rootCount }: JobPlan): ReadonlyArray<string> => {
+  if (rootCount <= 1 || root.length === 0) return []
+  const known = root.map((one) => `“${ShortName(one)}”`)
+  return rootCount > root.length ? [...known, `and ${CountText(rootCount - root.length)} more`] : known
+}
+
+/** The words of the confirmation. They come from the frozen plan, never from the screen. */
 export const ConfirmationOf = (plan: JobPlan, target: Location | null): Confirmation => {
   const { button } = verb[plan.kind]
   const destructive = plan.kind === JobKind.DELETE
   const size = plan.size > 0 ? ` (${SizeText(plan.size)})` : ""
   const place = target ? ` to “${PlaceName(target)}”` : ""
+  // The question counts a folder as one item. Without a word, a larger number here would seem to contradict it.
+  const inside = plan.count > plan.rootCount ? "With everything inside, " : ""
   return {
     title: `${button} ${quoted(plan)}${place}?`,
     body: destructive
-      ? `${plan.count === 1 ? "1 item" : ItemText(plan.count)}${size} will be deleted from the bucket. You cannot undo this.`
-      : `${ItemText(plan.count)}${size}.`,
+      ? `${inside}${ItemText(plan.count)}${size} will be deleted from the bucket. You cannot undo this.`
+      : `${inside}${ItemText(plan.count)}${size}.`,
+    name: nameOf(plan),
     notice: plan.notice.map((item) => notice[item]),
     button,
     destructive,

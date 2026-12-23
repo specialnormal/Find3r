@@ -4,7 +4,7 @@ import { Digest, SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { JobState } from "@/shared/config/job.config"
-import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
@@ -12,6 +12,7 @@ import { BucketName, EncodeKey, EntryName, FolderPrefix, ObjectKey } from "@/sha
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory } from "../adapter/s3.memory.adapter"
+import { GiftAbsentLayer } from "../repository/gift.repository"
 import { JobMemoryLayer } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { PathAbsentLayer } from "../repository/path.repository"
@@ -59,6 +60,7 @@ const world = Layer.mergeAll(JobUsecaseLayer, ObjectUsecaseLayer, PreviewUsecase
       ObjectMemoryLayer,
       JobMemoryLayer,
       PathAbsentLayer,
+      GiftAbsentLayer,
       SecureRandom.layerWebCrypto,
       Digest.layerWebCrypto,
       DateTime.layerCurrentZoneNamed("Asia/Bangkok")
@@ -262,7 +264,7 @@ within(
     const [listing, object, preview] = [yield* ListingUsecase, yield* ObjectUsecase, yield* PreviewUsecase]
     const { listingId } = yield* listing.open({
       target: { _tag: "Folder", location: to(r2, `${composed}/`) },
-      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
     })
     const shown = yield* listing.watch({ listingId }).pipe(
       Stream.takeUntil(({ complete }) => complete),

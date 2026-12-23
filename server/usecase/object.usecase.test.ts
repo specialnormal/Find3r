@@ -4,7 +4,7 @@ import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, EntryName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingTarget } from "@/shared/dto/listing.dto"
@@ -109,7 +109,7 @@ check(
     const listing = yield* ListingUsecase
     const { listingId } = yield* listing.open({
       target: ListingTarget.cases.Folder.make({ location: { remoteId, bucket, prefix: FolderPrefix.make("") } }),
-      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
     })
     const seen: number[] = []
     yield* Effect.forkChild(

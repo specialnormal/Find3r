@@ -1,7 +1,7 @@
 import { Effect, Layer, Option } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
-import { TransferUsecase, type Content } from "@/server/usecase/transfer.usecase"
+import { MayResume, TransferUsecase, type Content } from "@/server/usecase/transfer.usecase"
 import { ProviderReason } from "@/shared/config/error.config"
 import { InlineType } from "@/shared/config/preview.config"
 import { HttpRoute, TransferLimit } from "@/shared/config/transfer.config"
@@ -66,7 +66,6 @@ export const ContentControllerLayer = Layer.effectDiscard(
         const range = Option.fromUndefinedOr(request.headers["range"])
         const version = request.headers["if-range"]
         if (version === undefined || Option.isNone(range)) return answer(yield* transfer.open(query, range))
-        // A browser resuming a download would otherwise join the halves of two different versions.
         const whole = transfer.open(query, Option.none())
         const content = yield* transfer.open(query, range).pipe(
           Effect.catchIf(
@@ -74,7 +73,7 @@ export const ContentControllerLayer = Layer.effectDiscard(
             () => whole
           )
         )
-        return answer(content.etag === version || Option.isNone(content.range) ? content : yield* whole)
+        return answer(MayResume(content, version) || Option.isNone(content.range) ? content : yield* whole)
       }).pipe(Effect.catch(ToFailure))
     )
 

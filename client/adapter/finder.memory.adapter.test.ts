@@ -12,7 +12,7 @@ import { QuestionId } from "@/shared/dto/question.dto"
 import { FinderClient } from "./finder.adapter"
 import { FinderMemory, FinderMemoryLayer, ObjectRow, SampleLocation } from "./finder.memory.adapter"
 
-const arrangement = { field: "name", order: "ascending", filter: "" } as const
+const arrangement = { field: "name", order: "ascending", filter: "", group: "none" } as const
 const target = ListingTarget.cases.Folder.make({ location: SampleLocation })
 const jobId = JobId.make("3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
 const { bucket, remoteId } = SampleLocation
@@ -29,7 +29,7 @@ it.effect("opens, windows, sorts, filters and locates rows", () =>
     expect(row.map(({ name }) => name)).toEqual(["trip", expect.stringMatching(/^a-very-long/)])
     const next = yield* client.ListingArrange({
       listingId,
-      arrangement: { field: "size", order: "descending", filter: "A" }
+      arrangement: { field: "size", order: "descending", filter: "A", group: "none" }
     })
     expect([next.revision, next.rowCount]).toEqual([2, 2])
     expect(yield* tagOf(client.ListingWindow({ listingId, revision, offset: 0, limit: 1 }))).toBe("RevisionStale")
@@ -43,6 +43,14 @@ it.effect("opens, windows, sorts, filters and locates rows", () =>
     expect(yield* client.ListingLocate({ listingId, revision: next.revision, seek: key })).toMatchObject({
       offset: null
     })
+    const check = { listingId, revision: next.revision, key: [ObjectKey.make("none"), ObjectKey.make("a.txt")] }
+    expect(yield* client.ListingCheck(check)).toEqual({
+      listingId,
+      revision: next.revision,
+      offset: [null, 1],
+      finished: true
+    })
+    expect(yield* tagOf(client.ListingCheck({ ...check, revision }))).toBe("RevisionStale")
     expect(yield* client.ListingMore({ listingId })).toEqual(next)
     yield* client.ListingClose({ listingId })
     expect(yield* tagOf(client.ListingMore({ listingId }))).toBe("ListingExpired")

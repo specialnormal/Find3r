@@ -148,6 +148,10 @@ impl<R: Row + Clone> Selection<R> {
             .map(|(key, _)| key.clone())
             .collect()
     }
+    /// Whether a row is picked by its name.
+    pub fn names(&self, key: &str) -> bool {
+        self.row.contains_key(key)
+    }
     /// Lets go of a row that is not in the listing any more.
     pub fn forget(&mut self, key: &str) {
         self.row.remove(key);
@@ -198,9 +202,24 @@ impl<R: Row + Clone> Selection<R> {
             }
             self.row.insert(key.into(), Self::pick(listing, index, row));
         }
-        self.anchor = Self::mark(listing, index, key);
-        self.cursor = self.anchor.clone();
+        // Nobody sees a cursor on a row that is not selected any more, so it goes to one that is.
+        let index = self.nearest(listing, index).unwrap_or(index);
+        if let Some(row) = listing.row(index) {
+            self.anchor = Self::mark(listing, index, row.key());
+            self.cursor = self.anchor.clone();
+        }
         true
+    }
+    /// The closest selected row, the one itself first.
+    fn nearest(&self, listing: &Listing<R>, index: usize) -> Option<usize> {
+        let has = |at: &usize| {
+            let row = listing.row(*at);
+            row.is_some_and(|row| self.has(listing, *at, row.key()))
+        };
+        (0..listing.count())
+            .flat_map(|away| [index.checked_sub(away), index.checked_add(away)])
+            .flatten()
+            .find(has)
     }
 
     /// Selects from the anchor to `index`. A range that is too long, or not fully held here,
@@ -270,16 +289,6 @@ impl<R: Row + Clone> Selection<R> {
             }
         }
     }
-
-    /// Where an arrow key goes: `step` rows from the cursor, or an end when there is none.
-    pub fn target(&self, listing: &Listing<R>, step: isize) -> Option<usize> {
-        let last = listing.count().checked_sub(1)?;
-        Some(match self.at(listing) {
-            Some(at) => at.saturating_add_signed(step).min(last),
-            None if step < 0 => last,
-            None => 0,
-        })
-    }
 }
 
 #[cfg(test)]
@@ -325,6 +334,9 @@ mod test {
         assert_eq!(keys(&selection), ["a", "b"]);
         selection.toggle(&listing, 0);
         assert_eq!(selection.only().unwrap(), "b");
+        assert_eq!(selection.cursor(), Some("b"), "the next arrow starts there");
+        selection.toggle(&listing, 1);
+        assert_eq!(selection.cursor(), Some("b"), "nothing else is selected");
         selection.set(&listing, 2);
         assert_eq!(keys(&selection), ["c"]);
     }
@@ -395,7 +407,7 @@ mod test {
         sorted.accept(2, 0, ["z", "a", "b"].map(String::from).into());
         assert!(!selection.settle(&sorted));
         assert!(selection.has(&sorted, 1, "a"));
-        assert_eq!(selection.target(&sorted, 1), Some(2));
+        assert_eq!(selection.at(&sorted), Some(1));
 
         selection.freeze(manifest(0..3));
         assert!(selection.settle(&sorted));
@@ -456,14 +468,5 @@ mod test {
         assert_eq!(selection.count(), 1_000);
         assert!(!selection.toggle(&listing, 1_500));
         assert_eq!(selection.extend(&listing, 1_000), Err(0..1_001));
-    }
-
-    #[test]
-    fn the_first_arrow_starts_at_the_nearest_end() {
-        let listing = listing(&["a", "b", "c"]);
-        let selection = Selection::<String>::default();
-        assert_eq!(selection.target(&listing, 1), Some(0));
-        assert_eq!(selection.target(&listing, -1), Some(2));
-        assert_eq!(selection.target(&Listing::default(), 1), None);
     }
 }

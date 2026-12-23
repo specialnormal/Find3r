@@ -2,14 +2,15 @@
 //! `deploy/drive.sh` uses it, because sending keys from outside needs a permission only the user can grant.
 use crate::{
     action,
-    contract::{Job, JobState, PRESET, Remote},
+    contract::{Job, JobState, Listing, ListingPhase, PRESET},
     finder::Finder,
-    mac,
+    mac::{self, Held, Pointer},
+    pane::Pane,
     state::{job, place::Place},
-    view::sheet::Sheet,
+    view::{sheet::Sheet, tone},
 };
 use gpui::{prelude::*, *};
-use gpui_component::Root;
+use gpui_component::{Root, Theme, ThemeMode};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -86,7 +87,12 @@ impl Stage<'_> {
         while !self.act(|finder, _, _| done(finder))? {
             if Instant::now() > end {
                 let seen = self.act(|finder, _, _| {
-                    format!("{:?} {:?} {:?}", finder.status(), finder.note, finder.fault)
+                    format!(
+                        "{:?} {:?} {:?}",
+                        finder.status(),
+                        finder.note,
+                        finder.pane().fault
+                    )
                 })?;
                 return Err(format!("nothing happened; the window says {seen}"));
             }
@@ -105,6 +111,24 @@ impl Stage<'_> {
             window.dispatch_keystroke(key, cx);
         })
     }
+    /// The pointer goes through AppKit, as a person's does.
+    async fn mouse(
+        &mut self,
+        kind: Pointer,
+        x: &str,
+        y: &str,
+        held: Held,
+    ) -> std::result::Result<(), String> {
+        let read = |text: &str| text.parse::<f64>().map_err(|_| "a bad place");
+        let (x, y) = (read(x)?, read(y)?);
+        let height = self.act(|_, window, _| f64::from(window.viewport_size().height))?;
+        mac::point(kind, x, height - y, held);
+        self.cx
+            .background_executor()
+            .timer(Duration::from_millis(60))
+            .await;
+        Ok(())
+    }
     async fn shot(&mut self, path: &str) -> std::result::Result<(), String> {
         // Two frames, so that the picture shows the state just reached.
         self.cx
@@ -112,6 +136,15 @@ impl Stage<'_> {
             .timer(Duration::from_millis(40))
             .await;
         mac::capture(Path::new(path))
+    }
+
+    fn go(&mut self, remote: &str, bucket: &str, prefix: &str) -> std::result::Result<(), String> {
+        self.act(|finder, _, cx| {
+            let known = finder.remote.iter().find(|one| one.name() == remote);
+            if let Some(id) = known.map(|one| one.id().to_owned()) {
+                finder.go(Place::bucket(&id, bucket).folder(prefix), cx);
+            }
+        })
     }
 
     async fn step(&mut self, word: &[&str]) -> std::result::Result<(), String> {
@@ -159,17 +192,21 @@ impl Stage<'_> {
                 })
                 .await
             }
+            // A folder too large to be read whole stops at its pause.
+            ["open", remote, bucket] => {
+                self.go(remote, bucket, "")?;
+                self.until(|finder| {
+                    let paused = |meta: &Listing| meta.phase == ListingPhase::Paused;
+                    finder.pane().meta.as_ref().is_some_and(paused)
+                })
+                .await
+            }
             ["go", remote, bucket, prefix, count] => {
                 let count: usize = count.parse().map_err(|_| "a bad count")?;
-                self.act(|finder, _, cx| {
-                    let id = finder.remote.iter().find(|one| one.name() == *remote).map(Remote::id).map(str::to_owned);
-                    if let Some(id) = id {
-                        finder.go(Place::bucket(&id, bucket).folder(prefix), cx);
-                    }
-                })?;
+                self.go(remote, bucket, prefix)?;
                 self.until(|finder| {
-                    finder.listing.count() == count
-                        && finder.meta.as_ref().is_some_and(|meta| meta.complete)
+                    finder.pane().listing.count() == count
+                        && finder.pane().meta.as_ref().is_some_and(|meta| meta.complete)
                 })
                 .await
             }
@@ -201,7 +238,7 @@ impl Stage<'_> {
             ["rows", count] => {
                 let count: usize = count.parse().map_err(|_| "a bad count")?;
                 self.until(|finder| {
-                    finder.listing.count() == count && finder.meta.as_ref().is_some_and(|meta| meta.complete)
+                    finder.pane().listing.count() == count && finder.pane().meta.as_ref().is_some_and(|meta| meta.complete)
                 })
                 .await
             }
@@ -211,6 +248,67 @@ impl Stage<'_> {
                 Ok(())
             }
             ["shot", path] => self.shot(path).await,
+            ["size", wide, high] => {
+                let read = |text: &str| text.parse::<f32>().map_err(|_| "a bad size");
+                let size = size(px(read(wide)?), px(read(high)?));
+                self.send(|window, _| window.resize(size))
+            }
+            ["look", look] => {
+                let mode = if *look == "dark" { ThemeMode::Dark } else { ThemeMode::Light };
+                self.send(|window, cx| {
+                    Theme::change(mode, Some(window), cx);
+                    tone::apply(cx);
+                    window.refresh();
+                })
+            }
+            // Every column has its rows, or a reason for having none.
+            ["still"] => {
+                self.until(|finder| {
+                    let still = |pane: &Pane| {
+                        let held = pane.listing.count() == 0 || pane.listing.row(0).is_some();
+                        !pane.opening && held
+                    };
+                    finder.pane.iter().all(still)
+                })
+                .await
+            }
+            // A command by its name, as from the menu bar.
+            ["do", name] => self.send(|window, cx| {
+                if let Ok(action) = cx.build_action(&format!("find3r::{name}"), None) {
+                    window.dispatch_action(action, cx);
+                }
+            }),
+            ["press", x, y] => self.mouse(Pointer::Press, x, y, Held::Nothing).await,
+            ["release", x, y] => self.mouse(Pointer::Release, x, y, Held::Nothing).await,
+            ["menu", x, y] => {
+                self.mouse(Pointer::Press, x, y, Held::Control).await?;
+                self.mouse(Pointer::Release, x, y, Held::Control).await
+            }
+            ["move", x, y] => self.mouse(Pointer::Move, x, y, Held::Nothing).await,
+            ["drag", x, y] => self.mouse(Pointer::Drag, x, y, Held::Nothing).await,
+            ["drag", x, y, "option"] => self.mouse(Pointer::Drag, x, y, Held::Option).await,
+            // The gallery has an answer for the selected file.
+            ["large"] => {
+                self.until(|finder| {
+                    let large = finder.large.as_ref();
+                    large.is_some_and(|large| !matches!(large.stage, crate::gallery::Stage::Waiting))
+                })
+                .await
+            }
+            // Opens the details of the newest job.
+            ["detail"] => {
+                self.act(|finder, _, cx| {
+                    if let Some(id) = finder.board.job().first().map(|job| job.job_id.clone()) {
+                        finder.toggle_report(&id, cx);
+                    }
+                })
+            }
+            // Only the scripted helper understands these.
+            ["steer", tag, payload] => {
+                let payload = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+                let call = self.act(|finder, _, _| finder.client.service().call(tag, payload))?;
+                call.await.map(drop).map_err(|failure| format!("{failure:?}"))
+            }
             _ => Err("unknown command or argument".into()),
         }
     }

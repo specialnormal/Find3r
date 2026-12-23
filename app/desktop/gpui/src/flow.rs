@@ -2,7 +2,8 @@
 use crate::{
     client::{self, Feed},
     contract::*,
-    finder::Finder,
+    finder::{Finder, Report},
+    picture,
     state::{job, text},
     view::{
         form::{Form, Outcome},
@@ -12,7 +13,7 @@ use crate::{
     wire::Failure,
 };
 use gpui::{prelude::*, *};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
 /// The most paths one upload job takes.
@@ -48,6 +49,14 @@ impl Finder {
         };
         let feed = self.client.path_plan(&id, &request);
         self.prepare(id, kind, feed, cx);
+    }
+    /// The same choice with its rows as they are listed here. The question names the first ones.
+    pub(crate) fn listed(&self, mut source: JobSource) -> JobSource {
+        if let Picked::Pick { key } = &mut source.selection {
+            let listing = &self.pane().listing;
+            key.sort_by_cached_key(|key| listing.find(key).unwrap_or(usize::MAX));
+        }
+        source
     }
 
     /// Counts, then asks or starts. Dropping the sheet drops the task, which drops the plan.
@@ -144,7 +153,23 @@ impl Finder {
 
     pub fn jobs(&mut self, job: Vec<Job>, cx: &mut Context<Self>) {
         let before = self.board.asked();
+        let count = |job: &Job| job.failed_count + job.skipped_count + job.kept_count;
+        let old: Vec<_> = self
+            .board
+            .job()
+            .iter()
+            .map(|job| (job.job_id.clone(), count(job)))
+            .collect();
         let done = self.board.replace(job);
+        self.report
+            .retain(|id, _| self.board.job().iter().any(|job| job.job_id == *id));
+        // Open details follow a job that goes on.
+        for job in self.board.job() {
+            let same = |(id, before): &(String, u64)| *id == job.job_id && *before == count(job);
+            if self.report.contains_key(&job.job_id) && !old.iter().any(same) {
+                self.ask_report(job.job_id.clone(), cx);
+            }
+        }
         if self
             .board
             .asked()
@@ -168,6 +193,23 @@ impl Finder {
             self.reload(cx);
         }
         cx.notify();
+    }
+
+    /// Shows or hides what a job could not do, item by item.
+    pub fn toggle_report(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.report.remove(id).is_none() {
+            self.report.insert(id.to_owned(), Report::Loading);
+            self.ask_report(id.to_owned(), cx);
+        }
+        cx.notify();
+    }
+    fn ask_report(&self, id: String, cx: &mut Context<Self>) {
+        self.ask(self.client.job_report(&id), cx, move |this, reply, _| {
+            // Hidden again, or the job is gone.
+            if let Some(report) = this.report.get_mut(&id) {
+                *report = reply.map_or(Report::Failed, Report::Ready);
+            }
+        });
     }
 
     pub fn act(&mut self, id: &str, action: JobAction, cx: &mut Context<Self>) {
@@ -228,6 +270,7 @@ impl Finder {
             return;
         }
         if let Some(source) = self.source() {
+            let source = self.listed(source);
             self.plan(JobRequest::Delete { source }, cx);
         }
     }
@@ -254,25 +297,36 @@ impl Finder {
     // Files on this Mac
 
     pub fn choose_upload(&mut self, cx: &mut Context<Self>) {
-        if self.location().is_none() {
+        // Another folder may be open by the time the files are chosen.
+        let Some(target) = self.location() else {
             return;
-        }
-        let path = cx.prompt_for_paths(PathPromptOptions {
+        };
+        let option = PathPromptOptions {
             files: true,
             directories: true,
             multiple: true,
             prompt: Some("Upload".into()),
-        });
+        };
+        let path = (self.outside.choose)(option, cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = path.await {
-                let _ = this.update(cx, |this, cx| this.upload(path, cx));
+            if let Some(path) = path.await {
+                let _ = this.update(cx, |this, cx| this.upload_into(Some(target), path, cx));
             }
         })
         .detach();
     }
     pub fn upload(&mut self, path: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.upload_into(self.location(), path, cx)
+    }
+    /// Uploads into the folder that files were chosen for or dropped on.
+    pub fn upload_into(
+        &mut self,
+        target: Option<Location>,
+        path: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
-        let Some(target) = self.location() else {
+        let Some(target) = target else {
             self.note = Some("Open a bucket to upload into.".into());
             return;
         };
@@ -294,15 +348,18 @@ impl Finder {
         if !self.ready(cx) {
             return;
         }
-        let Some(source) = self.source() else { return };
-        let path = cx.prompt_for_paths(PathPromptOptions {
+        let Some(source) = self.source().map(|source| self.listed(source)) else {
+            return;
+        };
+        let option = PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Download Here".into()),
-        });
+        };
+        let path = (self.outside.choose)(option, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = path.await else {
+            let Some(path) = path.await else {
                 return;
             };
             let Some(directory) = path.first().and_then(|path| path.to_str()) else {
@@ -342,8 +399,8 @@ impl Finder {
     // Quick Look
 
     pub fn toggle_look(&mut self, cx: &mut Context<Self>) {
-        if self.look.take().is_some() {
-            self.look_task = None;
+        if self.look.is_some() {
+            self.put_look(None, cx);
         } else if self.selection.only().is_some() && self.location().is_some() {
             self.look = Some(Look::default());
             self.relook(cx);
@@ -351,6 +408,17 @@ impl Finder {
         cx.notify();
     }
 
+    /// The only way Quick Look changes, so that no image outlives its turn. Closing it ends what was on its way.
+    pub(crate) fn put_look(&mut self, next: Option<Look>, cx: &mut Context<Self>) {
+        if next.is_none() {
+            self.look_task = None;
+        }
+        let old = std::mem::replace(&mut self.look, next);
+        if let Some(Scene::Image(image)) = old.map(|look| look.scene) {
+            picture::release(image, cx);
+        }
+        cx.notify();
+    }
     /// Follows the selection while Quick Look is open.
     pub fn relook(&mut self, cx: &mut Context<Self>) {
         if self.look.is_none() {
@@ -358,37 +426,38 @@ impl Finder {
         }
         self.look_task = None;
         let Some((place, row)) = self.place().cloned().zip(self.selection.only().cloned()) else {
-            self.look = None;
-            return;
+            return self.put_look(None, cx);
         };
         let object = client::object(&place, crate::state::listing::Row::key(&row));
         let Some(object) = object.filter(|_| row.addressable() && !row.is_folder()) else {
-            self.look = Some(Look {
-                row: Some(row),
-                scene: Scene::Plain,
-            });
-            return;
+            let scene = Scene::Plain;
+            let row = Some(row);
+            return self.put_look(Some(Look { row, scene }), cx);
         };
-        self.look = Some(Look {
-            row: Some(row),
-            scene: Scene::Loading,
-        });
+        let scene = Scene::Loading;
+        let row = Some(row);
+        self.put_look(Some(Look { row, scene }), cx);
         let client = self.client.clone();
         self.look_task = Some(cx.spawn(async move |this, cx| {
             let scene = async {
-                let preview = client.describe(&object).await?;
-                if !matches!(preview.kind, PreviewKind::Image | PreviewKind::Text) {
+                let known = |preview: &Preview| {
+                    matches!(preview.kind, PreviewKind::Image | PreviewKind::Text)
+                };
+                let (preview, path) = client.show(&object, PreviewBound::Look, known).await?;
+                let Some(path) = path else {
                     return Ok(Scene::Plain);
-                }
-                let file = client.fetch(&object).await?;
-                let path = PathBuf::from(file.path);
+                };
+                let read = cx.background_executor();
                 if preview.kind == PreviewKind::Image {
-                    return Ok(Scene::Image(path));
+                    let image = read.spawn(async move { picture::read(&path) }).await;
+                    return Ok(match image {
+                        Ok(image) => Scene::Image(Arc::new(image)),
+                        Err(refusal) => Scene::Failed(refusal.text()),
+                    });
                 }
                 let limit = preview.preview_size;
                 let cut = preview.preview_size < preview.size;
-                let line = cx
-                    .background_executor()
+                let line = read
                     .spawn(async move { look::read_text(&path, limit) })
                     .await;
                 Ok(match line {
@@ -399,10 +468,9 @@ impl Finder {
             .await
             .unwrap_or_else(|failure: Failure| Scene::Failed(text::failure(&failure)));
             let _ = this.update(cx, |this, cx| {
-                if let Some(look) = &mut this.look {
-                    look.scene = scene;
+                if let Some(Look { row, .. }) = this.look.take() {
+                    this.put_look(Some(Look { row, scene }), cx);
                 }
-                cx.notify();
             });
         }));
     }
@@ -421,20 +489,19 @@ impl Finder {
             .place()
             .and_then(|place| client::object(place, crate::state::listing::Row::key(&row)));
         let Some(object) = object else { return };
-        self.look = Some(Look {
-            row: Some(row),
-            scene: Scene::Opening,
-        });
+        let scene = Scene::Opening;
+        let row = Some(row);
+        self.put_look(Some(Look { row, scene }), cx);
         let ask = self.client.fetch(&object);
         self.look_task = Some(self.task(ask, cx, |this, reply, cx| match reply {
             // The helper chose this path, so its name is checked again before anything runs.
             Ok(file) if look::safe_to_open(&file.path) => {
-                this.look = None;
-                cx.open_with_system(file.path.as_ref());
+                this.put_look(None, cx);
+                (this.outside.open)(file.path.as_ref(), cx);
             }
-            Ok(_) => this.look = None,
+            Ok(_) => this.put_look(None, cx),
             Err(failure) => {
-                this.look = None;
+                this.put_look(None, cx);
                 this.report(&failure);
             }
         }));
@@ -549,7 +616,7 @@ mod test {
     fn plan(kind: &str, count: u64, conflict: u64, notice: &[&str]) -> JobPlan {
         serde_json::from_value(json!({
             "jobId":"j","kind":kind,"count":count,"size":0,"label":"a",
-            "conflictCount":conflict,"conflict":[],"notice":notice
+            "rootCount":count,"root":[],"conflictCount":conflict,"conflict":[],"notice":notice
         }))
         .unwrap()
     }

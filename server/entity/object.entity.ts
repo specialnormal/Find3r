@@ -28,6 +28,22 @@ export const IsVersion = (left: Version, right: Version): boolean =>
     ? left.modifiedEpoch === right.modifiedEpoch
     : second(left.modifiedEpoch) === second(right.modifiedEpoch))
 
+/** A version as text, for a client to send back. Two of them are equal exactly when `IsVersion` holds. */
+export const VersionText = ({ etag, modifiedEpoch, size }: ObjectEntry) => `${etag} ${size} ${second(modifiedEpoch)}`
+
+/**
+ * Whether two equal versions with this ETag surely have the same bytes. A weak ETag may stay when they change, and some
+ * servers send an empty one.
+ */
+export const IsStrongEtag = (etag: string) => /^".+"$/.test(etag)
+
+/**
+ * What a read asks of the object. No version lacks an ETag, so an empty one matches nothing. A weak one never matches,
+ * not even itself, where a provider follows RFC 9110 13.1.1. So a read that only shows something goes without it.
+ */
+export const ReadCondition = ({ etag }: Version, show: boolean): { readonly ifMatch?: string } =>
+  show && etag?.startsWith("W/") ? {} : { ifMatch: etag ?? "" }
+
 /** What a listing says about an object. */
 export interface ObjectEntry {
   readonly key: ObjectKey

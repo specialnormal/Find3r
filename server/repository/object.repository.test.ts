@@ -60,6 +60,22 @@ it.effect("looks at both ends again before copying without the refused header", 
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("asks without a weak ETag only when the bytes are just shown", () =>
+  Effect.gen(function* () {
+    const [object, memory] = yield* services
+    const put = (second: number) =>
+      memory.seed(endpoint, bucket, [{ key: a.key, byte, etag: 'W/"same"', modifiedEpoch: second * 1_000 }])
+    yield* memory.configure(endpoint, { strongMatch: true })
+    yield* put(1)
+    const version = Option.getOrThrow(yield* object.head(connection, a))
+    const read = (show: boolean) => Effect.scoped(object.read(connection, { ...a, version, show }))
+    expect((yield* read(true)).length).toBe(3)
+    expect((yield* Effect.flip(read(false)))._tag).toBe("ObjectChanged")
+    yield* put(2)
+    expect((yield* Effect.flip(read(true)))._tag).toBe("ObjectChanged")
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("proves nothing from a success, and proves support from a refused false condition", () =>
   Effect.gen(function* () {
     const [object, memory] = yield* services

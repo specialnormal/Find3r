@@ -56,7 +56,27 @@ export const DataPath = {
   REMOTE: "remote",
   JOB: "job",
   VAULT: "vault.json",
+  /** What the Mac window last showed. */
+  DESK: "desk.json",
+  /** Files that other apps were given, until the program ends. Each is whole and has a note. */
+  OPEN: "open",
+  /** The notes: what each of them was when it was given. No app is ever told of this folder or the next. */
+  GIFT: "gift",
+  /** Downloads for other apps that are not whole yet. */
+  PARTIAL: "partial",
+  /** Those of them that an app changed. They belong to the user, and nothing here touches them again. */
+  KEPT: "kept",
   MASTER_KEY: "master.key",
   LOCK: "find3r.lock"
 } as const
 export type DataPath = ValueOf<typeof DataPath>
+
+/** Those that are folders. Nobody but the user may look into them. */
+export const DataFolder = {
+  REMOTE: DataPath.REMOTE,
+  JOB: DataPath.JOB,
+  OPEN: DataPath.OPEN,
+  GIFT: DataPath.GIFT,
+  PARTIAL: DataPath.PARTIAL,
+  KEPT: DataPath.KEPT
+} as const

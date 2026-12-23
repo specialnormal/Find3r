@@ -34,7 +34,7 @@ export interface DiskFile {
 /** What tells one version of a file from the next. */
 export type DiskVersion = Pick<DiskFile, "size" | "modifiedEpoch">
 
-export interface DiskSaveInput {
+export interface DiskSaveInput extends DiskShare {
   /** The folder the user chose. */
   readonly directory: string
   /** Destination below `directory`, with `/` separators. Missing folders are created. */
@@ -48,10 +48,31 @@ export interface DiskSaveInput {
   readonly replace: DiskVersion | null
 }
 
+export interface DiskMoveInput {
+  readonly directory: string
+  readonly name: string
+  /** Nobody may write the file from the moment it has its new name, so that an editor says so instead of saving. */
+  readonly locked?: boolean
+}
+
+/** Who may use what is made. */
+export interface DiskShare {
+  /** Nobody but the user, from the first byte on. Otherwise it is as the user's settings say. */
+  readonly private?: boolean
+}
+
+/** Begins the name of every file that is not whole yet. */
+export const PartialPrefix = ".find3r-tmp-"
+
 /** The user's own files, on the Mac only. */
 export interface DiskAccess {
   /** The file, or the folder and everything below it, parents first. Symlinks are not followed or returned. */
   readonly walk: (path: string) => Stream.Stream<DiskFile, DiskError>
+  /**
+   * What is directly in this folder, by its name there, and nothing below. A symlink is listed as the file it is, not
+   * as what it leads to, and a folder must not be one.
+   */
+  readonly child: (path: string) => Effect.Effect<ReadonlyArray<DiskFile>, DiskError>
   /** None of the bytes are trustworthy until the stream ends: it then fails with `changed` if the file moved. */
   readonly read: (
     file: DiskFile,
@@ -66,7 +87,22 @@ export interface DiskAccess {
     input: DiskSaveInput,
     body: Stream.Stream<Uint8Array, E, R>
   ) => Effect.Effect<DiskFile, DiskError | E, R>
-  readonly makeFolder: (directory: string, name: string) => Effect.Effect<void, DiskError>
+  /** With `private`, folders on the way that exist already are closed to others too. */
+  readonly makeFolder: (directory: string, name: string, share?: DiskShare) => Effect.Effect<void, DiskError>
+  /** The same text for the same content only. Fails with `changed` unless the file is as described. */
+  readonly digest: (file: DiskFile) => Effect.Effect<string, DiskError>
+  /**
+   * Gives a file or a folder another place, where the user may change it and nobody else may do anything. Never
+   * replaces anything: a taken name fails with `exists`.
+   */
+  readonly move: (file: DiskFile, input: DiskMoveInput) => Effect.Effect<void, DiskError>
+  /**
+   * Deletes a file that is still as described, and otherwise fails with `changed`. A folder must be empty, or it fails
+   * with `exists`. Succeeds for what is gone.
+   */
+  readonly remove: (file: DiskFile) => Effect.Effect<void, DiskError>
+  /** Bytes that this user may still write to the disk that holds this path. */
+  readonly free: (path: string) => Effect.Effect<number, DiskError>
   /** A private folder that is deleted with the scope. */
   readonly temporary: Effect.Effect<string, DiskError, Scope.Scope>
 }

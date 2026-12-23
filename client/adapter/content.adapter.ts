@@ -39,6 +39,9 @@ export interface ContentInterface {
 
 export class Content extends Context.Service<Content, ContentInterface>()("find3r/Content") {}
 
+/** Every part of an `ObjectQuery` is a text already. */
+export const ObjectUrl = (query: ObjectQuery) => `${HttpRoute.OBJECT}?${new URLSearchParams({ ...query })}`
+
 const lost = () => new ContentError({ reason: ContentReason.NETWORK, detail: "The server did not answer." })
 const refusal = Schema.Union([LoginRefused, LoginLimited, SessionExpired, UploadNotFound])
 const answered = Schema.Union([...refusal.members, UploadRejected])
@@ -100,8 +103,7 @@ export const ContentLayer = Layer.effect(
             HttpClientRequest.setBody(HttpBody.raw(body, { contentType: "application/octet-stream" }))
           )
         ).pipe(Effect.catchTag(["LoginRefused", "LoginLimited"], other), Effect.asVoid),
-      objectUrl: ({ bucket, key, mode, remote }: ObjectQuery) =>
-        `${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode })}`
+      objectUrl: ObjectUrl
     })
   })
 )

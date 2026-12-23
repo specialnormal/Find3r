@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { BigIntStats } from "node:fs"
 import fs, { constants, type FileHandle } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -5,10 +6,26 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
 
 import { Effect, Layer, Option, Stream } from "effect"
 
-import { DiskError, DiskReason, type DiskFile, type DiskSaveInput } from "../entity/disk.entity"
+import {
+  DiskError,
+  DiskReason,
+  type DiskFile,
+  type DiskMoveInput,
+  type DiskSaveInput,
+  type DiskShare
+} from "../entity/disk.entity"
 import { CollideName, IsPlainName } from "./disk-name.adapter"
 import { Disk } from "./disk.adapter"
-import { CodeOf, PlaceNew, SyncFolder, SyncHandle, TemporaryIn, WriteWhole } from "./durable.bun.adapter"
+import {
+  CodeOf,
+  PlaceByRename,
+  PlaceNew,
+  PrivateMode,
+  SyncFolder,
+  SyncHandle,
+  TemporaryIn,
+  WriteWhole
+} from "./durable.bun.adapter"
 
 const ChunkSize = 256 * 1024
 
@@ -66,16 +83,21 @@ const isBelow = (path: string, root: string) => path === root || path.startsWith
 
 /**
  * Follows folder names below `directory` one at a time, so that no symlink can lead outside it, and returns the
- * real path. Missing folders are created, or reported as undefined.
+ * real path. Missing folders are created, or reported as undefined. Of private ones, no link is followed at all.
  */
-const enter = async (directory: string, part: ReadonlyArray<string>, create: boolean) => {
+const enter = async (
+  directory: string,
+  part: ReadonlyArray<string>,
+  create: boolean,
+  { private: closed = false }: DiskShare = {}
+) => {
   const root = await fs.realpath(directory)
   let folder = root
   for (const name of part) {
     const next = join(folder, name)
     if (create && !(await orAbsent(stat(next)))) {
       // Two items of one job may create the same folder at once.
-      await fs.mkdir(next).catch((error: unknown) => {
+      await fs.mkdir(next, closed ? PrivateMode.FOLDER : 0o777).catch((error: unknown) => {
         if (CodeOf(error) !== "EEXIST") throw error
       })
       await SyncFolder(folder)
@@ -87,6 +109,11 @@ const enter = async (directory: string, part: ReadonlyArray<string>, create: boo
     if (!isBelow(real, root)) throw unsafe(next)
     if (create && !(await stat(real)).isDirectory()) {
       throw failure(DiskReason.EXISTS, next, "A file has the name of a folder.")
+    }
+    if (closed) {
+      const found = await stat(next)
+      if (!found.isDirectory()) throw unsafe(next)
+      if ((Number(found.mode) & 0o777) !== PrivateMode.FOLDER) await fs.chmod(next, PrivateMode.FOLDER)
     }
     folder = real
   }
@@ -104,6 +131,17 @@ const childOf = async (path: string) =>
     .filter((item) => item.isFile() || item.isDirectory())
     .map((item) => join(path, item.name))
     .sort((left, right) => (left < right ? -1 : 1))
+
+const child = (path: string) =>
+  attempt(path, async () => {
+    if (!isAbsolute(path) || path.includes("\0") || !(await stat(path)).isDirectory()) throw unsafe(path)
+    const file: DiskFile[] = []
+    for (const name of (await fs.readdir(path)).sort()) {
+      const found = await orAbsent(stat(join(path, name)))
+      if (found) file.push(describe(join(path, name), name, found))
+    }
+    return file
+  })
 
 const walk = (path: string) =>
   Stream.suspend(() => {
@@ -200,13 +238,13 @@ const save = <E, R>(input: DiskSaveInput, body: Stream.Stream<Uint8Array, E, R>)
   }
 
   const open = attempt(target, async () => {
-    const folder = await enter(input.directory, partOf(input.directory, input.name).slice(0, -1), true)
+    const folder = await enter(input.directory, partOf(input.directory, input.name).slice(0, -1), true, input)
     if (folder === undefined) throw unsafe(target)
     const path = join(folder, basename(input.name))
     // Only saves a pointless transfer. The look before the rename and `PlaceNew` are what count.
     await mayReplace(path)
     const temporary = TemporaryIn(folder)
-    return { folder, path, temporary, handle: await fs.open(temporary, "wx", 0o666) }
+    return { folder, path, temporary, handle: await fs.open(temporary, "wx", input.private ? PrivateMode.FILE : 0o666) }
   })
   const fill = Effect.fnUntraced(function* (handle: FileHandle) {
     let size = 0
@@ -236,9 +274,60 @@ const save = <E, R>(input: DiskSaveInput, body: Stream.Stream<Uint8Array, E, R>)
   )
 }
 
-const makeFolder = (directory: string, name: string) =>
+const makeFolder = (directory: string, name: string, share?: DiskShare) =>
   attempt(join(directory, name), async () => {
-    await enter(directory, partOf(directory, name), true)
+    await enter(directory, partOf(directory, name), true, share)
+  })
+
+const digest = (file: DiskFile) =>
+  Effect.suspend(() => {
+    const hash = createHash("sha256")
+    return Stream.runForEach(read(file, { start: 0, end: file.size - 1 }), (chunk) =>
+      Effect.sync(() => void hash.update(chunk))
+    ).pipe(Effect.map(() => hash.digest("hex")))
+  })
+
+const move = ({ path }: DiskFile, { directory, locked, name }: DiskMoveInput) =>
+  attempt(path, async () => {
+    const found = await stat(path)
+    const parent = await enter(directory, partOf(directory, name).slice(0, -1), true)
+    if (parent === undefined) throw unsafe(join(directory, name))
+    const target = join(parent, basename(name))
+    if (await orAbsent(stat(target))) throw failure(DiskReason.EXISTS, target, "Something with this name exists.")
+    const right = Number(found.mode) & 0o700
+    // Neither its mode nor another name may be given to what a symlink leads to.
+    if (found.isSymbolicLink()) await PlaceByRename(path, target)
+    else if (found.isDirectory()) {
+      await fs.chmod(path, right | PrivateMode.FOLDER)
+      // A rename replaces an empty folder, and only this one can be there: making it fails when the name is taken.
+      await fs.mkdir(target)
+      await fs.rename(path, target)
+    } else {
+      await fs.chmod(path, locked ? PrivateMode.LOCKED : right | PrivateMode.FILE)
+      await PlaceNew(path, target)
+    }
+    await SyncFolder(parent)
+    await SyncFolder(dirname(path))
+  }).pipe(Effect.uninterruptible)
+
+const remove = (file: DiskFile) =>
+  attempt(file.path, async () => {
+    const found = await orAbsent(stat(file.path))
+    if (!found) return
+    if (file.folder) await fs.rmdir(file.path)
+    else {
+      if (!found.isFile() || Number(found.size) !== file.size || epochOf(found) !== file.modifiedEpoch) {
+        throw changed(file.path)
+      }
+      await fs.unlink(file.path)
+    }
+    await SyncFolder(dirname(file.path))
+  }).pipe(Effect.uninterruptible)
+
+const free = (path: string) =>
+  attempt(path, async () => {
+    const { bavail, bsize } = await fs.statfs(path)
+    return bavail * bsize
   })
 
 const temporary = Effect.acquireRelease(
@@ -249,5 +338,5 @@ const temporary = Effect.acquireRelease(
 /** The Mac user's own files. Nothing here follows a symlink out of a folder the user chose. */
 export const DiskBunLayer = Layer.succeed(
   Disk,
-  Disk.of({ walk, read, exist, collide: CollideName, save, makeFolder, temporary })
+  Disk.of({ walk, child, read, exist, collide: CollideName, save, makeFolder, digest, move, remove, free, temporary })
 )

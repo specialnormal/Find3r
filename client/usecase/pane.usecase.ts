@@ -1,9 +1,10 @@
-import { Schema } from "effect"
+import { Equal, Schema } from "effect"
 
 import { PaneConfig } from "@/client/config/finder.config"
 import { ListingPhase } from "@/shared/config/listing.config"
+import type { ValueOf } from "@/shared/config/value.config"
 import { EncodeKey, KeyPrefix } from "@/shared/dto/key.dto"
-import { Listing, ListingId, ListingTarget, Revision, type ListingWindow } from "@/shared/dto/listing.dto"
+import { Arrangement, Listing, ListingId, ListingTarget, Revision, type ListingWindow } from "@/shared/dto/listing.dto"
 import { type Location, Row } from "@/shared/dto/object.dto"
 
 const Page = Schema.Struct({
@@ -16,13 +17,53 @@ const Page = Schema.Struct({
 })
 type Page = typeof Page.Type
 
+/** Whether a pane has a listing on the server. Only so many may, so columns far from the active one go to sleep. */
+export const PaneState = {
+  /** Nothing is open. Rows that were loaded stay on screen, and the place in them is kept. */
+  ASLEEP: "asleep",
+  /** The listing was asked for. */
+  OPENING: "opening",
+  LIVE: "live",
+  /** It could not be opened, and waits to be told to try again. */
+  FAILED: "failed"
+} as const
+export type PaneState = ValueOf<typeof PaneState>
+
+export const WaitState = {
+  ASKING: "asking",
+  /** There was no answer. It is asked again after a pause, or as soon as there is news of the rows. */
+  RESTING: "resting",
+  /** There was no answer several times. The user is told, and may ask again. */
+  LOST: "lost"
+} as const
+export type WaitState = ValueOf<typeof WaitState>
+
+/** The wait for the rows to follow the arrangement last asked for. */
+const Wait = Schema.Struct({
+  /** A new one for each question, so that a clock or a refusal counts only for its own. */
+  turn: Schema.Int,
+  /** Questions without an answer, one after another. */
+  miss: Schema.Int,
+  state: Schema.Enum(WaitState),
+  /** How the listing was when this was asked. */
+  revision: Revision,
+  loadedCount: Schema.Int,
+  phase: Schema.Enum(ListingPhase)
+})
+type Wait = typeof Wait.Type
+
 /** One folder or search on screen: a single one in list and icon view, one per column in column view. */
 export const Pane = Schema.Struct({
   /** Tells an answer for this pane from one for the pane that was here before. */
   serial: Schema.Int,
   target: ListingTarget,
-  /** Null until the first page has arrived. */
+  state: Schema.Enum(PaneState),
+  /** Null until the first page has arrived. The server knows it only while the pane is live. */
   listing: Schema.NullOr(Listing),
+  /** The arrangement last asked for. Null when nothing was asked since the listing was opened. */
+  sought: Schema.NullOr(Arrangement),
+  /** Null when no answer to that is awaited. */
+  wait: Schema.NullOr(Wait),
   /** Why it could not be opened. */
   problem: Schema.NullOr(Schema.String),
   /** Rows by window. Only the ones near the visible part are kept. */
@@ -47,13 +88,40 @@ const firstLook = 60
 export const MakePane = (serial: number, target: ListingTarget): Pane => ({
   serial,
   target,
+  state: PaneState.ASLEEP,
   listing: null,
+  sought: null,
+  wait: null,
   problem: null,
   page: [],
   asked: [],
   first: 0,
   last: firstLook
 })
+
+/** Lets go of the listing. Whoever closes it on the server must do so before the pane forgets which one it was. */
+export const Sleep = (pane: Pane): Pane => ({
+  ...pane,
+  state: PaneState.ASLEEP,
+  sought: null,
+  wait: null,
+  problem: null,
+  asked: []
+})
+
+/** The listing, while questions about it can be answered. */
+export const LiveListing = ({ listing, state }: Pane): Listing | null => (state === PaneState.LIVE ? listing : null)
+
+/** The arrangement the rows have, or will have once the server has answered. */
+export const SoughtBy = ({ listing, sought }: Pane): Arrangement | undefined => sought ?? listing?.arrangement
+
+/** Whether the rows are about to change places because the user asked for that. */
+export const IsMoving = (pane: Pane) =>
+  LiveListing(pane) !== null && !Equal.equals(SoughtBy(pane), pane.listing?.arrangement)
+
+/** Whether the listing has changed since its arrangement was asked for. */
+export const HasNews = ({ listing }: Pane, wait: Wait) =>
+  listing?.revision !== wait.revision || listing.loadedCount !== wait.loadedCount || listing.phase !== wait.phase
 
 export const FolderTarget = (location: Location) => ListingTarget.cases.Folder.make({ location })
 
@@ -75,6 +143,25 @@ const isCurrent = ({ listing }: Pane, page: Page) =>
 export const RowNow = (pane: Pane, index: number): Row | undefined => {
   const page = pageAt(pane, index)
   return page && isCurrent(pane, page) ? RowAt(pane, index) : undefined
+}
+
+/** How new a window is. Those of another listing are older than all of this one. */
+const ageOf = ({ listing }: Pane, page: Page) => (page.listingId === listing?.listingId ? page.revision : 0)
+
+/**
+ * The row to draw at an offset. While some windows are newer than others, one row may be in two of them, at its old
+ * place and at its new one. Only the new one is drawn, because a row on screen is known by its key.
+ */
+export const RowDrawn = (pane: Pane, index: number): Row | undefined => {
+  const page = pageAt(pane, index)
+  const row = RowAt(pane, index)
+  if (!page || !row || isCurrent(pane, page)) return row
+  const age = ageOf(pane, page)
+  const elsewhere = pane.page.some((other) => {
+    const newer = ageOf(pane, other) - age || page.number - other.number
+    return other !== page && newer > 0 && other.row.some(({ key }) => key === row.key)
+  })
+  return elsewhere ? undefined : row
 }
 
 /** Lets go of rows from before the rows changed places, for when a highlight goes by offset. */
@@ -144,7 +231,8 @@ export const DropNeed = (pane: Pane, need: Pick<Need, "listingId" | "offset" | "
 
 /** Windows to ask for now so that the visible rows, and a little around them, are there and current. */
 export const Ask = (pane: Pane): readonly [Pane, ReadonlyArray<Need>] => {
-  const { asked, first, last, listing } = pane
+  const { asked, first, last } = pane
+  const listing = LiveListing(pane)
   if (!listing || listing.rowCount === 0) return [pane, []]
   const { listingId, revision, rowCount } = listing
   const end = rowCount - 1

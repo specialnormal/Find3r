@@ -16,6 +16,42 @@ pub fn drag_window() {
     }
 }
 
+/// What the pointer does, by AppKit's numbers.
+#[cfg(feature = "drive")]
+#[derive(Clone, Copy)]
+pub enum Pointer {
+    Press = 1,
+    Release = 2,
+    Move = 5,
+    Drag = 6,
+}
+/// Keys held meanwhile. With Control, a press asks for the context menu.
+#[cfg(feature = "drive")]
+#[derive(Clone, Copy)]
+pub enum Held {
+    Nothing = 0,
+    Control = 1 << 18,
+    Option = 1 << 19,
+}
+/// Hands the app's own window an event of the pointer. `x` and `y` count from its lower left corner.
+#[cfg(feature = "drive")]
+pub fn point(kind: Pointer, x: f64, y: f64, held: Held) {
+    #[repr(C)]
+    struct Place(f64, f64);
+    // SAFETY: runs on the main thread. AppKit owns the event and keeps it until it was handled.
+    unsafe {
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let list: *mut Object = msg_send![app, windows];
+        let window: *mut Object = msg_send![list, firstObject];
+        let number: isize = msg_send![window, windowNumber];
+        let none: *mut Object = std::ptr::null_mut();
+        let event: *mut Object = msg_send![class!(NSEvent),
+            mouseEventWithType: kind as usize location: Place(x, y) modifierFlags: held as usize timestamp: 0f64
+            windowNumber: number context: none eventNumber: 0isize clickCount: 1isize pressure: 1f32];
+        let _: () = msg_send![app, postEvent: event atStart: false];
+    }
+}
+
 /// Writes a picture of the app's own window. macOS asks for a permission only to see other windows.
 #[cfg(feature = "drive")]
 pub fn capture(path: &std::path::Path) -> Result<(), String> {

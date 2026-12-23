@@ -7,6 +7,16 @@ use crate::{contract::*, finder::Finder, state::text};
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputEvent, InputState};
 
+/// The names under the question. A single item is named in the question itself.
+pub fn list(plan: &JobPlan) -> &[String] {
+    if plan.root_count < 2 { &[] } else { &plan.root }
+}
+/// How many items the list leaves out.
+pub fn more(plan: &JobPlan) -> u64 {
+    plan.root_count.saturating_sub(list(plan).len() as u64)
+}
+
+/// A question and all it says. It describes what the plan holds, whatever is selected by now.
 pub struct Plan {
     pub id: String,
     pub kind: JobKind,
@@ -46,13 +56,27 @@ fn verb(kind: JobKind) -> &'static str {
     }
 }
 
-/// The question in one sentence, always with the manifest's count.
-fn question(plan: &JobPlan) -> String {
+/// All that the plan holds. Three names and two more are not six items, unless it says why.
+pub fn total(plan: &JobPlan) -> String {
+    let all = count(plan.count, "item");
+    let size = widget::size(plan.size);
+    if plan.root_count < 2 || plan.root_count == plan.count {
+        return format!("{all}, {size}");
+    }
+    format!(
+        "{} chosen, {all} in all, {size}",
+        widget::number(plan.root_count)
+    )
+}
+
+/// The question in one sentence, always with the plan's count. A single item goes by the `name` there is room for.
+pub fn question(plan: &JobPlan, name: &str) -> String {
     let item = count(plan.count, "item");
-    let what = if plan.count == 1 {
-        format!("“{}”", plan.label)
-    } else {
-        format!("“{}” ({item})", plan.label)
+    // The label is a name only if one item was chosen.
+    let what = match (plan.count, plan.root_count) {
+        (1, _) => format!("“{name}”"),
+        (_, 1) => format!("“{name}” ({item})"),
+        _ => item,
     };
     match plan.kind {
         JobKind::Delete => format!("Delete {what}? This cannot be undone here."),
@@ -121,6 +145,7 @@ impl Finder {
                 .child(title("New folder".into()))
                 .child(
                     div()
+                        .debug_selector(|| "field-Folder".into())
                         .rounded(px(6.))
                         .bg(tone.field)
                         .child(Input::new(input).h(px(28.)).text_size(widget::TEXT)),
@@ -176,6 +201,25 @@ impl Finder {
         Some(scrim(tone).child(card))
     }
 
+    fn view_root(&self, plan: &JobPlan, window: &Window, tone: Tone) -> Option<Div> {
+        let (list, more) = (list(plan), more(plan));
+        (!list.is_empty()).then(|| {
+            col()
+                .gap(px(2.))
+                .children(
+                    list.iter()
+                        .map(|name| widget::fitted(name, widget::TEXT, px(410.), window)),
+                )
+                .when(more > 0, |d| {
+                    d.child(
+                        div()
+                            .text_color(tone.dim)
+                            .child(format!("and {} more", widget::number(more))),
+                    )
+                })
+        })
+    }
+
     fn view_plan(&self, plan: &Plan, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
         let cancel = button(
             "cancel",
@@ -215,13 +259,14 @@ impl Finder {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.))
                         .line_clamp(4)
-                        .child(question(ready)),
+                        // Two lines at most, or the end of the question would be cut off.
+                        .child(question(
+                            ready,
+                            &widget::fitted(&ready.label, px(14.), px(640.), window),
+                        )),
                 )
-                .child(div().text_color(tone.dim).child(format!(
-                    "{}, {}",
-                    count(ready.count, "item"),
-                    widget::size(ready.size)
-                )))
+                .children(self.view_root(ready, window, tone))
+                .child(div().text_color(tone.dim).child(total(ready)))
                 .when(ready.conflict_count > 0, |d| {
                     let more = ready.conflict_count - ready.conflict.len().min(3) as u64;
                     d.child(format!(
@@ -287,5 +332,63 @@ impl Finder {
                         )),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::{list, more, question, total};
+    use crate::contract::JobPlan;
+    use serde_json::json;
+
+    fn plan(label: &str, count: u64, root: &[&str], root_count: u64) -> JobPlan {
+        let plan = serde_json::from_value(json!({
+            "jobId":"j","kind":"delete","count":count,"size":0,"label":label,
+            "rootCount":root_count,"root":root,"conflictCount":0,"conflict":[],"notice":[]
+        }));
+        plan.unwrap()
+    }
+
+    #[test]
+    fn one_item_is_named_and_several_are_counted() {
+        let end = "This cannot be undone here.";
+        assert_eq!(
+            question(&plan("a.txt", 1, &["a.txt"], 1), "a.txt"),
+            format!("Delete “a.txt”? {end}")
+        );
+        assert_eq!(
+            question(&plan("trip", 4_000, &["trip"], 1), "trip"),
+            format!("Delete “trip” (4,000 items)? {end}")
+        );
+        assert_eq!(
+            question(
+                &plan("3 items", 4_002, &["a.txt", "b.txt", "trip"], 3),
+                "3 items"
+            ),
+            format!("Delete 4,002 items? {end}")
+        );
+    }
+    #[test]
+    fn folders_explain_why_there_are_more_items_than_names() {
+        let say = |count, root| total(&plan("", count, &[], root));
+        assert_eq!(say(6, 5), "5 chosen, 6 items in all, 0 bytes");
+        assert_eq!(say(5, 5), "5 items, 0 bytes");
+        assert_eq!(
+            say(6, 1),
+            "6 items, 0 bytes",
+            "the question names the folder"
+        );
+        assert_eq!(say(1, 1), "1 item, 0 bytes");
+    }
+    #[test]
+    fn the_first_names_are_listed_and_the_rest_is_counted() {
+        let many = plan("1000 items", 1_000, &["a", "b", "c"], 1_000);
+        assert_eq!((list(&many).len(), more(&many)), (3, 997));
+        let two = plan("2 items", 2, &["a", "b"], 2);
+        assert_eq!((list(&two).len(), more(&two)), (2, 0));
+        assert!(
+            list(&plan("a", 1, &["a"], 1)).is_empty(),
+            "the question names it"
+        );
     }
 }

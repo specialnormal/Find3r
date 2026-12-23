@@ -82,7 +82,10 @@ it.effect("serves an object with its exact length behind a sandbox", () =>
         )
     })
     const response = yield* send(query(), { headers: { cookie } })
-    expect(asked).toEqual([{ remote: uuid, bucket: "photo", key: "a%20b%2Bc.png", mode: "inline" }, Option.none()])
+    expect(asked).toEqual([
+      { remote: uuid, bucket: "photo", key: "a%20b%2Bc.png", mode: "inline", bound: "none" },
+      Option.none()
+    ])
     expect([response.status, yield* text(response)]).toEqual([200, "hello"])
     expect(Object.fromEntries(response.headers)).toMatchObject({
       "content-type": "image/png",
@@ -138,19 +141,25 @@ it.effect("answers a range with 206 and passes an encoded object through untouch
 
 it.effect("sends the whole object when a resumed download names another version", () =>
   Effect.gen(function* () {
+    let etag = '"v1"'
     const send = yield* serve({
       open: (_, range) =>
         Option.match(range, {
-          onNone: () => Effect.succeed(image),
+          onNone: () => Effect.succeed({ ...image, etag }),
           onSome: (text) =>
-            text === "bytes=9-" ? Effect.fail(failure(ProviderReason.INVALID_RANGE)) : Effect.succeed(part)
+            text === "bytes=9-" ? Effect.fail(failure(ProviderReason.INVALID_RANGE)) : Effect.succeed({ ...part, etag })
         })
     })
-    const resume = (etag: string, range = "bytes=1-3") =>
-      Effect.map(send(query(), { headers: { cookie, range, "if-range": etag } }), (response) => response.status)
+    const resume = (known: string, range = "bytes=1-3") =>
+      Effect.map(send(query(), { headers: { cookie, range, "if-range": known } }), (response) => response.status)
     expect(yield* resume('"v1"')).toBe(206)
     expect(yield* resume('"v0"')).toBe(200)
     expect(yield* resume('W/"v1"')).toBe(200)
+    // None of these proves that the half which is there belongs to the same bytes, also when it is equal.
+    for (const loose of ['W/"v1"', '""', "v1", "Wed, 23 Dec 2026 05:00:00 GMT"]) {
+      etag = loose
+      expect(yield* resume(loose), loose).toBe(200)
+    }
     expect(yield* resume('"v0"', "bytes=9-")).toBe(200)
   }).pipe(Effect.scoped)
 )

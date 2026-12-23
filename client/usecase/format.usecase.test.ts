@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest"
 
 import { FolderRow, ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapter"
-import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ListingId, ManifestId, Revision, type Listing } from "@/shared/dto/listing.dto"
 
 import { ItemText, PartialOf, SizeText, SplitName, StatusText } from "./format.usecase"
@@ -14,12 +14,13 @@ const holding = (phase: ListingPhase, rowCount: number, loadedCount = rowCount, 
     listingId: ListingId.make("00000001-0000-4000-8000-000000000001"),
     revision: Revision.make(1),
     target: pane.target,
-    arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter },
+    arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter, group: GroupField.NONE },
     phase,
     rowCount,
     loadedCount,
     complete: phase === ListingPhase.COMPLETE,
     sorted: false,
+    group: [],
     failure: null
   }
   return Adopt(pane, listing)
@@ -80,6 +81,19 @@ it("offers a way out of a partial folder", () => {
   expect(PartialOf(holding(ListingPhase.COMPLETE, 9))).toMatchObject({ partial: false, search: false })
   expect(PartialOf(pane).partial).toBe(false)
   expect(ItemText(0)).toBe("0 items")
+})
+
+it("says that groups come later while the rows are unsorted", () => {
+  const { listing } = holding(ListingPhase.LOADING, 9)
+  if (!listing) throw new Error("not open")
+  const later = (group: GroupField, sorted: boolean) =>
+    PartialOf({ ...pane, listing: { ...listing, sorted, arrangement: { ...listing.arrangement, group } } }).later
+  expect([later(GroupField.KIND, false), later(GroupField.KIND, true), later(GroupField.NONE, false)]).toEqual([
+    true,
+    false,
+    false
+  ])
+  expect(PartialOf(pane).later).toBe(false)
 })
 
 it("cuts a long name in its middle and never inside a letter", () => {

@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, marker::PhantomData, pin::Pin};
+use std::{collections::VecDeque, marker::PhantomData, path::PathBuf, pin::Pin};
 
 pub type Ask<T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + Send>>;
 
@@ -62,6 +62,13 @@ impl Client {
         self.ask("AppStatus", Value::Null)
     }
 
+    pub fn desk_recall(&self) -> Ask<Desk> {
+        self.ask("DeskRecall", Value::Null)
+    }
+    pub fn desk_save(&self, desk: &Desk) -> Ask<Done> {
+        self.ask("DeskSave", json!(desk))
+    }
+
     pub fn remote_list(&self) -> Ask<Vec<Remote>> {
         self.ask("RemoteList", Value::Null)
     }
@@ -78,10 +85,10 @@ impl Client {
         self.ask("BucketList", json!({"remoteId":id}))
     }
 
-    pub fn listing_open(&self, location: &Location, arrangement: &Arrangement) -> Ask<Listing> {
+    pub fn listing_open(&self, target: &ListingTarget, arrangement: &Arrangement) -> Ask<Listing> {
         self.ask(
             "ListingOpen",
-            json!({"target":{"_tag":"Folder","location":location},"arrangement":arrangement}),
+            json!({"target":target,"arrangement":arrangement}),
         )
     }
     pub fn listing_watch(&self, id: &str) -> Feed<Listing> {
@@ -117,6 +124,13 @@ impl Client {
             json!({"listingId":id,"revision":revision,"seek":{"_tag":"Name","name":name}}),
         )
     }
+    /// At most a thousand keys in one call.
+    pub fn listing_check(&self, id: &str, revision: u64, key: &[String]) -> Ask<ListingCheck> {
+        self.ask(
+            "ListingCheck",
+            json!({"listingId":id,"revision":revision,"key":key}),
+        )
+    }
     pub fn listing_more(&self, id: &str) -> Ask<Listing> {
         self.ask("ListingMore", json!({"listingId":id}))
     }
@@ -127,11 +141,18 @@ impl Client {
         self.ask("ListingClose", json!({"listingId":id}))
     }
     /// `end` is exclusive. The reply says where the frozen rows really end.
+    /// Dropping it releases the manifest, even if that was already on its way.
     pub fn freeze(&self, id: &str, revision: u64, range: &std::ops::Range<usize>) -> Ask<Manifest> {
-        self.ask(
+        let range = json!({"start":range.start,"end":range.end});
+        let reply = self.0.call_or_undo(
             "SelectionFreeze",
-            json!({"listingId":id,"revision":revision,"range":{"start":range.start,"end":range.end}}),
-        )
+            json!({"listingId":id,"revision":revision,"range":range}),
+            Some(|value| {
+                let manifest = value.get("manifestId")?;
+                Some(("SelectionRelease", json!({"manifestId":manifest})))
+            }),
+        );
+        Box::pin(async move { read(reply.await?) })
     }
     pub fn release(&self, manifest: &str) -> Ask<Done> {
         self.ask("SelectionRelease", json!({"manifestId":manifest}))
@@ -143,8 +164,43 @@ impl Client {
     pub fn describe(&self, object: &ObjectRef) -> Ask<Preview> {
         self.ask("PreviewDescribe", json!(object))
     }
+    /// Copies the whole object to a private file.
     pub fn fetch(&self, object: &ObjectRef) -> Ask<PreviewFile> {
         self.ask("PreviewFetch", json!(object))
+    }
+    /// Describes an object and copies as much of it as `bound` allows, if the description is `wanted`. One that
+    /// changes in between is described again, once: what is read is always what was described.
+    pub async fn show(
+        &self,
+        object: &ObjectRef,
+        bound: PreviewBound,
+        wanted: impl Fn(&Preview) -> bool,
+    ) -> Result<(Preview, Option<PathBuf>), Failure> {
+        let mut again = true;
+        loop {
+            let preview = self.describe(object).await?;
+            if !wanted(&preview) {
+                return Ok((preview, None));
+            }
+            match self.fetch_shown(object, &preview, bound).await {
+                Ok(file) => return Ok((preview, Some(file.path.into()))),
+                Err(failure) if again && failure.tag() == "ObjectChanged" => again = false,
+                Err(failure) => return Err(failure),
+            }
+        }
+    }
+    /// Copies as much of the object as `bound` allows. Fails with `ObjectChanged` when it is no longer the one that
+    /// `preview` describes: describe it again.
+    pub fn fetch_shown(
+        &self,
+        object: &ObjectRef,
+        preview: &Preview,
+        bound: PreviewBound,
+    ) -> Ask<PreviewFile> {
+        let mut payload = json!(object);
+        payload["bound"] = json!(bound);
+        payload["version"] = json!(preview.version);
+        self.ask("PreviewFetch", payload)
     }
     pub fn folder_create(&self, location: &Location, name: &str) -> Ask<Created> {
         self.ask("FolderCreate", json!({"location":location,"name":name}))
@@ -173,6 +229,9 @@ impl Client {
     }
     pub fn job_resume(&self, id: &str) -> Ask<Job> {
         self.ask("JobResume", json!({"jobId":id}))
+    }
+    pub fn job_report(&self, id: &str) -> Ask<JobReport> {
+        self.ask("JobReport", json!({"jobId":id,"offset":0}))
     }
     pub fn job_dismiss(&self, id: &str) -> Ask<Done> {
         self.ask("JobDismiss", json!({"jobId":id}))

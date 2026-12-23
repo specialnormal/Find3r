@@ -7,19 +7,21 @@ import { Action } from "@/client/config/keyboard.config"
 import { CanDo } from "@/client/usecase/action.usecase"
 import { FailureText } from "@/client/usecase/failure.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
-import { CountText, SizeText } from "@/client/usecase/format.usecase"
-import { CutText, IconOf, InfoLogic, LookLogic } from "@/client/usecase/preview.usecase"
+import { CountText, ItemText, SizeText } from "@/client/usecase/format.usecase"
+import { SubjectOf, type InfoSubject } from "@/client/usecase/info.usecase"
+import { EndText, IconOf, InfoLogic, IsUnsettled, LookLogic } from "@/client/usecase/preview.usecase"
 import { OnlyRow } from "@/client/usecase/selection.usecase"
 import { ActivePlace, FinderMessage, RefOf } from "@/client/usecase/state.usecase"
 import { RowKind } from "@/shared/config/listing.config"
-import { PreviewKind } from "@/shared/config/preview.config"
+import { PreviewBound, PreviewKind } from "@/shared/config/preview.config"
 import { DisplayKey, DisplayName } from "@/shared/dto/key.dto"
 
 import { Glyph, GlyphIcon, KindIcon } from "./icon.controller"
+import { PreviewIn } from "./preview.controller"
 
 /** What Quick Look shows for one object. The server decides the kind from its allow-list, never the name. */
 const LookBody = Html.component(LookLogic).make({
-  view: (h) => {
+  view: (h, trial) => {
     const { body, preview } = h.queries
     const name = DisplayName(h.props.ref.key)
     const say = (text: string, detail?: string) =>
@@ -40,37 +42,10 @@ const LookBody = Html.component(LookLogic).make({
     if (found.kind === PreviewKind.NONE) {
       return say("No preview for this kind of file.", `${SizeText(found.size)} · Download it to open it.`)
     }
-    if (AsyncResult.isFailure(body)) return say("The preview could not be loaded.")
+    if (trial.end !== null) return say(EndText[trial.end])
+    if (!IsUnsettled(trial, body) && AsyncResult.isFailure(body)) return say(EndText.unreadable)
     if (!AsyncResult.isSuccess(body)) return h.div.class("look-none").children(h.span.class("spinner"))
-    const shown = body.value
-    if (shown._tag === "Text") {
-      const cut = CutText(found)
-      return h.div
-        .class("look-text")
-        .children(
-          h.pre.attrs({ tabindex: "0", "aria-label": name }).children(shown.text === "" ? "(empty file)" : shown.text),
-          cut !== null && h.p.class("look-cut").children(cut)
-        )
-    }
-    switch (found.kind) {
-      case PreviewKind.IMAGE:
-        return h.img.class("look-image").attrs({ src: shown.url, alt: name })
-      case PreviewKind.VIDEO:
-        return h.video
-          .class("look-media")
-          .attrs({ src: shown.url, controls: "", preload: "metadata", "aria-label": name })
-      case PreviewKind.AUDIO:
-        return h.div
-          .class("look-none")
-          .children(
-            KindIcon(h, "audio"),
-            h.audio.attrs({ src: shown.url, controls: "", preload: "metadata", "aria-label": name })
-          )
-      case PreviewKind.PDF:
-        return h.iframe.class("look-pdf").attrs({ src: shown.url, title: name })
-      case PreviewKind.TEXT:
-        return say("The preview could not be loaded.")
-    }
+    return PreviewIn(h, { name, preview: found, body: body.value, bound: PreviewBound.LOOK }) ?? say(EndText.unreadable)
   }
 })
 
@@ -123,6 +98,9 @@ export const Look = Html.component({
   }
 })
 
+const factOf = <M>(h: Html.H<M>, term: string, value: string) =>
+  h.div.key(term).class("info-line").children(h.dt(term), h.dd(value))
+
 const InfoBody = Html.component(InfoLogic).make({
   view: (h) => {
     const { detail } = h.queries
@@ -136,7 +114,7 @@ const InfoBody = Html.component(InfoLogic).make({
     if (!AsyncResult.isSuccess(detail)) return h.p.attrs({ role: "status" }).children("Loading…")
     const found = detail.value
     const { bucket, key } = found.ref
-    const line = (term: string, value: string) => h.div.key(term).class("info-line").children(h.dt(term), h.dd(value))
+    const line = (term: string, value: string) => factOf(h, term, value)
     const where = `${bucket}/${DisplayKey(key)}`
     if (found._tag === "Folder") {
       return h.dl
@@ -171,7 +149,29 @@ const InfoBody = Html.component(InfoLogic).make({
   }
 })
 
-/** Get Info, beside the window rather than over it. */
+/** What is known here already about several items or a bucket, without asking the server. */
+const groupFact = <M>(h: Html.H<M>, subject: Exclude<InfoSubject, { readonly _tag: "One" }>) => {
+  if (subject._tag === "Bucket") {
+    const count = ItemText(subject.count)
+    return h.dl
+      .class("info")
+      .children(
+        factOf(h, "Kind", "Bucket"),
+        factOf(h, "Contains", subject.complete ? count : `${count} loaded, more exist`)
+      )
+  }
+  const { count, folderCount, size } = subject
+  return h.dl
+    .class("info")
+    .children(
+      factOf(h, "Selected", ItemText(count)),
+      factOf(h, "Folders", CountText(folderCount)),
+      factOf(h, "Files", CountText(count - folderCount)),
+      factOf(h, "Size", folderCount > 0 ? `${SizeText(size)}, without what is in the folders` : SizeText(size))
+    )
+}
+
+/** Get Info, beside the window rather than over it. It follows the selection, so the keyboard stays with the files. */
 export const Info = Html.component({
   name: "InfoPanel",
   model: Schema.Null,
@@ -181,9 +181,10 @@ export const Info = Html.component({
   init: () => null,
   update: ($, message) => $.send(Finder, message),
   view: (h) => {
-    const { info } = h.reads.finder
+    const { finder } = h.reads
+    const subject = finder.info ? SubjectOf(finder) : undefined
     return Dialog(h, {
-      props: { open: info !== null, modal: false, disablePointerDismissal: true },
+      props: { open: finder.info, modal: false, disablePointerDismissal: true, initialFocus: false, finalFocus: false },
       onEmit: {
         RequestedOpen: () => undefined,
         RequestedClose: () => FinderMessage.ClosedInfo(),
@@ -191,7 +192,7 @@ export const Info = Html.component({
       },
       view: (part) =>
         h.div.children(
-          info &&
+          finder.info &&
             part
               .portal(h.div.class("info-layer"))
               ?.children(
@@ -204,9 +205,14 @@ export const Info = Html.component({
                         part
                           .close(h.button.class("quiet").attrs({ "aria-label": "Close" }))
                           .children(GlyphIcon(h, Glyph.CLOSE)),
-                        part.title(h.h2.class("cut")).children(`${DisplayName(info.key)} Info`)
+                        part
+                          .title(h.h2.class("cut"))
+                          .children(subject?._tag === "Many" ? "Info" : `${subject?.name ?? ""} Info`)
                       ),
-                    InfoBody(h, { key: info.key, props: { ref: info } })
+                    subject &&
+                      (subject._tag === "One"
+                        ? InfoBody(h, { key: subject.ref.key, props: { ref: subject.ref } })
+                        : groupFact(h, subject))
                   )
               )
         )

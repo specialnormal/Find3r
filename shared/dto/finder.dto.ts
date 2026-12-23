@@ -4,6 +4,7 @@ import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
 import { ListingLimit } from "@/shared/config/listing.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 
+import { Desk } from "./desk.dto"
 import {
   JobNotFound,
   JobRejected,
@@ -28,6 +29,7 @@ import {
   Arrangement,
   Listing,
   ListingId,
+  ListingCheck,
   ListingPosition,
   ListingTarget,
   ListingWindow,
@@ -37,7 +39,7 @@ import {
 } from "./listing.dto"
 import { Count } from "./number.dto"
 import { Location, ObjectDetail, ObjectRef } from "./object.dto"
-import { Preview, PreviewFile } from "./preview.dto"
+import { Preview, PreviewFile, PreviewRequest } from "./preview.dto"
 import { BucketCatalog, Guard, Remote, RemoteCheck, RemoteDraft, RemoteId } from "./remote.dto"
 import { AppStatus } from "./status.dto"
 import { UploadId, UploadRequest, UploadTicket } from "./upload.dto"
@@ -136,7 +138,10 @@ export const FinderRpc = RpcGroup.make(
     success: ListingWindow,
     error: Schema.Union([ListingExpired, RevisionStale])
   }),
-  /** Sorts or filters loaded rows on the server and returns the new revision. Contacts no provider. */
+  /**
+   * Sorts or filters loaded rows on the server and returns the new revision. The arrangement that a listing already has
+   * gives it no new one. Contacts no provider.
+   */
   Rpc.make("ListingArrange", {
     payload: { listingId: ListingId, arrangement: Arrangement },
     success: Listing,
@@ -153,6 +158,23 @@ export const FinderRpc = RpcGroup.make(
       seek: Schema.TaggedUnion({ Key: { key: ObjectKey }, Name: { name: Schema.NonEmptyString } })
     },
     success: ListingPosition,
+    error: Schema.Union([ListingExpired, RevisionStale])
+  }),
+  /**
+   * Where the rows a client named are in this revision, for example the picked ones after a refresh. One call answers
+   * for all of them, so never ask `ListingLocate` for each.
+   *
+   * A client may let go of a key ONLY when an answer about the revision it shows has a null offset for it AND says
+   * `finished`. In any other case it keeps the key and asks again about the next revision. A failure of any kind, an
+   * answer that never came included, says nothing about any key.
+   */
+  Rpc.make("ListingCheck", {
+    payload: {
+      listingId: ListingId,
+      revision: Revision,
+      key: Schema.Array(ObjectKey).check(Schema.isBetweenLength(1, ListingLimit.SELECTION))
+    },
+    success: ListingCheck,
     error: Schema.Union([ListingExpired, RevisionStale])
   }),
   /** Continues past the 100,000 pause, up to 250,000. Does nothing in any other phase. */
@@ -266,10 +288,21 @@ export const NativeRpc = RpcGroup.make(
     stream: true
   }),
   /**
-   * Downloads an object to a private temporary file for Quick Look or another app. Reuses an unchanged copy.
+   * Downloads an object to a private temporary file for Quick Look, the gallery or another app. Reuses an unchanged
+   * copy. Without a bound the file is meant for another app and belongs to the user from then on: no other request
+   * shows, writes or deletes it. A bounded copy never takes the place of a whole one. Fails with `too-large` when
+   * the bound allows no preview, and with `ObjectChanged` when the object is no longer the one that was described.
    * Interrupting it deletes the partial file.
    */
-  Rpc.make("PreviewFetch", { payload: ObjectRef, success: PreviewFile, error: ObjectFailure })
+  Rpc.make("PreviewFetch", {
+    payload: PreviewRequest,
+    success: PreviewFile,
+    error: Schema.Union([...ObjectFailure.members, ObjectChanged])
+  }),
+  /** Where the window was and how it looked. Never fails: what cannot be read is left at its default. */
+  Rpc.make("DeskRecall", { success: Desk }),
+  /** Remembers the window durably before replying. The last call wins. */
+  Rpc.make("DeskSave", { payload: Desk, error: StateError })
 )
 
 /** Rejects a call whose session has ended. The server checks it on every call, not only on the upgrade. */

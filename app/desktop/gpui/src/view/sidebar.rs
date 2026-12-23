@@ -1,11 +1,13 @@
 //! Remotes and their buckets over the window's blur.
 use super::{
+    carry,
     tone::Tone,
     widget::{self, SMALL, col, icon, row},
 };
 use crate::{
     contract::Remote,
     finder::{Catalog, Finder},
+    press::{named, named_by},
     state::{place::Place, text},
 };
 use gpui::{prelude::*, *};
@@ -23,9 +25,8 @@ impl Finder {
         let list = self
             .remote
             .iter()
-            .enumerate()
-            .map(|(at, remote)| {
-                self.view_remote(at, remote, window, tone, cx)
+            .map(|remote| {
+                self.view_remote(remote, window, tone, cx)
                     .into_any_element()
             })
             .collect::<Vec<_>>();
@@ -55,6 +56,7 @@ impl Finder {
                     .child(
                         div()
                             .id("add-remote")
+                            .debug_selector(|| "add-remote".into())
                             .p(px(3.))
                             .rounded(px(5.))
                             .hover(move |d| d.bg(tone.hover))
@@ -94,7 +96,6 @@ impl Finder {
 
     fn view_remote(
         &self,
-        at: usize,
         remote: &Remote,
         window: &Window,
         tone: Tone,
@@ -124,7 +125,8 @@ impl Finder {
         };
         let finder = cx.entity();
         let head = line(root)
-            .id(("remote", at))
+            .id(named("remote", &id))
+            .debug_selector(|| format!("remote-{}", remote.name()))
             .px(px(4.))
             .child(
                 div()
@@ -147,7 +149,7 @@ impl Finder {
                     })
                     .when(broken, |d| d.w(px(16.))),
             )
-            .child(icon("server", 15., tone.accent))
+            .child(icon("server", 15., tone.glyph))
             .child(div().flex_1().min_w_0().child(name))
             .children(detail.map(|detail| {
                 div()
@@ -167,29 +169,32 @@ impl Finder {
                     this.go(Place::remote(&target), cx)
                 }
             }));
-        let head = div().child(head.context_menu(move |list, _, _| {
-            let run = |act: fn(&mut Finder, &str, &mut Window, &mut Context<Finder>)| {
-                let (finder, id) = (finder.clone(), menu.clone());
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    finder.update(cx, |this, cx| act(this, &id, window, cx))
-                }
-            };
-            list.item(
-                PopupMenuItem::new("Edit…")
-                    .disabled(broken)
-                    .on_click(run(|this, id, window, cx| this.edit_remote(id, window, cx))),
-            )
-            .item(
-                PopupMenuItem::new("Reload Buckets")
-                    .disabled(broken)
-                    .on_click(run(|this, id, _, cx| this.load_bucket(id, cx))),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("Remove…")
-                    .on_click(run(|this, id, _, cx| this.ask_remove(id, cx))),
-            )
-        }));
+        // The menu keeps its state by its parent's name.
+        let head = div()
+            .id(named("menu", &id))
+            .child(head.context_menu(move |list, _, _| {
+                let run = |act: fn(&mut Finder, &str, &mut Window, &mut Context<Finder>)| {
+                    let (finder, id) = (finder.clone(), menu.clone());
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        finder.update(cx, |this, cx| act(this, &id, window, cx))
+                    }
+                };
+                list.item(
+                    PopupMenuItem::new("Edit…")
+                        .disabled(broken)
+                        .on_click(run(|this, id, window, cx| this.edit_remote(id, window, cx))),
+                )
+                .item(
+                    PopupMenuItem::new("Reload Buckets")
+                        .disabled(broken)
+                        .on_click(run(|this, id, _, cx| this.load_bucket(id, cx))),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Remove…")
+                        .on_click(run(|this, id, _, cx| this.ask_remove(id, cx))),
+                )
+            }));
         let note = |text: String, color: Hsla| {
             div()
                 .pl(px(30.))
@@ -207,18 +212,22 @@ impl Finder {
                 }
                 Some(Catalog::Ready(bucket)) => bucket
                     .iter()
-                    .enumerate()
-                    .map(|(at, bucket)| {
+                    .map(|bucket| {
+                        let label = bucket.name.clone();
                         let place = Place::bucket(&id, &bucket.name);
                         let active =
                             here.is_some_and(|here| here.bucket.as_deref() == Some(&bucket.name));
                         let name =
                             widget::fitted(&bucket.name, widget::TEXT, WIDTH - px(76.), window);
-                        line(active)
-                            .id(SharedString::from(format!("bucket-{id}-{at}")))
+                        let lands = self.lands(&place, window, cx);
+                        let line = line(active)
+                            .id(named_by("bucket", Some(&place)))
+                            .debug_selector(|| format!("bucket-{label}"));
+                        carry::target(line, place.clone(), None, cx)
+                            .when(lands, |d| d.bg(tone.accent.opacity(0.28)))
                             .pl(px(28.))
                             .pr(px(6.))
-                            .child(icon("bucket", 14., tone.accent))
+                            .child(icon("bucket", 15., tone.glyph))
                             .child(div().flex_1().min_w_0().child(name))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 window.focus(&this.focus);

@@ -14,5 +14,13 @@ export default defineConfig({
     internalPattern: ["@/", "package.json"],
     groups: ["builtin", "external", "internal", ["parent", "sibling", "index"], "unknown"]
   },
-  ignorePatterns: [".*", "**/*.md", "bun.lock", "dist", "app/desktop/gpui/**", "app/desktop/frame/**"]
+  ignorePatterns: [
+    ".*",
+    "**/*.md",
+    "bun.lock",
+    "dist",
+    "app/desktop/gpui/**",
+    "app/desktop/frame/**",
+    "app/parity/*.json"
+  ]
 })

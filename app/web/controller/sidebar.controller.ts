@@ -12,8 +12,8 @@ import { ActivePlace, FinderMessage } from "@/client/usecase/state.usecase"
 import { RemoteState } from "@/shared/config/remote.config"
 import { FolderPrefix } from "@/shared/dto/key.dto"
 
-import { DragType } from "../config/view.config"
 import { Glyph, GlyphIcon } from "./icon.controller"
+import { LetGo, TakenBy } from "./row.controller"
 
 const Local = UiSchema.TaggedEnum({
   ToggledMenu: { open: Schema.Boolean },
@@ -41,7 +41,7 @@ const RemoteGroup = Html.component(BucketListLogic, {
     }
   },
   view: (h, { menu, open, over }) => {
-    const { place, remote } = h.props
+    const { carry, place, remote } = h.props
     const { bucket } = h.queries
     const broken = remote.state === RemoteState.BROKEN
     const name = broken ? "Unreadable remote" : remote.setting.name
@@ -116,10 +116,10 @@ const RemoteGroup = Html.component(BucketListLogic, {
                 .class("bucket", here && "here", over === bucketName && "over")
                 .attrs({ type: "button", title: bucketName, "aria-current": here ? "page" : "false" })
                 .on("click", FinderMessage.ChosePlace({ location }))
-                .dropTarget({ accepts: [DragType] })
                 .on("dragenter", Local.Hovered({ bucket: bucketName }))
                 .on("dragleave", Local.Hovered({ bucket: null }))
-                .on("drop", FinderMessage.DroppedRow({ target: location, copy: false }))
+                .dropTarget({ accepts: TakenBy(carry, location) })
+                .on("drop", ({ data }) => LetGo(location, data))
                 .children(GlyphIcon(h, Glyph.BUCKET), h.span.class("cut").children(bucketName))
             )
           })
@@ -156,7 +156,11 @@ export const Sidebar = Html.component({
         remote === null && remoteProblem === null && h.p.class("side-note").children("Loading…"),
         h.ul
           .class("remote-list")
-          .children((remote ?? []).map((one) => RemoteGroup(h, { key: one.id, props: { remote: one, place } }))),
+          .children(
+            (remote ?? []).map((one) =>
+              RemoteGroup(h, { key: one.id, props: { remote: one, place, carry: finder.carry } })
+            )
+          ),
         session.passwordRequired &&
           h.div
             .class("side-foot")

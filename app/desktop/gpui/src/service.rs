@@ -32,9 +32,14 @@ static SPAWN: Mutex<()> = Mutex::new(());
 
 type Event = Result<Vec<Value>, Result<Value, Failure>>;
 
+/// The request that takes back what an unwanted answer made.
+pub type Undo = fn(&Value) -> Option<(&'static str, Value)>;
+
 #[derive(Default)]
 struct Table {
     open: HashMap<String, Sender<Event>>,
+    /// Interrupted requests whose answer may already be on its way.
+    late: HashMap<String, Undo>,
     dead: bool,
 }
 
@@ -48,6 +53,11 @@ impl Shared {
     /// A panic elsewhere must not take the connection down with it.
     fn table(&self) -> MutexGuard<'_, Table> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Sends a request nobody waits for.
+    fn tell(&self, (tag, payload): (&str, Value)) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
+        let _ = self.line.send(wire::request(&id, tag, payload));
     }
 }
 
@@ -94,7 +104,10 @@ impl Service {
                 std::thread::spawn(move || {
                     let reason = read(&mut child, |reply| {
                         if let Some(shared) = table.upgrade() {
-                            shared.table().route(reply)
+                            let back = shared.table().route(reply);
+                            if let Some(back) = back {
+                                shared.tell(back);
+                            }
                         }
                     });
                     let status = child.wait();
@@ -128,6 +141,7 @@ impl Service {
             id,
             events,
             done: false,
+            undo: None,
         }
     }
 
@@ -137,7 +151,17 @@ impl Service {
         tag: &str,
         payload: Value,
     ) -> impl Future<Output = Result<Value, Failure>> + use<> {
+        self.call_or_undo(tag, payload, None)
+    }
+    /// As [`Self::call`], for a request that makes something. An answer that comes when nobody waits any more is undone.
+    pub fn call_or_undo(
+        &self,
+        tag: &str,
+        payload: Value,
+        undo: Option<Undo>,
+    ) -> impl Future<Output = Result<Value, Failure>> + use<> {
         let mut stream = self.open(tag, payload);
+        stream.undo = undo;
         async move {
             loop {
                 match stream.event().await {
@@ -159,6 +183,7 @@ pub struct Stream {
     id: String,
     events: Receiver<Event>,
     done: bool,
+    undo: Option<Undo>,
 }
 
 impl Stream {
@@ -189,21 +214,40 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        if self.shared.table().open.remove(&self.id).is_some() {
+        let mut table = self.shared.table();
+        if table.open.remove(&self.id).is_some() {
+            if let Some(undo) = self.undo {
+                table.late.insert(self.id.clone(), undo);
+            }
             let _ = self.shared.line.send(wire::interrupt(&self.id));
+        } else if let Some(undo) = self.undo {
+            // It came, but nobody has read it.
+            while let Ok(event) = self.events.try_recv() {
+                if let Err(Ok(value)) = event
+                    && let Some(back) = undo(&value)
+                {
+                    self.shared.tell(back);
+                }
+            }
         }
     }
 }
 
 impl Table {
-    fn route(&mut self, reply: Reply) {
+    /// Returns what must be sent to undo an answer that nobody waits for any more.
+    fn route(&mut self, reply: Reply) -> Option<(&'static str, Value)> {
         match reply {
             Reply::Chunk(id, values) => {
                 if let Some(tx) = self.open.get(&id) {
                     let _ = tx.try_send(Ok(values));
                 }
             }
-            Reply::Exit(id, exit) => self.finish(&id, exit),
+            Reply::Exit(id, exit) => {
+                if let Some(undo) = self.late.remove(&id) {
+                    return undo(&exit.ok()?);
+                }
+                self.finish(&id, exit)
+            }
             Reply::Broken(ids, failure) => {
                 let ids = ids.unwrap_or_else(|| self.open.keys().cloned().collect());
                 for id in ids {
@@ -212,6 +256,7 @@ impl Table {
             }
             Reply::Ignored => {}
         }
+        None
     }
     fn finish(&mut self, id: &str, exit: Result<Value, Failure>) {
         if let Some(tx) = self.open.remove(id) {

@@ -10,7 +10,7 @@ import type { Guard } from "@/shared/dto/remote.dto"
 import { S3, type S3Error } from "../adapter/s3.adapter"
 import { ConditionMode, S3Memory, S3MemoryLayer } from "../adapter/s3.memory.adapter"
 import { KeyIdentity, type Connection } from "../entity/connection.entity"
-import { IsVersion, type ObjectAddress, type Version } from "../entity/object.entity"
+import { IsVersion, ReadCondition, type ObjectAddress, type Version } from "../entity/object.entity"
 import { ObjectRepository, type Attempt, type Expectation } from "./object.repository"
 
 const toProviderError = ({ detail, reason, status }: S3Error) =>
@@ -142,8 +142,8 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.map((found) => [found.object, Option.map(found.cursor, Option.some)] as const))
       ),
     head,
-    read: (connection, { version, ...input }) =>
-      s3.getObject(connection, { ...input, ...(version ? { ifMatch: version.etag ?? "" } : {}) }).pipe(
+    read: (connection, { show = false, version, ...input }) =>
+      s3.getObject(connection, { ...input, ...(version ? ReadCondition(version, show) : {}) }).pipe(
         Effect.mapBoth({
           onFailure: readable(input.key),
           onSuccess: (found) => ({ ...found, body: Stream.mapError(found.body, toProviderError) })

@@ -60,6 +60,27 @@ fn dropping_a_stream_or_a_call_interrupts_it_in_the_helper() {
     assert_eq!(wait(service.call("Interrupted", json!({}))), Ok(json!(2)));
 }
 
+/// The scripted helper ends when it is told to undo, so that its death shows that it was told.
+#[test]
+fn an_answer_nobody_reads_is_undone() {
+    let undo = |value: &Value| value.get("made").map(|_| ("Crash", Value::Null));
+    let (service, died) = fake();
+    let call = |made: Value| service.call_or_undo("Echo", made, Some(undo));
+    assert!(wait(call(json!({"made":1}))).is_ok(), "read, so it is kept");
+    let unread = call(json!({"other":1}));
+    assert!(wait(service.call("Echo", json!({}))).is_ok());
+    drop(unread);
+    assert!(
+        wait(service.call("Echo", json!({}))).is_ok(),
+        "nothing made"
+    );
+
+    let unread = call(json!({"made":1}));
+    assert!(wait(service.call("Echo", json!({}))).is_ok());
+    drop(unread);
+    assert!(wait(async move { died.recv().await }).is_ok());
+}
+
 #[test]
 fn a_finished_request_is_not_interrupted() {
     let (service, _) = fake();

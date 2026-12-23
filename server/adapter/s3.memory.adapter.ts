@@ -55,8 +55,12 @@ export interface S3MemorySetting {
   readonly errorInSuccess: ReadonlyArray<S3Operation>
   /** Close `getObject` bodies one byte early. */
   readonly shortBody: boolean
+  /** Answers a range with the whole object. */
+  readonly rangeIgnored: boolean
   /** `getObject` honours If-Match. */
   readonly readIfMatch: boolean
+  /** As RFC 9110 13.1.1 wants it: a weak ETag matches nothing in If-Match, not even itself. */
+  readonly strongMatch: boolean
   readonly copyLimit: number
   readonly partMinimum: number
   /** A range is copied only from a source larger than this. */
@@ -94,6 +98,8 @@ export interface S3Seed {
   readonly size?: number
   readonly header?: ObjectHeader
   readonly modifiedEpoch?: number
+  /** Quoted. Left out, it follows from the bytes, as with a strong one. */
+  readonly etag?: string
 }
 
 /** The test's view of the providers. Endpoints exist from first use; buckets must be added. */
@@ -170,7 +176,9 @@ const strict: S3MemorySetting = {
   refusedStatus: 501,
   errorInSuccess: [],
   shortBody: false,
+  rangeIgnored: false,
   readIfMatch: true,
+  strongMatch: false,
   copyLimit: TransferLimit.COPY_SINGLE,
   partMinimum: TransferLimit.PART_MINIMUM,
   rangeMinimum: TransferLimit.PART_MINIMUM,
@@ -411,9 +419,12 @@ const make = Effect.sync(() => {
       request("getObject", connection, key, (server, _, fail) => {
         const found = objectOf(server, bucket, key)
         if (!found) return fail(ProviderReason.NO_SUCH_KEY)
-        const stale = ifMatch !== undefined && ifMatch !== found.etag
+        const weak = server.setting.strongMatch && ifMatch?.startsWith("W/")
+        const stale = ifMatch !== undefined && (weak || ifMatch !== found.etag)
         if (stale && server.setting.readIfMatch) return fail(ProviderReason.PRECONDITION_FAILED)
         if (range && (range.start >= found.size || range.end < range.start)) return fail(ProviderReason.INVALID_RANGE)
+        // The start can be cut from the whole object. Anything else would first have to be skipped.
+        if (range && range.start > 0 && server.setting.rangeIgnored) return fail(ProviderReason.PROTOCOL)
         const first = range?.start ?? 0
         const content = slice(found.content, first, range?.end ?? found.size - 1)
         const length = sizeOf(content)
@@ -558,9 +569,9 @@ const make = Effect.sync(() => {
         const server = at(endpoint)
         const place = server.bucket.get(bucket) ?? { createdEpoch: now, object: new Map(), sorted: undefined }
         server.bucket.set(bucket, place)
-        for (const { byte, header, key, modifiedEpoch, size } of seed) {
+        for (const { byte, etag, header, key, modifiedEpoch, size } of seed) {
           const content = byte || !size ? solid(byte ?? new Uint8Array()) : [{ length: size, byte: null }]
-          store(server, place, key, content, header ?? { metadata: {} }, modifiedEpoch ?? now)
+          store(server, place, key, content, header ?? { metadata: {} }, modifiedEpoch ?? now, etag)
         }
       }),
     key: (endpoint, bucket) =>

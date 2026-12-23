@@ -1,12 +1,14 @@
 import { BunRuntime } from "@effect/platform-bun"
-import { Clock, Config, Data, Effect, Fiber, Layer, Schedule, Schema, Stream, type Duration } from "effect"
+import { Clock, Config, Data, Duration, Effect, Fiber, Layer, Schedule, Schema, Stream } from "effect"
 import { Socket } from "effect/socket"
 
 import { ConnectionLayer } from "@/client/adapter/connection.adapter"
+import { ObjectUrl } from "@/client/adapter/content.adapter"
 import { FinderClient, FinderClientFrom } from "@/client/adapter/finder.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobAction, JobNotice, JobPhase, JobState } from "@/shared/config/job.config"
-import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { PreviewBound, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, GuardState, Provider } from "@/shared/config/remote.config"
 import {
   ConflictChoice,
@@ -26,7 +28,7 @@ import { SessionState } from "@/shared/dto/session.dto"
 
 import { MakeOrigin, type Origin } from "./origin.bun"
 import { Pattern, Sample } from "./sample.bun"
-import { UntilCopied } from "./wait"
+import { AskTwice, MakeStage, UntilCopied, UntilJob, UntilSettled, type Stage } from "./wait"
 
 /**
  * Drives the real container over HTTP and WebSocket against both servers of `deploy/remote.compose.yaml`, through the
@@ -55,10 +57,20 @@ interface Step {
 }
 const step: Step[] = []
 /** Records a check and lets the others go on, so one run shows every failure. */
-const check = <A, E, R>(name: string, work: Effect.Effect<A, E, R>, limit: Duration.Input = "60 seconds") =>
+const say = (text: string) => Effect.sync(() => console.log(`       ${text}`))
+const check = <A, E, R>(
+  name: string,
+  work: Effect.Effect<A, E, R>,
+  limit: Duration.Input = "60 seconds",
+  stage?: Stage
+) =>
   Effect.gen(function* () {
     const start = yield* Clock.currentTimeMillis
-    const exit = yield* Effect.exit(Effect.timeout(work, limit))
+    const standstill = () =>
+      fail(
+        `not done in ${Duration.format(Duration.fromInputUnsafe(limit))}. Still going on: ${stage?.open() ?? "unknown"}`
+      )
+    const exit = yield* Effect.exit(Effect.timeoutOrElse(work, { duration: limit, orElse: standstill }))
     const millis = (yield* Clock.currentTimeMillis) - start
     const ok = exit._tag === "Success"
     step.push({ name, ok, millis, detail: ok ? "" : String(exit.cause) })
@@ -114,7 +126,7 @@ const run = crypto.randomUUID().slice(0, 8)
 const photo = BucketName.make("photo")
 const many = BucketName.make("many")
 const archive = BucketName.make("archive")
-const arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+const arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
 const newJob = () => JobId.make(crypto.randomUUID())
 const keyOf = (text: string) => ObjectKey.make(EncodeKey(text))
 const prefixOf = (text: string) => FolderPrefix.make(EncodeKey(text))
@@ -273,7 +285,7 @@ const Smoke = Effect.gen(function* () {
   const connect = Effect.gen(function* () {
     const cookie = yield* signIn
     const rpc = yield* FinderClient.pipe(Effect.provide(yield* Layer.build(client(cookie))))
-    const settled = (jobId: JobId) => rpc.JobWatch({ jobId }).pipe(Stream.runLast, Effect.flatMap(Effect.fromOption))
+    const settled = (jobId: JobId, stage?: Stage) => UntilSettled(rpc.JobWatch({ jobId }), stage)
     const plan = Effect.fnUntraced(function* (jobRequest: JobRequest) {
       const jobId = newJob()
       const event = yield* Stream.runLast(rpc.JobPlan({ jobId, request: jobRequest })).pipe(
@@ -289,10 +301,10 @@ const Smoke = Effect.gen(function* () {
       plan,
       start,
       settled,
-      work: (jobRequest: JobRequest) =>
+      work: (jobRequest: JobRequest, stage?: Stage) =>
         Effect.gen(function* () {
           const { jobId, plan } = yield* start(jobRequest)
-          const job = yield* settled(jobId)
+          const job = yield* settled(jobId, stage)
           yield* same(
             `${plan.kind} ${plan.label}`,
             [job.state, job.failedCount, job.detail],
@@ -304,6 +316,10 @@ const Smoke = Effect.gen(function* () {
         rpc.ListingOpen({ target: ListingTarget.cases.Folder.make({ location }), arrangement }),
       content: (remote: RemoteId, bucket: BucketName, key: ObjectKey, mode: ContentMode, headers = {}) =>
         request(`${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode })}`, {
+          headers: { cookie, ...headers }
+        }),
+      preview: (remote: RemoteId, key: ObjectKey, bound: PreviewBound, version: string, headers = {}) =>
+        request(ObjectUrl({ remote, bucket: photo, key, mode: ContentMode.INLINE, bound, version }), {
           headers: { cookie, ...headers }
         }),
       part: (id: JobId, number: number, body: Uint8Array<ArrayBuffer>) =>
@@ -384,6 +400,56 @@ const Smoke = Effect.gen(function* () {
           Effect.flatMap(Effect.fromOption)
         )
         yield* same("5,000 objects", [last.phase, last.rowCount], [ListingPhase.COMPLETE, 5_000])
+      })
+    )
+
+    const group = check(
+      `${name}: groups 5,000 objects and moves no offset of a window`,
+      Effect.gen(function* () {
+        const { listingId } = yield* app.open({ remoteId, bucket: many, prefix: prefixOf("folder/") })
+        yield* app.rpc.ListingWatch({ listingId }).pipe(
+          Stream.takeUntil(({ phase }) => phase === ListingPhase.COMPLETE || phase === ListingPhase.FAILED),
+          Stream.runDrain
+        )
+        const by = { ...arrangement, group: GroupField.MODIFIED }
+        const grouped = yield* app.rpc.ListingArrange({ listingId, arrangement: by })
+        const count = grouped.group.reduce((total, one) => total + one.count, 0)
+        yield* same("counts", [count, grouped.rowCount], [5_000, 5_000])
+        yield* holds("a group has a name", grouped.group.length > 0 && grouped.group.every(({ label }) => label !== ""))
+        const { revision } = grouped
+        const { row } = yield* app.rpc.ListingWindow({ listingId, revision, offset: 4_999, limit: 10 })
+        yield* same("the last offset", row.length, 1)
+      })
+    )
+
+    const bound = check(
+      `${name}: reads no more of an object than a preview may show`,
+      Effect.gen(function* () {
+        const key = keyOf(`smoke-${run}/bound/long.txt`)
+        const long = new Uint8Array(new TextEncoder().encode("0123456789abcdef".repeat(40_000)))
+        yield* same("put", (yield* origin.put("photo", key, long, { "content-type": "text/plain" })).status, 200)
+        const ref = { remoteId, bucket: photo, key }
+        const large = { ...ref, key: keyOf(Sample.LARGE.key) }
+        const told = yield* app.rpc.PreviewDescribe(ref)
+        const { version } = yield* app.rpc.PreviewDescribe(large)
+        const [gallery, look, whole, end, refused] = yield* Effect.all(
+          [
+            app.preview(remoteId, key, PreviewBound.GALLERY, told.version),
+            app.preview(remoteId, key, PreviewBound.LOOK, told.version),
+            app.preview(remoteId, key, PreviewBound.NONE, ""),
+            app.preview(remoteId, key, PreviewBound.GALLERY, told.version, { range: "bytes=65530-" }),
+            app.preview(remoteId, large.key, PreviewBound.GALLERY, version)
+          ],
+          { concurrency: 5 }
+        )
+        yield* sameByte("gallery", gallery.body, long.slice(0, PreviewLimit.AUTOMATIC_TEXT_BYTE))
+        yield* sameByte("quick look", look.body, long.slice(0, PreviewLimit.TEXT_BYTE))
+        yield* sameByte("whole", whole.body, long)
+        yield* same("a range ends at the bound", end.header.get("content-range"), "bytes 65530-65535/65536")
+        yield* same("nothing to show", refused.status, 413)
+        yield* same("put again", (yield* origin.put("photo", key, long, { "content-type": "video/mp4" })).status, 200)
+        yield* same("changed", (yield* app.preview(remoteId, key, PreviewBound.LOOK, told.version)).status, 409)
+        yield* same("described", [told.automatic, told.previewSize], [true, PreviewLimit.TEXT_BYTE])
       })
     )
 
@@ -501,10 +567,7 @@ const Smoke = Effect.gen(function* () {
         const { jobId } = yield* app.start(
           JobRequest.cases.Copy.make({ source: pick(remoteId, many, keyOf("folder/")), target })
         )
-        yield* app.rpc.JobWatch({ jobId }).pipe(
-          Stream.takeUntil(({ doneCount }) => doneCount > 0),
-          Stream.runDrain
-        )
+        yield* UntilJob(app.rpc.JobWatch({ jobId }), "copying", ({ doneCount }) => doneCount > 0)
         yield* app.rpc.JobCancel({ jobId })
         const job = yield* app.settled(jobId)
         yield* same("state", job.state, JobState.CANCELED)
@@ -512,7 +575,7 @@ const Smoke = Effect.gen(function* () {
         yield* same("source", (yield* origin.get("many", "folder/item-05000.txt")).status, 200)
       })
     )
-    return [listing, download, change, stop]
+    return [listing, group, bound, download, change, stop]
   }
 
   const garageOrigin = MakeOrigin(garage)
@@ -698,10 +761,7 @@ const Smoke = Effect.gen(function* () {
         const { jobId } = yield* app.start(
           JobRequest.cases.Move.make({ source: pick(from, archive, keyOf(source)), target })
         )
-        yield* app.rpc.JobWatch({ jobId }).pipe(
-          Stream.takeUntil(({ doneCount }) => doneCount > 0),
-          Stream.runDrain
-        )
+        yield* UntilJob(app.rpc.JobWatch({ jobId }), "copying", ({ doneCount }) => doneCount > 0)
         yield* app.rpc.JobCancel({ jobId })
         const job = yield* app.settled(jobId)
         yield* same("state", [job.state, job.phase], [JobState.CANCELED, JobPhase.TRANSFER])
@@ -774,11 +834,6 @@ const Smoke = Effect.gen(function* () {
   ).pipe(Effect.catchCause((cause) => check("connects a client", Effect.failCause(cause))))
   yield* Effect.exit(Fiber.join(early))
 
-  const restart = Effect.gen(function* () {
-    yield* same("kill", (yield* docker("kill", setting.container)).code, 0)
-    yield* same("start", (yield* docker("start", setting.container)).code, 0)
-    yield* up
-  })
   const interrupted = Effect.fnUntraced(function* (app: Connected, jobId: JobId) {
     const found = (yield* app.rpc.JobList()).find((job) => job.jobId === jobId)
     if (!found) return yield* fail("the job is gone")
@@ -789,18 +844,27 @@ const Smoke = Effect.gen(function* () {
   const total = 5_000
   const base = `restart-${run}/`
   const big = keyOf(`${base}big.bin`)
+  const stage = MakeStage()
+  const restart = Effect.gen(function* () {
+    yield* same("kill", (yield* docker("kill", setting.container)).code, 0)
+    yield* same("start", (yield* docker("start", setting.container)).code, 0)
+    yield* up
+  }).pipe((work) => stage.during("the restart of the container", work))
   yield* check(
     "restart: SIGKILL in both phases of a 5,000-object move, then Resume completes it",
     Effect.gen(function* () {
       const count = (app: Connected, location: Location) =>
         Effect.gen(function* () {
           const { listingId } = yield* app.open(location)
-          return yield* app.rpc.ListingWatch({ listingId }).pipe(
+          let last = "nothing heard"
+          const complete = app.rpc.ListingWatch({ listingId }).pipe(
+            Stream.tap(({ phase, rowCount }) => Effect.sync(() => void (last = `${phase}, ${rowCount} rows`))),
             Stream.takeUntil(({ phase }) => phase === ListingPhase.COMPLETE || phase === ListingPhase.FAILED),
             Stream.runLast,
             Effect.flatMap(Effect.fromOption),
             Effect.map(({ rowCount }) => rowCount)
           )
+          return yield* stage.during(() => `listing ${location.prefix}: ${last}`, complete)
         })
       const target = { remoteId: versityId, bucket: archive, prefix: prefixOf(`${base}moved/`) }
       const { copy, move } = yield* Effect.scoped(
@@ -812,9 +876,15 @@ const Smoke = Effect.gen(function* () {
                 JobRequest.cases.Copy.make({
                   source: pick(garageId, many, keyOf("folder/")),
                   target: { remoteId: garageId, bucket: archive, prefix: prefixOf(base) }
-                })
+                }),
+                stage
               ),
-              garageOrigin.put("photo", big, Pattern(384 * 1024 * 1024, 3))
+              AskTwice(
+                "The upload of big.bin to Garage",
+                garageOrigin.put("photo", big, Pattern(384 * 1024 * 1024, 3)),
+                "45 seconds",
+                say
+              )
             ],
             { concurrency: 2 }
           )
@@ -822,10 +892,8 @@ const Smoke = Effect.gen(function* () {
             JobRequest.cases.Move.make({ source: pick(garageId, archive, keyOf(`${base}folder/`)), target })
           )
           yield* same("planned", job.plan.count, total)
-          yield* app.rpc.JobWatch({ jobId: job.jobId }).pipe(
-            Stream.takeUntil(({ doneCount }) => doneCount >= 20),
-            Stream.runDrain
-          )
+          const moving = app.rpc.JobWatch({ jobId: job.jobId })
+          yield* UntilJob(moving, "moving", ({ doneCount }) => doneCount >= 20, stage)
           const large = yield* app.start(
             JobRequest.cases.Copy.make({
               source: pick(garageId, photo, big),
@@ -861,9 +929,11 @@ const Smoke = Effect.gen(function* () {
           yield* same("no half object", yield* versityOrigin.list("photo", base), [])
 
           yield* app.rpc.JobResume({ jobId: move })
-          yield* app.rpc.JobWatch({ jobId: move }).pipe(
-            Stream.takeUntil(({ phase, state }) => phase === JobPhase.DELETE || state === JobState.FAILED),
-            Stream.runDrain
+          yield* UntilJob(
+            app.rpc.JobWatch({ jobId: move }),
+            "deleting",
+            ({ phase }) => phase === JobPhase.DELETE,
+            stage
           )
           yield* restart
         })
@@ -875,7 +945,7 @@ const Smoke = Effect.gen(function* () {
           const left = (yield* garageOrigin.list("archive", `${base}folder/`)).length
           yield* holds("some sources were left to delete", left > 0)
           yield* app.rpc.JobResume({ jobId: move })
-          const job = yield* app.settled(move)
+          const job = yield* app.settled(move, stage)
           yield* same(
             "resumed",
             [job.state, job.doneCount, job.failedCount, job.keptCount],
@@ -895,7 +965,8 @@ const Smoke = Effect.gen(function* () {
         })
       )
     }),
-    "4 minutes"
+    "4 minutes",
+    stage
   )
 
   yield* check(

@@ -4,14 +4,14 @@ import { Html } from "effect/ui/html"
 import { SearchScope } from "@/client/config/finder.config"
 import { Action } from "@/client/config/keyboard.config"
 import { Finder } from "@/client/usecase/finder.usecase"
-import { PartialOf, StatusText } from "@/client/usecase/format.usecase"
+import { LaterText, PartialOf, StatusText } from "@/client/usecase/format.usecase"
 import { PlaceName, Trail } from "@/client/usecase/place.usecase"
 import { ActivePane, ActivePlace, FinderMessage } from "@/client/usecase/state.usecase"
-import { NoticeOf } from "@/client/usecase/status.usecase"
+import { LostOf, NoticeOf } from "@/client/usecase/status.usecase"
 import { RemoteState } from "@/shared/config/remote.config"
 
-import { DragType } from "../config/view.config"
 import { Glyph, GlyphIcon, KindIcon } from "./icon.controller"
+import { LetGo, TakenBy } from "./row.controller"
 
 /** Path bar and status bar. */
 export const Footer = Html.component({
@@ -31,6 +31,7 @@ export const Footer = Html.component({
     const setting = home?.state === RemoteState.READY ? home.setting : undefined
     const trail = place ? Trail(place) : []
     const part = pane && PartialOf(pane)
+    const lost = LostOf(finder)
     const notice = NoticeOf(status, home)
     const link = (label: string, message: typeof Finder.receives.Type) =>
       h.button.class("link").attrs({ type: "button" }).on("click", message).children(label)
@@ -58,8 +59,8 @@ export const Footer = Html.component({
                       "aria-current": at === trail.length - 1 ? "location" : "false"
                     })
                     .on("click", FinderMessage.ChosePlace({ location: step }))
-                    .dropTarget({ accepts: [DragType] })
-                    .on("drop", FinderMessage.DroppedRow({ target: step, copy: false }))
+                    .dropTarget({ accepts: TakenBy(finder.carry, step) })
+                    .on("drop", ({ data }) => LetGo(step, data))
                     .children(
                       at === 0 ? GlyphIcon(h, Glyph.BUCKET) : KindIcon(h, "folder"),
                       h.span.class("cut").children(PlaceName(step))
@@ -71,7 +72,10 @@ export const Footer = Html.component({
         h.span
           .class("status-side")
           .children(
-            !online && h.span.class("offline").attrs({ role: "status" }).children(h.span.class("dot"), "Reconnecting…")
+            !online && [
+              h.span.class("offline").attrs({ role: "status" }).children(h.span.class("dot"), "Reconnecting…"),
+              link("Try Now", FinderMessage.AskedReconnect())
+            ]
           ),
         h.span
           .class("status-main")
@@ -79,7 +83,13 @@ export const Footer = Html.component({
           .children(
             h.span.class("cut").children(pane ? StatusText(pane, choice) : ""),
             part?.partial && h.span.class("tag").children("Partial"),
+            part?.later && h.span.class("cut", "later").attrs({ title: LaterText }).children(LaterText),
             part?.more && link("Load More", FinderMessage.AskedMore()),
+            lost && [
+              h.span.class("lost").attrs({ title: lost.full }).children(lost.short),
+              // Reading the folder again also asks again for what is missing here.
+              !part?.retry && link("Try Again", FinderMessage.AskedCheck())
+            ],
             part?.retry && link("Try Again", FinderMessage.Acted({ action: Action.REFRESH })),
             part?.search &&
               finder.search.scope !== SearchScope.PREFIX &&

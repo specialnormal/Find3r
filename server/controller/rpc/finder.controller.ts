@@ -1,5 +1,6 @@
-import { Effect } from "effect"
+import { Effect, Exit } from "effect"
 
+import { DeskUsecase } from "@/server/usecase/desk.usecase"
 import { JobUsecase } from "@/server/usecase/job.usecase"
 import { ListingUsecase } from "@/server/usecase/listing.usecase"
 import { ObjectUsecase } from "@/server/usecase/object.usecase"
@@ -32,10 +33,17 @@ export const FinderControllerLayer = FinderRpc.toLayer(
       ListingWindow: (payload) => listing.window(payload),
       ListingArrange: (payload) => listing.arrange(payload),
       ListingLocate: (payload) => listing.locate(payload),
+      ListingCheck: (payload) => listing.check(payload),
       ListingMore: (payload) => listing.more(payload),
       ListingRefresh: (payload) => listing.refresh(payload),
       ListingClose: (payload) => listing.close(payload),
-      SelectionFreeze: (payload) => listing.freeze(payload),
+      SelectionFreeze: (payload) =>
+        Effect.acquireUseRelease(
+          listing.freeze(payload),
+          // One turn, in which it is heard that the caller went while the rows were read. Nobody else could release them.
+          (frozen) => Effect.as(Effect.yieldNow, frozen),
+          (frozen, exit) => (Exit.isSuccess(exit) ? Effect.void : listing.release(frozen))
+        ),
       SelectionRelease: (payload) => listing.release(payload),
       ObjectStat: (payload) => object.stat(payload),
       PreviewDescribe: (payload) => preview.describe(payload),
@@ -63,9 +71,12 @@ export const NativeControllerLayer = NativeRpc.toLayer(
   Effect.gen(function* () {
     const job = yield* JobUsecase
     const preview = yield* PreviewUsecase
+    const desk = yield* DeskUsecase
     return NativeRpc.of({
       PathPlan: (payload) => job.planPath(payload),
-      PreviewFetch: (payload) => preview.fetch(payload)
+      PreviewFetch: (payload) => preview.fetch(payload),
+      DeskRecall: (payload) => desk.recall(payload),
+      DeskSave: (payload) => desk.save(payload)
     })
   })
 )

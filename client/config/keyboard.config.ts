@@ -1,3 +1,4 @@
+import { Feature } from "@/shared/config/feature.config"
 import type { ValueOf } from "@/shared/config/value.config"
 
 /** Everything a key or a menu item can ask for. */
@@ -20,11 +21,40 @@ export const Action = {
   VIEW_ICON: "view-icon",
   VIEW_LIST: "view-list",
   VIEW_COLUMN: "view-column",
+  VIEW_GALLERY: "view-gallery",
+  VIEW_OPTION: "view-option",
   SELECT_ALL: "select-all",
   SEARCH: "search",
   CLEAR: "clear"
 } as const
 export type Action = ValueOf<typeof Action>
+
+/** What each action is called in the list that both apps share. An action without a feature does not compile. */
+export const ActionFeature = {
+  [Action.OPEN]: Feature.OPEN,
+  [Action.PARENT]: Feature.PARENT,
+  [Action.BACK]: Feature.HISTORY,
+  [Action.FORWARD]: Feature.HISTORY,
+  [Action.RENAME]: Feature.RENAME,
+  [Action.LOOK]: Feature.LOOK,
+  [Action.INFO]: Feature.INFO,
+  [Action.NEW_FOLDER]: Feature.NEW_FOLDER,
+  [Action.DELETE]: Feature.DELETE,
+  [Action.COPY]: Feature.COPY,
+  [Action.PASTE]: Feature.COPY,
+  [Action.MOVE]: Feature.MOVE,
+  [Action.DOWNLOAD]: Feature.DOWNLOAD,
+  [Action.UPLOAD]: Feature.UPLOAD,
+  [Action.REFRESH]: Feature.RELOAD,
+  [Action.VIEW_ICON]: Feature.VIEW_ICON,
+  [Action.VIEW_LIST]: Feature.VIEW_LIST,
+  [Action.VIEW_COLUMN]: Feature.VIEW_COLUMN,
+  [Action.VIEW_GALLERY]: Feature.VIEW_GALLERY,
+  [Action.VIEW_OPTION]: Feature.VIEW_OPTION,
+  [Action.SELECT_ALL]: Feature.SELECT_ALL,
+  [Action.SEARCH]: Feature.FILTER,
+  [Action.CLEAR]: Feature.CLEAR
+} as const satisfies Record<Action, Feature>
 
 /** Where a key moves the selection. The view decides what each direction means. */
 export const Step = {
@@ -65,6 +95,8 @@ export const CommandKey = {
   [Action.VIEW_ICON]: [{ code: "Digit1" }],
   [Action.VIEW_LIST]: [{ code: "Digit2" }],
   [Action.VIEW_COLUMN]: [{ code: "Digit3" }],
+  [Action.VIEW_GALLERY]: [{ code: "Digit4" }],
+  [Action.VIEW_OPTION]: [{ code: "KeyJ" }],
   [Action.SELECT_ALL]: [{ code: "KeyA" }],
   [Action.SEARCH]: [{ code: "KeyF" }]
 } as const satisfies Partial<Record<Action, ReadonlyArray<Shortcut>>>
@@ -115,6 +147,8 @@ export const ActionHint = {
   [Action.VIEW_ICON]: "⌘1",
   [Action.VIEW_LIST]: "⌘2",
   [Action.VIEW_COLUMN]: "⌘3",
+  [Action.VIEW_GALLERY]: "⌘4",
+  [Action.VIEW_OPTION]: "⌘J",
   [Action.SELECT_ALL]: "⌘A",
   [Action.SEARCH]: "⌘F"
 } as const satisfies Partial<Record<Action, string>>

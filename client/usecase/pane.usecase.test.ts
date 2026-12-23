@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest"
 
 import { ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapter"
 import { PaneConfig } from "@/client/config/finder.config"
-import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ListingId, Revision, type Listing } from "@/shared/dto/listing.dto"
 
 import {
@@ -13,8 +13,10 @@ import {
   IndexOf,
   IsLoading,
   MakePane,
+  PaneState,
   PutWindow,
   RowAt,
+  RowDrawn,
   RowsBetween,
   SearchTarget,
   type Pane
@@ -26,12 +28,13 @@ const listing = (rowCount: number, revision = 1, phase: Listing["phase"] = Listi
   listingId,
   revision: Revision.make(revision),
   target,
-  arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" },
+  arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE },
   phase,
   rowCount,
   loadedCount: rowCount,
   complete: phase === ListingPhase.COMPLETE,
   sorted: true,
+  group: [],
   failure: null
 })
 const row = (offset: number, count: number, tag = "") =>
@@ -42,9 +45,10 @@ const window = (offset: number, count: number, revision = 1, tag = "") => ({
   offset,
   row: row(offset, count, tag)
 })
-const opened = (rowCount: number) => Adopt(MakePane(1, target), listing(rowCount))
+const opened = (rowCount: number) => Adopt(live, listing(rowCount))
 const offsetOf = (pane: Pane) => Ask(pane)[1].map(({ offset }) => offset)
 const see = (pane: Pane, first: number, last: number): Pane => ({ ...pane, first, last })
+const live = { ...MakePane(1, target), state: PaneState.LIVE }
 
 it("asks for the visible window and its neighbours only", () => {
   const pane = see(opened(100_000), 50_000, 50_040)
@@ -59,7 +63,7 @@ it("asks for the visible window and its neighbours only", () => {
 })
 
 it("reads the last window again when more rows arrive", () => {
-  const pane = PutWindow(see(Adopt(MakePane(1, target), listing(150, 1, ListingPhase.LOADING)), 0, 30), window(0, 150))
+  const pane = PutWindow(see(Adopt(live, listing(150, 1, ListingPhase.LOADING)), 0, 30), window(0, 150))
   expect(offsetOf(pane)).toEqual([])
   expect(offsetOf(Adopt(pane, listing(400, 1, ListingPhase.LOADING)))).toEqual([0])
 })
@@ -129,4 +133,22 @@ it("searches below the open folder and is loading until it has an answer", () =>
   expect(IsLoading({ ...pane, problem: "No." })).toBe(false)
   expect(IsLoading(opened(3))).toBe(false)
   expect(offsetOf(pane)).toEqual([])
+})
+
+it("draws no row twice while old rows wait for their replacements", () => {
+  const old = PutWindow(PutWindow(see(opened(400), 0, 399), window(0, 200)), window(200, 200))
+  const moved = Adopt(old, listing(401, 2))
+  // One row came in at the top, so the last one of the first window begins the second one now.
+  const next = { ...window(200, 200, 2), row: [...row(199, 1), ...row(200, 199)] }
+  const half = PutWindow(moved, next)
+  expect(RowDrawn(half, 200)?.name).toBe("199.txt")
+  expect(RowAt(half, 199)?.name).toBe("199.txt")
+  expect(RowDrawn(half, 199)).toBeUndefined()
+  expect(RowDrawn(half, 198)?.name).toBe("198.txt")
+  // Two windows of listings that are both gone, as after the server was started again twice.
+  const other = { ...listing(400), listingId: ListingId.make("00000001-0000-4000-8000-000000000002") }
+  const again = Adopt(half, other)
+  const name = Array.from({ length: 400 }, (_, index) => RowDrawn(again, index)?.name).filter(Boolean)
+  expect(new Set(name).size).toBe(name.length)
+  expect(name).toHaveLength(399)
 })

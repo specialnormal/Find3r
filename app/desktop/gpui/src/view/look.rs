@@ -8,7 +8,7 @@ use gpui::{prelude::*, *};
 use std::{
     fs::File,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,7 +24,7 @@ pub enum Scene {
     #[default]
     Loading,
     Opening,
-    Image(PathBuf),
+    Image(Arc<RenderImage>),
     Text {
         line: Arc<[SharedString]>,
         cut: bool,
@@ -40,6 +40,12 @@ const WRAP: usize = 110;
 pub fn read_text(path: &Path, limit: u64) -> io::Result<Arc<[SharedString]>> {
     let mut byte = Vec::new();
     File::open(path)?.take(limit).read_to_end(&mut byte)?;
+    // A copy that was cut may end inside a character.
+    if let Err(error) = std::str::from_utf8(&byte)
+        && error.error_len().is_none()
+    {
+        byte.truncate(error.valid_up_to());
+    }
     Ok(wrap(&String::from_utf8_lossy(&byte)))
 }
 fn wrap(text: &str) -> Arc<[SharedString]> {
@@ -103,6 +109,7 @@ impl Finder {
         let height = (view.height - px(96.)).max(px(240.));
         let fact = |text: String| {
             col()
+                .debug_selector(|| "look-icon".into())
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -123,25 +130,18 @@ impl Finder {
                     ..
                 } => format!("{label} · {} · {}", widget::size(*size), modified.label),
             }),
-            Scene::Image(path) => {
-                let dim = tone.dim;
-                row().size_full().justify_center().p(px(12.)).child(
-                    img(path.clone())
+            Scene::Image(image) => {
+                let base = row().debug_selector(|| "look-image".into());
+                base.size_full().justify_center().p(px(12.)).child(
+                    img(image.clone())
                         .size_full()
-                        .object_fit(ObjectFit::ScaleDown)
-                        .with_fallback(move || {
-                            row()
-                                .size_full()
-                                .justify_center()
-                                .text_color(dim)
-                                .child("This image cannot be shown here.")
-                                .into_any_element()
-                        }),
+                        .object_fit(ObjectFit::ScaleDown),
                 )
             }
             Scene::Text { line, cut } => {
                 let text = line.clone();
                 col()
+                    .debug_selector(|| "look-text".into())
                     .size_full()
                     .child(
                         uniform_list("look-text", line.len(), move |range, _, _| {

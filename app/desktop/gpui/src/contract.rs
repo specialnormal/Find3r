@@ -9,23 +9,113 @@ pub const PICK_LIMIT: usize = 1_000;
 pub const EXCEPT_LIMIT: usize = 1_000;
 
 macro_rules! choice {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident),* $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident { $($(#[$note:meta])* $variant:ident),* $(,)? }) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
-        pub enum $name { $($variant),* }
+        pub enum $name { $($(#[$note])* $variant),* }
     };
 }
 
+/// Everything a person can do in either app: `shared/config/feature.config.ts`.
+macro_rules! feature {
+    ($($name:ident),* $(,)?) => {
+        choice!(Feature { $($name),* });
+        impl Feature {
+            pub const ALL: &[Self] = &[$(Self::$name),*];
+        }
+    };
+}
+feature!(
+    Open,
+    OpenApp,
+    Parent,
+    History,
+    PathBar,
+    Sidebar,
+    SidebarToggle,
+    RemotePage,
+    Reload,
+    BucketReload,
+    LoadMore,
+    Restore,
+    Reconnect,
+    ViewIcon,
+    ViewList,
+    ViewColumn,
+    ViewGallery,
+    ViewOption,
+    IconSize,
+    ItemInfo,
+    ColumnDetail,
+    Sort,
+    Group,
+    Select,
+    SelectRange,
+    SelectAll,
+    Clear,
+    TypeAhead,
+    Filter,
+    SearchPrefix,
+    NewFolder,
+    Rename,
+    RenameLeave,
+    Delete,
+    Copy,
+    Move,
+    DragRow,
+    Upload,
+    UploadDrop,
+    UploadFolder,
+    UploadReselect,
+    Download,
+    DownloadFolder,
+    DownloadAll,
+    Look,
+    LookPdf,
+    LookAudio,
+    LookVideo,
+    GalleryPreview,
+    ImageGuard,
+    Info,
+    InfoFollow,
+    JobPanel,
+    JobControl,
+    JobConflict,
+    JobDetail,
+    RemoteAdd,
+    RemoteEdit,
+    RemoteRemove,
+    SignIn,
+    Window,
+);
 choice!(SortField {
     Name,
     Size,
     Modified,
     Kind
 });
+choice!(GroupField {
+    None,
+    Name,
+    Kind,
+    Modified,
+    Size
+});
 choice!(SortOrder {
     Ascending,
     Descending
+});
+choice!(ViewMode {
+    Icon,
+    List,
+    Column,
+    Gallery
+});
+choice!(IconSize {
+    Small,
+    Medium,
+    Large
 });
 choice!(ListingPhase {
     Loading,
@@ -91,6 +181,13 @@ choice!(AppWarning {
     KeyBesideData,
     KeychainUnavailable,
     NoPassword
+});
+choice!(PreviewBound {
+    /// The whole object, which Open in App needs.
+    None,
+    Look,
+    /// Only what `Preview::automatic` allows.
+    Gallery
 });
 choice!(PreviewKind {
     Image,
@@ -359,11 +456,39 @@ pub enum ObjectDetail {
 
 // Listings
 
+impl SortField {
+    /// The direction a field starts with: newest and largest first.
+    pub fn first(self) -> SortOrder {
+        match self {
+            Self::Name | Self::Kind => SortOrder::Ascending,
+            Self::Size | Self::Modified => SortOrder::Descending,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "_tag")]
+pub enum ListingTarget {
+    Folder {
+        location: Location,
+    },
+    /// Every key of the bucket that begins with `start`, whichever folder it is in.
+    Search {
+        location: Location,
+        start: String,
+    },
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Arrangement {
     pub field: SortField,
     pub order: SortOrder,
     pub filter: String,
+    pub group: GroupField,
+}
+/// Rows that follow each other under one header. The header has no offset.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ListingGroup {
+    pub label: String,
+    pub count: usize,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -376,6 +501,9 @@ pub struct Listing {
     pub loaded_count: u64,
     pub complete: bool,
     pub sorted: bool,
+    /// May change under the same revision, at midnight.
+    #[serde(default)]
+    pub group: Vec<ListingGroup>,
     pub failure: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug, Deserialize)]
@@ -394,6 +522,17 @@ pub struct ListingPosition {
     pub revision: u64,
     pub offset: Option<usize>,
 }
+/// Where many rows are, all in the revision that was asked about. A key that is not there may be let go of only when
+/// the listing had finished: otherwise it is not there yet.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingCheck {
+    pub listing_id: String,
+    pub revision: u64,
+    /// One for each key, in the order they were asked in.
+    pub offset: Vec<Option<usize>>,
+    pub finished: bool,
+}
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
@@ -411,7 +550,7 @@ pub struct Manifest {
 
 // Jobs
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobSource {
     pub remote_id: String,
@@ -463,6 +602,10 @@ pub struct JobPlan {
     pub count: u64,
     pub size: u64,
     pub label: String,
+    /// What the user chose and the plan holds. A folder is one, whatever is in it.
+    pub root_count: u64,
+    /// The first names of those.
+    pub root: Vec<String>,
     pub conflict_count: u64,
     pub conflict: Vec<JobConflict>,
     pub notice: Vec<JobNotice>,
@@ -510,6 +653,76 @@ pub struct Created {
     pub name: String,
 }
 
+/// What did not simply succeed. `item` is a sample, `total` counts them all.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct JobReport {
+    pub total: u64,
+    pub item: Vec<JobReportItem>,
+}
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct JobReportItem {
+    pub name: String,
+    pub detail: String,
+}
+
+// Desk
+
+/// The contract's `Look`: how every folder is shown. Here that name belongs to Quick Look.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeskLook {
+    pub view: ViewMode,
+    pub field: SortField,
+    pub order: SortOrder,
+    pub group: GroupField,
+    pub icon_size: IconSize,
+    pub item_info: bool,
+    pub detail: bool,
+}
+impl Default for DeskLook {
+    fn default() -> Self {
+        Self {
+            view: ViewMode::List,
+            field: SortField::Name,
+            order: SortOrder::Ascending,
+            group: GroupField::None,
+            icon_size: IconSize::Medium,
+            item_info: true,
+            detail: true,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag", rename_all_fields = "camelCase")]
+pub enum DeskPlace {
+    Remote { remote_id: String },
+    Folder { location: Location },
+}
+impl DeskPlace {
+    pub fn of(place: &Place) -> Self {
+        match Location::of(place) {
+            Some(location) => Self::Folder { location },
+            None => Self::Remote {
+                remote_id: place.remote.clone(),
+            },
+        }
+    }
+    pub fn place(&self) -> Place {
+        match self {
+            Self::Remote { remote_id } => Place::remote(remote_id),
+            Self::Folder { location } => {
+                Place::bucket(&location.remote_id, &location.bucket).folder(&location.prefix)
+            }
+        }
+    }
+}
+/// What the window brings back when it opens again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Desk {
+    pub place: Option<DeskPlace>,
+    pub look: DeskLook,
+}
+
 // Preview
 
 #[derive(Clone, Debug, Deserialize)]
@@ -518,6 +731,11 @@ pub struct Preview {
     pub kind: PreviewKind,
     pub size: u64,
     pub preview_size: u64,
+    /// The gallery may load it without being asked.
+    #[serde(default)]
+    pub automatic: bool,
+    /// Names this description, to be sent back with a bounded fetch.
+    pub version: String,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct PreviewFile {

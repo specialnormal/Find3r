@@ -60,6 +60,10 @@ export const JobPlan = Schema.Struct({
   size: Count,
   /** Readable source, such as "report.pdf" or "3 items". */
   label: Schema.String,
+  /** What the user chose and the plan holds. A folder is one, whatever is in it. */
+  rootCount: Count,
+  /** The first names of those, in the order they were chosen. */
+  root: Schema.Array(Schema.String).check(Schema.isMaxLength(JobLimit.ROOT)),
   conflictCount: Count,
   /** The first conflicts, not all of them. */
   conflict: Schema.Array(JobConflict).check(Schema.isMaxLength(JobLimit.SAMPLE)),

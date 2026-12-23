@@ -2,8 +2,9 @@ import { Effect, Schema, Stream } from "effect"
 import { Component, Mount, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 
-import { SearchScope, ViewMode } from "@/client/config/finder.config"
+import { SearchScope } from "@/client/config/finder.config"
 import { Action } from "@/client/config/keyboard.config"
+import { PickMenu } from "@/client/config/menu.config"
 import { ProductName } from "@/client/config/transfer.config"
 import { CanDo, HintOf } from "@/client/usecase/action.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
@@ -12,6 +13,7 @@ import { ActivePlace, FinderMessage, IsSearching } from "@/client/usecase/state.
 import { BusyCount } from "@/client/usecase/status.usecase"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
+import { PickButton } from "./menu.controller"
 
 const Asked = UiSchema.TaggedEnum({ ToggledSidebar: {} })
 
@@ -27,12 +29,6 @@ const SeekFocus = Mount.make("SeekFocus", { args: { seek: Schema.Int } }, (field
     })
   ).pipe(Effect.as(Component.noop))
 })
-
-const mode = [
-  { action: Action.VIEW_ICON, mode: ViewMode.ICON, label: "Icons", glyph: Glyph.ICON },
-  { action: Action.VIEW_LIST, mode: ViewMode.LIST, label: "List", glyph: Glyph.LIST },
-  { action: Action.VIEW_COLUMN, mode: ViewMode.COLUMN, label: "Columns", glyph: Glyph.COLUMN }
-] as const
 
 export const Toolbar = Html.component({
   name: "Toolbar",
@@ -84,23 +80,9 @@ export const Toolbar = Html.component({
           .attrs({ title: place ? PlaceName(place) : ProductName })
           .children(place ? (IsSearching(finder) ? `Search in “${PlaceName(place)}”` : PlaceName(place)) : ProductName),
         h.div
-          .class("segment", "mode")
-          .attrs({ role: "group", "aria-label": "View" })
-          .children(
-            mode.map((one) =>
-              h.button
-                .key(one.mode)
-                .class("segment-item", finder.mode === one.mode && "on")
-                .attrs({
-                  type: "button",
-                  "aria-label": one.label,
-                  title: `${one.label} (${HintOf(one.action)})`,
-                  "aria-pressed": finder.mode === one.mode ? "true" : "false"
-                })
-                .on("click", FinderMessage.Acted({ action: one.action }))
-                .children(GlyphIcon(h, one.glyph))
-            )
-          ),
+          .class("tool-group", "look-tools")
+          .attrs({ role: "group", "aria-label": "Look" })
+          .children(Object.values(PickMenu).map((menu) => PickButton(h, { key: menu, props: { menu } }))),
         h.div
           .class("tool-group", "edit")
           .children(

@@ -1,9 +1,12 @@
 import { Redacted, Schema } from "effect"
 import { describe, expect, it } from "vitest"
 
+import { Desk } from "./desk.dto"
 import { FinderRpc, HelperRpc, NativeRpc, WebRpc } from "./finder.dto"
 import { PathRequest } from "./job.dto"
-import { Selection } from "./object.dto"
+import { Arrangement } from "./listing.dto"
+import { ObjectQuery, Selection } from "./object.dto"
+import { PreviewRequest } from "./preview.dto"
 import { Endpoint, Remote, RemoteDraft } from "./remote.dto"
 import { UploadPart, UploadRequest } from "./upload.dto"
 
@@ -82,6 +85,40 @@ it("reads part numbers from the route and refuses impossible uploads", () => {
   expect(Schema.is(UploadRequest)(upload)).toBe(true)
   expect(Schema.is(UploadRequest)({ ...upload, size: 6 * 1024 ** 4 })).toBe(false)
   expect(Schema.is(UploadRequest)({ ...upload, folder: [".."] })).toBe(false)
+})
+
+it("reads an arrangement from before groups as one without them", () => {
+  const read = Schema.decodeUnknownSync(Arrangement)
+  const old = { field: "name", order: "ascending", filter: "" }
+  expect(read(old)).toEqual({ ...old, group: "none" })
+  expect(read({ ...old, group: "kind" }).group).toBe("kind")
+  expect(() => read({ ...old, group: "folder" })).toThrow()
+})
+
+it("asks for the whole object unless a bound is named", () => {
+  const ref = { remoteId: id, bucket: "photo", key: "a.txt" }
+  expect(Schema.decodeSync(PreviewRequest)(ref)).toEqual({ ...ref, bound: "none" })
+  const query = { remote: id, bucket: "photo", key: "a.txt", mode: "inline" }
+  expect(Schema.decodeUnknownSync(ObjectQuery)(query)).toEqual({ ...query, bound: "none" })
+  expect(Schema.decodeUnknownSync(ObjectQuery)({ ...query, bound: "gallery" }).bound).toBe("gallery")
+  expect(() => Schema.decodeUnknownSync(ObjectQuery)({ ...query, bound: "" })).toThrow()
+})
+
+it("keeps a remote's bucket list as a place", () => {
+  const look = {
+    view: "gallery",
+    field: "name",
+    order: "ascending",
+    group: "none",
+    iconSize: "medium",
+    itemInfo: false,
+    detail: true
+  }
+  const accepts = (place: unknown) => Schema.is(Desk)({ place, look })
+  expect(accepts(null)).toBe(true)
+  expect(accepts({ _tag: "Remote", remoteId: id })).toBe(true)
+  expect(accepts({ _tag: "Folder", location: { remoteId: id, bucket: "photo", prefix: "a/" } })).toBe(true)
+  expect(accepts({ _tag: "Folder", location: { remoteId: id, bucket: "photo", prefix: "a" } })).toBe(false)
 })
 
 it("keeps path calls out of the web group", () => {

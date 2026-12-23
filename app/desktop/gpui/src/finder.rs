@@ -1,16 +1,24 @@
 //! The window's controller: every user action and every reply passes through here.
 //! Rules about data live in `state`; drawing lives in `view`.
 use crate::{
+    carry::Carry,
     client::{self, Ask, Client},
     contract::*,
+    gallery::Large,
+    pane::Pane,
+    press::{Press, Spot},
+    proof::{CHECKING, Freeze, Proof},
+    search::Search,
     service::Service,
     state::{
         history::History,
         job::Board,
+        layout::{Layout, Metric, Step},
         listing::{self, PAGE, Row as _},
         place::Place,
         seek::Seek,
         selection::Selection,
+        strip::Strip,
         text,
     },
     view::{form::Form, look::Look, sheet::Sheet},
@@ -21,21 +29,30 @@ use gpui_component::input::{InputEvent, InputState};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-pub const LIST_LINE: f32 = 24.;
-pub const ICON_LINE: f32 = 124.;
-/// The most picked rows looked up again in a new revision. Past this, the user selects again.
-const PROVE_LIMIT: usize = 200;
-const CHANGED: &str = "The listing changed. Select the items again.";
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Mode {
-    List,
-    Icon,
+pub const LIST_METRIC: Metric = Metric {
+    line: 24.,
+    head: 24.,
+};
+/// A line of icons is a whole number of headers tall, so that both scroll in the same steps.
+pub fn icon_metric(size: IconSize) -> Metric {
+    let line = match size {
+        IconSize::Small => 93.,
+        IconSize::Medium => 124.,
+        IconSize::Large => 155.,
+    };
+    Metric { line, head: 31. }
 }
+/// Opening a folder is announced only when it takes longer than this.
+const TARDY: Duration = Duration::from_millis(400);
+/// Place and look are saved after this long without another change.
+const SETTLED: Duration = Duration::from_millis(400);
+/// How long quitting may wait for the last save.
+const LAST: Duration = Duration::from_millis(300);
+pub(crate) const CHANGED: &str = "The listing changed. Select the items again.";
 
 pub enum Catalog {
     Loading,
@@ -43,21 +60,69 @@ pub enum Catalog {
     Failed(String),
 }
 
+/// Waits a moment for a reply when nothing else is left to run.
+fn settle<T>(mut ask: Ask<T>, limit: Duration) {
+    let end = Instant::now() + limit;
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    while ask.as_mut().poll(&mut cx).is_pending() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// What Copy remembers.
 #[derive(Clone)]
 pub struct Clip {
     pub source: JobSource,
+    /// How many items it stands for. A folder is one.
     pub count: u64,
 }
 
+/// The details of one job, asked for by the user.
+pub enum Report {
+    Loading,
+    Ready(JobReport),
+    Failed,
+}
+
+/// What this window asks of macOS. A test answers instead.
+pub struct Outside {
+    pub choose: Box<Choose>,
+    pub open: Box<OpenFile>,
+    /// The files in a drop.
+    pub dropped: Box<Dropped>,
+}
+type Choose = dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>;
+type OpenFile = dyn Fn(&Path, &mut App);
+type Dropped = dyn Fn(&ExternalPaths) -> Vec<PathBuf>;
+impl Default for Outside {
+    fn default() -> Self {
+        Self {
+            choose: Box::new(|option, cx| {
+                let path = cx.prompt_for_paths(option);
+                cx.spawn(async move |_| path.await.ok()?.ok()?)
+            }),
+            open: Box::new(|path, cx| cx.open_with_system(path)),
+            dropped: Box::new(|drop| drop.paths().to_vec()),
+        }
+    }
+}
+
 /// A row to select as soon as it is held here.
-enum Await {
+pub(crate) enum Await {
+    /// The first row there is.
+    First,
     Key(String),
-    Index { revision: u64, index: usize },
+    Index {
+        revision: u64,
+        index: usize,
+    },
 }
 
 pub struct Rename {
     pub key: String,
+    /// What is renamed, whatever the window shows by the time the name is given.
+    source: ObjectRef,
+    before: String,
     pub input: Entity<InputState>,
     _blur: Subscription,
 }
@@ -81,32 +146,47 @@ pub struct Finder {
     pub expanded: BTreeSet<String>,
 
     pub history: History<Place>,
-    /// Grows with every navigation, so that late replies can be recognised.
-    visit: u64,
-    /// Opens and then watches the listing. Dropping it interrupts both.
-    watch: Option<Task<()>>,
-    pub listing: listing::Listing<Row>,
-    pub meta: Option<Listing>,
-    pub opening: bool,
-    pub fault: Option<String>,
-    pub arrangement: Arrangement,
-    arrange: Option<Task<()>>,
+    /// Never empty. Each pane is one folder.
+    pub pane: Vec<Pane>,
+    /// The pane that has the keyboard. Its place is the current one in the history.
+    pub(crate) active: usize,
+    /// Grows with every pane made, so that late replies can be recognised.
+    serial: u64,
+    /// How every folder is shown and sorted.
+    pub style: DeskLook,
+    /// What the search field asks for.
+    pub search: Search,
+    /// The desk as the helper has it. `None` until it was asked, and nothing is saved before that.
+    kept: Option<Desk>,
+    /// The next desk to save, once nothing has changed for a while.
+    saving: Option<(Desk, Task<()>)>,
+    /// Where the window was when it closed, until the remotes are known.
+    recalled: Option<Place>,
+    /// The window's one selection. It is always about the active pane.
     pub selection: Selection<Row>,
-    awaited: Option<Await>,
+    pub(crate) awaited: Option<Await>,
     /// Grows whenever the user points somewhere else, so that a late reply cannot move the selection.
     aim: u64,
-    /// The aim a manifest was asked for. Until it arrives, what is selected is not known.
-    freezing: Option<u64>,
-    /// Picked keys being looked up in the current revision.
-    proving: BTreeSet<String>,
+    /// A manifest that was asked for. Until it arrives, what is selected is not known.
+    pub(crate) freezing: Option<Freeze>,
+    /// The search for a row to select, by its key or the start of its name.
+    seeking: Option<Task<()>>,
+    pub(crate) proof: Proof,
+    /// The selected row to bring back into sight once the check has found it in the new order.
+    pub(crate) stay: Option<String>,
     seek: Seek,
 
-    pub mode: Mode,
-    /// Icons per line, set while drawing.
-    pub across: usize,
-    pub scroll: UniformListScrollHandle,
-    /// A row to keep in view across a change of view.
-    pub keep: Option<usize>,
+    /// A listing is being closed to make room for the active one.
+    pub(crate) making: bool,
+    /// Widths of the columns that were resized.
+    pub(crate) wide: Vec<f32>,
+    /// Scrolls the columns sideways, to the active one when `follow` is set.
+    pub(crate) side: ScrollHandle,
+    pub(crate) follow: bool,
+    /// The width the columns had when last drawn.
+    pub(crate) room: Pixels,
+
+    pub sidebar: bool,
     pub focus: FocusHandle,
     pub filter: Entity<InputState>,
     pub filtering: bool,
@@ -124,9 +204,22 @@ pub struct Finder {
     pub inspecting: bool,
     pub detail: Option<Detail>,
     detail_task: Option<Task<()>>,
+    /// The view options are open.
+    pub choosing: bool,
     pub look: Option<Look>,
     pub look_task: Option<Task<()>>,
-    _filter: Subscription,
+    /// The large part of the gallery.
+    pub large: Option<Large>,
+    pub(crate) large_task: Option<Task<()>>,
+    /// Rows on their way to another folder.
+    pub carry: Option<Carry>,
+    /// What an open job report says, by job.
+    pub report: HashMap<String, Report>,
+    pub outside: Outside,
+    pub(crate) press: Press,
+    /// The right button went down on a row, so the menu is about the selection.
+    pub(crate) pointed: bool,
+    _watch: Vec<Subscription>,
 }
 
 impl Finder {
@@ -138,7 +231,7 @@ impl Finder {
             |this, field, event, window, cx| match event {
                 InputEvent::Change => {
                     let text = field.read(cx).value().trim().to_owned();
-                    this.arrange(|arrangement| arrangement.filter = text, cx);
+                    this.seek_text(text, cx);
                 }
                 InputEvent::PressEnter { .. } => window.focus(&this.focus),
                 _ => {}
@@ -155,28 +248,28 @@ impl Finder {
             catalog: HashMap::new(),
             expanded: BTreeSet::new(),
             history: History::default(),
-            visit: 0,
-            watch: None,
-            listing: listing::Listing::default(),
-            meta: None,
-            opening: false,
-            fault: None,
-            arrangement: Arrangement {
-                field: SortField::Name,
-                order: SortOrder::Ascending,
-                filter: String::new(),
-            },
-            arrange: None,
+            pane: vec![Pane::new(0, None)],
+            active: 0,
+            serial: 0,
+            style: DeskLook::default(),
+            search: Search::default(),
+            kept: None,
+            saving: None,
+            recalled: None,
             selection: Selection::default(),
             awaited: None,
             aim: 0,
             freezing: None,
-            proving: BTreeSet::new(),
+            seeking: None,
+            proof: Proof::default(),
+            stay: None,
             seek: Seek::default(),
-            mode: Mode::List,
-            across: 1,
-            scroll: UniformListScrollHandle::new(),
-            keep: None,
+            making: false,
+            wide: Vec::new(),
+            side: ScrollHandle::new(),
+            follow: false,
+            room: px(0.),
+            sidebar: true,
             focus: cx.focus_handle(),
             filter,
             filtering: false,
@@ -191,9 +284,27 @@ impl Finder {
             inspecting: false,
             detail: None,
             detail_task: None,
+            choosing: false,
             look: None,
             look_task: None,
-            _filter: watch,
+            large: None,
+            large_task: None,
+            carry: None,
+            report: HashMap::new(),
+            outside: Outside::default(),
+            press: Press::default(),
+            pointed: false,
+            _watch: vec![
+                watch,
+                // Whatever changed, this one place sees it.
+                cx.observe_self(Self::remember),
+                cx.on_app_quit(|this, cx| {
+                    if let Some((desk, _)) = this.saving.take() {
+                        settle(this.save(desk, cx), LAST);
+                    }
+                    async {}
+                }),
+            ],
         };
         window.focus(&this.focus);
         this.live(died, cx);
@@ -226,27 +337,90 @@ impl Finder {
         self.ask(self.client.status(), cx, |this, status, _| {
             this.status = status.ok();
         });
-        self.load_remote(cx);
+        if self.kept.is_some() {
+            return self.load_remote(cx);
+        }
+        // Before the remotes, or the window would first go to a place nobody asked for.
+        self.ask(self.client.desk_recall(), cx, |this, reply, cx| {
+            if let Err(Failure::Dead) = reply {
+                return;
+            }
+            // Without a readable desk, the window opens as if for the first time.
+            let desk = reply.unwrap_or_default();
+            this.style = desk.look;
+            this.recalled = desk.place.as_ref().map(DeskPlace::place);
+            this.kept = Some(desk);
+            this.load_remote(cx);
+        });
+    }
+
+    // Desk
+
+    fn desk(&self) -> Desk {
+        let place = self.place().or(self.recalled.as_ref());
+        Desk {
+            place: place.map(DeskPlace::of),
+            look: self.style,
+        }
+    }
+    /// Saves the place and the look once they have rested. Holding a key passes many places and saves the last.
+    fn remember(&mut self, cx: &mut Context<Self>) {
+        let desk = self.desk();
+        if self.dead || self.kept.is_none() {
+            return;
+        }
+        if self.kept.as_ref() == Some(&desk) {
+            self.saving = None;
+        } else if self.saving.as_ref().is_none_or(|(next, _)| *next != desk) {
+            let next = desk.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SETTLED).await;
+                let _ = this.update(cx, |this, cx| {
+                    // This task has done its waiting, and must not end itself.
+                    if let Some((_, task)) = this.saving.take() {
+                        task.detach();
+                    }
+                    let ask = this.save(desk, cx);
+                    this.ask(ask, cx, |_, reply, _| {
+                        // Only the next start would miss it, so nobody is disturbed.
+                        if let Err(failure) = reply {
+                            eprintln!("find3r-service: {}", text::failure(&failure));
+                        }
+                    });
+                });
+            });
+            self.saving = Some((next, task));
+        }
+    }
+    fn save(&mut self, desk: Desk, _: &mut Context<Self>) -> Ask<Done> {
+        let ask = self.client.desk_save(&desk);
+        self.kept = Some(desk);
+        ask
     }
 
     fn bury(&mut self, cx: &mut Context<Self>) {
         self.dead = true;
         self.life.clear();
-        self.watch = None;
-        self.opening = false;
+        for pane in &mut self.pane {
+            pane.watch = None;
+            pane.opening = false;
+        }
         // A question whose answer can no longer be carried out.
         self.sheet = None;
-        self.look = None;
+        self.put_look(None, cx);
         cx.notify();
     }
 
     pub fn restart(&mut self, cx: &mut Context<Self>) {
+        // The new helper will know none of the old listings.
+        self.leave(cx);
         let (service, died) = Service::start(self.program.clone());
         self.client = Client::new(service);
         self.dead = false;
         self.note = None;
         self.clip = None;
         self.catalog.clear();
+        self.making = false;
         self.live(died, cx);
         if self.history.current().is_some() {
             self.load(cx);
@@ -306,23 +480,27 @@ impl Finder {
                     let before = this.place().cloned();
                     this.history.retain(|place| known.contains(&place.remote));
                     this.expanded.retain(|id| known.contains(id));
+                    // Going somewhere below reads the buckets there by itself.
+                    let open = this.expanded.clone();
                     this.catalog.retain(|id, _| known.contains(id));
                     match this.place().cloned() {
                         None => {
                             this.leave(cx);
-                            let first = this
-                                .remote
-                                .iter()
-                                .find(|remote| matches!(remote, Remote::Ready { .. }))
-                                .map(|remote| Place::remote(remote.id()));
-                            if let Some(first) = first {
-                                this.go(first, cx);
+                            let ready = |remote: &&Remote| matches!(remote, Remote::Ready { .. });
+                            let recalled = this.recalled.take().filter(|place| {
+                                let remote = this.remote_of(&place.remote);
+                                remote.as_ref().is_some_and(ready)
+                            });
+                            let first = this.remote.iter().find(ready);
+                            let first = first.map(|remote| Place::remote(remote.id()));
+                            if let Some(place) = recalled.or(first) {
+                                this.go(place, cx);
                             }
                         }
                         place if place != before => this.load(cx),
                         _ => {}
                     }
-                    for id in this.expanded.clone() {
+                    for id in open {
                         this.load_bucket(&id, cx);
                     }
                 }
@@ -340,7 +518,12 @@ impl Finder {
                 Err(failure) => Catalog::Failed(text::failure(&failure)),
             };
             this.catalog.insert(id.clone(), catalog);
-            if this.place() == Some(&Place::remote(&id)) {
+            let place = Place::remote(&id);
+            if this
+                .pane
+                .iter()
+                .any(|pane| pane.place.as_ref() == Some(&place))
+            {
                 this.show_bucket(cx);
             }
         });
@@ -355,13 +538,18 @@ impl Finder {
     }
 
     /// At a remote's root the rows are its buckets.
-    fn show_bucket(&mut self, cx: &mut Context<Self>) {
-        let Some(place) = self.place().filter(|place| place.bucket.is_none()).cloned() else {
+    pub(crate) fn show_bucket(&mut self, cx: &mut Context<Self>) {
+        let Some((at, remote)) = self.pane.iter().enumerate().find_map(|(at, pane)| {
+            let place = pane.place.as_ref().filter(|place| place.bucket.is_none())?;
+            Some((at, place.remote.clone()))
+        }) else {
             return;
         };
-        match self.catalog.get(&place.remote) {
+        let filter = self.wanted(at).filter.to_lowercase();
+        let pane = &mut self.pane[at];
+        match self.catalog.get(&remote) {
             Some(Catalog::Ready(bucket)) => {
-                let filter = self.arrangement.filter.to_lowercase();
+                pane.listing.bound(usize::MAX);
                 let row: Vec<_> = bucket
                     .iter()
                     .filter(|bucket| bucket.name.to_lowercase().contains(&filter))
@@ -371,24 +559,29 @@ impl Finder {
                         addressable: true,
                     })
                     .collect();
-                let revision = self.listing.revision() + 1;
-                self.listing.announce(revision, row.len());
+                let revision = pane.listing.revision() + 1;
+                pane.listing.announce(revision, row.len());
                 let mut row = row.into_iter().peekable();
                 let mut offset = 0;
                 while row.peek().is_some() {
                     let page = row.by_ref().take(PAGE).collect();
-                    self.listing.accept(revision, offset, page);
+                    pane.listing.accept(revision, offset, page);
                     offset += PAGE;
                 }
-                self.opening = false;
-                self.fault = None;
-                self.prove(cx);
+                pane.opening = false;
+                pane.fault = None;
+                if at == self.active {
+                    self.prove(cx);
+                    self.arrive(cx);
+                } else {
+                    self.lead(at, cx);
+                }
             }
             Some(Catalog::Failed(why)) => {
-                self.fault = Some(why.clone());
-                self.opening = false;
+                pane.fault = Some(why.clone());
+                pane.opening = false;
             }
-            _ => self.opening = true,
+            _ => pane.opening = true,
         }
     }
 
@@ -397,6 +590,24 @@ impl Finder {
     }
 
     // Navigation
+
+    /// The active pane.
+    pub fn pane(&self) -> &Pane {
+        &self.pane[self.active]
+    }
+    pub fn active(&self) -> usize {
+        self.active
+    }
+    /// The pane that shows a listing. Every late answer finds its pane here, or is dropped.
+    fn pane_of(&self, listing: &str) -> Option<usize> {
+        self.pane
+            .iter()
+            .position(|pane| pane.listing_id() == Some(listing))
+    }
+    pub(crate) fn make_pane(&mut self, place: Option<Place>) -> Pane {
+        self.serial += 1;
+        Pane::new(self.serial, place)
+    }
 
     pub fn place(&self) -> Option<&Place> {
         self.history.current()
@@ -415,7 +626,10 @@ impl Finder {
     }
 
     pub fn go(&mut self, place: Place, cx: &mut Context<Self>) {
-        if self.place() == Some(&place) && self.fault.is_none() {
+        if self.searching() && self.place() == Some(&place) {
+            return self.leave_search(cx);
+        }
+        if self.place() == Some(&place) && self.pane().fault.is_none() {
             return;
         }
         self.history.visit(place);
@@ -432,75 +646,109 @@ impl Finder {
         }
     }
     pub fn parent(&mut self, cx: &mut Context<Self>) {
+        if self.searching() {
+            return self.leave_search(cx);
+        }
+        if self.style.view == ViewMode::Column {
+            return self.shallower(cx);
+        }
         let Some(place) = self.place().cloned() else {
             return;
         };
         let Some(parent) = place.parent() else { return };
         // Finder selects the folder you came from.
-        let from = if place.prefix.is_empty() {
-            place.bucket.map(|bucket| format!("{bucket}/"))
-        } else {
-            Some(place.prefix)
-        };
         self.go(parent, cx);
-        self.awaited = from.map(Await::Key);
+        self.awaited = place.door().map(Await::Key);
         self.locate(cx);
     }
 
-    /// Lets go of the current listing and everything that referred to it.
-    fn leave(&mut self, cx: &mut Context<Self>) {
-        self.visit += 1;
-        self.watch = None;
-        self.arrange = None;
+    /// Lets go of everything that referred to the active pane's rows. The panes stay.
+    pub(crate) fn forget(&mut self, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
         self.intend();
-        self.proving.clear();
-        self.select(cx, |selection, _| selection.clear());
-        if let Some(meta) = self.meta.take() {
-            self.ask(
-                self.client.listing_close(&meta.listing_id),
-                cx,
-                |_, _, _| {},
-            );
-        }
-        self.listing = listing::Listing::default();
-        self.fault = None;
-        self.rename = None;
-        self.look = None;
-        self.opening = false;
+        self.choose(cx, |selection, _| selection.clear());
+        self.put_look(None, cx);
         cx.notify();
+    }
+    /// Closes every pane.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        self.forget(cx);
+        for pane in std::mem::take(&mut self.pane) {
+            self.close(pane, cx);
+        }
+        let blank = self.make_pane(None);
+        self.pane.push(blank);
+        self.active = 0;
+    }
+    pub(crate) fn close(&self, pane: Pane, cx: &mut Context<Self>) {
+        if let Some(id) = pane.listing_id() {
+            self.ask(self.client.listing_close(id), cx, |_, _, _| {});
+        }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.leave(cx);
-        self.arrangement.filter.clear();
-        self.filtering = false;
-        self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+        self.forget(cx);
+        self.stop_search();
         let Some(place) = self.place().cloned() else {
-            return;
+            return self.leave(cx);
         };
         self.expanded.insert(place.remote.clone());
         if !self.catalog.contains_key(&place.remote) || place.bucket.is_none() {
             self.load_bucket(&place.remote, cx);
         }
-        let Some(location) = Location::of(&place) else {
-            self.show_bucket(cx);
+        self.lay(&place, cx);
+    }
+
+    /// Opens a pane's folder after a rest and watches it for as long as the pane exists.
+    pub(crate) fn open(&mut self, at: usize, rest: Duration, cx: &mut Context<Self>) {
+        let pane = &mut self.pane[at];
+        let Some(target) = pane.target() else {
             return;
         };
-        self.opening = true;
+        let serial = pane.serial;
         let client = self.client.clone();
-        let arrangement = self.arrangement.clone();
-        self.watch = Some(cx.spawn(async move |this, cx| {
-            let opened = client.listing_open(&location, &arrangement).await;
+        pane.fault = None;
+        pane.opening = true;
+        pane.resting = !rest.is_zero();
+        pane.tardy = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(rest + TARDY).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(at) = this.nth(serial) {
+                    this.pane[at].slow = true;
+                    cx.notify();
+                }
+            });
+        }));
+        pane.watch = Some(cx.spawn(async move |this, cx| {
+            if !rest.is_zero() {
+                cx.background_executor().timer(rest).await;
+            }
+            let ask = this.update(cx, |this, _| {
+                let at = this.nth(serial)?;
+                let arrangement = this.wanted(at);
+                let ask = this.client.listing_open(&target, &arrangement);
+                this.pane[at].resting = false;
+                this.pane[at].asked = Some(arrangement);
+                Some(ask)
+            });
+            let Ok(Some(ask)) = ask else { return };
+            let opened = ask.await;
             let id = opened.as_ref().ok().map(|open| open.listing_id.clone());
             let _ = this.update(cx, |this, cx| {
-                this.opening = false;
+                let Some(at) = this.nth(serial) else { return };
+                let pane = &mut this.pane[at];
+                pane.opening = false;
+                pane.tardy = None;
+                pane.slow = false;
                 match opened {
                     Ok(listing) => {
-                        this.meta = Some(listing.clone());
-                        this.apply(listing, cx)
+                        pane.meta = Some(listing.clone());
+                        this.apply(listing, cx);
+                        // Another order was chosen meanwhile.
+                        this.rearrange(Duration::ZERO, cx);
                     }
                     Err(Failure::Dead) => {}
-                    Err(failure) => this.fault = Some(text::failure(&failure)),
+                    Err(failure) => pane.fault = Some(text::failure(&failure)),
                 }
                 cx.notify();
             });
@@ -519,43 +767,63 @@ impl Finder {
             }
             // The helper dropped the listing. Open the location again, without spinning.
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let _ = this.update(cx, |this, cx| this.reopen(cx));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(at) = this.nth(serial) {
+                    this.reopen(at, cx)
+                }
+            });
         }));
     }
+    fn nth(&self, serial: u64) -> Option<usize> {
+        self.pane.iter().position(|pane| pane.serial == serial)
+    }
 
-    /// Opens the same place again and keeps the picked row in view.
-    fn reopen(&mut self, cx: &mut Context<Self>) {
-        let cursor = self.selection.cursor().map(str::to_owned);
-        self.load(cx);
-        self.awaited = cursor.map(Await::Key);
+    /// Opens the same folder again and keeps the picked row in view.
+    fn reopen(&mut self, at: usize, cx: &mut Context<Self>) {
+        let cursor = self.selection.cursor().filter(|_| at == self.active);
+        let cursor = cursor.map(str::to_owned);
+        if at == self.active {
+            self.forget(cx);
+            self.awaited = cursor.map(Await::Key);
+        }
+        self.sleep(at, cx);
+        self.open(at, Duration::ZERO, cx);
+        cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        match &self.meta {
-            Some(meta) => {
-                let id = meta.listing_id.clone();
-                let visit = self.visit;
-                self.ask(
-                    self.client.listing_refresh(&id),
-                    cx,
-                    move |this, reply, cx| match reply {
-                        Ok(listing) => this.apply(listing, cx),
-                        Err(_) if this.visit != visit => {}
-                        Err(failure) if failure.tag() == "ListingExpired" => this.reopen(cx),
-                        Err(failure) => this.report(&failure),
-                    },
-                );
-            }
-            None if self.place().is_some() => self.reopen(cx),
+        match self.place() {
+            Some(_) if self.pane().meta.is_none() => self.retry(self.active, cx),
+            Some(_) => self.refresh(self.active, cx),
             None => self.load_remote(cx),
         }
     }
+    pub(crate) fn refresh(&mut self, at: usize, cx: &mut Context<Self>) {
+        match self.pane[at].listing_id() {
+            Some(id) => {
+                let id = id.to_owned();
+                self.ask(
+                    self.client.listing_refresh(&id),
+                    cx,
+                    move |this, reply, cx| match (reply, this.pane_of(&id)) {
+                        (Ok(listing), _) => this.apply(listing, cx),
+                        (Err(_), None) => {}
+                        (Err(failure), Some(at)) if failure.tag() == "ListingExpired" => {
+                            this.reopen(at, cx)
+                        }
+                        (Err(failure), _) => this.report(&failure),
+                    },
+                );
+            }
+            None => self.reopen(at, cx),
+        }
+    }
 
-    pub fn more(&mut self, cx: &mut Context<Self>) {
-        if let Some(meta) = &self.meta {
-            let id = meta.listing_id.clone();
+    /// Reads on past a pause.
+    pub fn more(&mut self, at: usize, cx: &mut Context<Self>) {
+        if let Some(id) = self.pane[at].listing_id() {
             self.ask(
-                self.client.listing_more(&id),
+                self.client.listing_more(id),
                 cx,
                 |this, reply, cx| match reply {
                     Ok(listing) => this.apply(listing, cx),
@@ -568,212 +836,252 @@ impl Finder {
     // Listing
 
     fn apply(&mut self, next: Listing, cx: &mut Context<Self>) {
-        // News about a listing already left, perhaps while the next one is still opening.
-        if self
-            .meta
-            .as_ref()
-            .is_none_or(|meta| meta.listing_id != next.listing_id)
-        {
+        // Otherwise news about a listing already left, perhaps while the next one is still opening.
+        let Some(at) = self.pane_of(&next.listing_id) else {
             return;
-        }
-        if self.renew(next.revision, next.row_count, cx) {
-            self.meta = Some(next);
-            self.locate(cx);
+        };
+        // At midnight the groups may change and no row with them. What is in sight then stays there.
+        let top = self.top(at);
+        let same = self.pane[at].listing.revision() == next.revision;
+        let above = same.then(|| self.layout(at).top(top));
+        if self.renew(at, next.revision, next.row_count, cx) {
+            self.pane[at].meta = Some(next);
+            if let Some(above) = above {
+                let moved = self.layout(at).top(top) - above;
+                self.pane[at].shift(moved);
+            }
+            if at == self.active {
+                if same {
+                    self.hear(cx);
+                }
+                self.locate(cx);
+                self.make_room(cx);
+            } else {
+                self.lead(at, cx);
+            }
             cx.notify();
         }
     }
 
     /// The only way an open listing gets a new revision. What was selected must be shown to be in it.
-    fn renew(&mut self, revision: u64, count: usize, cx: &mut Context<Self>) -> bool {
-        let before = self.listing.revision();
-        let top = self.top();
-        let stay = self.selection.cursor().map(str::to_owned).or_else(|| {
-            let row = self.listing.row(top).filter(|_| top > 0)?;
+    fn renew(&mut self, at: usize, revision: u64, count: usize, cx: &mut Context<Self>) -> bool {
+        let active = at == self.active;
+        let top = self.top(at);
+        let pane = &mut self.pane[at];
+        let before = pane.listing.revision();
+        let cursor = self.selection.cursor().filter(|_| active);
+        let stay = cursor.map(str::to_owned).or_else(|| {
+            let row = pane.listing.row(top).filter(|_| top > 0)?;
             Some(row.key().to_owned())
         });
-        if !self.listing.announce(revision, count) {
+        if !pane.listing.announce(revision, count) {
             return false;
         }
         if before == 0 || revision == before {
             return true;
         }
-        self.proving.clear();
-        if self.selection.manifest().is_some() {
-            self.select(cx, |selection, listing| selection.settle(listing));
-            self.note = Some(CHANGED.into());
+        let id = pane.listing_id().map(str::to_owned);
+        if active {
+            if self.selection.manifest().is_some() {
+                self.select(cx, |selection, listing| selection.settle(listing));
+                self.note = Some(CHANGED.into());
+            }
+            self.prove(cx);
+            // The check asks where a selected row is, so there is no need to ask twice.
+            self.stay = stay.clone().filter(|key| self.selection.names(key));
+            if self.stay.is_some() {
+                return true;
+            }
         }
-        self.prove(cx);
-        if let Some((key, meta)) = stay.zip(self.meta.as_ref()) {
-            let ask = self.client.locate_key(&meta.listing_id, revision, &key);
-            self.ask(ask, cx, move |this, reply, cx| {
-                let Some(at) = this.placed(reply) else { return };
-                match at.offset {
-                    Some(index) => {
-                        this.selection.moved(&this.listing, &key, index);
-                        this.show(index);
+        if let Some((key, id)) = stay.zip(id) {
+            let ask = self.client.locate_key(&id, revision, &key);
+            let aim = self.aim;
+            let task = self.task(ask, cx, move |this, reply, _| {
+                let Some((at, place)) = this.placed(reply) else {
+                    return;
+                };
+                // The user has gone somewhere else since.
+                if at == this.active && this.aim != aim {
+                    return;
+                }
+                if let Some(index) = place.offset {
+                    if at == this.active {
+                        this.selection.moved(&this.pane[at].listing, &key, index);
                     }
-                    None => this.select(cx, |selection, _| selection.forget(&key)),
+                    this.show(at, index);
                 }
             });
+            self.pane[at].seek = Some(task);
         }
         true
     }
 
-    /// Asks the helper for each picked row this revision is not known to contain, and lets go of those it lacks.
-    fn prove(&mut self, cx: &mut Context<Self>) {
-        let mut key = self.selection.unproved(&self.listing);
-        let Some(id) = self.meta.as_ref().map(|meta| meta.listing_id.clone()) else {
-            // A remote's buckets are all held here.
-            for key in key {
-                match self.listing.find(&key) {
-                    Some(index) => self.selection.moved(&self.listing, &key, index),
-                    None => self.select(cx, |selection, _| selection.forget(&key)),
-                }
-            }
-            return;
-        };
-        if key.len() > PROVE_LIMIT {
-            self.select(cx, |selection, _| selection.clear());
-            self.note = Some(CHANGED.into());
-            return;
-        }
-        key.retain(|key| !self.proving.contains(key));
-        let revision = self.listing.revision();
-        for key in key {
-            self.proving.insert(key.clone());
-            let ask = self.client.locate_key(&id, revision, &key);
-            let id = id.clone();
-            self.ask(ask, cx, move |this, reply, cx| {
-                if !this.shows(&id, revision) {
-                    return;
-                }
-                this.proving.remove(&key);
-                if let Err(failure) = &reply
-                    && this.outdated(failure, cx)
-                {
-                    return;
-                }
-                match this.placed(reply).and_then(|at| at.offset) {
-                    Some(index) => this.selection.moved(&this.listing, &key, index),
-                    None => this.select(cx, |selection, _| selection.forget(&key)),
-                }
-            });
-        }
+    /// The listing and revision the selection is about. Revisions count from one in every listing, so the number
+    /// alone proves nothing.
+    pub(crate) fn shows(&self, id: &str, revision: u64) -> bool {
+        self.pane().listing.revision() == revision && self.pane().listing_id() == Some(id)
     }
-
-    /// The listing and revision on screen. Revisions count from one in every listing, so the number alone
-    /// proves nothing.
-    fn shows(&self, id: &str, revision: u64) -> bool {
-        self.listing.revision() == revision
-            && self.meta.as_ref().is_some_and(|meta| meta.listing_id == id)
+    /// A position and its pane, if it is one in what is on screen.
+    pub(crate) fn placed(
+        &self,
+        reply: Result<ListingPosition, Failure>,
+    ) -> Option<(usize, ListingPosition)> {
+        let place = reply.ok()?;
+        let at = self.pane_of(&place.listing_id)?;
+        (self.pane[at].listing.revision() == place.revision).then_some((at, place))
     }
-    /// A position, if it is one in what is on screen.
-    fn placed(&self, reply: Result<ListingPosition, Failure>) -> Option<ListingPosition> {
-        reply
-            .ok()
-            .filter(|at| self.shows(&at.listing_id, at.revision))
+    /// Where a row is in the active pane.
+    fn found(&self, reply: Result<ListingPosition, Failure>) -> Option<usize> {
+        let (at, place) = self.placed(reply)?;
+        place.offset.filter(|_| at == self.active)
     }
 
     /// Learns of a newer revision from a refusal. The watch brings the rest of the news.
-    fn outdated(&mut self, failure: &Failure, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn outdated(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) -> bool {
         let Failure::Typed(error) = failure else {
             return false;
         };
         if error["_tag"] != "RevisionStale" {
             return false;
         }
-        if let Some(current) = error["current"].as_u64() {
-            self.renew(current, self.listing.count(), cx);
+        if let Some((current, at)) = error["current"].as_u64().zip(self.pane_of(id)) {
+            self.renew(at, current, self.pane[at].listing.count(), cx);
         }
         true
     }
 
-    /// Height of one line of rows, as drawn.
-    pub fn line(&self) -> f32 {
-        match self.mode {
-            Mode::List => LIST_LINE,
-            Mode::Icon => ICON_LINE,
-        }
+    /// Where each row of a pane is drawn.
+    pub fn layout(&self, at: usize) -> Layout {
+        let pane = &self.pane[at];
+        let (across, metric) = match self.shape() {
+            ViewMode::List | ViewMode::Column | ViewMode::Gallery => (1, LIST_METRIC),
+            ViewMode::Icon => (pane.across, icon_metric(self.style.icon_size)),
+        };
+        Layout::new(pane.listing.count(), across, metric, &pane.span())
     }
-    fn top(&self) -> usize {
-        let offset = f32::from(self.scroll.0.borrow().base_handle.offset().y);
-        (-offset / self.line()).max(0.) as usize * self.across
+    pub fn strip(&self) -> Strip {
+        Strip::new(self.pane().listing.count())
+    }
+    fn top(&self, at: usize) -> usize {
+        if self.shape() == ViewMode::Gallery {
+            let (offset, width) = self.pane[at].sight();
+            return self.strip().within(offset, width).start;
+        }
+        let (offset, _) = self.pane[at].view();
+        self.layout(at).row_at(offset).unwrap_or(0)
     }
 
-    pub fn show(&self, index: usize) {
-        self.scroll
-            .scroll_to_item(index / self.across.max(1), ScrollStrategy::Center);
+    /// Scrolls a pane so that a row is in sight.
+    pub fn show(&self, at: usize, index: usize) {
+        if self.shape() == ViewMode::Gallery {
+            let pane = &self.pane[at];
+            let (offset, width) = pane.sight();
+            // Before the first draw nobody knows the width, and `keep` tries again.
+            if width > 0. {
+                let next = self.strip().reveal(index, offset, width);
+                pane.strip.set_offset(point(px(-next), px(0.)));
+            }
+            return;
+        }
+        let layout = self.layout(at);
+        let (offset, height) = self.pane[at].view();
+        let mut scroll = self.pane[at].scroll.0.borrow_mut();
+        scroll.deferred_scroll_to_item = None;
+        if height > 0. {
+            let next = layout.reveal(index, offset, height);
+            scroll.base_handle.set_offset(point(px(0.), px(-next)));
+        } else {
+            // Not drawn yet, so only the list knows how much will be in sight.
+            let unit = (layout.top(index) / layout.unit_height()) as usize;
+            drop(scroll);
+            self.pane[at]
+                .scroll
+                .scroll_to_item(unit, ScrollStrategy::Center);
+        }
     }
 
     /// Fetches the rows about to be drawn, plus a screen either side.
-    pub fn need(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let Some(id) = self.meta.as_ref().map(|meta| meta.listing_id.clone()) else {
-            return;
-        };
+    pub fn need(&mut self, at: usize, range: Range<usize>, cx: &mut Context<Self>) {
         if self.dead {
             return;
         }
-        let revision = self.listing.revision();
-        for offset in self
+        let pane = &mut self.pane[at];
+        let Some(id) = pane.listing_id().map(str::to_owned) else {
+            return;
+        };
+        let revision = pane.listing.revision();
+        let want = pane
             .listing
-            .want(range.start.saturating_sub(60)..range.end + 60)
-        {
+            .want(range.start.saturating_sub(60)..range.end + 60);
+        let listing = &pane.listing;
+        pane.page.retain(|offset, _| listing.waits(*offset));
+        for offset in want {
             let ask = self.client.listing_window(&id, revision, offset, PAGE);
-            let visit = self.visit;
-            self.ask(ask, cx, move |this, reply, cx| {
-                if this.visit != visit {
+            let id = id.clone();
+            let task = self.task(ask, cx, move |this, reply, cx| {
+                let Some(at) = this.pane_of(&id) else {
                     return;
-                }
+                };
                 match reply {
                     Ok(window) => {
-                        if this
-                            .listing
-                            .accept(window.revision, window.offset, window.row)
-                        {
+                        let held = this.pane[at].listing.accept(
+                            window.revision,
+                            window.offset,
+                            window.row,
+                        );
+                        this.share();
+                        if held && at == this.active {
                             this.arrive(cx);
                         }
                     }
-                    Err(failure) if this.outdated(&failure, cx) => {}
+                    Err(failure) if this.outdated(&id, &failure, cx) => {}
                     // The watch reopens an expired listing.
                     Err(failure) if failure.tag() == "ListingExpired" => {}
                     Err(failure) => this.report(&failure),
                 }
             });
+            self.pane[at].page.insert(offset, task);
         }
+        self.share();
     }
 
     /// Finds an awaited key by asking the helper, which knows every row.
-    fn locate(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn locate(&mut self, cx: &mut Context<Self>) {
         let Some(Await::Key(key)) = &self.awaited else {
-            return;
-        };
-        let key = key.clone();
-        let Some(id) = self.meta.as_ref().map(|meta| meta.listing_id.clone()) else {
             self.arrive(cx);
             return;
         };
-        let revision = self.listing.revision();
-        let ask = self.client.locate_key(&id, revision, &key);
-        self.ask(ask, cx, move |this, reply, cx| {
-            if let Some(index) = this.placed(reply).and_then(|at| at.offset)
+        let key = key.clone();
+        let Some(id) = self.pane().listing_id() else {
+            self.arrive(cx);
+            return;
+        };
+        let revision = self.pane().listing.revision();
+        let ask = self.client.locate_key(id, revision, &key);
+        let task = self.task(ask, cx, move |this, reply, cx| {
+            if let Some(index) = this.found(reply)
                 && matches!(&this.awaited, Some(Await::Key(awaited)) if *awaited == key)
             {
                 this.arrive_at(index, false, cx);
             }
         });
+        self.seeking = Some(task);
     }
 
     /// Selects an awaited row if it is held now.
     fn arrive(&mut self, cx: &mut Context<Self>) {
         match &self.awaited {
+            Some(Await::First) if self.pane().listing.count() > 0 => self.arrive_at(0, false, cx),
+            Some(Await::First) if self.pane().empty() => self.awaited = None,
+            Some(Await::First) => {}
             Some(Await::Key(key)) => {
-                if let Some(index) = self.listing.find(key) {
+                if let Some(index) = self.pane().listing.find(key) {
                     self.arrive_at(index, false, cx);
                 }
             }
             Some(Await::Index { revision, index }) => {
                 let index = *index;
-                if *revision == self.listing.revision() {
+                if *revision == self.pane().listing.revision() {
                     self.arrive_at(index, false, cx);
                 } else {
                     self.awaited = None;
@@ -785,86 +1093,107 @@ impl Finder {
 
     /// Moves the keyboard to a row, now or when it arrives.
     fn arrive_at(&mut self, index: usize, extend: bool, cx: &mut Context<Self>) {
-        self.show(index);
+        self.show(self.active, index);
         if extend {
             self.awaited = None;
             self.extend(index, cx);
-        } else if self.listing.current(index).is_some() {
+        } else if self.pane().listing.current(index).is_some() {
             self.awaited = None;
             self.select(cx, |selection, listing| selection.set(listing, index));
         } else {
             self.awaited = Some(Await::Index {
-                revision: self.listing.revision(),
+                revision: self.pane().listing.revision(),
                 index,
             });
-            self.need(index..index + 1, cx);
+            self.need(self.active, index..index + 1, cx);
         }
         cx.notify();
     }
 
-    pub fn arrange(&mut self, change: impl FnOnce(&mut Arrangement), cx: &mut Context<Self>) {
-        let before = self.arrangement.clone();
-        change(&mut self.arrangement);
-        if self.arrangement == before {
+    /// Changes how folders are shown. Every open one follows.
+    pub fn restyle(&mut self, change: impl FnOnce(&mut DeskLook), cx: &mut Context<Self>) {
+        let before = self.style;
+        change(&mut self.style);
+        if self.style == before {
             return;
         }
-        let Some(id) = self.meta.as_ref().map(|meta| meta.listing_id.clone()) else {
-            self.show_bucket(cx);
-            cx.notify();
-            return;
-        };
-        let client = self.client.clone();
-        let arrangement = self.arrangement.clone();
-        // Typing replaces this task, so only the last text is sent.
-        let pause = Duration::from_millis(if arrangement.filter == before.filter {
-            0
-        } else {
-            140
-        });
-        self.arrange = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(pause).await;
-            let reply = client.listing_arrange(&id, &arrangement).await;
-            let _ = this.update(cx, |this, cx| {
-                match reply {
-                    Ok(listing) => this.apply(listing, cx),
-                    Err(failure) if failure.tag() == "ListingExpired" => {}
-                    Err(failure) => this.report(&failure),
-                }
-                cx.notify();
-            });
-        }));
+        if self.style.icon_size != before.icon_size {
+            let active = self.active;
+            self.pane[active].keep = self.selection.at(&self.pane[active].listing);
+        }
+        self.rearrange(Duration::ZERO, cx);
         cx.notify();
     }
+    /// Gives each open listing the order and filter it should have.
+    pub(crate) fn rearrange(&mut self, pause: Duration, cx: &mut Context<Self>) {
+        for at in 0..self.pane.len() {
+            let arrangement = self.wanted(at);
+            let pane = &mut self.pane[at];
+            let Some(id) = pane.listing_id().map(str::to_owned) else {
+                continue;
+            };
+            if pane.asked.as_ref() == Some(&arrangement) {
+                continue;
+            }
+            pane.asked = Some(arrangement.clone());
+            let client = self.client.clone();
+            pane.arrange = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(pause).await;
+                let reply = client.listing_arrange(&id, &arrangement).await;
+                let _ = this.update(cx, |this, cx| {
+                    match reply {
+                        Ok(listing) => this.apply(listing, cx),
+                        Err(failure) if failure.tag() == "ListingExpired" => {}
+                        Err(failure) => this.report(&failure),
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+    }
+    /// A click on a column title: another field starts its own way, the same one turns around.
     pub fn sort(&mut self, field: SortField, cx: &mut Context<Self>) {
-        self.arrange(
-            |arrangement| {
-                arrangement.order = match (arrangement.field == field, arrangement.order) {
+        self.restyle(
+            |style| {
+                style.order = match (style.field == field, style.order) {
                     (true, SortOrder::Ascending) => SortOrder::Descending,
                     (true, SortOrder::Descending) => SortOrder::Ascending,
-                    // Newest and largest first, as in Finder.
-                    (false, _) if matches!(field, SortField::Size | SortField::Modified) => {
-                        SortOrder::Descending
-                    }
-                    (false, _) => SortOrder::Ascending,
+                    (false, _) => field.first(),
                 };
-                arrangement.field = field;
+                style.field = field;
             },
             cx,
         );
     }
+    /// A choice in a menu. Choosing what is chosen changes nothing.
+    pub fn sort_by(&mut self, field: SortField, cx: &mut Context<Self>) {
+        if self.style.field != field {
+            self.sort(field, cx);
+        }
+    }
 
     // Selection
 
+    /// Changes the selection, and in the column view what is open beside it.
+    pub fn select<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Selection<Row>, &listing::Listing<Row>) -> T,
+    ) -> T {
+        let result = self.choose(cx, change);
+        self.unfold(cx);
+        result
+    }
     /// The only way the selection changes, so that a manifest nobody uses is released
     /// and the panels that describe the selection follow it.
-    pub fn select<T>(
+    fn choose<T>(
         &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Selection<Row>, &listing::Listing<Row>) -> T,
     ) -> T {
         let before = self.selection.manifest().map(str::to_owned);
         let only = self.selection.only().map(|row| row.key().to_owned());
-        let result = change(&mut self.selection, &self.listing);
+        let result = change(&mut self.selection, &self.pane[self.active].listing);
         if let Some(old) = before
             && self.selection.manifest() != Some(&old)
         {
@@ -874,29 +1203,32 @@ impl Finder {
             self.inspect(cx);
             self.relook(cx);
         }
+        self.enlarge(cx);
         self.prove(cx);
         cx.notify();
         result
     }
-    /// The user points somewhere new. Whatever an earlier choice was still waiting for is void.
+    /// The user points somewhere new. Whatever an earlier choice was still waiting for is void, and
+    /// its calls end.
     pub fn intend(&mut self) {
         self.aim += 1;
         self.awaited = None;
+        self.seeking = None;
+        self.freezing = None;
     }
     /// Before anything acts on the selection: what is highlighted must be exactly what is selected,
     /// and must stay so while a question about it is open.
     pub fn ready(&mut self, cx: &mut Context<Self>) -> bool {
-        let known =
-            self.freezing != Some(self.aim) && self.selection.unproved(&self.listing).is_empty();
+        let known = self.settled();
         if known {
             self.intend();
-        } else {
-            self.note = Some("The selection is still being checked. Try again in a moment.".into());
+        } else if !self.unsure() {
+            self.note = Some(CHECKING.into());
             cx.notify();
         }
         known
     }
-    fn release(&self, manifest: String, cx: &mut Context<Self>) {
+    pub(crate) fn release(&self, manifest: String, cx: &mut Context<Self>) {
         let copied = matches!(
             &self.clip,
             Some(Clip { source: JobSource { selection: Picked::Manifest { manifest_id, .. }, .. }, .. })
@@ -907,32 +1239,56 @@ impl Finder {
         }
     }
 
-    pub fn click(&mut self, index: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+    pub(crate) fn click(&mut self, spot: &Spot, event: &ClickEvent, cx: &mut Context<Self>) {
+        let again = self.press.finish(spot);
+        let Some((again, (at, Some(index)))) = again.zip(self.find_spot(spot)) else {
+            return;
+        };
+        // A selection never spans two columns, so there is none to add to in a new one.
+        let modifier = if at == self.active {
+            event.modifiers()
+        } else {
+            Modifiers::default()
+        };
+        self.enter(at, cx);
         self.intend();
-        let modifier = event.modifiers();
         if modifier.shift {
             // A range is made of positions, and a row from an earlier order has none.
-            if self.listing.current(index).is_some() {
+            if self.pane().listing.current(index).is_some() {
                 self.extend(index, cx);
             }
         } else if modifier.platform {
             self.select(cx, |selection, listing| selection.toggle(listing, index));
         } else {
             self.select(cx, |selection, listing| selection.set(listing, index));
-            if event.click_count() == 2 {
+            self.hasten(cx);
+            if event.click_count() == 2 && again {
                 self.open_row(cx);
             }
         }
     }
-    /// A right click acts on the selection, or first moves it to the row under it.
-    pub fn point(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// A right click acts on the selection, or first moves it to the row under it. `false` if that row is gone.
+    pub(crate) fn point(&mut self, spot: &Spot, cx: &mut Context<Self>) -> bool {
+        let Some((at, Some(index))) = self.find_spot(spot) else {
+            return false;
+        };
+        self.enter(at, cx);
         self.intend();
-        let has = self
-            .listing
+        let listing = &self.pane().listing;
+        let has = listing
             .row(index)
-            .is_some_and(|row| self.selection.has(&self.listing, index, row.key()));
+            .is_some_and(|row| self.selection.has(listing, index, row.key()));
         if !has {
             self.select(cx, |selection, listing| selection.set(listing, index));
+            self.hasten(cx);
+        }
+        true
+    }
+
+    /// The right button went down somewhere in a pane. Beside the rows, the menu is about the folder.
+    pub(crate) fn point_blank(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.pointed) {
+            self.empty(spot, cx);
         }
     }
 
@@ -943,11 +1299,11 @@ impl Finder {
     }
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.intend();
-        let count = self.listing.count();
+        let count = self.pane().listing.count();
         if count == 0 {
             return;
         }
-        if self.meta.is_none() {
+        if self.pane().meta.is_none() {
             self.select(cx, |selection, listing| {
                 selection.set(listing, 0);
                 let _ = selection.extend(listing, count - 1);
@@ -956,61 +1312,44 @@ impl Finder {
             self.freeze(0..count, cx);
         }
     }
-    /// Asks for exactly the rows listed here. The helper may have read more by now, and those nobody has seen.
-    fn freeze(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let Some(id) = self.meta.as_ref().map(|meta| meta.listing_id.clone()) else {
-            return;
-        };
+    pub fn step(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
         self.intend();
-        let (aim, revision) = (self.aim, self.listing.revision());
-        self.freezing = Some(aim);
-        let ask = self.client.freeze(&id, revision, &range);
-        self.ask(ask, cx, move |this, reply, cx| {
-            this.freezing.take_if(|asked| *asked == aim);
-            let wanted = this.aim == aim;
-            match reply {
-                Ok(manifest)
-                    if wanted
-                        && manifest.count > 0
-                        && this.shows(&manifest.listing_id, manifest.revision) =>
-                {
-                    this.select(cx, |selection, _| selection.freeze(manifest));
-                    return;
-                }
-                Ok(manifest) => this.release(manifest.manifest_id, cx),
-                Err(failure) if failure.tag() == "RevisionStale" => {}
-                Err(failure) => return this.report(&failure),
-            }
-            if wanted {
-                this.note = Some(CHANGED.into());
-            }
-        });
-    }
-
-    pub fn step(&mut self, step: isize, extend: bool, cx: &mut Context<Self>) {
-        self.intend();
+        let pane = self.pane();
+        // On a row that is not selected, nobody sees the cursor.
+        let cursor = self
+            .selection
+            .cursor()
+            .filter(|_| !self.selection.is_empty());
+        let from = cursor.and_then(|_| self.selection.at(&pane.listing));
         // Between a new order and its rows, the cursor's position is not known.
-        if let Some(key) = self.selection.cursor()
-            && self.selection.at(&self.listing).is_none()
+        if let Some(key) = cursor
+            && from.is_none()
         {
             self.awaited = Some(Await::Key(key.into()));
             self.locate(cx);
             return;
         }
-        if let Some(index) = self.selection.target(&self.listing, step) {
+        let next = if self.shape() == ViewMode::Gallery {
+            self.strip().step(from, step, pane.sight().1)
+        } else {
+            self.layout(self.active).step(from, step, pane.view().1)
+        };
+        if let Some(index) = next {
             self.arrive_at(index, extend, cx);
         }
     }
-    pub fn edge(&mut self, last: bool, cx: &mut Context<Self>) {
-        self.intend();
-        if let Some(end) = self.listing.count().checked_sub(1) {
-            self.arrive_at(if last { end } else { 0 }, false, cx);
+    pub fn sideways(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
+        match (self.shape(), step) {
+            (ViewMode::Icon | ViewMode::Gallery, _) => self.step(step, extend, cx),
+            (ViewMode::Column, Step::Left) if !extend => self.shallower(cx),
+            (ViewMode::Column, Step::Right) if !extend => self.deeper(true, cx),
+            _ => {}
         }
     }
-    /// Rows in a screenful, less one line for orientation.
-    pub fn page(&self) -> isize {
-        let height = f32::from(self.scroll.0.borrow().base_handle.bounds().size.height);
-        ((height / self.line()) as isize - 1).max(1) * self.across as isize
+    /// Moves the keyboard to a row, or selects up to it.
+    pub fn reach(&mut self, index: usize, extend: bool, cx: &mut Context<Self>) {
+        self.intend();
+        self.arrive_at(index, extend, cx);
     }
 
     /// Letters typed over the list. Returns false when the key was not a letter to seek.
@@ -1021,9 +1360,10 @@ impl Finder {
         }
         let name = self.seek.push(text, now).to_owned();
         self.intend();
-        let Some(id) = self.meta.as_ref().map(|meta| meta.listing_id.clone()) else {
-            let found = (0..self.listing.count()).find(|index| {
-                self.listing
+        let Some(id) = self.pane().listing_id().map(str::to_owned) else {
+            let found = (0..self.pane().listing.count()).find(|index| {
+                self.pane()
+                    .listing
                     .row(*index)
                     .is_some_and(|row| row.name().to_lowercase().starts_with(&name))
             });
@@ -1032,15 +1372,14 @@ impl Finder {
             }
             return true;
         };
-        let (aim, revision) = (self.aim, self.listing.revision());
+        let revision = self.pane().listing.revision();
         let ask = self.client.locate_name(&id, revision, &name);
-        self.ask(ask, cx, move |this, reply, cx| {
-            if let Some(index) = this.placed(reply).and_then(|at| at.offset)
-                && this.aim == aim
-            {
+        let task = self.task(ask, cx, move |this, reply, cx| {
+            if let Some(index) = this.found(reply) {
                 this.arrive_at(index, false, cx);
             }
         });
+        self.seeking = Some(task);
         true
     }
 
@@ -1052,10 +1391,10 @@ impl Finder {
         };
         if !row.addressable() {
             self.note = Some("This item's name cannot be used safely.".into());
-        } else if place.bucket.is_none() {
-            self.go(Place::bucket(&place.remote, row.name()), cx);
+        } else if row.is_folder() && self.shape() == ViewMode::Column {
+            self.deeper(false, cx);
         } else if row.is_folder() {
-            self.go(place.folder(row.key()), cx);
+            self.go(place.inside(row.key()), cx);
         } else {
             self.open_outside(row, cx);
         }
@@ -1075,7 +1414,9 @@ impl Finder {
         if !self.ready(cx) {
             return;
         }
-        let Some(source) = self.source() else { return };
+        let Some(source) = self.source().map(|source| self.listed(source)) else {
+            return;
+        };
         let old = self.clip.replace(Clip {
             source,
             count: self.selection.count(),
@@ -1141,38 +1482,40 @@ impl Finder {
         if self.location().is_none() || !row.addressable() || self.dead || !self.ready(cx) {
             return;
         }
+        let Some(source) = self
+            .place()
+            .and_then(|place| client::object(place, row.key()))
+        else {
+            return;
+        };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(row.name().to_owned()));
         input.update(cx, |input, cx| input.focus(window, cx));
         window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
         let blur = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.finish_rename(window, cx),
-            InputEvent::Blur => {
-                this.rename = None;
-                cx.notify();
+            InputEvent::PressEnter { .. } => {
+                this.commit_rename(cx);
+                window.focus(&this.focus);
             }
+            // Leaving the field keeps the name, as in Finder. Only Escape gives it up.
+            InputEvent::Blur => this.commit_rename(cx),
             _ => {}
         });
         self.rename = Some(Rename {
             key: row.key().into(),
+            source,
+            before: row.name().into(),
             input,
             _blur: blur,
         });
         cx.notify();
     }
-    fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(rename) = self.rename.take() else {
             return;
         };
-        window.focus(&self.focus);
         let name = rename.input.read(cx).value().to_string();
-        let same = self
-            .selection
-            .only()
-            .is_some_and(|row| row.key() == rename.key && row.name() == name);
-        let source = self
-            .place()
-            .and_then(|place| client::object(place, &rename.key));
-        if let Some(source) = source.filter(|_| !same) {
+        if !self.dead && !name.is_empty() && name != rename.before {
+            let source = rename.source;
             self.plan(JobRequest::Rename { source, name }, cx);
         }
         cx.notify();
@@ -1184,14 +1527,15 @@ impl Finder {
             // Closed, which is all there is to do.
         } else if self.sheet.is_some() {
             self.cancel_sheet(cx);
-        } else if self.look.take().is_some() {
-            self.look_task = None;
+        } else if self.look.is_some() {
+            self.put_look(None, cx);
+        } else if std::mem::take(&mut self.choosing) {
+            // The view options, which cover part of the rows.
         } else if self.filtering {
-            self.filtering = false;
             self.filter
                 .update(cx, |field, cx| field.set_value("", window, cx));
-            self.arrange(|arrangement| arrangement.filter.clear(), cx);
-        } else if self.awaited.is_some() || self.freezing == Some(self.aim) {
+            self.leave_search(cx);
+        } else if self.awaited.is_some() || self.freezes() {
             self.intend();
         } else {
             self.intend();
@@ -1212,6 +1556,9 @@ impl Finder {
     }
 
     pub fn created(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.searching() {
+            self.leave_search(cx);
+        }
         self.awaited = Some(Await::Key(key));
         self.reload(cx);
     }

@@ -10,6 +10,8 @@ export const ListingLimit = {
   CACHE: 500_000,
   /** Rows one window request may return. */
   WINDOW: 500,
+  /** Groups one listing may have. */
+  GROUP: 100,
   /** Keys one explicit selection may name. Larger selections use a manifest. */
   SELECTION: 1_000,
   REVALIDATE_MILLIS: 30_000
@@ -17,6 +19,10 @@ export const ListingLimit = {
 
 export const SortField = { NAME: "name", SIZE: "size", MODIFIED: "modified", KIND: "kind" } as const
 export type SortField = ValueOf<typeof SortField>
+
+/** What rows are put together by. "none" is a choice of its own and never a sort. */
+export const GroupField = { NONE: "none", NAME: "name", KIND: "kind", MODIFIED: "modified", SIZE: "size" } as const
+export type GroupField = ValueOf<typeof GroupField>
 
 export const SortOrder = { ASCENDING: "ascending", DESCENDING: "descending" } as const
 export type SortOrder = ValueOf<typeof SortOrder>
@@ -38,6 +44,16 @@ export const ListingPhase = {
   FAILED: "failed"
 } as const
 export type ListingPhase = ValueOf<typeof ListingPhase>
+
+/**
+ * Phases in which no row is on its way unless the user asks. In every other one, a row that is not there may only be
+ * not there yet.
+ */
+export const FinishedPhase: ReadonlyArray<ListingPhase> = [
+  ListingPhase.COMPLETE,
+  ListingPhase.PAUSED,
+  ListingPhase.FULL
+]
 
 export const RowKind = { FOLDER: "folder", OBJECT: "object" } as const
 export type RowKind = ValueOf<typeof RowKind>

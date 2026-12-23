@@ -1,19 +1,23 @@
 //! Get Info and the job panel on the right; path and status bars below.
 use super::{
+    carry,
     tone::Tone,
     widget::{self, SMALL, Weight, bar, button, col, count, icon, picture, row},
 };
 use crate::{
     contract::*,
-    finder::{Detail, Finder},
+    finder::{Detail, Finder, Report},
+    press::{named, named_by},
     state::{job, place::Place, text},
     view::look::art,
 };
 use gpui::{prelude::*, *};
 use gpui_component::checkbox::Checkbox;
 
-pub const INFO: Pixels = px(272.);
-pub const JOB: Pixels = px(320.);
+const INFO: Pixels = px(272.);
+const JOB: Pixels = px(320.);
+/// With less than this left for the rows, the panels stand one above the other.
+const ROOM: Pixels = px(360.);
 
 fn state(job: &Job) -> String {
     match job.state {
@@ -48,7 +52,7 @@ fn exception(job: &Job) -> Option<String> {
 }
 
 impl Finder {
-    pub fn view_info(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
+    fn view_info(&self, width: Pixels, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
         let fact = |name: &'static str, value: String| {
             col()
                 .gap(px(1.))
@@ -64,6 +68,7 @@ impl Finder {
                         .text_center()
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(4)
+                        .debug_selector(|| format!("info-{}", item.name()))
                         .child(widget::fitted(item.name(), widget::TEXT, INFO * 3., window)),
                 );
             match &self.detail {
@@ -123,18 +128,18 @@ impl Finder {
                 None => {}
             }
         } else if self.selection.is_empty() {
-            body = body
-                .child(fact("Folder", self.title()))
-                .children(self.meta.as_ref().map(|meta| {
-                    fact(
-                        if meta.complete {
-                            "Contents"
-                        } else {
-                            "Contents so far"
-                        },
-                        count(meta.loaded_count, "item"),
-                    )
-                }));
+            body =
+                body.child(fact("Folder", self.title()))
+                    .children(self.pane().meta.as_ref().map(|meta| {
+                        fact(
+                            if meta.complete {
+                                "Contents"
+                            } else {
+                                "Contents so far"
+                            },
+                            count(meta.loaded_count, "item"),
+                        )
+                    }));
         } else {
             body = body
                 .child(fact("Selected", count(self.selection.count(), "item")))
@@ -143,16 +148,48 @@ impl Finder {
                     widget::size(self.selection.size(Row::size)),
                 ));
         }
-        self.side(INFO, "Info", body.into_any_element(), tone)
+        self.side(width, "Info", body.into_any_element(), tone)
             .child(self.close_side("close-info", tone, cx, |this, cx| this.toggle_info(cx)))
+    }
+
+    /// The panels beside the rows, and their width.
+    pub fn view_side(
+        &self,
+        whole: Pixels,
+        window: &Window,
+        tone: Tone,
+        cx: &mut Context<Self>,
+    ) -> (Option<Div>, Pixels) {
+        let stacked = self.inspecting && self.panel && whole - INFO - JOB < ROOM;
+        let width = match (self.inspecting, self.panel) {
+            (false, false) => return (None, px(0.)),
+            (true, false) => INFO,
+            (true, true) if !stacked => INFO + JOB,
+            _ => JOB,
+        };
+        let info = self
+            .inspecting
+            .then(|| self.view_info(if stacked { JOB } else { INFO }, window, tone, cx));
+        let job = self.panel.then(|| self.view_job(window, tone, cx));
+        let base = div().flex().flex_none().h_full().w(width);
+        let base = if stacked {
+            base.flex_col()
+                .children(info.map(|info| info.border_b_1()))
+                .children(job)
+        } else {
+            base.children(info).children(job)
+        };
+        (Some(base), width)
     }
 
     fn side(&self, width: Pixels, title: &'static str, body: AnyElement, tone: Tone) -> Div {
         col()
             .relative()
             .w(width)
+            // Side by side both are as high as the window, and stacked they share its height.
+            .flex_shrink()
+            .min_h_0()
             .h_full()
-            .flex_none()
             .bg(tone.bar)
             .border_l_1()
             .border_color(tone.line)
@@ -182,6 +219,7 @@ impl Finder {
     ) -> Stateful<Div> {
         div()
             .id(id)
+            .debug_selector(|| id.into())
             .absolute()
             .top(px(8.))
             .right(px(10.))
@@ -195,7 +233,8 @@ impl Finder {
             }))
     }
 
-    pub fn view_job(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
+    fn view_job(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
+        // By job, because one that arrives moves the others down.
         let list = self.board.job();
         let body = if list.is_empty() {
             div()
@@ -220,7 +259,7 @@ impl Finder {
         window: &Window,
         tone: Tone,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let room = JOB - px(34.);
         let line = |text: &str| widget::fitted(text, SMALL, room, window);
         let small = |text: SharedString, color: Hsla| {
@@ -255,6 +294,8 @@ impl Finder {
             .as_ref()
             .filter(|_| job.state == JobState::Waiting);
         col()
+            .id(named("job", &job.job_id))
+            .debug_selector(|| format!("job-{at}"))
             .px(px(16.))
             .py(px(12.))
             .gap(px(6.))
@@ -306,6 +347,7 @@ impl Finder {
                     (ConflictChoice::Replace, "Replace", Weight::Danger),
                 ];
                 col()
+                    .id(named("question", &asked.question_id))
                     .gap(px(6.))
                     .p(px(10.))
                     .rounded(px(8.))
@@ -363,9 +405,22 @@ impl Finder {
                             })),
                     )
             }))
+            .children(self.view_report(job, window, tone))
             .child(
                 row()
                     .gap(px(6.))
+                    .when(exception(job).is_some(), |d| {
+                        let id = job.job_id.clone();
+                        let shown = self.report.contains_key(&id);
+                        d.child(button(
+                            SharedString::from(format!("Details-{at}")),
+                            if shown { "Hide Details" } else { "Details" },
+                            Weight::Plain,
+                            !self.dead,
+                            tone,
+                            cx.listener(move |this, _, _, cx| this.toggle_report(&id, cx)),
+                        ))
+                    })
                     .children(job.action.iter().filter_map(|action| {
                         Some(match action {
                             JobAction::Cancel => act(*action, "Cancel", cx),
@@ -375,6 +430,36 @@ impl Finder {
                         })
                     })),
             )
+    }
+
+    /// Each item that did not simply succeed, and why.
+    fn view_report(&self, job: &Job, window: &Window, tone: Tone) -> Option<Div> {
+        let report = self.report.get(&job.job_id)?;
+        let room = JOB - px(56.);
+        let small = |text: SharedString| div().text_size(SMALL).text_color(tone.dim).child(text);
+        let body = col().gap(px(6.)).p(px(10.)).rounded(px(8.)).bg(tone.hover);
+        Some(match report {
+            Report::Loading => body.child(small("Loading…".into())),
+            Report::Failed => body.child(small("The report cannot be read.".into())),
+            Report::Ready(report) => {
+                let more = report.total.saturating_sub(report.item.len() as u64);
+                body.children(report.item.iter().map(|item| {
+                    let name = item.name.clone();
+                    col()
+                        .debug_selector(|| format!("report-{name}"))
+                        .child(div().whitespace_nowrap().child(widget::fitted(
+                            &item.name,
+                            widget::TEXT,
+                            room,
+                            window,
+                        )))
+                        .child(small(item.detail.clone().into()).line_clamp(3))
+                }))
+                .when(more > 0, |d| {
+                    d.child(small(format!("and {} more", widget::number(more)).into()))
+                })
+            }
+        })
     }
 
     pub fn view_path(
@@ -410,7 +495,12 @@ impl Finder {
                 .text_size(SMALL)
                 .text_color(tone.dim)
                 .children(step.into_iter().enumerate().map(|(at, (name, target))| {
+                    let lands = self.lands(&target, window, cx);
+                    let label = name.clone();
                     let name = widget::fitted(&name, SMALL, each, window);
+                    let step = row()
+                        .id(named_by("step", Some(&target)))
+                        .debug_selector(|| format!("step-{at}-{label}"));
                     row()
                         .flex_none()
                         .gap(px(3.))
@@ -419,8 +509,8 @@ impl Finder {
                             d.child("…").child(icon("chevron-right", 9., tone.dim))
                         })
                         .child(
-                            row()
-                                .id(("step", at))
+                            carry::target(step, target.clone(), None, cx)
+                                .when(lands, |d| d.bg(tone.accent.opacity(0.28)))
                                 .px(px(3.))
                                 .gap(px(4.))
                                 .rounded(px(4.))
@@ -452,7 +542,7 @@ impl Finder {
             } else {
                 format!(
                     "{chosen} of {} selected",
-                    widget::number(self.listing.count() as u64)
+                    widget::number(self.pane().listing.count() as u64)
                 )
             };
             if size > 0 {
@@ -463,39 +553,48 @@ impl Finder {
             }
             return (text, None);
         }
-        let Some(meta) = &self.meta else {
-            return match (self.opening, self.place()) {
+        let Some(meta) = &self.pane().meta else {
+            return match (self.pane().opening, self.place()) {
                 (true, _) => ("Loading…".into(), None),
-                (false, Some(_)) if self.fault.is_none() => {
-                    (count(self.listing.count() as u64, "bucket"), None)
+                (false, Some(_)) if self.pane().fault.is_none() => {
+                    (count(self.pane().listing.count() as u64, "bucket"), None)
                 }
                 _ => (String::new(), None),
             };
         };
         let loaded = widget::number(meta.loaded_count);
+        let later = self.later(self.active());
         let match_ = (!meta.arrangement.filter.is_empty()).then(|| {
             format!(
                 "{} in ",
                 count(meta.row_count as u64, "match").replace("matchs", "matches")
             )
         });
+        let first = if match_.is_some() {
+            "the first"
+        } else {
+            "The first"
+        };
         let lead = match_.unwrap_or_default();
         match meta.phase {
             ListingPhase::Complete => (format!("{lead}{}", count(meta.loaded_count, "item")), None),
-            ListingPhase::Loading => (format!("{lead}{loaded} items so far, loading…"), None),
-            ListingPhase::Idle => (format!("{lead}{loaded} items so far"), None),
+            ListingPhase::Loading => (
+                format!("{lead}{loaded} items so far, loading…{later}"),
+                None,
+            ),
+            ListingPhase::Idle => (format!("{lead}{loaded} items so far.{later}"), None),
             ListingPhase::Paused => (
-                format!("{lead}the first {loaded} items. More exist."),
+                format!("{lead}{first} {loaded} items. More exist."),
                 Some("Load More"),
             ),
             ListingPhase::Full => (
                 format!(
-                    "{lead}the first {loaded} items, the most Find3r lists at once. More exist."
+                    "{lead}{first} {loaded} items, the most Find3r lists. Search by prefix to find the rest."
                 ),
                 None,
             ),
             ListingPhase::Crowded => (
-                format!("{lead}the first {loaded} items. Close other folders to load more."),
+                format!("{lead}{first} {loaded} items. Close other folders to load more."),
                 None,
             ),
             ListingPhase::Failed => (
@@ -505,6 +604,15 @@ impl Finder {
                 ),
                 Some("Try Again"),
             ),
+        }
+    }
+
+    /// Said while groups are chosen and the rows still come in the provider's order.
+    pub fn later(&self, at: usize) -> &'static str {
+        if self.style.group != GroupField::None && self.pane[at].unsorted() {
+            " Groups appear when loading pauses or ends."
+        } else {
+            ""
         }
     }
 
@@ -532,14 +640,15 @@ impl Finder {
             .children(more.map(|label| {
                 div()
                     .id("more")
+                    .debug_selector(|| "more".into())
                     .px(px(8.))
                     .rounded(px(5.))
                     .bg(tone.hover)
                     .text_color(tone.text)
                     .child(label)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if matches!(&this.meta, Some(meta) if meta.phase == ListingPhase::Paused) {
-                            this.more(cx)
+                        if matches!(&this.pane().meta, Some(meta) if meta.phase == ListingPhase::Paused) {
+                            this.more(this.active(), cx)
                         } else {
                             this.reload(cx)
                         }

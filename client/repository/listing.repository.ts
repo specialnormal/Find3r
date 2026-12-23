@@ -1,10 +1,11 @@
-import { Context, Effect, Layer, type Stream } from "effect"
-import { UiRpc } from "effect/ui"
+import { Context, Effect, Fiber, Layer, type Stream } from "effect"
+import { Command, UiRpc } from "effect/ui"
 
 import { FinderClient } from "@/client/adapter/finder.adapter"
+import { LateMillis } from "@/client/config/finder.config"
 import type { ListingExpired, SessionExpired } from "@/shared/dto/error.dto"
 import { WebRpc } from "@/shared/dto/finder.dto"
-import type { Listing, ListingId } from "@/shared/dto/listing.dto"
+import type { Listing, ListingId, Manifest } from "@/shared/dto/listing.dto"
 
 const target = { group: WebRpc, client: FinderClient } as const
 
@@ -47,15 +48,50 @@ export class CloseListing extends UiRpc.CommandService<CloseListing>()("find3r/C
   tag: "ListingClose"
 }) {}
 
-// Every answer is awaited, even one nobody needs any more: only its id lets the client free what the server holds.
-export class FreezeSelection extends UiRpc.CommandService<FreezeSelection>()("find3r/FreezeSelection", {
-  ...target,
-  tag: "SelectionFreeze"
-}) {}
+const freeze = UiRpc.schemas({ group: WebRpc, tag: "SelectionFreeze" })
+
+/**
+ * Only the answer names what the server keeps, so a freeze that nobody wants any more is waited for a little longer and
+ * then freed. The next one starts after that: there is never more than one. The limit covers the release as well, since
+ * the server lets go of what nobody uses by itself.
+ */
+export class FreezeSelection extends Command.Service<FreezeSelection>()("find3r/FreezeSelection", {
+  args: freeze.args,
+  success: freeze.success,
+  error: freeze.error,
+  mode: "switch"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.map(FinderClient, (client) => {
+      const drop = (asked: Fiber.Fiber<Manifest, unknown>) =>
+        Effect.raceFirst(
+          Effect.interruptible(
+            Effect.ignore(
+              Effect.flatMap(Fiber.join(asked), ({ manifestId }) => client.SelectionRelease({ manifestId }))
+            )
+          ),
+          Effect.interruptible(Effect.sleep(LateMillis))
+        ).pipe(Effect.andThen(Fiber.interrupt(asked)))
+      return (args) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.flatMap(Effect.forkChild(restore(UiRpc.wrap(client.SelectionFreeze(args)))), (asked) =>
+            Effect.onInterrupt(restore(Fiber.join(asked)), () => drop(asked))
+          )
+        )
+    })
+  )
+}
 
 export class ReleaseSelection extends UiRpc.CommandService<ReleaseSelection>()("find3r/ReleaseSelection", {
   ...target,
   tag: "SelectionRelease"
+}) {}
+
+/** Which of the named rows are listed. One question for all of them, and a newer one takes the place of an older one. */
+export class CheckListing extends UiRpc.CommandService<CheckListing>()("find3r/CheckListing", {
+  ...target,
+  tag: "ListingCheck",
+  mode: "switch"
 }) {}
 
 export interface ListingRepositoryInterface {
@@ -77,6 +113,7 @@ export const ListingRepositoryLayer = Layer.mergeAll(
   CloseListing.layer,
   FreezeSelection.layer,
   ReleaseSelection.layer,
+  CheckListing.layer,
   Layer.effect(
     ListingRepository,
     Effect.map(FinderClient, (client) => ({

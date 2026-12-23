@@ -29,7 +29,7 @@ import { JobUsecaseLayer } from "@/server/usecase/job.usecase"
 import { ListingUsecase, ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { RemoteUsecase, RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
 import { ProviderReason } from "@/shared/config/error.config"
-import { SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
@@ -409,7 +409,7 @@ const Live = Effect.gen(function* () {
         )
       }
       const target = ListingTarget.cases.Folder.make({ location: place(at, "key/odd/") })
-      const arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+      const arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
       const { listingId } = yield* listing.open({ target, arrangement })
       const { revision, rowCount } = yield* listing.watch({ listingId }).pipe(
         Stream.takeUntil(({ complete }) => complete),

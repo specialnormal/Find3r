@@ -17,8 +17,12 @@ pub struct Tone {
     pub hover: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
+    /// The accent for small icons, which need more contrast than a filled shape.
+    pub glyph: Hsla,
     /// Selection while the window or the list is not focused.
     pub idle: Hsla,
+    /// The way to the next column. Weaker than a selection, stronger than nothing.
+    pub trail: Hsla,
     pub danger: Hsla,
     pub caution: Hsla,
     pub scrim: Hsla,
@@ -45,7 +49,9 @@ impl Tone {
                 hover: color(0xffffff14),
                 accent: color(0x0a5fd8ff),
                 on_accent: color(0xffffffff),
+                glyph: color(0x6cabffff),
                 idle: color(0x48484bff),
+                trail: color(0x5b9dff40),
                 danger: color(0xff5f57ff),
                 caution: color(0xffc25cff),
                 scrim: color(0x00000066),
@@ -64,7 +70,9 @@ impl Tone {
                 hover: color(0x00000010),
                 accent: color(0x0a63e0ff),
                 on_accent: color(0xffffffff),
+                glyph: color(0x0a63e0ff),
                 idle: color(0xd6d6d9ff),
+                trail: color(0x0a63e026),
                 danger: color(0xc9291dff),
                 caution: color(0x9a6100ff),
                 scrim: color(0x00000033),
