@@ -255,21 +255,23 @@ export const NoticeOf = (title: string, list: ReadonlyArray<Package>): string =>
   ].join("")
 }
 
+/** A path as Unix writes it, or one with a drive or a server as Windows does. */
+const LocalPath = /\((?:\/|\\\\|[a-z]:[\\/])/i
 const CrateLine = /^(\S+) v([^\s|]+)([^|]*)\|(.*?)(?: \(\*\))?$/
 
 /** Reads `cargo tree --prefix none --format '{p}|{l}'`. A crate with a path beside it is Find3r's own. */
 export const CrateOf = (list: string): ReadonlyArray<Omit<Package, "text" | "other">> => {
   const found = new Map<string, Omit<Package, "text" | "other">>()
-  for (const line of list.split("\n")) {
+  for (const line of list.split(/\r?\n/)) {
     const [, name, version, path, license = ""] = CrateLine.exec(line) ?? []
-    if (name && version && !path?.includes("(/")) found.set(`${name} ${version}`, { name, version, license })
+    if (name && version && !LocalPath.test(path ?? "")) found.set(`${name} ${version}`, { name, version, license })
   }
   return [...found.values()]
 }
 
 /** The npm package folders that a bundle's input files lie in. */
 export const FolderOf = (input: ReadonlyArray<string>): ReadonlyArray<string> => [
-  ...new Set(input.flatMap((path) => /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(path)?.[0] ?? []))
+  ...new Set(input.flatMap((path) => /^.*node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/.exec(path)?.[0] ?? []))
 ]
 
 const Entity: Readonly<Record<string, string>> = {

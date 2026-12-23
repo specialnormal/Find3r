@@ -8,19 +8,25 @@ import { BunProblem, CrateOf, FolderOf, IsOwnText, LicenseProblem, NoticeOf, Tex
 /**
  * Writes the licence and copyright texts of everything one download contains, and fails when one is missing.
  *
- *   bun cmd/notice.bun.ts <mac|server> <output>
+ *   bun cmd/notice.bun.ts <mac|windows|server> <output>
  */
 
-const Download = { MAC: "mac", SERVER: "server" } as const
+const Download = { MAC: "mac", WINDOWS: "windows", SERVER: "server" } as const
 
 const Entry = {
   [Download.MAC]: ["app/desktop/main.bun.ts"],
+  [Download.WINDOWS]: ["app/desktop/main.bun.ts"],
   [Download.SERVER]: ["app/api/main.bun.ts", "app/web/main.ts"]
 } as const
 
 const Crate = {
   MANIFEST: "app/desktop/gpui/Cargo.toml",
-  TARGET: "aarch64-apple-darwin",
+  /** What each window is built for. The server has no Rust in it. */
+  TARGET: {
+    [Download.MAC]: "aarch64-apple-darwin",
+    [Download.WINDOWS]: "x86_64-pc-windows-msvc",
+    [Download.SERVER]: undefined
+  },
   /** Texts for crates that are published without one, or without a holder, by the project they come from. */
   SUPPLEMENT: "deploy/notice/crate"
 } as const
@@ -31,6 +37,7 @@ const Supplement: Readonly<Record<string, ReadonlyArray<string>>> = {
   "cc0.txt": ["hexf-parse", "workspace-hack"],
   "dtolnay.txt": ["unsafe-libyaml", "zmij"],
   "dtor.txt": ["dtor"],
+  "gpu-alloc.txt": ["gpu-alloc", "gpu-alloc-ash", "gpu-alloc-types"],
   "leak.txt": ["leak"],
   "leaky-cow.txt": ["leaky-cow"],
   "libm.txt": ["libm"],
@@ -52,6 +59,7 @@ const Supplement: Readonly<Record<string, ReadonlyArray<string>>> = {
   "profiling.txt": ["profiling"],
   "rust-i18n.txt": ["rust-i18n-support"],
   "seahash.txt": ["seahash"],
+  "spirv.txt": ["spirv"],
   "stacksafe.txt": ["stacksafe"],
   "svg_fmt.txt": ["svg_fmt"],
   "taffy.txt": ["taffy"],
@@ -85,7 +93,8 @@ const run = Effect.fnUntraced(function* (command: string, ...argument: ReadonlyA
 const readText = Effect.fnUntraced(function* (folder: string) {
   const file = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const name = [...new Bun.Glob("**/*{LICEN[CS]E,Licen[cs]e,licen[cs]e,COPYING,COPYRIGHT,NOTICE}*").scanSync(folder)]
+  const found = new Bun.Glob("**/*{LICEN[CS]E,Licen[cs]e,licen[cs]e,COPYING,COPYRIGHT,NOTICE}*").scanSync(folder)
+  const name = Array.from(found, (one) => one.replaceAll(path.sep, "/"))
   const kept = name.filter(
     (one) => !/(^|\/)(node_modules|target|scripts|examples?|benches|[^/]*tests?)\/|\.(rs|js|ts|map|json|py)$/.test(one)
   )
@@ -125,7 +134,7 @@ const readNpm = Effect.fnUntraced(function* (entry: ReadonlyArray<string>) {
   )
 })
 
-const readCrate = Effect.gen(function* () {
+const readCrate = Effect.fnUntraced(function* (target: string) {
   const file = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const common = ["--locked", "--manifest-path", Crate.MANIFEST]
@@ -136,7 +145,7 @@ const readCrate = Effect.gen(function* () {
         "tree",
         ...common,
         "--target",
-        Crate.TARGET,
+        target,
         "--edges",
         "normal,no-proc-macro",
         "--prefix",
@@ -144,7 +153,7 @@ const readCrate = Effect.gen(function* () {
         "--format",
         "{p}|{l}"
       ),
-      run("cargo", "metadata", ...common, "--format-version", "1", "--filter-platform", Crate.TARGET)
+      run("cargo", "metadata", ...common, "--format-version", "1", "--filter-platform", target)
     ],
     { concurrency: 2 }
   )
@@ -197,14 +206,14 @@ const readRust = Effect.gen(function* () {
 const bar = "=".repeat(80)
 const Notice = Command.make(
   "notice",
-  { download: Argument.Literals("download", [Download.MAC, Download.SERVER]), output: Argument.String("output") },
+  { download: Argument.Literals("download", Object.values(Download)), output: Argument.String("output") },
   Effect.fnUntraced(function* ({ download, output }) {
-    const mac = download === Download.MAC
+    const target = Crate.TARGET[download]
     const part = yield* Effect.all(
       [
         Effect.flatMap(readNpm(Entry[download]), (list) => write("JAVASCRIPT PACKAGES", list)),
-        mac ? Effect.flatMap(readCrate, (list) => write("RUST CRATES", list)) : Effect.succeed(""),
-        mac ? Effect.map(readRust, (text) => `RUST STANDARD LIBRARY\n\n${text}\n`) : Effect.succeed(""),
+        target ? Effect.flatMap(readCrate(target), (list) => write("RUST CRATES", list)) : Effect.succeed(""),
+        target ? Effect.map(readRust, (text) => `RUST STANDARD LIBRARY\n\n${text}\n`) : Effect.succeed(""),
         Effect.map(readBun, (text) => `BUN RUNTIME\n\n${text}`)
       ],
       { concurrency: "unbounded" }

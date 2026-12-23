@@ -175,6 +175,25 @@ it("reads the linked crates from cargo's list, each once", () => {
   ])
 })
 
+it("knows Find3r's own crate by its folder on Windows too", () => {
+  for (const folder of ["C:\\a b\\gpui", "D:/a/gpui", "\\\\server\\share\\gpui"]) {
+    expect(CrateOf(`find3r-gpui v0.0.0 (${folder})|MIT\r\nadler2 v2.0.1|0BSD\r\n`), folder).toEqual([
+      { name: "adler2", version: "2.0.1", license: "0BSD" }
+    ])
+  }
+})
+
+it("finds the package folder of a bundled file on Windows", () => {
+  const input = ["app\\api\\main.ts", "node_modules\\effect\\dist\\a.js", "..\\node_modules\\@b\\c\\index.js"]
+  expect(FolderOf(input)).toEqual(["node_modules\\effect", "..\\node_modules\\@b\\c"])
+})
+
+test("holds a complete text for the crates that only Windows links and that bring none", () =>
+  Effect.gen(function* () {
+    expect(yield* problem("MIT OR Apache-2.0", crateText("gpu-alloc.txt"))).toBeUndefined()
+    expect(yield* problem("Apache-2.0", crateText("spirv.txt"))).toBeUndefined()
+  }))
+
 it("finds the package folder of a bundled file, also below another package", () => {
   const input = ["app/api/main.ts", "node_modules/effect/dist/a.js", "node_modules/effect/dist/b.js"]
   expect(FolderOf([...input, "/src/node_modules/a/node_modules/@b/c/index.js"])).toEqual([

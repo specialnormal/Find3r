@@ -1,0 +1,4 @@
+# Cargo reads this from the folder it is called in, and every script and job calls it from here.
+# The Windows app runs without Microsoft's C runtime being installed, because its code is linked in.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
