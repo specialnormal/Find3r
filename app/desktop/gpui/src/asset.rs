@@ -36,6 +36,7 @@ icon!(
     "image-color",
     "info",
     "list",
+    "menu",
     "pdf-color",
     "plus",
     "refresh",
@@ -48,6 +49,10 @@ icon!(
     "upload",
     "video-color",
     "warning",
+    "window-close",
+    "window-maximize",
+    "window-minimize",
+    "window-restore",
 );
 
 pub struct Asset;

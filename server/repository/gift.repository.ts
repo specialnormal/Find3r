@@ -3,6 +3,7 @@ import { SecureRandom } from "effect/crypto"
 
 import { DataPath } from "@/shared/config/app.config"
 import type { StateError } from "@/shared/dto/error.dto"
+import { JoinPath } from "@/shared/dto/path.dto"
 
 import { Disk } from "../adapter/disk.adapter"
 import { File } from "../adapter/file.adapter"
@@ -60,9 +61,9 @@ export const GiftFrom = (directory: string) =>
     GiftRepository,
     Effect.gen(function* () {
       const [disk, file, random] = [yield* Disk, yield* File, yield* SecureRandom.SecureRandom]
-      const root = `${directory}/${DataPath.OPEN}`
-      const pathOf = (id: string) => `${root}/${id}`
-      const draftOf = (id: string) => `${directory}/${DataPath.PARTIAL}/${id}`
+      const root = JoinPath(directory, DataPath.OPEN)
+      const pathOf = (id: string) => JoinPath(root, id)
+      const draftOf = (id: string) => JoinPath(directory, `${DataPath.PARTIAL}/${id}`)
       /** Everything this run has begun. */
       const own = new Set<string>()
 
@@ -99,7 +100,10 @@ export const GiftFrom = (directory: string) =>
           const [path, draft] = [pathOf(id), draftOf(id)]
           const write = Effect.gen(function* () {
             yield* disk.makeFolder(directory, `${DataPath.PARTIAL}/${id}`, { private: true })
-            const written = yield* disk.save({ directory: draft, name: id, size, replace: null, private: true }, body)
+            const written = yield* disk.save(
+              { directory: draft, name: id, size, replace: null, private: true, foreign: true },
+              body
+            )
             const digest = yield* disk.digest(written)
             const { modifiedEpoch } = written
             const text = yield* Effect.orDie(EncodeGift({ name, size, modifiedEpoch, digest }))
@@ -122,7 +126,7 @@ export const GiftFrom = (directory: string) =>
         list,
         earlier: Effect.map(list, (found) => found.filter((id) => !own.has(id))),
         clear: Effect.gen(function* () {
-          const found = identify(yield* entryOf(`${directory}/${DataPath.PARTIAL}`))
+          const found = identify(yield* entryOf(JoinPath(directory, DataPath.PARTIAL)))
           for (const id of found) if (!own.has(id)) yield* empty(draftOf(id))
         }),
         find: Effect.fn("GiftRepository.find")(function* (id) {
@@ -132,7 +136,7 @@ export const GiftFrom = (directory: string) =>
         digest: disk.digest,
         keep: Effect.fn("GiftRepository.keep")(function* (one, name) {
           yield* disk.makeFolder(directory, DataPath.KEPT, { private: true })
-          return yield* disk.move(one, { directory: `${directory}/${DataPath.KEPT}`, name }).pipe(
+          return yield* disk.move(one, { directory: JoinPath(directory, DataPath.KEPT), name }).pipe(
             Effect.as(true),
             Effect.catchIf(
               ({ reason }) => reason === DiskReason.EXISTS,

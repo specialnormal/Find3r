@@ -1,6 +1,6 @@
 //! Small pieces shared by every part of the window.
 use super::tone::Tone;
-use crate::state::label;
+use crate::{host::Host, state::label};
 use gpui::{prelude::*, *};
 use gpui_component::{
     input::{Input, InputState},
@@ -9,6 +9,8 @@ use gpui_component::{
 
 pub const TEXT: Pixels = px(13.);
 pub const SMALL: Pixels = px(11.);
+/// The font of a text file. Every copy of the system has it.
+pub const CODE: &str = Host::OWN.pick("Menlo", "Consolas");
 
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -32,7 +34,7 @@ pub fn picture(name: &str, size: f32) -> Img {
 }
 
 /// What a test finds a button by. A disabled one goes by another name, so that nobody presses it unawares.
-fn found(id: &str, enabled: bool) -> String {
+pub(super) fn found(id: &str, enabled: bool) -> String {
     format!("{id}{}", if enabled { "" } else { " off" })
 }
 
@@ -59,7 +61,7 @@ pub fn tool(
             d.hover(move |d| d.bg(tone.hover)).on_click(click)
         })
         // Otherwise the press would start moving the window.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .occlude()
         .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
         .child(icon(
             name,

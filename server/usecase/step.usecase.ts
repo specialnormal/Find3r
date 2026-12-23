@@ -186,7 +186,9 @@ export const ToStepFailed = (error: StepCause | StepFailed): StepFailed => {
     case "DiskError":
       return new StepFailed({
         detail:
-          error.reason === DiskReason.CHANGED ? "The file changed after you confirmed." : `This Mac: ${error.detail}`,
+          error.reason === DiskReason.CHANGED
+            ? "The file changed after you confirmed."
+            : `This computer: ${error.detail}`,
         outage: false
       })
     default:

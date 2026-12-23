@@ -1,19 +1,18 @@
-import fs from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-
 import { expect, it } from "@effect/vitest"
-import { Clock, Config, Effect, Fiber, Layer, Redacted, Schedule } from "effect"
+import { Clock, Effect, Fiber, Layer, Redacted, Schedule } from "effect"
 import { Socket } from "effect/socket"
 import { TestClock } from "effect/testing"
 
 import { ConnectionLayer } from "@/client/adapter/connection.adapter"
 import { FinderClient, FinderClientFrom } from "@/client/adapter/finder.adapter"
+import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
 import { JobReason } from "@/shared/config/error.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { HttpRoute } from "@/shared/config/transfer.config"
 import { BucketName, EntryName, FolderPrefix } from "@/shared/dto/key.dto"
 import { RemoteDraft, RemoteId } from "@/shared/dto/remote.dto"
+
+import { Environment, Folder } from "./stage.bun"
 
 /** Docker kills a container this long after it asked it to stop. */
 const GRACE = 10_000
@@ -47,17 +46,17 @@ const running = Effect.fnUntraced(function* (directory: string) {
     await probe.stop(true)
     return free
   })
-  const env = {
-    PATH: yield* Config.String("PATH"),
-    FIND3R_DATA_DIR: directory,
-    FIND3R_HOST: "127.0.0.1",
-    FIND3R_PORT: port
-  }
+  const env = Environment({ FIND3R_DATA_DIR: directory, FIND3R_HOST: "127.0.0.1", FIND3R_PORT: port })
   const child = yield* Effect.acquireRelease(
     Effect.sync(() =>
       Bun.spawn(["bun", "--no-env-file", "app/api/main.bun.ts"], { env, stdout: "ignore", stderr: "ignore" })
     ),
-    (process) => Effect.sync(() => process.kill("SIGKILL"))
+    // Windows removes no folder that a living process still holds open.
+    (process) =>
+      Effect.promise(() => {
+        process.kill("SIGKILL")
+        return process.exited
+      })
   )
   const host = `127.0.0.1:${port}`
   yield* Effect.tryPromise(() => fetch(`http://${host}${HttpRoute.HEALTH}`)).pipe(
@@ -76,10 +75,7 @@ it.effect(
   "a server whose provider never answers a write stops in time, and keeps the name reserved after a restart",
   () =>
     Effect.gen(function* () {
-      const directory = yield* Effect.acquireRelease(
-        Effect.promise(() => fs.mkdtemp(join(tmpdir(), "find3r-stop-"))),
-        (path) => Effect.promise(() => fs.rm(path, { recursive: true, force: true }))
-      )
+      const directory = yield* Folder
       const { endpoint, written } = yield* silent
       const remoteId = RemoteId.make(crypto.randomUUID())
       const secret = Redacted.make("find3r-local-test")
@@ -109,7 +105,7 @@ it.effect(
       yield* Fiber.interrupt(creating)
 
       const second = yield* running(directory)
-      const refused = yield* Effect.flip((yield* second.rpc).FolderCreate(folder))
+      const refused = yield* RefusalOf((yield* second.rpc).FolderCreate(folder))
       expect(refused).toMatchObject({ _tag: "JobRejected", reason: JobReason.RESERVED })
       // Real processes need real time.
     }).pipe(TestClock.withLive),

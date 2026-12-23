@@ -83,6 +83,12 @@ it("makes any name safe as one file on disk", () => {
   expect(SafeName(`${"ก".repeat(300)}.pdf`)).toBe(`${"ก".repeat(60)}.pdf`)
 })
 
+it("fits a copy to its disk last, so that a cut leaves no name the disk cannot hold", () => {
+  const fit = (name: string) => name.replace(/[. ]$/, "_")
+  expect(SafeName("x.", fit)).toBe("x_")
+  expect(SafeName(`${"a".repeat(59)} longer`, fit)).toBe(`${"a".repeat(59)}_`)
+})
+
 it("finds the next name to try beside an existing one", () => {
   expect(AlternateName("a.txt", 2)).toBe("a%20(2).txt".replace("(", "%28").replace(")", "%29"))
   expect(AlternateName("trip/a.tar.gz", 3)).toBe("trip/a%20%283%29.tar.gz")

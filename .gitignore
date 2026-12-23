@@ -3,11 +3,13 @@ dist/
 target/
 .*
 !.agents/
+!.cargo/
 !.changeset/
 !.claude/
 .claude/*
 !.claude/skills
 !.dockerignore
+!.gitattributes
 !.github/
 !.gitignore
 *.tsbuildinfo

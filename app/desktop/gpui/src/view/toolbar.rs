@@ -1,5 +1,6 @@
 //! The unified toolbar. Its empty parts move the window.
 use super::{
+    caption,
     menu::{Kind, Trigger, fill},
     sidebar::BAR,
     tone::Tone,
@@ -8,23 +9,11 @@ use super::{
 use crate::{
     contract::{GroupField, SortField, ViewMode},
     finder::Finder,
-    mac,
+    host::Host,
     search::Scope,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{input::Input, menu::DropdownMenu};
-
-/// Makes an element behave like a title bar.
-pub fn handle(bar: Div) -> Stateful<Div> {
-    bar.id("title-bar")
-        .on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count == 2 {
-                window.titlebar_double_click();
-            } else {
-                mac::drag_window();
-            }
-        })
-}
 
 impl Finder {
     pub fn view_toolbar(
@@ -33,7 +22,9 @@ impl Finder {
         window: &Window,
         tone: Tone,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
+        let host = self.outside.host;
+        let mac = host == Host::Mac;
         let bucket = self.location().is_some() && !self.dead;
         let some = !self.selection.is_empty();
         let group = |d: Div| {
@@ -45,7 +36,18 @@ impl Finder {
         let tight = room < px(760.);
         let taken = if self.filtering { px(664.) } else { px(556.) };
         let taken = taken - if tight { px(24.) } else { px(0.) };
-        let left = room - taken - if self.sidebar { px(0.) } else { px(72.) };
+        // Without the sidebar, the traffic lights are here, or the menu button.
+        let lights = if self.sidebar || !mac {
+            px(0.)
+        } else {
+            px(72.)
+        };
+        let own = match (mac, self.sidebar) {
+            (true, _) => px(0.),
+            (false, true) => caption::WIDTH,
+            (false, false) => caption::WIDTH + px(42.),
+        };
+        let left = room - taken - lights - own;
         // The path bar and the window's own title say it too.
         let title = if left > px(44.) {
             widget::fitted(&self.title(), px(15.), left, window)
@@ -53,18 +55,25 @@ impl Finder {
             SharedString::default()
         };
         let active = self.board.active();
-        handle(row().h(BAR).w_full().flex_none())
-            // Without the sidebar, the traffic lights are here.
-            .pl(if self.sidebar { px(12.) } else { px(84.) })
-            .pr(px(12.))
+        self.handle(row().h(BAR).w_full().flex_none(), window)
+            .pl(px(12.) + lights)
+            .pr(if mac {
+                px(12.)
+            } else {
+                caption::WIDTH + px(4.)
+            })
             .gap(if tight { px(6.) } else { px(10.) })
             .bg(tone.bar)
             .border_b_1()
             .border_color(tone.line)
+            .children((!self.sidebar).then(|| self.view_main(tone, cx)).flatten())
             .child(tool(
                 "sidebar",
                 "sidebar",
-                "Show or Hide Sidebar (⌥⌘S)",
+                host.pick(
+                    "Show or Hide Sidebar (⌥⌘S)",
+                    "Show or Hide Sidebar (Ctrl+Alt+S)",
+                ),
                 true,
                 false,
                 tone,
@@ -75,7 +84,7 @@ impl Finder {
                     .child(tool(
                         "back",
                         "chevron-left",
-                        "Back (⌘[)",
+                        host.pick("Back (⌘[)", "Back (Alt+Left)"),
                         self.history.can_back(),
                         false,
                         tone,
@@ -84,7 +93,7 @@ impl Finder {
                     .child(tool(
                         "forward",
                         "chevron-right",
-                        "Forward (⌘])",
+                        host.pick("Forward (⌘])", "Forward (Alt+Right)"),
                         self.history.can_forward(),
                         false,
                         tone,
@@ -110,7 +119,7 @@ impl Finder {
                             ViewMode::Column => "columns",
                             ViewMode::Gallery => "gallery",
                         },
-                        "View (⌘1 to ⌘4)",
+                        host.pick("View (⌘1 to ⌘4)", "View (Ctrl+1 to Ctrl+4)"),
                         (true, false),
                         tone,
                         cx,
@@ -139,21 +148,28 @@ impl Finder {
                     .child(tool(
                         "new-folder",
                         "folder-add",
-                        "New Folder (⇧⌘N)",
+                        host.pick("New Folder (⇧⌘N)", "New Folder (Ctrl+Shift+N)"),
                         bucket,
                         false,
                         tone,
                         cx.listener(|this, _, window, cx| this.ask_folder(window, cx)),
                     ))
-                    .child(tool(
-                        "upload",
-                        "upload",
-                        "Upload (⌘U)",
-                        bucket,
-                        false,
-                        tone,
-                        cx.listener(|this, _, _, cx| this.choose_upload(cx)),
-                    ))
+                    .child(if mac {
+                        tool(
+                            "upload",
+                            "upload",
+                            "Upload (⌘U)",
+                            bucket,
+                            false,
+                            tone,
+                            cx.listener(|this, _, _, cx| this.choose_upload(false, cx)),
+                        )
+                        .into_any_element()
+                    } else {
+                        let able = (bucket, false);
+                        self.view_menu(Kind::Upload, "upload", "upload", "Upload", able, tone, cx)
+                            .into_any_element()
+                    })
                     .child(tool(
                         "download",
                         "download",
@@ -166,7 +182,7 @@ impl Finder {
                     .child(tool(
                         "delete",
                         "trash",
-                        "Delete… (⌘⌫)",
+                        host.pick("Delete… (⌘⌫)", "Delete… (Delete)"),
                         bucket && some && !self.busy(),
                         false,
                         tone,
@@ -175,7 +191,7 @@ impl Finder {
                     .child(tool(
                         "info",
                         "info",
-                        "Get Info (⌘I)",
+                        host.pick("Get Info (⌘I)", "Get Info (Ctrl+I)"),
                         true,
                         self.inspecting,
                         tone,
@@ -217,9 +233,10 @@ impl Finder {
                 row()
                     .debug_selector(|| "field-Filter".into())
                     .w(px(140.))
+                    .min_w(px(100.))
                     .rounded(px(8.))
                     .bg(tone.field)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .occlude()
                     .child(
                         Input::new(&self.filter)
                             .h(px(28.))
@@ -232,7 +249,7 @@ impl Finder {
                 tool(
                     "find",
                     "search",
-                    "Filter (⌘F)",
+                    host.pick("Filter (⌘F)", "Filter (Ctrl+F)"),
                     self.place().is_some(),
                     false,
                     tone,
@@ -254,19 +271,27 @@ impl Finder {
         cx: &mut Context<Self>,
     ) -> Div {
         let trigger = Trigger::new(id, icon, hint, able, on, tone);
+        self.with_menu(trigger, kind, able, cx)
+    }
+    /// A button that opens a menu.
+    pub(super) fn with_menu(
+        &self,
+        trigger: Trigger,
+        kind: Kind,
+        able: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (this, focus) = (cx.entity(), self.focus.clone());
-        div()
-            // Otherwise the press would start moving the window.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .map(|d| {
-                if !able {
-                    return d.child(trigger);
-                }
-                d.child(trigger.dropdown_menu(move |menu, window, cx| {
-                    let list = this.read(cx).menu(kind);
-                    fill(menu, &list, &focus, window, cx)
-                }))
-            })
+        // Otherwise the press would start moving the window.
+        div().flex_none().occlude().map(|d| {
+            if !able {
+                return d.child(trigger);
+            }
+            d.child(trigger.dropdown_menu(move |menu, window, cx| {
+                let list = this.read(cx).menu(kind);
+                fill(menu, &list, &focus, window, cx)
+            }))
+        })
     }
 
     pub fn set_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {

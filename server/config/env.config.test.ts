@@ -26,8 +26,10 @@ it.effect("reads each entry and hides secrets", () =>
       FIND3R_PORT: "9000",
       FIND3R_ORIGIN: "https://files.test",
       FIND3R_PASSWORD: "open-sesame",
+      LOCALAPPDATA: String.raw`C:\Local`,
       TZ: "Asia/Bangkok"
     })
+    expect(env.localData).toEqual(Option.some(String.raw`C:\Local`))
     expect(env).toMatchObject({ port: 9000, origin: Option.some("https://files.test"), timeZone: "Asia/Bangkok" })
     expect(JSON.stringify(env)).not.toContain("open-sesame")
   })

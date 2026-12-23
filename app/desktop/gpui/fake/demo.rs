@@ -61,6 +61,8 @@ pub struct Demo {
     /// Only for the parity check.
     world: Option<World>,
     desk: Value,
+    /// What the window is told about its helper.
+    status: Value,
     /// What was asked for since the last look, by meaning.
     done: Vec<Value>,
     /// Remotes whose buckets were listed before.
@@ -116,6 +118,7 @@ impl Demo {
         let mut demo = Self {
             world: None,
             desk: json!({"place":null,"look":{"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}}),
+            status: json!({"version":"0.0.0","host":"desktop","keySource":"data-file","warning":["keychain-unavailable"],"timeZone":"Asia/Bangkok"}),
             done: Vec::new(),
             listed: BTreeSet::new(),
             now: NOW,
@@ -171,6 +174,19 @@ impl Demo {
                 (900, 1_785_000_000_000),
             );
         }
+        demo
+    }
+
+    /// The same objects with nothing to warn about.
+    pub fn healthy() -> Self {
+        let mut demo = Self::new();
+        demo.status["keySource"] = json!("keychain");
+        demo.status["warning"] = json!([]);
+        demo.remote.retain(|remote| remote["state"] == "ready");
+        for remote in &mut demo.remote {
+            remote["warning"] = json!([]);
+        }
+        demo.remote[0]["setting"]["endpoint"] = json!("https://nas.local:9000");
         demo
     }
 
@@ -249,7 +265,7 @@ impl Demo {
             }
             _ => {
                 let name = |path: String| {
-                    let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                    let name = called(&path).to_owned();
                     let slash = if PathBuf::from(&path).is_dir() {
                         "/"
                     } else {
@@ -414,10 +430,7 @@ impl Demo {
         };
         let (count, size, root, conflict) = if tag == "UploadPath" {
             let path = request["path"].as_array().cloned().unwrap_or_default();
-            let name = |path: &Value| {
-                let path = text(path);
-                path.rsplit('/').next().unwrap_or_default().to_owned()
-            };
+            let name = |path: &Value| called(&text(path)).to_owned();
             let root: Vec<_> = path.iter().map(name).collect();
             (path.len(), 1_000_000, root, Vec::new())
         } else {
@@ -517,7 +530,7 @@ impl Demo {
         match tag.as_str() {
             "UploadPath" => {
                 for path in request["path"].as_array().into_iter().flatten().map(text) {
-                    let name = path.rsplit('/').next().unwrap_or_default();
+                    let name = called(&path);
                     let key = format!("{}{}", text(&request["target"]["prefix"]), encode(name));
                     self.object.insert(
                         (text(&request["target"]["bucket"]), key),
@@ -746,9 +759,7 @@ impl Demo {
             }
         }
         match tag {
-            "AppStatus" => now(
-                json!({"version":"0.0.0","host":"desktop","keySource":"data-file","warning":["keychain-unavailable"],"timeZone":"Asia/Bangkok"}),
-            ),
+            "AppStatus" => now(self.status.clone()),
             "DeskRecall" => now(self.desk.clone()),
             "DeskSave" => {
                 self.desk = payload;
@@ -1238,13 +1249,23 @@ impl Listing {
     }
 }
 
-/// Writes a picture or a text to show as a preview.
-fn sample(name: &str, byte: Vec<u8>) -> PathBuf {
+/// The name of a file or folder on this disk. Knows the paths of both systems, so a test can play either.
+fn called(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+/// Writes a picture or a text to show as a preview. The path has `/` on Windows too, where no app is opened by that, so
+/// a window that passes it on unchanged is found out.
+fn sample(name: &str, byte: Vec<u8>) -> String {
     let folder = std::env::temp_dir().join(format!("find3r-fake-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&folder);
     let path = folder.join(name);
     let _ = std::fs::write(&path, byte);
-    path
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
 }
 /// An uncompressed BMP with a gradient. One that claims more pixels than anybody should decode has only its header.
 fn bitmap(width: u32, height: u32) -> Vec<u8> {

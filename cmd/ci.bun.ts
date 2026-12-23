@@ -11,14 +11,14 @@ import {
   CoverageSummaryFile,
   IsReleaseInput,
   NeedsVersionTrial,
-  PlanScope,
+  PlanJob,
   ShardFile,
   VerifyCoverageSummary,
   VerifyShardUnion,
   VersionChange
 } from "./ci"
 import { Git, PackageSchema, ReadVersion, Run, RunInherit, SimulateChangesetVersion } from "./git.bun"
-import { NoteOf } from "./release"
+import { NoteOf, ReadSwitch, SwitchFile } from "./release"
 
 /**
  * CI helpers called by `.github/workflows/ci.yml` and `build.yml`.
@@ -173,19 +173,19 @@ const plan = Effect.gen(function* () {
   if (!baseVerified) {
     yield* Console.log(`Base commit ${baseSha || "(unknown)"} has no successful ci.yml run; running all slow jobs.`)
   }
-  const graph = BuildImportGraph(readRepoFile)
-  const baseScope = PlanScope({ changed, baseVerified, graph })
-  const collect = IsReleaseInput(changed) || versionPull
-  const scope = collect ? { test: true, smoke: true, server: true, mac: true } : baseScope
-
-  yield* file.writeFileString(
-    output,
-    `test=${scope.test}\nsmoke=${scope.smoke}\nserver=${scope.server}\nmac=${scope.mac}\ncollect=${collect}\ntrial_version=${trialVersion}\n`,
-    { flag: "a" }
+  const release = yield* ReadSwitch(yield* file.readFileString(SwitchFile))
+  const job = PlanJob({
+    changed,
+    baseVerified,
+    graph: BuildImportGraph(readRepoFile),
+    versionPull,
+    windowsArchive: release.windows
+  })
+  const line = Object.entries({ ...job, trial_version: trialVersion, windows_archive: release.windows }).map(
+    ([name, value]) => `${name}=${value}`
   )
-  yield* Console.log(
-    `scope test=${scope.test} smoke=${scope.smoke} server=${scope.server} mac=${scope.mac} collect=${collect} trial_version=${trialVersion} (baseVerified=${baseVerified}, ${changed.length} changed)`
-  )
+  yield* file.writeFileString(output, `${line.join("\n")}\n`, { flag: "a" })
+  yield* Console.log(`scope ${line.join(" ")} (baseVerified=${baseVerified}, ${changed.length} changed)`)
 })
 
 const listVitestFiles = Effect.gen(function* () {

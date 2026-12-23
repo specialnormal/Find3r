@@ -1,6 +1,6 @@
 //! Commands, their keys and the menu bar.
-use crate::contract::Feature;
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use crate::{contract::Feature, host::Host};
+use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input;
 
 /// Makes every command together with what it is for. A command without a feature does not compile.
@@ -46,6 +46,7 @@ command! {
     NewFolder => NewFolder,
     NewRemote => RemoteAdd,
     Upload => Upload,
+    UploadFolder => UploadFolder,
     Download => Download,
     Delete => Delete,
     Copy => Copy,
@@ -85,7 +86,6 @@ pub const GESTURE: &[Feature] = &[
     Feature::RenameLeave,
     Feature::DragRow,
     Feature::UploadDrop,
-    Feature::UploadFolder,
     Feature::DownloadFolder,
     Feature::DownloadAll,
     Feature::GalleryPreview,
@@ -113,82 +113,110 @@ pub const CONTENT: &str = "Content";
 /// A question or an inline rename. Only Escape is bound.
 pub const BUSY: &str = "Busy";
 
-pub fn bind(cx: &mut App) {
+/// `secondary` is Command on a Mac and Control elsewhere. Of two keys for one command, menus show the later one.
+pub fn bind(host: Host, cx: &mut App) {
     macro_rules! key {
         ($($context:ident { $($key:literal => $action:expr),* $(,)? })*) => {
-            cx.bind_keys([$($(KeyBinding::new($key, $action, Some($context))),*),*]);
+            cx.bind_keys([$($(KeyBinding::new($key, $action, Some($context))),*),*])
         };
     }
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", Close, None),
-        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new("secondary-w", Close, None),
+        KeyBinding::new("secondary-m", Minimize, None),
     ]);
     key! {
         WINDOW {
-            "cmd-[" => Back, "cmd-]" => Forward, "cmd-r" => Reload, "cmd-1" => IconView,
-            "cmd-2" => ListView, "cmd-3" => ColumnView, "cmd-4" => GalleryView, "cmd-j" => ViewOption,
-            "cmd-alt-s" => Sidebar, "cmd-f" => Find, "cmd-shift-n" => NewFolder, "cmd-i" => Info,
-            "cmd-u" => Upload, "cmd-alt-j" => JobPanel, "escape" => Leave,
+            "secondary-[" => Back, "secondary-]" => Forward, "secondary-r" => Reload,
+            "secondary-1" => IconView, "secondary-2" => ListView, "secondary-3" => ColumnView,
+            "secondary-4" => GalleryView, "secondary-j" => ViewOption, "secondary-alt-s" => Sidebar,
+            "secondary-f" => Find, "secondary-shift-n" => NewFolder, "secondary-i" => Info,
+            "secondary-u" => Upload, "secondary-alt-j" => JobPanel, "escape" => Leave,
         }
         CONTENT {
-            "cmd-up" => Parent, "cmd-down" => Open, "cmd-o" => Open, "enter" => Rename,
-            "cmd-y" => QuickLook, "cmd-backspace" => Delete, "cmd-c" => Copy, "cmd-v" => Paste,
-            "cmd-alt-v" => MoveHere, "cmd-a" => SelectAll, "up" => Up, "down" => Down,
-            "left" => Left, "right" => Right, "shift-up" => ExtendUp, "shift-down" => ExtendDown,
+            "secondary-up" => Parent, "secondary-down" => Open, "secondary-o" => Open,
+            "enter" => Rename, "secondary-y" => QuickLook, "secondary-backspace" => Delete,
+            "secondary-c" => Copy, "secondary-v" => Paste, "secondary-alt-v" => MoveHere,
+            "secondary-a" => SelectAll, "up" => Up, "down" => Down, "left" => Left,
+            "right" => Right, "shift-up" => ExtendUp, "shift-down" => ExtendDown,
             "shift-left" => ExtendLeft, "shift-right" => ExtendRight, "home" => First,
-            "end" => Last, "alt-up" => First, "alt-down" => Last, "pageup" => PageUp,
-            "pagedown" => PageDown,
+            "end" => Last, "pageup" => PageUp, "pagedown" => PageDown,
         }
         BUSY { "escape" => Leave }
+    };
+    match host {
+        Host::Mac => key! { CONTENT { "alt-up" => First, "alt-down" => Last } },
+        Host::Windows => key! {
+            WINDOW {
+                "f5" => Reload, "alt-left" => Back, "alt-right" => Forward,
+                "secondary-shift-u" => UploadFolder,
+            }
+            CONTENT { "f2" => Rename, "delete" => Delete, "alt-up" => Parent }
+        },
     }
 }
 
-pub fn menu(cx: &mut App) {
+/// The menu bar of a Mac. GPUI draws none on Windows, so the window's menu button opens the same list there.
+pub fn menu(host: Host) -> Vec<Menu> {
     let menu = |name: &'static str, items| Menu {
         name: name.into(),
         items,
     };
-    cx.set_menus(vec![
-        menu(
+    let mac = host == Host::Mac;
+    let mut file = vec![
+        MenuItem::action("New Folder", NewFolder),
+        MenuItem::action("New Remote…", NewRemote),
+        MenuItem::action("Open", Open),
+        MenuItem::separator(),
+    ];
+    file.extend(
+        upload(host)
+            .into_iter()
+            .map(|(name, action)| MenuItem::Action {
+                name: name.into(),
+                action,
+                os_action: None,
+            }),
+    );
+    file.extend([
+        MenuItem::action("Download To…", Download),
+        MenuItem::separator(),
+        MenuItem::action("Get Info", Info),
+        MenuItem::action("Rename", Rename),
+        MenuItem::action("Quick Look", QuickLook),
+        MenuItem::separator(),
+        MenuItem::action("Delete…", Delete),
+        MenuItem::separator(),
+        if mac {
+            MenuItem::action("Close Window", Close)
+        } else {
+            MenuItem::action("Exit", Quit)
+        },
+    ]);
+    let mut edit = vec![
+        MenuItem::action("Copy", Copy),
+        MenuItem::action("Paste", Paste),
+        MenuItem::action("Move Items Here", MoveHere),
+        MenuItem::separator(),
+        MenuItem::action("Select All", SelectAll),
+        MenuItem::action("Filter", Find),
+    ];
+    let mut list = Vec::new();
+    if mac {
+        // It acts on the field with the keyboard. A menu in the window acts on the list.
+        edit.insert(0, MenuItem::os_action("Cut", input::Cut, OsAction::Cut));
+        list.push(menu(
             "Find3r",
             vec![
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action("Quit Find3r", Quit),
             ],
-        ),
-        menu(
-            "File",
-            vec![
-                MenuItem::action("New Folder", NewFolder),
-                MenuItem::action("New Remote…", NewRemote),
-                MenuItem::action("Open", Open),
-                MenuItem::separator(),
-                MenuItem::action("Upload…", Upload),
-                MenuItem::action("Download To…", Download),
-                MenuItem::separator(),
-                MenuItem::action("Get Info", Info),
-                MenuItem::action("Rename", Rename),
-                MenuItem::action("Quick Look", QuickLook),
-                MenuItem::separator(),
-                MenuItem::action("Delete…", Delete),
-                MenuItem::separator(),
-                MenuItem::action("Close Window", Close),
-            ],
-        ),
-        menu(
-            "Edit",
-            vec![
-                MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
-                MenuItem::action("Copy", Copy),
-                MenuItem::action("Paste", Paste),
-                MenuItem::action("Move Items Here", MoveHere),
-                MenuItem::separator(),
-                MenuItem::action("Select All", SelectAll),
-                MenuItem::action("Filter", Find),
-            ],
-        ),
+        ));
+    }
+    list.extend([
+        menu("File", file),
+        menu("Edit", edit),
         menu(
             "View",
             vec![
@@ -239,17 +267,30 @@ pub fn menu(cx: &mut App) {
             "Window",
             vec![
                 MenuItem::action("Minimize", Minimize),
-                MenuItem::action("Zoom", Zoom),
+                MenuItem::action(host.pick("Zoom", "Maximize or Restore"), Zoom),
                 MenuItem::separator(),
                 MenuItem::action("Restart Service", Restart),
             ],
         ),
     ]);
+    list
+}
+
+/// The commands that choose what to upload. The dialog of macOS takes files and folders alike. The one of Windows takes
+/// nothing but folders as soon as it may choose any.
+pub fn upload(host: Host) -> Vec<(&'static str, Box<dyn Action>)> {
+    match host {
+        Host::Mac => vec![("Upload…", Box::new(Upload))],
+        Host::Windows => vec![
+            ("Upload Files…", Box::new(Upload)),
+            ("Upload Folder…", Box::new(UploadFolder)),
+        ],
+    }
 }
 
 #[cfg(test)]
 mod test {
-    use super::{Feature, GAP, GESTURE, MAP};
+    use super::{Feature, GAP, GESTURE, Host, MAP};
 
     /// The values of one object in `shared/config/feature.config.ts`, in order.
     fn shared(start: &str, end: &str) -> Vec<String> {
@@ -282,9 +323,13 @@ mod test {
             let count = way.iter().filter(|way| **way).count();
             assert_eq!(count, 1, "{feature:?}");
         }
+        // Each platform names the list of its gaps, because the two of this window share one.
         let text = include_str!("../../../../shared/config/feature.config.ts");
-        let mac = text.split_once("[Platform.MAC]: {").unwrap().1;
-        let gap = mac.split_once("\n  }").unwrap().0;
+        let own = Host::OWN.pick("[Platform.MAC]: ", "[Platform.WINDOWS]: ");
+        let list = text.split_once(own).unwrap().1.lines().next().unwrap();
+        let start = format!("const {} = {{", list.trim_end_matches(','));
+        let gap = text.split_once(&start).unwrap().1;
+        let gap = gap.split_once("\n}").unwrap().0;
         let gap: Vec<_> = gap
             .split("[Feature.")
             .skip(1)

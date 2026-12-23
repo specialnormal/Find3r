@@ -1,4 +1,4 @@
-//! Find3r's native macOS window. The helper process holds every rule about storage.
+//! Find3r's native window for macOS and Windows. The helper process holds every rule about storage.
 #![recursion_limit = "256"]
 pub mod action;
 pub mod asset;
@@ -11,7 +11,8 @@ pub mod drive;
 pub mod finder;
 pub mod flow;
 pub mod gallery;
-pub mod mac;
+pub mod host;
+pub mod native;
 pub mod pane;
 pub mod picture;
 pub mod press;

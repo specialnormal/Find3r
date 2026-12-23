@@ -61,8 +61,8 @@ fn wrap(text: &str) -> Arc<[SharedString]> {
     line.into()
 }
 
-/// Files that open in a viewer and cannot run anything. The bucket is untrusted and the
-/// temporary copy carries no quarantine flag, so a `.command` or `.app` must never open.
+/// Files that open in a viewer and cannot run anything. The bucket is untrusted and a Mac's temporary copy carries no
+/// quarantine flag, so a `.command` or `.exe` must never open. This lists what may, since nobody can list all that runs.
 pub fn safe_to_open(name: &str) -> bool {
     const SAFE: [&str; 26] = [
         "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "heic", "tif", "tiff", "pdf", "txt",
@@ -106,7 +106,9 @@ impl Finder {
         let row_ = look.row.as_ref()?;
         let view = window.viewport_size();
         let width = (view.width - px(96.)).min(px(980.)).max(px(320.));
-        let height = (view.height - px(96.)).max(px(240.));
+        // On Windows it begins below the bar, whose buttons stay above it.
+        let margin = self.outside.host.pick(px(96.), super::sidebar::BAR * 2.);
+        let height = (view.height - margin).max(px(240.));
         let fact = |text: String| {
             col()
                 .debug_selector(|| "look-icon".into())
@@ -153,7 +155,7 @@ impl Finder {
                                 .collect::<Vec<_>>()
                         })
                         .flex_1()
-                        .font_family("Menlo")
+                        .font_family(widget::CODE)
                         .text_size(px(12.)),
                     )
                     .when(*cut, |d| {
@@ -175,6 +177,7 @@ impl Finder {
         Some(
             scrim(tone).child(
                 col()
+                    .debug_selector(|| "look".into())
                     .occlude()
                     .w(width)
                     .h(height)
@@ -254,10 +257,40 @@ mod test {
             "x.pdf.command",
             "a.webloc",
             "a.pkg",
+            // What Windows runs or follows.
+            "a.exe",
+            "a.BAT",
+            "a.cmd",
+            "a.com",
+            "a.ps1",
+            "a.vbs",
+            "a.js",
+            "a.msi",
+            "a.scr",
+            "a.lnk",
+            "a.url",
+            "a.hta",
+            "a.reg",
+            "x.pdf.exe",
+            "photo.jpg                .scr",
+            // Windows drops these ends, so the name it opens is another one.
+            "a.exe.",
+            "a.exe ",
+            "x.pdf.",
+            "a.exe::$DATA",
+            "C:\\Temp\\x.pdf\\a.exe",
+            "C:\\Temp\\x.pdf\\a",
         ] {
             assert!(!safe_to_open(name), "{name}");
         }
-        assert!(safe_to_open("รายงาน.PDF") && safe_to_open("/tmp/x/photo.jpeg"));
+        for name in [
+            "รายงาน.PDF",
+            "/tmp/x/photo.jpeg",
+            "C:\\Temp\\a.exe\\photo.jpeg",
+            "setup.exe.txt",
+        ] {
+            assert!(safe_to_open(name), "{name}");
+        }
     }
 
     #[test]

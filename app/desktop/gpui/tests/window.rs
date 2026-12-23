@@ -18,7 +18,7 @@ use std::time::Duration;
 #[gpui::test]
 fn walks_in_and_out_of_folders_with_the_keyboard(cx: &mut TestAppContext) {
     let mut stage = Stage::open(cx);
-    stage.key("end cmd-down");
+    stage.key("end secondary-down");
     stage.until("the photo bucket", |finder| {
         finder.pane().listing.row(0).is_some()
             && finder.pane().listing.count() == 12
@@ -33,22 +33,22 @@ fn walks_in_and_out_of_folders_with_the_keyboard(cx: &mut TestAppContext) {
             "10 ten.txt"
         ]
     );
-    stage.key("down cmd-down");
+    stage.key("down secondary-down");
     stage.until("the folder", |finder| {
         finder.title() == "2026" && finder.pane().listing.row(1).is_some()
     });
-    stage.key("cmd-up");
+    stage.key("secondary-up");
     stage.until("the folder just left, selected", |finder| {
         finder
             .selection
             .only()
             .is_some_and(|row| row.key() == "2026/")
     });
-    stage.key("cmd-[");
+    stage.key("secondary-[");
     stage.until("back in the folder", |finder| finder.title() == "2026");
-    stage.key("cmd-[ cmd-[");
+    stage.key("secondary-[ secondary-[");
     stage.until("the remote", |finder| finder.title() == "Home NAS");
-    stage.key("cmd-]");
+    stage.key("secondary-]");
     stage.until("forward again", |finder| finder.title() == "photo");
 }
 
@@ -81,7 +81,7 @@ fn sorts_filters_and_types_ahead(cx: &mut TestAppContext) {
         "sorting keeps the selection"
     );
 
-    stage.key("cmd-f");
+    stage.key("secondary-f");
     stage.cx.simulate_input("TXT");
     stage.until("only matching names", |finder| {
         finder.pane().listing.count() == 3
@@ -134,7 +134,7 @@ fn a_huge_folder_loads_in_windows_and_pauses(cx: &mut TestAppContext) {
         None::<Row>
     );
 
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.until("a frozen selection", |finder| {
         finder.selection.count() == 100_000
     });
@@ -173,7 +173,7 @@ fn shift_selects_across_rows_never_held_here(cx: &mut TestAppContext) {
     stage.until("a frozen range", |finder| {
         finder.selection.count() == 30_000
     });
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.until("a plan of exactly the range", |finder| {
         matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.as_ref().is_some_and(|plan| plan.count == 30_000))
     });
@@ -184,16 +184,16 @@ fn delete_asks_with_the_count_and_escape_deletes_nothing(cx: &mut TestAppContext
     let mut stage = Stage::photo(cx);
     stage.pick("2026", "2026");
     let asked = |finder: &Finder| matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.as_ref().is_some_and(|plan| plan.count == 3));
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.until("the question", asked);
     // The list's keys are off while a question is open.
-    stage.key("cmd-backspace enter space");
+    stage.key("secondary-backspace enter space");
     assert!(stage.read(asked));
     stage.key("escape");
     assert!(stage.read(|finder| finder.sheet.is_none()));
     assert_eq!(stage.read(|finder| finder.pane().listing.count()), 12);
 
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.until("the question again", asked);
     stage
         .finder
@@ -210,7 +210,7 @@ fn renames_in_place(cx: &mut TestAppContext) {
     stage.pick("notes", "notes.txt");
     stage.key("enter");
     assert!(stage.read(|finder| finder.rename.is_some()));
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.cx.simulate_input("บันทึก.txt");
     stage.key("enter");
     stage.until("the new name", |finder| {
@@ -229,7 +229,7 @@ fn renames_in_place(cx: &mut TestAppContext) {
 fn leaving_the_name_field_keeps_the_new_name_and_escape_does_not(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.pick("notes", "notes.txt");
-    stage.key("enter cmd-a");
+    stage.key("enter secondary-a");
     stage.cx.simulate_input("given up");
     stage.key("escape");
     assert!(stage.read(|finder| finder.rename.is_none() && finder.sheet.is_none()));
@@ -240,7 +240,7 @@ fn leaving_the_name_field_keeps_the_new_name_and_escape_does_not(cx: &mut TestAp
     assert!(stage.read(|finder| finder.rename.is_none() && finder.sheet.is_none()));
     stage.key("escape");
 
-    stage.key("enter cmd-a");
+    stage.key("enter secondary-a");
     stage.cx.simulate_input("kept.txt");
     // A click elsewhere, even one that shows another folder at once.
     let away = Place::bucket(NAS, "photo").folder("2026/");
@@ -273,7 +273,7 @@ fn the_toolbar_deletes_what_is_selected_and_hides_the_sidebar(cx: &mut TestAppCo
     stage.press("sidebar");
     assert!(stage.read(|finder| !finder.sidebar));
     assert_eq!(stage.chosen().as_deref(), Some("notes.txt"));
-    stage.key("cmd-alt-s");
+    stage.key("secondary-alt-s");
     assert!(stage.read(|finder| finder.sidebar));
 }
 
@@ -281,7 +281,7 @@ fn the_toolbar_deletes_what_is_selected_and_hides_the_sidebar(cx: &mut TestAppCo
 fn copying_over_something_asks_and_waits_for_each_answer(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.pick("sun", "sunset.jpg");
-    stage.key("cmd-c cmd-v");
+    stage.key("secondary-c secondary-v");
     stage.until("the conflict", |finder| {
         matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.as_ref().is_some_and(|plan| plan.conflict_count == 1))
     });
@@ -318,9 +318,9 @@ fn copying_over_something_asks_and_waits_for_each_answer(cx: &mut TestAppContext
 fn moves_a_copied_item_into_another_folder(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.pick("sun", "sunset.jpg");
-    stage.key("cmd-c");
+    stage.key("secondary-c");
     stage.go(Place::bucket(NAS, "photo").folder("2026/may/"));
-    stage.key("cmd-alt-v");
+    stage.key("secondary-alt-v");
     stage.until(
         "a question, because a move removes the original",
         |finder| matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.is_some()),
@@ -342,8 +342,8 @@ fn uploads_dropped_files_and_makes_a_folder(cx: &mut TestAppContext) {
     stage.until("the uploaded file", |finder| {
         finder.pane().listing.count() == 13
     });
-    stage.key("cmd-shift-n");
-    stage.key("cmd-a");
+    stage.key("secondary-shift-n");
+    stage.key("secondary-a");
     stage.cx.simulate_input("โฟลเดอร์ใหม่");
     stage.key("enter");
     stage.until("the new folder, selected", |finder| {
@@ -353,7 +353,7 @@ fn uploads_dropped_files_and_makes_a_folder(cx: &mut TestAppContext) {
                 .only()
                 .is_some_and(|row| row.name() == "โฟลเดอร์ใหม่")
     });
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.until("the list has the keyboard back", |finder| {
         finder.sheet.is_some()
     });
@@ -380,7 +380,7 @@ fn quick_look_follows_the_selection(cx: &mut TestAppContext) {
     assert!(stage.read(|finder| finder.look.is_none() && finder.selection.count() == 1));
 
     stage.pick("install", "install.command");
-    stage.key("cmd-down");
+    stage.key("secondary-down");
     assert!(stage.read(|finder| finder.look.is_none() && finder.note.is_some()));
 }
 
@@ -446,7 +446,7 @@ fn saving_a_remote_clears_the_secret_and_a_refusal_keeps_the_form(cx: &mut TestA
     stage.until("the new remote", |finder| {
         finder.form.is_none() && finder.remote.iter().any(|remote| remote.name() == "Office")
     });
-    stage.key("cmd-f");
+    stage.key("secondary-f");
     assert!(
         stage.read(|finder| finder.filtering),
         "the window has the keyboard back"
@@ -457,14 +457,14 @@ fn saving_a_remote_clears_the_secret_and_a_refusal_keeps_the_form(cx: &mut TestA
 fn icons_move_by_line_and_long_names_are_drawn(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.cx.simulate_resize(size(px(900.), px(640.)));
-    stage.key("cmd-1");
+    stage.key("secondary-1");
     stage.cx.run_until_parked();
     let across = stage.read(|finder| finder.pane().across);
     assert!(stage.read(|finder| finder.style.view == ViewMode::Icon) && across > 2);
     stage.key("home right down");
     let at = stage.read(|finder| finder.selection.at(&finder.pane().listing));
     assert_eq!(at, Some(1 + across));
-    stage.key("cmd-i cmd-2");
+    stage.key("secondary-i secondary-2");
     stage.until("its facts", |finder| {
         matches!(finder.detail, Some(find3r_gpui::finder::Detail::Ready(_)))
     });
@@ -607,7 +607,7 @@ fn select_all_takes_the_rows_listed_here_and_none_the_helper_read_since(cx: &mut
     };
     heard(&mut stage, 5_000);
     stage.steer("Stall", json!("SelectionFreeze"));
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     heard(&mut stage, 6_000);
     stage.steer("Flush", Value::Null);
     assert_eq!(stage.read(|finder| finder.selection.count()), 5_000);
@@ -631,7 +631,7 @@ fn select_all_takes_the_rows_listed_here_and_none_the_helper_read_since(cx: &mut
             && finder.pane().listing.current(5_000).is_some()
     });
     assert_eq!(stage.read(lit), Some(4_999));
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.until("a plan of exactly those rows", |finder| {
         matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.as_ref().is_some_and(|plan| plan.count == 5_000))
     });
@@ -641,7 +641,7 @@ fn select_all_takes_the_rows_listed_here_and_none_the_helper_read_since(cx: &mut
 fn a_late_select_all_never_lands_in_another_folder(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.steer("Stall", json!("SelectionFreeze"));
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.go(Place::bucket(NAS, "backup"));
     stage.steer("Flush", Value::Null);
     assert_eq!(stage.read(|finder| finder.selection.count()), 0);
@@ -652,7 +652,7 @@ fn a_late_select_all_never_lands_in_another_folder(cx: &mut TestAppContext) {
 fn a_late_select_all_never_replaces_a_newer_choice(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.steer("Stall", json!("SelectionFreeze"));
-    stage.key("cmd-a home");
+    stage.key("secondary-a home");
     stage.steer("Flush", Value::Null);
     assert_eq!(stage.chosen().as_deref(), Some("2026"));
     assert_eq!(stage.steer("Manifests", Value::Null), json!(0), "released");
@@ -663,7 +663,7 @@ fn nothing_is_deleted_or_copied_before_the_selection_is_known(cx: &mut TestAppCo
     let mut stage = Stage::photo(cx);
     stage.key("home");
     stage.steer("Stall", json!("SelectionFreeze"));
-    stage.key("cmd-a cmd-backspace cmd-c");
+    stage.key("secondary-a secondary-backspace secondary-c");
     assert!(
         stage.read(|finder| finder.sheet.is_none()
             && finder.clip.is_none()
@@ -671,7 +671,7 @@ fn nothing_is_deleted_or_copied_before_the_selection_is_known(cx: &mut TestAppCo
     );
     stage.steer("Flush", Value::Null);
     assert_eq!(stage.read(|finder| finder.selection.count()), 12);
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     assert!(stage.read(|finder| finder.sheet.is_some()));
 }
 
@@ -706,7 +706,7 @@ fn a_late_search_never_changes_what_a_question_is_about(cx: &mut TestAppContext)
     stage.key("home");
     stage.steer("Stall", json!("ListingLocate"));
     stage.cx.simulate_input("sun");
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.steer("Flush", Value::Null);
     assert!(stage.read(|finder| finder.sheet.is_some()));
     assert_eq!(stage.chosen().as_deref(), Some("2026"));
@@ -728,7 +728,7 @@ fn a_refresh_with_as_many_but_other_rows_drops_what_is_gone(cx: &mut TestAppCont
     stage.steer("Echo", Value::Null);
     assert_eq!(stage.read(|finder| finder.pane().listing.count()), 12);
     assert_eq!(stage.read(|finder| finder.selection.count()), 0);
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     assert!(stage.read(|finder| finder.sheet.is_none()));
     // The keyboard is not stuck on a row that is gone.
     stage.key("down");
@@ -747,10 +747,10 @@ fn nothing_is_deleted_until_a_new_order_proves_the_choice(cx: &mut TestAppContex
     stage.until("the new order", |finder| {
         finder.pane().listing.revision() > before
     });
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     assert!(stage.read(|finder| finder.sheet.is_none() && finder.note.is_some()));
     stage.steer("Flush", Value::Null);
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     assert!(stage.read(|finder| finder.sheet.is_some()));
 }
 
@@ -758,7 +758,7 @@ fn nothing_is_deleted_until_a_new_order_proves_the_choice(cx: &mut TestAppContex
 fn a_new_order_first_heard_of_from_a_refused_page_drops_the_manifest(cx: &mut TestAppContext) {
     let mut stage = Stage::open(cx);
     stage.go_huge();
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.until("everything", |finder| finder.selection.count() == 100_000);
     stage.steer("Stall", json!("ListingWatch"));
     let id = stage.read(|finder| finder.pane().meta.as_ref().unwrap().listing_id.clone());
@@ -803,7 +803,7 @@ fn a_late_refresh_never_shows_one_folder_as_another(cx: &mut TestAppContext) {
 fn a_long_folder_scrolls_to_the_row_the_keyboard_reaches(cx: &mut TestAppContext) {
     let mut stage = Stage::open(cx);
     stage.go_huge();
-    for view in ["cmd-2", "cmd-1"] {
+    for view in ["secondary-2", "secondary-1"] {
         stage.key(view);
         stage.key("end");
         stage.until("the last row, drawn", |finder| {

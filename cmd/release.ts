@@ -2,6 +2,8 @@ import { Context, Effect, Option, Schema } from "effect"
 
 import type { ValueOf } from "@/shared/config/value.config"
 
+import { ArchiveName } from "./windows"
+
 export const ReleaseAction = {
   NOTHING: "nothing",
   /** Main holds pending changesets: open or update the version pull request so it lands via the merge queue. */
@@ -276,9 +278,28 @@ export const Publish = Effect.fn("Release.publish")(function* (release: {
   yield* forge.publish({ tag, note: release.note, file: release.file, latest })
 })
 
-export const ArchiveProblem = (version: string, name: ReadonlyArray<string>): string | undefined => {
+/**
+ * The one switch that makes the Windows archive part of a release. While it is off, a release neither builds nor waits
+ * for Windows. It is a file, so that a commit released late is judged by its own.
+ */
+export const SwitchFile = "deploy/release.json"
+const Switch = Schema.Struct({ windows: Schema.Boolean })
+export type Switch = typeof Switch.Type
+export const NoSwitch: Switch = { windows: false }
+
+export const ReadSwitch = (text: string) =>
+  Schema.decodeEffect(Schema.fromJsonString(Switch))(text).pipe(
+    Effect.mapError(({ message }) => new ReleaseError({ message: `${SwitchFile} is not readable. ${message}` }))
+  )
+
+export const ArchiveProblem = (
+  version: string,
+  name: ReadonlyArray<string>,
+  { windows }: Switch
+): string | undefined => {
   const expected = [
     `Find3r-${version}-macos-arm64.zip`,
+    ...(windows ? [ArchiveName(version)] : []),
     `find3r-server-${version}-linux-arm64.tar.gz`,
     `find3r-server-${version}-linux-x64.tar.gz`
   ]

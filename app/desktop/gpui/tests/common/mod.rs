@@ -4,12 +4,23 @@ pub mod stage;
 
 use std::{
     future::Future,
+    path::Path,
     pin::pin,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
     thread::Thread,
     time::Duration,
 };
+
+/// Gives the scripted helper another name, which tells it what to play.
+pub fn helper_at(path: &Path) {
+    let own = env!("CARGO_BIN_EXE_find3r-fake");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(own, path).unwrap();
+    // Windows lets only some users make symlinks.
+    #[cfg(not(unix))]
+    std::fs::copy(own, path).unwrap();
+}
 
 /// Blocks on a future, failing instead of hanging when nothing answers.
 #[track_caller]

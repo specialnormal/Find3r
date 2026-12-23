@@ -4,20 +4,32 @@ import { Effect, Layer, Option, Redacted } from "effect"
 import { SecureRandom } from "effect/crypto"
 
 import { AppConfig, DataPath, EnvName, KeySourceName } from "@/shared/config/app.config"
+import { HostName } from "@/shared/config/host.config"
 
 import { CodeOf } from "./durable.bun.adapter"
 import { File, FileReason } from "./file.adapter"
+import { HostBun } from "./host.bun.adapter"
 import { DecodeKeyText, EncodeKeyText, KeySize } from "./key-text.adapter"
 import { KeyError, KeyReason, KeySource } from "./key.adapter"
 
 export interface KeyBunOption {
   readonly masterKey: Option.Option<Redacted.Redacted<string>>
   readonly masterKeyFile: Option.Option<string>
-  /** Use the macOS Keychain, and prefer it to a file. */
+  /** Use the macOS Keychain or the Windows Credential Manager, and prefer it to a file. */
   readonly keychain: boolean
   /** Another item than the app's own, for checks that must not touch the real key. */
   readonly keychainItem?: { readonly service: string; readonly name: string }
 }
+
+/** What the user knows the system's password store as. */
+const store = {
+  [HostName.POSIX]: { name: "The macOS Keychain", silent: "macOS asked for permission and got no answer." },
+  [HostName.WINDOWS]: {
+    name: "The Windows Credential Manager",
+    silent: "The Windows Credential Manager did not answer."
+  }
+} as const satisfies Record<HostName, { readonly name: string; readonly silent: string }>
+const { name: storeName, silent } = store[HostBun]
 
 /** macOS may ask the user first. The question closes with this process, so an unattended start must give up. */
 const KeychainWait = "60 seconds"
@@ -41,15 +53,12 @@ const ask = <A>(work: () => Promise<A>) =>
       failure(
         KeySourceName.KEYCHAIN,
         KeyReason.UNAVAILABLE,
-        `The macOS Keychain is unavailable (${statusOf(error) ?? CodeOf(error)}).`
+        `${storeName} is unavailable (${statusOf(error) ?? CodeOf(error)}).`
       )
   }).pipe(
     Effect.timeoutOrElse({
       duration: KeychainWait,
-      orElse: () =>
-        Effect.fail(
-          failure(KeySourceName.KEYCHAIN, KeyReason.UNAVAILABLE, "macOS asked for permission and got no answer.")
-        )
+      orElse: () => Effect.fail(failure(KeySourceName.KEYCHAIN, KeyReason.UNAVAILABLE, silent))
     })
   )
 
@@ -81,24 +90,25 @@ export const KeyBunFrom = ({ keychain, keychainItem, masterKey, masterKeyFile }:
               ask(() => Bun.secrets.get(item)),
               Option.fromNullOr
             )
-          : Effect.fail(failure(KEYCHAIN, KeyReason.UNAVAILABLE, "This host does not use the macOS Keychain."))
+          : Effect.fail(failure(KEYCHAIN, KeyReason.UNAVAILABLE, `${storeName} is not used here.`))
       }
       const label = {
         [ENV_FILE]: `The content of ${EnvName.MASTER_KEY_FILE}`,
         [ENV]: EnvName.MASTER_KEY,
         [DATA_FILE]: DataPath.MASTER_KEY,
-        [KEYCHAIN]: "The Keychain item"
+        [KEYCHAIN]: `The key in ${storeName.replace("The", "the")}`
       } as const satisfies Record<KeySourceName, string>
       const read = (source: KeySourceName) =>
         Effect.flatMap(text[source], (found) => parse(source, label[source], found))
 
-      const store = (source: KeySourceName, value: string): Effect.Effect<void, KeyError> => {
+      const save = (source: KeySourceName, value: string): Effect.Effect<void, KeyError> => {
         if (source === DATA_FILE) {
           return Effect.mapError(file.create(DataPath.MASTER_KEY, `${value}\n`), ({ detail, reason }) =>
             failure(source, reason === FileReason.EXISTS ? KeyReason.REFUSED : KeyReason.UNAVAILABLE, detail)
           )
         }
-        return ask(() => Bun.secrets.set({ ...item, value }))
+        // By default Windows would copy it to every computer of a domain that the user signs in to.
+        return ask(() => Bun.secrets.set({ ...item, value, persist: "local" }))
       }
 
       return KeySource.of({
@@ -116,7 +126,7 @@ export const KeyBunFrom = ({ keychain, keychainItem, masterKey, masterKeyFile }:
           // `Bun.secrets.set` replaces silently. The data directory's lock keeps a second Find3r out.
           if (Option.isSome(yield* read(source))) return yield* failure(source, KeyReason.REFUSED, "A key exists.")
           const created = Redacted.make(yield* Effect.sync(() => SecureRandom.randomBytesUnsafe(KeySize)))
-          yield* store(source, EncodeKeyText(created))
+          yield* save(source, EncodeKeyText(created))
           const found = yield* read(source)
           if (Option.isSome(found) && EncodeKeyText(found.value) === EncodeKeyText(created)) return created
           return yield* failure(source, KeyReason.UNAVAILABLE, "The new key could not be read back.")

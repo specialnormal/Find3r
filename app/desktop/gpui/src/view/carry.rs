@@ -30,7 +30,7 @@ impl Render for Ghost {
             Some(name) => widget::fitted(name, widget::TEXT, px(180.), window),
             None => widget::count(carry.count, "item").into(),
         };
-        let aim = finder.aimed(window.modifiers().alt);
+        let aim = finder.aimed(finder.outside.host.copies(window.modifiers()));
         let text = match aim {
             Some((to, verb)) => {
                 let verb = match verb {
@@ -95,14 +95,15 @@ pub fn target(
             }),
         )
         .on_drop(cx.listener(move |this, _: &Load, window, cx| {
-            this.let_go(&to, window.modifiers().alt, cx)
+            let copy = this.outside.host.copies(window.modifiers());
+            this.let_go(&to, copy, cx)
         }))
 }
 
 impl Finder {
     /// Rows that would land here are over it now.
     pub(super) fn lands(&self, place: &Place, window: &Window, cx: &App) -> bool {
-        cx.has_active_drag()
-            && matches!(self.aimed(window.modifiers().alt), Some((over, _)) if over == place)
+        let copy = self.outside.host.copies(window.modifiers());
+        cx.has_active_drag() && matches!(self.aimed(copy), Some((over, _)) if over == place)
     }
 }

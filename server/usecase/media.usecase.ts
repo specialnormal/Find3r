@@ -174,17 +174,22 @@ export const CompressionOf = (encoding: string | undefined): string | undefined 
   return /^(?:gzip|br|zstd|deflate)$/.test(one) ? one : undefined
 }
 
-/** One file name that any disk accepts and that keeps its extension when cut. */
-export const SafeName = (name: string): string => {
+/**
+ * One file name that any disk accepts and that keeps its extension when cut. `fit` makes it one that this very disk can
+ * hold. It comes last, since a cut may leave a space at the end.
+ */
+export const SafeName = (name: string, fit: (name: string) => string = (one) => one): string => {
   // oxlint-disable-next-line no-control-regex
   const clean = name.replace(/[\u0000-\u001f\u007f/\\:]/g, "_")
   if (/^\.{0,2}$/.test(clean)) return "download"
   const extension = extensionOf(clean)
   const tail = extension === undefined ? "" : clean.slice(-extension.length - 1)
   // 60 characters of any script fit the 255 bytes that file systems allow.
-  return `${Array.from(clean.slice(0, clean.length - tail.length))
-    .slice(0, 60)
-    .join("")}${tail}`
+  return fit(
+    `${Array.from(clean.slice(0, clean.length - tail.length))
+      .slice(0, 60)
+      .join("")}${tail}`
+  )
 }
 
 /** A Content-Disposition value. Header syntax and direction marks in the name cannot escape it. */

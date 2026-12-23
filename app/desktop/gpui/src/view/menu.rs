@@ -25,7 +25,7 @@ pub enum Entry {
     },
     Line,
     Sub {
-        name: &'static str,
+        name: SharedString,
         list: Rc<[Entry]>,
     },
 }
@@ -91,7 +91,7 @@ pub fn fill(
         Entry::Line => menu.separator(),
         Entry::Sub { name, list } => {
             let (list, focus) = (list.clone(), focus.clone());
-            menu.submenu(*name, window, cx, move |menu, window, cx| {
+            menu.submenu(name.clone(), window, cx, move |menu, window, cx| {
                 fill(menu, &list, &focus, window, cx)
             })
         }
@@ -132,11 +132,48 @@ pub enum Kind {
     View,
     Group,
     Sort,
+    /// Files or a folder, where the system cannot ask for both at once.
+    Upload,
+    /// What a Mac has in its menu bar.
+    Main,
+}
+
+/// The entries of a menu bar's menu. What the system itself would fill in is left out.
+fn entry(item: Vec<MenuItem>) -> Vec<Entry> {
+    let one = |item| match item {
+        MenuItem::Separator => Some(Entry::Line),
+        MenuItem::Submenu(menu) => Some(Entry::Sub {
+            name: menu.name,
+            list: entry(menu.items).into(),
+        }),
+        MenuItem::SystemMenu(_) => None,
+        MenuItem::Action { name, action, .. } => Some(Entry::Item {
+            name,
+            action,
+            on: false,
+            able: true,
+        }),
+    };
+    item.into_iter().filter_map(one).collect()
 }
 
 impl Finder {
+    fn way_up(&self, able: bool) -> impl Iterator<Item = Entry> + use<> {
+        let list = action::upload(self.outside.host).into_iter();
+        list.map(move |(name, action)| Entry::Item {
+            name: name.into(),
+            action,
+            on: false,
+            able,
+        })
+    }
     pub fn menu(&self, kind: Kind) -> Vec<Entry> {
         match kind {
+            Kind::Upload => self.way_up(true).collect(),
+            Kind::Main => {
+                let menu = action::menu(self.outside.host);
+                entry(menu.into_iter().map(MenuItem::submenu).collect())
+            }
             Kind::View => {
                 let now = self.style.view;
                 vec![
@@ -176,10 +213,9 @@ impl Finder {
     pub fn context_menu(&self) -> Vec<Entry> {
         let root = self.location().is_none();
         let mut list = if self.selection.is_empty() {
-            vec![
-                Entry::new("New Folder", NewFolder).when(!root),
-                Entry::new("Upload…", Upload).when(!root),
-            ]
+            let mut list = vec![Entry::new("New Folder", NewFolder).when(!root)];
+            list.extend(self.way_up(!root));
+            list
         } else {
             let one = self.selection.only().is_some();
             vec![
@@ -213,11 +249,11 @@ impl Finder {
             if !root {
                 list.extend([
                     Entry::Sub {
-                        name: "Group By",
+                        name: "Group By".into(),
                         list: self.menu(Kind::Group).into(),
                     },
                     Entry::Sub {
-                        name: "Sort By",
+                        name: "Sort By".into(),
                         list: self.menu(Kind::Sort).into(),
                     },
                 ]);
@@ -256,23 +292,31 @@ impl Trigger {
             (true, true) => tone.glyph,
             (true, false) => tone.text,
         };
-        let base = widget::row()
-            .id(id)
-            .debug_selector(|| if able { id.into() } else { format!("{id} off") })
-            .flex_none()
-            .justify_center()
-            .gap(px(3.))
+        let mut trigger = Self::plain(id, name, hint, tone);
+        trigger.base = Self::base(id, name, able, color)
             .w(px(40.))
-            .h(px(28.))
-            .rounded(px(7.))
-            .child(widget::icon(name, 17., color))
             .child(widget::icon("chevron-down", 8., color.opacity(0.7)));
+        trigger
+    }
+    /// One whose picture alone says that it opens a menu.
+    pub fn plain(id: &'static str, name: &str, hint: &'static str, tone: Tone) -> Self {
         Self {
-            base,
+            base: Self::base(id, name, true, tone.text).w(px(32.)),
             hint,
             open: false,
             tone,
         }
+    }
+    fn base(id: &'static str, name: &str, able: bool, color: Hsla) -> Stateful<Div> {
+        widget::row()
+            .id(id)
+            .debug_selector(|| widget::found(id, able))
+            .flex_none()
+            .justify_center()
+            .gap(px(3.))
+            .h(px(28.))
+            .rounded(px(7.))
+            .child(widget::icon(name, 17., color))
     }
 }
 impl Styled for Trigger {

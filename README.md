@@ -2,7 +2,7 @@
 
 <img src="deploy/icon.svg" width="128" alt="The icon of Find3r: a 3 made of three folders">
 
-A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native macOS app.
+A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native app for macOS and Windows.
 The [specification](plan/spec/finder/spec.md) and its [views](plan/spec/finder/view.md) define the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
 [RULES.md](RULES.md) gives the reasons.
 
@@ -15,11 +15,12 @@ Add as many remotes as you like: Amazon S3, Cloudflare R2, Backblaze B2, Wasabi,
 ## Download
 
 The [latest release](https://github.com/specialnormal/Find3r/releases/latest) has these files. `SHA256SUMS` lists their
-sums: `shasum -a 256 --check --ignore-missing SHA256SUMS`.
+sums: `shasum -a 256 --check --ignore-missing SHA256SUMS`. On Windows, see below.
 
 | File | For |
 |---|---|
 | `Find3r-<version>-macos-arm64.zip` | Macs with Apple silicon, macOS 13 or later |
+| `Find3r-<version>-windows-x64.zip` | Windows 10 (version 1809 or later) and 11 on x64 |
 | `find3r-server-<version>-linux-x64.tar.gz` | The web app on Linux, for processors with AVX2 |
 | `find3r-server-<version>-linux-arm64.tar.gz` | The web app on 64-bit ARM Linux |
 
@@ -35,6 +36,18 @@ because the servers need glibc.
 
 Or, in Terminal, remove the mark that the browser put on it: `xattr -dr com.apple.quarantine /Applications/Find3r.app`.
 A new version is a new app to macOS: it needs these steps again, and asks before it reads its key in the Keychain.
+
+**Open the Windows app.** This version was checked on GitHub's Windows runner and has not been tried on a physical PC yet.
+
+1. In PowerShell, compare `(Get-FileHash .\Find3r-*-windows-x64.zip).Hash` with the line in `SHA256SUMS`. Capital
+   letters make no difference.
+2. Unpack everything: right-click the zip and choose Extract All. Keep the files together, because `Find3r.exe` needs
+   `find3r-service.exe` beside it. Opening it inside the zip does not work.
+3. Open `Find3r.exe`. It is not signed, so Windows SmartScreen says "Windows protected your PC". Choose More info, then
+   Run anyway.
+
+If Smart App Control is on, Windows 11 may block the app without that choice. It has no exception for a single app.
+Leave it on all the same, and use [the web app](#run-in-docker) if it blocks Find3r.
 
 **Start the server.** It answers on <http://127.0.0.1:8080>, and [these variables](#configure-the-server) change that.
 
@@ -111,14 +124,19 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 |---|---|
 | `bun run frame` | Rewrites the golden RPC frames after an intended contract change. Review the diff. |
 | `bun run parity` | Records the parity scenarios again after an intended change. Review the diff. |
-| `bun run check:parity` | Plays every feature in the web app and in the Mac app, and compares what is seen. Add `web` or `mac` for one app. Only the Mac app needs macOS and Rust. Every pull request runs the half it can break. |
+| `bun run check:parity` | Plays every feature in the web app and in this computer's desktop app, and compares what is seen. Add `web`, `mac` or `windows` for one app. `mac` needs macOS and Rust, `windows` needs Windows and Rust. Every pull request runs the part it can break. |
+| `bun run icon` | On a Mac, draws the icon of the Windows app again after a change to `deploy/icon.svg`. |
 | `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
 | `bun run pack:mac` | Packs that app into `.build/release` and checks the unpacked copy. |
+| `bun run build:windows` | On Windows, builds `.build/windows/Find3r`. Needs Rust and the Visual Studio C++ tools with a Windows SDK. |
+| `bun run pack:windows` | Packs that folder into `.build/release` and checks the unpacked copy, with a download by its helper. |
+| `bun run smoke:windows` | On Windows, opens the unpacked app and takes its picture. Evidence goes to `.eval/windows`. |
+| `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions and two previews. It moves the real pointer and presses real keys. |
 | `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
 | `bun run build:docker` | Builds the image `find3r:local`. |
-| `bun run test:live` | Runs the shared suites against the real disk and Keychain, under Bun. |
+| `bun run test:live` | Runs the shared suites against the real disk and password store, under Bun, on macOS, Linux and Windows. It also compiles the desktop helper and downloads with it; `FIND3R_HELPER` names a helper that is built already. |
 | `bun run smoke` | Checks a real image against Garage and Versity in about a minute. Needs Docker. Evidence goes to `.eval/smoke`. |
 | `bun run smoke:page` | Uses the image's page in WebKit and takes pictures. Needs the image and the test servers. |
 | `bun run smoke:gpui` | Plays a script in the real Mac app and takes pictures in `.eval/gpui`. Needs `build:gpui` and the test servers. |
@@ -188,6 +206,8 @@ the same fields in either direction. The three menus are in the toolbar, and in 
 
 ![The Mac app in column view, grouped by kind, with the Group By menu](docs/screenshot/group.png)
 
+![The Windows app with a list of files, a menu button at the upper left and the window buttons of Windows](docs/screenshot/windows.png)
+
 ![The web app with icons grouped by kind](docs/screenshot/web.png)
 
 Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
@@ -198,12 +218,13 @@ them. If an app changes the copy all the same, Find3r keeps it in `~/Library/App
 quits. It refuses a copy that would leave less than 1 GB free on your disk.
 
 Drag rows onto a folder, a column, a bucket or a step of the path. Within a bucket this moves them, to another bucket it
-copies them, and ⌥ always copies. Find3r says which before you let go, and asks first when a name is already taken or
-there is something you should know.
+copies them, and ⌥ (Ctrl in the Windows app) always copies. Find3r says which before you let go, and asks first when a
+name is already taken or there is something you should know.
 
-The two apps do the same things apart from [a short list](shared/config/feature.config.ts), with a reason for each.
+The apps do the same things apart from [a short list](shared/config/feature.config.ts), with a reason for each.
 
-The keys are Finder's, and the same in both apps. In a browser on Windows and Linux, Control stands in for ⌘. A browser
+The keys are Finder's, and the same in the Mac app and the web app. In a browser on Windows and Linux, Control stands in
+for ⌘. A browser
 keeps some shortcuts for itself, so there each one also works with ⌥ (Alt) in place of ⌘.
 
 | Keys | Or, in a browser | Does |
@@ -226,7 +247,24 @@ keeps some shortcuts for itself, so there each one also works with ⌥ (Alt) in 
 | ⌘A, ⌘F, ⌘R | ⌥A, ⌥F, ⌥R | Select all, search, refresh |
 | Escape | | Clear the selection or close |
 
-Drop files on the window or on a folder to upload them. The Mac app also takes folders; browsers hand over files only.
+In the Windows app, Ctrl stands in for ⌘ and Alt for ⌥, and Explorer's own keys work as well. The button at the upper left
+opens the menu that a Mac has at the top of the screen.
+
+| Keys on Windows | Does |
+|---|---|
+| Enter, F2 | Rename |
+| Ctrl+↓, Ctrl+O | Open |
+| Alt+↑, Ctrl+↑ | Enclosing folder |
+| Alt+← and Alt+→, Ctrl+[ and Ctrl+] | Back and forward |
+| Delete, Ctrl+Backspace | Delete, after asking |
+| F5, Ctrl+R | Refresh |
+| Ctrl+U, Ctrl+Shift+U | Upload files, upload a folder |
+| Ctrl+Shift+N | New folder |
+| Ctrl+C, Ctrl+V, Ctrl+Alt+V | Copy, paste, move here |
+| Ctrl and a click | Add a row to the selection or take it out |
+| Ctrl while dragging | Copy instead of move |
+
+Drop files on the window or on a folder to upload them. The desktop apps also take folders; browsers hand over files only.
 
 ## Configure the server
 

@@ -8,12 +8,15 @@ import {
   CloseObsolete,
   FindIntroducing,
   Forge,
+  NoSwitch,
   NoteOf,
   OpenVersion,
   Plan,
   Publish,
+  ReadSwitch,
   ReleaseError,
   SumOf,
+  SwitchFile,
   type ForgeInterface,
   type HistoryEntry,
   type Introduced
@@ -287,6 +290,13 @@ const inspectIntroducing = (current: string) =>
     return { introduced: Option.some({ commit: introducing, pure }), hasNote: true }
   })
 
+/** What the commit itself says, because its own `collect` will judge the archives. */
+const switchAt = Effect.fnUntraced(function* (commit: string) {
+  const text = yield* git("show", `${commit}:${SwitchFile}`).pipe(Effect.option)
+  // Commits from before the switch have no such file, and no Windows app.
+  return Option.isSome(text) ? yield* ReadSwitch(text.value) : NoSwitch
+})
+
 const plan = Effect.gen(function* () {
   yield* requireMainRef
   const file = yield* FileSystem.FileSystem
@@ -319,9 +329,10 @@ const plan = Effect.gen(function* () {
 
   const decision = yield* Plan({ base, current, hasNote, introduced, next, skipUnpublished })
   const targetCommit = Option.getOrElse(decision.targetCommit, () => "")
+  const { windows } = targetCommit === "" ? NoSwitch : yield* switchAt(targetCommit)
   yield* file.writeFileString(
     output,
-    `action=${decision.action}\nversion=${decision.version}\ntarget_commit=${targetCommit}\nfollow_up=${decision.followUp}\nclose_obsolete=${decision.closeObsolete}\n`,
+    `action=${decision.action}\nversion=${decision.version}\ntarget_commit=${targetCommit}\nfollow_up=${decision.followUp}\nclose_obsolete=${decision.closeObsolete}\nwindows=${windows}\n`,
     { flag: "a" }
   )
   if (Option.isSome(decision.skippedImpure)) {
@@ -386,7 +397,7 @@ const readArchive = Effect.gen(function* () {
   const version = yield* ReadVersion()
   const other: ReadonlyArray<string> = [ReleasePath.SUM, ReleasePath.NOTE, path.basename(ReleasePath.PR_BODY)]
   const name = (yield* file.readDirectory(ReleasePath.FOLDER)).filter((one) => !other.includes(one)).sort()
-  const problem = ArchiveProblem(version, name)
+  const problem = ArchiveProblem(version, name, yield* ReadSwitch(yield* file.readFileString(SwitchFile)))
   if (problem !== undefined) return yield* new ReleaseError({ message: problem })
   const sum = yield* Effect.forEach(name, (one) =>
     Effect.map(file.readFile(path.join(ReleasePath.FOLDER, one)), (body) => ({

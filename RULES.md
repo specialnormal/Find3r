@@ -255,7 +255,7 @@ groups.
 
 ## Views
 
-Settled in [view.md](plan/spec/finder/view.md); the Mac's own reasons are in its [RULES.md](app/desktop/gpui/RULES.md).
+Settled in [view.md](plan/spec/finder/view.md); the desktop window's own reasons are in its [RULES.md](app/desktop/gpui/RULES.md).
 
 - Each folder on screen is a pane with its own listing. The window has one selection, owned by the active pane, so an
   action can never reach rows of two folders. Entering another pane clears it and releases its manifest.
@@ -318,20 +318,29 @@ Every such file stays until the program ends, so before each one the disk must h
 arriving, and `PreviewLimit.RESERVE_BYTE` more. Otherwise it is refused. Older ones never go to make room, because an
 app may have them open.
 
+On Windows such a file also carries the mark of the web, `Zone.Identifier`, as a browser would set it. Office then opens
+it in Protected View and Windows warns before it runs a program. It is written before the time is recorded, because it
+changes the time, and the file would count as edited. When the mark cannot be written, the file is not given: a silent gap would look like a file of the user's own.
+
 ## Parity
 
-Two apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person
-does and what is then seen, both real interfaces play it, and `bun run check:parity` alone judges. Orders and groups in it
-are recorded from the real `ListingUsecase`. In both apps every command must name its feature or the code does not
+Apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person
+does and what is then seen, every real interface plays it, and `bun run check:parity` alone judges. Orders and groups in it
+are recorded from the real `ListingUsecase`. In every app each command must name its feature or the code does not
 compile, and a feature without a scenario fails. A difference is declared in
 [`feature.config.ts`](shared/config/feature.config.ts) with a reason, and must fail in exactly the declared way: a gap
 that has been closed fails too.
 
-Each app is judged alone against the same expectation, so no job needs both. In
+`windows` is a platform of its own, with the gaps of `mac` from one shared list. The two are the same code, but keys, the
+upload dialog and the title bar differ, and a single "desktop" would pass after a run on either. A player reports the
+system it runs on, so `check:parity windows` fails on a Mac and `check:parity mac` on Windows.
+
+Each app is judged alone against the same expectation, so no job needs two. In
 [`build.yml`](.github/workflows/build.yml) a unit test job judges the web app (`check:parity web`) and the Mac job the Mac
 app (`check:parity mac`), with what its `cargo test` has just built. A change to the scenarios or to the check starts both
 ([`ci.ts`](cmd/ci.ts)). The players in Vitest and in `cargo test` only write down what they saw and pass whatever it is,
-so a green test run alone says nothing about parity. On a Mac, `bun run check:parity` judges both.
+so a green test run alone says nothing about parity. Without a name, `bun run check:parity` judges the web app and the
+desktop app of the computer it runs on.
 
 ## Secrets
 
@@ -349,18 +358,61 @@ macOS ties a Keychain item to the signature of the app that made it. Measured on
 its own item without a question, but after a rebuild macOS asks a person first. Release builds need one stable
 signing identity.
 
+On Windows the same source `keychain` is the Credential Manager. The value stays, because it is recorded on disk and
+part of the contract, so only the words differ: the helper and the desktop window name the store of their host, and what
+the web client shares with others says "the system's password store". The key is stored with `persist: "local"`. The
+default would copy it to every computer of a domain that the user signs in to, while the data it opens stays on one. Any
+program of the same user can read it there, as it can read the data itself. If the store fails at the first setup,
+`master.key` takes its place, but only when the disk proves that nobody else can read it (see
+[Data directory](#data-directory)). Otherwise the setup fails.
+
 See [Remotes and secrets](plan/spec/finder/spec.md#remotes-and-secrets).
 
 ## Data directory
 
+The desktop app keeps it in `~/Library/Application Support/Find3r` or in `%LOCALAPPDATA%\Find3r`
+([`data.config.ts`](server/config/data.config.ts)). The roaming folder of Windows would carry the data to other computers
+without the key, and the lock would not hold there.
+
 The lock is one the kernel drops when its process dies, taken through
-[SQLite](server/adapter/file.bun.adapter.ts). A file with a process id cannot be judged stale in a container, where
-every id is 1. Everything in the directory is private, folders 0700 and files 0600 from their first byte, whatever the
-umask says. Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
-`master.key` that another user owns cannot be closed. Find3r starts all the same, because refusing would lock people out
+[SQLite](server/adapter/file.bun.adapter.ts), which must be able to write the file: on one it may only read, its
+exclusive lock keeps nobody out. A file with a process id cannot be judged stale in a container, where
+every id is 1. Everything in the directory is private from its first byte, whatever the umask or the folder above says.
+Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
+`master.key` that another user owns cannot be closed. On macOS and Linux Find3r starts all the same, because refusing would lock people out
 after an update, and logs the command that repairs it. The app cannot show that without a new warning in the contract. The
-directory itself stays as the user made it and shows only our own fixed names. On macOS `fsync` leaves data in the drive's cache, so
-[`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts) asks for `F_FULLFSYNC`. It costs about 3 ms per write.
+directory itself stays as the user made it and shows only our own fixed names.
+
+[`Privacy`](server/adapter/privacy.adapter.ts) alone makes and judges what is private. On macOS and Linux that is mode
+0700 for folders and 0600 for files. On Windows it is an access list that lets in the user and `SYSTEM`, nobody else,
+and takes nothing over from the folder above.
+
+- **`chmod` never counts as proof on Windows.** Measured there: every mode reads 666 or 444, and `chmod` only sets the
+  mark "read-only". So the list is read back from the disk and judged (`IsClosedList` in
+  [`access-list.adapter.ts`](server/adapter/access-list.adapter.ts)), and whatever the judge does not know counts as open.
+- **The owner and the folder above count too.** An owner may change the list at any time, so it must be the user,
+  `SYSTEM` or, for one of them, the administrators, who own what an administrator makes. A list that takes over from the
+  folder above is only as closed as that one. Closing something therefore protects its list and takes it back from any
+  other owner. What apps put into our folders inherits from them and is not judged.
+- **On Windows a `master.key` that is not private is refused, a link too.** It is judged and read through one handle, or
+  somebody could exchange it in between. macOS and Linux read it all the same and only warn, as above: there a link is
+  how containers hand over a secret. Since a link was passed over in silence, they now warn when others can read its
+  target.
+- **A key over 4,096 bytes is refused, spaces included** (`SecretSize`). Windows reads one byte more than that and no
+  further, so a huge file cannot stall the start, and nothing behind a key goes unseen.
+- **Files and folders are made with their list, not closed afterwards**, since a moment is enough to open a file. The
+  content follows only after the check. A disk without owners, such as exFAT, accepts the list and ignores it, so what
+  was made there is removed again and the write fails. A `master.key` that others can read is worse than no start.
+- **The lists go through `advapi32` with `bun:ffi`** in [`windows.bun.adapter.ts`](server/adapter/windows.bun.adapter.ts).
+  `icacls` would start a process for each file and can only act after the file is there. The live suite asks `icacls` for
+  a second opinion. Accounts are named by number, because their names depend on the language of Windows.
+- **A closed folder on Windows does not protect what is in it**, since most accounts may pass through any folder. Closing
+  one therefore passes the list on. Rights that somebody gave directly to a file in it stay, except for our own fixed
+  files, which are closed one by one.
+
+On macOS `fsync` leaves data in the drive's cache, so [`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts)
+asks for `F_FULLFSYNC`. It costs about 3 ms per write. Windows syncs a folder only when it is opened for writing, which
+macOS refuses, and a share may refuse it altogether. So there a folder that cannot be synced is no failure.
 
 ## HTTP
 
@@ -378,12 +430,51 @@ untouched. A resumed download whose `If-Range` names another version gets the wh
 
 ## Local disk
 
-Only the Mac helper provides `PathLayer`. The web server provides `PathAbsentLayer`, which refuses every path, so a
+Only the desktop helper provides `PathLayer`. The web server provides `PathAbsentLayer`, which refuses every path, so a
 forged job cannot read the server's own files.
 
 A download may take an hour, so Replace names the size and time of the file that the user saw. They are compared again
 right before the rename, and another file there is a new question. No system call renames on a condition, so an edit
 within that last moment can still be lost. The [disk suite](server/adapter/disk.suite.adapter.ts) checks the rest.
+
+macOS and Windows differ in how a path is written, which names fit and which are one name. `HostName` in
+[`host.config.ts`](shared/config/host.config.ts) stands for that, and every such rule is a pure function of it, so both
+systems are tested on any machine.
+
+- **A path is joined and cut only by [`path.dto.ts`](shared/dto/path.dto.ts)**, never with `/` or by text length: that
+  gave `C:` for the folder of `C:\a.txt`, which means "where the program stands on that drive". An absolute path tells
+  by its start whose it is, so no caller passes a host. The contract accepts paths of both, and the disk refuses the
+  other's. `\\.\` and `\\?\` are refused, since they name devices and skip every check, and so is a later colon, which
+  names a hidden stream of a file. Names below a folder have `/` on every host, as in the journal. Enforced by
+  [`path.dto.test.ts`](shared/dto/path.dto.test.ts).
+- **A name that the disk cannot hold is changed in the plan and refused by the disk** (`FitName` and `IsPlainName` in
+  [`disk-name.adapter.ts`](server/adapter/disk-name.adapter.ts)). One refused name would refuse its whole folder, and
+  `10:00:00.log` is an ordinary key. Measured on Windows: writing `a:b` makes a file `a`, and writing `NUL` reports
+  success and leaves nothing. So the second barrier must stay. The plan refuses `..`, NUL and empty parts first, or they
+  would get a name, and looks for collisions last, since two names may become one. The user is told with
+  `JobNotice.NAME_FITTED` before the start.
+- **NTFS folds other names than APFS**: letter by letter, no Unicode forms, and `ß`, the final sigma and the dotless i
+  are letters of their own. The suite asks the real disk about each pair. On a disk
+  that tells `A` from `a`, as on Linux and some Macs, the rule groups more than it must. That costs a question, while a
+  pair it missed would cost a file.
+- **Windows moves nothing over a file that is open or read-only.** A virus scanner opens every new file for a moment, so
+  a refused move is tried again for about a second, and the file is compared with what the user saw before each try. A
+  file that stays open is `denied`. The wait uses the real clock, because the live suites run on a test clock, on which
+  it would never end.
+- **A read-only file is unlocked before a move over it, and locked again if the move fails**
+  ([`LockMark`](server/adapter/lock-mark.adapter.ts)). `chmod` goes by name and could lock a file that has just taken it,
+  so on Windows the mark is changed through a handle, and only after the same handle has shown that it is still that
+  file. One handle cannot stay open over the move: Windows moves nothing over a file with an open handle, whatever that
+  handle shares. If another program moves the file away in that moment, it stays writable.
+  So does a file on a disk that gives it no number of its own, as some network disks do, since nothing would tell it
+  from another.
+- **Neither system moves a folder onto one that is there.** macOS replaces an empty one, so a folder of ours claims the
+  name first. Windows never replaces one, so the claim itself would be in the way.
+- **A link is recognised before a file is opened.** Windows has no `O_NOFOLLOW`, and a junction needs no rights to make.
+  Between the look and the opening somebody could still swap the file, which macOS and Linux rule out.
+- **Known limit: a folder above the target can be swapped for a junction during a transfer**, by another program of the
+  same user, which could write there anyway.
+- **Known limit: a part of a path longer than 255 characters is refused**, on Windows as on the Mac, and not shortened.
 
 ## Web app
 
@@ -413,14 +504,27 @@ that returns the next state and the orders to carry out. So every behaviour is t
 ## Layers
 
 `server/entity` holds types shared by adapters, repositories and usecases, since a usecase must not import an adapter.
-Only entrypoints choose implementations. Runtime APIs stay in `.bun` files so everything else is tested in memory.
+Only entrypoints choose implementations. The desktop helper reports a failed start itself, on stderr: `runMain` writes it
+to stdout, where the window expects frames and nothing else ([`start.bun.test.ts`](cmd/start.bun.test.ts)). Runtime APIs stay in `.bun` files so everything else is tested in memory.
 [`lint/plugin.test.ts`](lint/plugin.test.ts) shows what is refused.
+
+On Windows the same layers run, and each authority owns its own part: the window what is on screen, the helper the rules
+and the secrets, Windows the storage and who may read it, GitHub the proof and the release.
+
+![The layers of Find3r on Windows, grouped by who owns what](docs/diagram/windows.svg)
 
 ## Tests
 
 A memory layer and the real implementation pass the same `.suite` file; otherwise tests would prove things about the
 stand-in only. Bun files cannot load in Vitest, so coverage leaves them out and `deploy/smoke.sh` must exercise
 them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/finder/spec.md#tests).
+
+`bun run test:live` runs unchanged on macOS and Windows. What differs is in [`stage.bun.ts`](cmd/stage.bun.ts), and a
+test asks the privacy judge rather than mode bits. [`helper.bun.test.ts`](cmd/helper.bun.test.ts) compiles the desktop
+helper and downloads names with it that Windows cannot hold, because a compiled program loads its libraries differently.
+Only on GitHub's Windows machine it also lets the helper make its key in the Credential Manager: the helper knows no
+other item than the app's own, which opens real credentials on a person's computer. The shared suites take an expected
+error with `RefusalOf`, since `Effect.flip` reports a success as "Unknown error: undefined".
 
 Two checks are too slow or need an account, so a person runs them:
 
@@ -500,11 +604,11 @@ only call them and the scripts in `deploy/`.
   and [`release.yml`](.github/workflows/release.yml).
 - **An older version recovered late is not marked as the latest**, because the download link follows that mark.
 - **CI always runs lint, format and typecheck, and gates slow jobs behind one `Gate`.** [`PlanScope`](cmd/ci.ts)
-  derives `smoke`, `server` and `mac` dependencies from real imports (`BuildImportGraph`, retaining deleted roots) and
+  derives `smoke`, `server`, `mac` and `windows` dependencies from real imports (`BuildImportGraph`, retaining deleted roots) and
   skips provably unaffected slow jobs only when `.github/workflows/ci.yml` has a completed successful run for the
   event's base SHA (`actions: read`). Changesets, `.changeset/config.json` and `CHANGELOG.md` trigger a fast versioning
   and notes trial in `plan` (`NeedsVersionTrial`) without forcing a Mac build; when release inputs (`IsReleaseInput`)
-  change and a version bump is pending, `trial_version=true` tells the `server`, `mac` and `collect` jobs in
+  change and a version bump is pending, `trial_version=true` tells the `server`, `mac`, `windows` and `collect` jobs in
   [`build.yml`](.github/workflows/build.yml) to run `changeset version` before packing so real archives and notes are
   built and verified for the generated version. Unit tests take their file list from `vitest list --filesOnly`,
   balance across 3 shards by recorded duration, merge Vitest blob reports with `vitest run --merge-reports --coverage`
@@ -523,10 +627,55 @@ only call them and the scripts in `deploy/`.
   Xcode 27, GPUI's sidebar lost its blur and showed the desktop sharply. [`deploy/gpui.sh`](deploy/gpui.sh) sets the
   number before signing. Remove it once GPUI's blur works with the newer SDK. Enforced by
   [`deploy/mac.sh`](deploy/mac.sh).
-- `package.json` holds the only version. `Info.plist` and `AppStatus` read it, and `deploy/mac.sh` compares them. The Rust
-  crate stays at 0.0.0 because nothing shows it.
+- `package.json` holds the only version. `Info.plist`, both Windows programs and `AppStatus` read it, and `deploy/mac.sh`
+  and [`windows.ts`](cmd/windows.ts) compare them. The Rust crate stays at 0.0.0 because nothing shows it.
+- **The Windows app is built by a program, not by a shell script**, because Windows need not have bash.
+  [`windows.ts`](cmd/windows.ts) holds what makes a package right and [`windows.bun.ts`](cmd/windows.bun.ts) builds, packs
+  and opens it. The window's icon and version come from the crate's own `build.rs`, the helper's from Bun. The C runtime is
+  linked in ([`.cargo/config.toml`](.cargo/config.toml)), because not every Windows has it. The check unpacks the zip into
+  a folder with a space and Thai letters, and wants exactly four files, the right version, no console, no import of the C
+  runtime, an answer from the helper, and a download by it ([`helper.bun.test.ts`](cmd/helper.bun.test.ts)). Enforced by [`windows.test.ts`](cmd/windows.test.ts) and `pack:windows`.
+- **One picture of the unpacked Windows app is required.** `smoke:windows` starts it with the real helper, asks the window
+  to draw itself ([`window.ps1`](deploy/window.ps1)), refuses a blank picture, and closes it. The app must end with 0 and
+  take its helper with it. The helper's lock in the data folder proves that the window really started it, since a window
+  that shows an error is not blank either.
+- **More pictures are for a person to look at.** `scene:windows` opens the unpacked app with `find3r-fake`, walks through
+  `Scene` in [`windows.ts`](cmd/windows.ts) and takes a picture after each step.
+  `HealthyScene` comes first and makes `readme.png`: it has no frame and no warning, because the fake then runs under a name
+  that ends in `.healthy`. Copy it from the artifact to `docs/screenshot/windows.png` when the window looks different. The keys are real, because GPUI asks the
+  keyboard whether Ctrl is held, and a posted message does not say so. Real keys go to whatever is in front, so a picture
+  that is blank or did not change is a warning. Only an app that ends by itself or a script that breaks fails the job. Dragging
+  from Explorer, the system's file dialog and Snap are not in it, because other programs own them.
+  [`column.rs`](app/desktop/gpui/tests/column.rs) and [`host.rs`](app/desktop/gpui/tests/host.rs) check our side.
+- `deploy/icon.ico` is tracked, because Windows has no tool that draws an SVG. [`icon.ts`](cmd/icon.ts) holds the digest of
+  the drawing it was made from, and a test compares them.
+- **One run of the Windows job tells everything.** Few of us have a Windows machine, so a job that stops at its first
+  failure costs a round for each fault. In [`build.yml`](.github/workflows/build.yml) every check runs whatever failed before
+  it, unless it needs what a failed step makes: `pack:windows` needs the build. No step is excused, so the job still fails.
+  `windows-picture` always holds the pictures, a log of each check, and `step.json` with how each one ended. Enforced by
+  [`ci.test.ts`](cmd/ci.test.ts).
+- **[`cache.yml`](.github/workflows/cache.yml) fills the Cargo cache of the Windows job.** Branches read only what `main`
+  saved, and `main` otherwise runs that job in a release alone, after the version pull request has already built without a
+  cache. So it runs there when `Cargo.lock` or `.cargo/config.toml` changes, and by hand after a new Rust version. Nothing
+  waits for it. Enforced by [`ci.test.ts`](cmd/ci.test.ts).
+- **[`deploy/release.json`](deploy/release.json) is the one switch for the Windows archive, and it is on.** A release and a
+  version pull request run the Windows job, and `collect` refuses to go on without `Find3r-<version>-windows-x64.zip`. When
+  `windows` is false, neither builds nor waits for Windows, and `collect` refuses the archive. Every other pull request
+  that can change the Windows app runs the job either way. The switch is a file, because `release.bun.ts` must read it from
+  the commit it releases: a version that is published late is judged by its own files. The README's download table follows
+  it. Enforced by [`release.test.ts`](cmd/release.test.ts) and [`ci.test.ts`](cmd/ci.test.ts).
+- **When the Windows job breaks a release,** run its failed jobs again first, because a runner can fail by itself. If the
+  fault is real and cannot wait for its repair, turn the switch off in a pull request: set `windows` to false, take the
+  file out of the README's table and write "Not in a release yet" in its section. That pull request still runs the Windows
+  job, so its `Gate` stays red for the fault you already know. Check that nothing else is red before you merge it. What
+  follows depends on where the version is:
+  - Still in its pull request: nothing more. The next release run makes that pull request again, without Windows.
+  - Already on `main`: its commit still has the switch on, so turning it off later changes nothing for it. Add a changeset
+    to the pull request, then start `release.yml` by hand with `skip_unpublished=true`. The next version takes over the
+    notes of the skipped one.
+  Once Windows is repaired, undo these edits in a pull request to turn it on again.
 - **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real
-  bundle and from the crates linked for the Mac, and the build fails for a package without a text or with a licence
+  bundle and from the crates linked for that system, and the build fails for a package without a text or with a licence
   that is not on its list. Only a licence file at the top of the package counts, since deeper ones and third-party
   notices speak for copied code, and only a complete text that names its holder first: `notice.ts` holds the SHA-256
   of the words of each wording that somebody read. When a new wording fails the build, read it against the standard

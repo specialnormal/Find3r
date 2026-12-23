@@ -1,9 +1,12 @@
 //! What a failure or a notice says to a person.
 use crate::{
     contract::{AppWarning, JobNotice, RemoteWarning},
+    host::Host,
     wire::Failure,
 };
 use serde_json::Value;
+
+const HOST: Host = Host::OWN;
 
 pub fn failure(failure: &Failure) -> String {
     match failure {
@@ -21,7 +24,10 @@ pub fn typed(error: &Value) -> String {
     let text = match (error["_tag"].as_str().unwrap_or_default(), reason) {
         ("ProviderError", "access-denied") => "Access was denied by the storage provider.",
         ("ProviderError", "invalid-credential") => "The access key or secret is not valid.",
-        ("ProviderError", "clock-skew") => "This Mac's clock differs too much from the provider's.",
+        ("ProviderError", "clock-skew") => HOST.pick(
+            "This Mac's clock differs too much from the provider's.",
+            "This PC's clock differs too much from the provider's.",
+        ),
         ("ProviderError", "no-such-bucket") => "This bucket no longer exists.",
         ("ProviderError", "no-such-key") => "This item no longer exists.",
         ("ProviderError", "wrong-region") => "This bucket is in another region.",
@@ -59,12 +65,18 @@ pub fn typed(error: &Value) -> String {
         }
         ("JobRejected", _) => "The job cannot do that now.",
         ("UploadNotFound" | "UploadRejected", _) => "The upload could not be finished.",
-        ("StateError", "full") => "This Mac's disk is too full.",
+        ("StateError", "full") => HOST.pick(
+            "This Mac's disk is too full.",
+            "This PC's disk is too full.",
+        ),
         ("StateError", "locked") => "Another copy of Find3r is using the same data.",
         ("StateError", "key-missing" | "key-wrong" | "key-invalid" | "key-unavailable") => {
             "The key that protects your credentials is missing or wrong."
         }
-        ("StateError", _) => "Find3r could not read or write its data on this Mac.",
+        ("StateError", _) => HOST.pick(
+            "Find3r could not read or write its data on this Mac.",
+            "Find3r could not read or write its data on this PC.",
+        ),
         _ => "The operation failed.",
     };
     match error["detail"].as_str().map(str::trim) {
@@ -82,9 +94,11 @@ pub fn notice(notice: JobNotice) -> &'static str {
             "Tags, ACLs, versions and object lock are not carried to another remote."
         }
         JobNotice::VersionKept => "If the bucket keeps versions, older copies may remain.",
-        JobNotice::NameCollision => {
-            "Some names differ only by case or accents and would collide on this Mac."
-        }
+        JobNotice::NameCollision => HOST.pick(
+            "Some names differ only by case or accents and would collide on this Mac.",
+            "Some names differ only by upper and lower case and would collide on this PC.",
+        ),
+        JobNotice::NameFitted => "Some names are changed, because this disk cannot hold them.",
         JobNotice::Unaddressable => "Items with “.” or “..” in their path are left out.",
     }
 }
@@ -107,7 +121,7 @@ pub fn app_warning(warning: AppWarning) -> &'static str {
             "This key is stored beside the data it protects. Anyone who copies this volume can read the credentials."
         }
         AppWarning::KeychainUnavailable => {
-            "The macOS Keychain was unavailable at first setup, so the key is stored in a file only you can read."
+            HOST.pick("The macOS Keychain was unavailable at first setup, so the key is stored in a file only you can read.", "Windows Credential Manager was unavailable at first setup, so the key is stored in a file only you can read.")
         }
         AppWarning::NoPassword => {
             "No operator password is set. Find3r only accepts connections from this machine."
@@ -127,6 +141,35 @@ mod test {
             failure(&Failure::Typed(error)),
             "Access was denied by the storage provider. (ListObjectsV2)"
         );
+    }
+
+    /// Everything this file can say that names the computer.
+    fn local() -> Vec<String> {
+        let typed = [
+            ("ProviderError", "clock-skew"),
+            ("StateError", "full"),
+            ("StateError", "io"),
+        ];
+        let typed = typed.map(|(tag, reason)| typed_as(tag, reason));
+        let notice = notice(JobNotice::NameCollision).to_owned();
+        let warning = app_warning(AppWarning::KeychainUnavailable).to_owned();
+        typed.into_iter().chain([notice, warning]).collect()
+    }
+    fn typed_as(tag: &str, reason: &str) -> String {
+        typed(&json!({"_tag":tag,"reason":reason}))
+    }
+
+    #[test]
+    fn texts_name_the_system_they_are_read_on() {
+        let (own, other) = match Host::OWN {
+            Host::Mac => (["Mac", "macOS"], ["this PC", "Windows"]),
+            Host::Windows => (["PC", "Windows"], ["Mac", "macOS"]),
+        };
+        for text in local() {
+            let text = text.replace("This PC", "this PC");
+            assert!(own.iter().any(|name| text.contains(name)), "{text}");
+            assert!(!other.iter().any(|name| text.contains(name)), "{text}");
+        }
     }
 
     #[test]

@@ -159,6 +159,7 @@ choice!(JobNotice {
     MetadataLoss,
     VersionKept,
     NameCollision,
+    NameFitted,
     Unaddressable
 });
 choice!(ConflictPolicy {

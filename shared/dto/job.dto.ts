@@ -6,6 +6,7 @@ import { ConflictChoice } from "@/shared/config/transfer.config"
 import { BucketName, EntryName, ObjectKey } from "./key.dto"
 import { Count } from "./number.dto"
 import { Location, ObjectRef, Selection } from "./object.dto"
+import { LocalPath } from "./path.dto"
 import { QuestionId } from "./question.dto"
 import { RemoteId } from "./remote.dto"
 import { Moment } from "./time.dto"
@@ -26,12 +27,10 @@ export const JobRequest = Schema.TaggedUnion({
 })
 export type JobRequest = typeof JobRequest.Type
 
-const absolute = Schema.String.check(Schema.isPattern(/^\/[^\0]*$/), Schema.isMaxLength(4_096))
-
 /** Native-only work on local paths. The browser never sends or receives a path. */
 export const PathRequest = Schema.TaggedUnion({
-  UploadPath: { path: Schema.Array(absolute).check(Schema.isBetweenLength(1, 1_000)), target: Location },
-  DownloadPath: { source: JobSource, directory: absolute }
+  UploadPath: { path: Schema.Array(LocalPath).check(Schema.isBetweenLength(1, 1_000)), target: Location },
+  DownloadPath: { source: JobSource, directory: LocalPath }
 })
 export type PathRequest = typeof PathRequest.Type
 
