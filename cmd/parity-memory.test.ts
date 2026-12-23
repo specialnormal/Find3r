@@ -67,6 +67,13 @@ it.effect("goes on from a pause when asked, and from loading when the provider a
 
     const slow = yield* open("slow/")
     expect(slow.opened).toMatchObject({ phase: ListingPhase.LOADING, sorted: false, group: [], rowCount: 4 })
+    // What is not there while it loads is only not there yet.
+    const check = ({ listingId, revision }: Listing) =>
+      Effect.map(
+        client.ListingCheck({ listingId, revision, key: [ObjectKey.make("slow/none")] }),
+        (one) => one.finished
+      )
+    expect([yield* check(more), yield* check(slow.opened)]).toEqual([true, false])
     // Asking for more does nothing while it still loads.
     expect((yield* client.ListingMore({ listingId: slow.opened.listingId })).rowCount).toBe(4)
     yield* memory.arrive

@@ -91,6 +91,7 @@ it.effect("forwards every call to its own usecase method", () =>
         client.ListingLocate({ listingId, revision, seek: { _tag: "Name", name: "a" } }),
         "Listing.locate"
       ],
+      ListingCheck: [client.ListingCheck({ listingId, revision, key: [ref.key] }), "Listing.check"],
       ListingMore: [client.ListingMore({ listingId }), "Listing.more"],
       ListingRefresh: [client.ListingRefresh({ listingId }), "Listing.refresh"],
       ListingClose: [client.ListingClose({ listingId }), "Listing.close"],

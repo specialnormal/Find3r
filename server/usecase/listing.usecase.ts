@@ -3,7 +3,14 @@ import { SecureRandom } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { JobLimit } from "@/shared/config/job.config"
-import { ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
+import {
+  FinishedPhase,
+  ListingLimit,
+  ListingPhase,
+  RowKind,
+  SortField,
+  SortOrder
+} from "@/shared/config/listing.config"
 import { ListingExpired, ManifestExpired, ProviderError, RevisionStale } from "@/shared/dto/error.dto"
 import { DisplayName, IsAddressable, KeyPrefix, NormalKey, type ObjectKey } from "@/shared/dto/key.dto"
 import {
@@ -32,6 +39,7 @@ export interface ListingUsecaseInterface {
   readonly window: Call<"ListingWindow">
   readonly arrange: Call<"ListingArrange">
   readonly locate: Call<"ListingLocate">
+  readonly check: Call<"ListingCheck">
   readonly more: Call<"ListingMore">
   readonly refresh: Call<"ListingRefresh">
   readonly close: Call<"ListingClose">
@@ -150,6 +158,9 @@ const phaseOf = (source: Source): ListingPhase => {
   if (source.crowded) return ListingPhase.CROWDED
   return source.watching > 0 ? ListingPhase.LOADING : ListingPhase.IDLE
 }
+
+/** Whether a row that is not there is gone. Rows are also on their way while a reload is due but has not begun. */
+const isFinished = (source: Source) => !source.dirty && !source.stale && FinishedPhase.includes(phaseOf(source))
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase()
 const matcher = (filter: string) => {
@@ -736,6 +747,22 @@ const make = Effect.fnUntraced(function* (cache: number) {
         return !hit
       })
       return { listingId, revision, offset: found }
+    }),
+
+    check: Effect.fn("Listing.check")(function* ({ key, listingId, revision }) {
+      const { entry, finished, order } = yield* readExact(listingId, revision, ({ order, source }) => ({
+        order,
+        entry: source.load.entry,
+        finished: isFinished(source)
+      }))
+      const wanted = new Set<string>(key)
+      const found = new Map<string, number>()
+      yield* sweep((order ?? entry).length, (offset) => {
+        const item = entry[order ? (order[offset] ?? -1) : offset]
+        if (item && wanted.delete(item.key)) found.set(item.key, offset)
+        return wanted.size > 0
+      })
+      return { listingId, revision, offset: key.map((one) => found.get(one) ?? null), finished }
     }),
 
     more: Effect.fn("Listing.more")(function* ({ listingId }) {
