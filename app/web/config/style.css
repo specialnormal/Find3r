@@ -1297,6 +1297,8 @@ button.path-item:hover {
   margin-top: 0;
 }
 .alert-name {
+  display: grid;
+  gap: 2px;
   overflow-wrap: anywhere;
 }
 .alert-note {

@@ -58,20 +58,24 @@ it("names what a delete removes, without promising that old versions go too", ()
     },
     null
   )
-  expect(text.name).toBe("“a.txt”, “trip”, “ภาพถ่าย.jpg” and 2 more")
+  expect(text.name).toEqual(["“a.txt”", "“trip”", "“ภาพถ่าย.jpg”", "and 2 more"])
   expect(text.title).toBe("Delete 5 items?")
-  expect(text.body).toContain("1,204 items (2.4 MB)")
+  // More than the question says, because the folder among them is not empty.
+  expect(text.body).toMatch(/^With everything inside, 1,204 items \(2\.4 MB\) will be deleted/)
   expect(text.notice[0]).toContain("may keep older versions")
   expect(text.destructive).toBe(true)
   expect(ConfirmationOf({ ...plan, kind: JobKind.DELETE }, null)).toMatchObject({
     title: "Delete “beach.jpg”?",
-    name: null
+    name: []
   })
   const folder = { ...plan, kind: JobKind.DELETE, count: 40, label: "trip", root: ["trip"] }
-  expect(ConfirmationOf(folder, null)).toMatchObject({ title: "Delete “trip”?", name: null })
+  expect(ConfirmationOf(folder, null)).toMatchObject({ title: "Delete “trip”?", name: [] })
   const two = ConfirmationOf({ ...plan, count: 2, rootCount: 2, root: ["b.txt", `${"x".repeat(200)}.zip`] }, null)
-  expect(two.name).toMatch(/^“b\.txt”, “x{48}….{0,12}\.zip”$/)
-  expect(ConfirmationOf({ ...plan, count: 900, rootCount: 900, root: [] }, null).name).toBeNull()
+  expect(two.name).toEqual(["“b.txt”", expect.stringMatching(/^“x{48}….{0,12}\.zip”$/)])
+  expect(two.body).toMatch(/^2 items/)
+  const same = { ...plan, count: 2, rootCount: 2, root: ["index.html", "index.html"] }
+  expect(ConfirmationOf(same, null).name).toEqual(["“index.html”", "“index.html”"])
+  expect(ConfirmationOf({ ...plan, count: 900, rootCount: 900, root: [] }, null).name).toEqual([])
 })
 
 it("names the destination and the conflicts that need an answer", () => {

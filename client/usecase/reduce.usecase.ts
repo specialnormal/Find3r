@@ -1592,6 +1592,22 @@ const limitPick = (before: FinderModel, after: FinderModel): Order[] => {
   return !isPicking(after) || (same && isPicking(before)) ? [] : [LimitPick.make({ quest, awaited })]
 }
 
+const isFreezing = ({ quest }: FinderModel) => quest !== null && quest.seek === null
+
+/** Ends the requests whose answer nobody waits for any more. A newer request of the same kind ends the older by itself. */
+const cut = (before: FinderModel, after: FinderModel): Order[] => {
+  const waited = new Set(after.pane.flatMap(({ listing, wait }) => (wait && listing ? [listing.listingId] : [])))
+  return [
+    ...(isFreezing(before) && !isFreezing(after) ? [Command.interrupt(FreezeSelection)] : []),
+    ...(before.check && !after.check ? [Command.interrupt(CheckListing)] : []),
+    ...before.pane.flatMap(({ listing, wait }) =>
+      wait && listing && !waited.has(listing.listingId)
+        ? [Command.interrupt(ArrangeListing, { listingId: listing.listingId })]
+        : []
+    )
+  ]
+}
+
 const liveOf = ({ pane }: FinderModel) => pane.flatMap((one) => LiveListing(one)?.listingId ?? [])
 
 /** Keeps promises no single message should have to remember: rows on screen get loaded, and what is dropped is freed. */
@@ -1634,7 +1650,10 @@ const tidy = (before: FinderModel, result: Next): Next => {
     ...(Equal.equals(LookOf(before), look) ? [] : [SaveLook.make({ look })]),
     ...(Equal.equals(ActivePlace(before) ?? null, place) ? [] : [SavePlace.make({ place })])
   ]
-  return [model, [...order, ...load, ...ask, ...limitPick(before, model), ...close, ...release, ...save]]
+  return [
+    model,
+    [...cut(before, model), ...order, ...load, ...ask, ...limitPick(before, model), ...close, ...release, ...save]
+  ]
 }
 
 /** The whole behaviour of the window: what each message changes and which work it starts. */

@@ -88,6 +88,10 @@ const Release = Schema.Struct({ manifestId: ManifestId })
 const isAnswer = (back: FinderMessage | Component.Noop): back is FinderMessage =>
   typeof back === "object" && "_tag" in back
 
+/** The work that was started. Ending a request that nobody waits for is tested with a real one, in the page. */
+const startOf = (work: ReturnType<typeof Reduce>[1]) =>
+  work.flatMap(({ _tag, name }) => (_tag === "Interrupt" ? [] : [name]))
+
 /**
  * The window with a slow connection. The server carries out every order at once, but its answers wait until the test
  * lets them through, in whatever order it likes.
@@ -133,8 +137,8 @@ const makeRace = Effect.gen(function* () {
       const message = told(news)
       const [next, work] = Reduce(model, message)
       model = next
+      order.push(...startOf(work))
       for (const one of work) {
-        order.push(one.name)
         if (one._tag === "Effect" && one.name === "find3r/ReleaseSelection") {
           freed.add((yield* Effect.orDie(Schema.decodeUnknownEffect(Release)(one.args))).manifestId)
         }
@@ -467,7 +471,7 @@ test("answers that arrive late", (it) => {
       expect(nameOf(choice.row)).toEqual(["005.txt"])
       expect(ConfirmationOf(sheet.plan, null)).toMatchObject({
         title: `Delete ${count - 1} items?`,
-        name: `“trip”, “002.txt”, “003.txt” and ${count - 4} more`
+        name: ["“trip”", "“002.txt”", "“003.txt”", `and ${count - 4} more`]
       })
     })
   )
@@ -484,7 +488,7 @@ test("answers that arrive late", (it) => {
     const send = (message: FinderMessage) => {
       const [next, work] = Reduce(model, message)
       model = next
-      order = work.map(({ name }) => name)
+      order = startOf(work)
     }
     return {
       send,
@@ -688,7 +692,7 @@ test("answers that arrive late", (it) => {
     const send = (message: FinderMessage) => {
       const [next, work] = Reduce(model, message)
       model = next
-      order = work.map(({ name }) => name)
+      order = startOf(work)
     }
     const turn = () => ({ turn: ActivePane(model)?.wait?.turn ?? -1 })
     send(M.PickedSort({ field: SortField.SIZE }))
