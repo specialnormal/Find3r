@@ -409,7 +409,7 @@ it.effect("gives no file that would fill the disk, and keeps those it gave", () 
     // Nothing was asked for, and the file from before is still there.
     expect([yield* reads, yield* disk.path]).toEqual([1, [first.path]])
 
-    // One that is still arriving needs its room too, but only for what has not arrived.
+    // One that is still arriving needs its room too.
     yield* disk.limit(PreviewLimit.RESERVE_BYTE + 9)
     const [arrived, wait] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
     yield* memory.before("getObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(wait)))

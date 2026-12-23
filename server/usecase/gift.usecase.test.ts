@@ -1,14 +1,15 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Exit, Layer, Scope, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { StateReason } from "@/shared/config/error.config"
+import { PreviewLimit } from "@/shared/config/preview.config"
 
 import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
 import { FileMemory, FileMemoryLayer } from "../adapter/file.memory.adapter"
 import { GiftAbsentLayer, GiftFrom, GiftRepository } from "../repository/gift.repository"
-import { CareForGift } from "./gift.usecase"
+import { CareForGift, MakeGiver } from "./gift.usecase"
 
 const byte = (text: string) => new TextEncoder().encode(text)
 const layer = GiftFrom("/data").pipe(
@@ -235,6 +236,36 @@ it.effect("leaves everything in place when it cannot be kept, and tries again at
     yield* disk.erase("/data/kept")
     yield* run(Effect.void)
     expect([yield* left, yield* note]).toEqual([{ "kept/a.txt": "edits" }, []])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("keeps the room of a file until it is whole, also when all of it has arrived", () =>
+  Effect.gen(function* () {
+    const gift = yield* GiftRepository
+    const [arrived, wait] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    // Bytes that have arrived may still wait to be written, and until then the disk says that it has room for them.
+    const slow = GiftRepository.of({
+      ...gift,
+      free: Effect.succeed(PreviewLimit.RESERVE_BYTE + 9),
+      create: (name, size, body) =>
+        Effect.gen(function* () {
+          const whole = yield* Stream.runCollect(body)
+          yield* Deferred.succeed(arrived, undefined)
+          yield* Deferred.await(wait)
+          return yield* gift.create(name, size, Stream.fromIterable(whole))
+        })
+    })
+    yield* Effect.gen(function* () {
+      const give = yield* MakeGiver
+      const read = Effect.succeed(Stream.make(byte("hello")))
+      const first = yield* Effect.forkChild(give("a.txt", 5, read))
+      yield* Deferred.await(arrived)
+      expect(yield* Effect.flip(give("b.txt", 5, read))).toMatchObject({ reason: StateReason.FULL })
+      yield* Deferred.succeed(wait, undefined)
+      yield* Fiber.join(first)
+      yield* give("b.txt", 5, read)
+      expect(Object.keys(yield* left).toSorted()).toEqual(["open/id/a.txt", "open/id/b.txt"])
+    }).pipe(Effect.scoped, Effect.provideService(GiftRepository, slow))
   }).pipe(Effect.provide(layer))
 )
 
