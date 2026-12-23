@@ -15,6 +15,7 @@ import {
   ReadSwitch,
   ReleaseAction,
   ReleaseError,
+  SortNote,
   SumOf,
   SwitchFile,
   type Draft,
@@ -497,3 +498,19 @@ it.effect(
       )
     })
 )
+
+it("lists the notes of the newest version in one order on every machine", () => {
+  const first = "- f1ce4d1: Open in App keeps your work.\n  It says so.\n\n  A second paragraph."
+  const second = "- bc14e79: Weak ETags work."
+  const old = "## 0.1.1\n\n### Patch Changes\n\n- zzzzzzz: Last.\n- aaaaaaa: First.\n"
+  const one = `# find3r\n\n## 0.2.0\n\n### Minor Changes\n\n- a9386a9: Views.\n\n### Patch Changes\n\n${first}\n${second}\n\n${old}`
+  const other = `# find3r\n\n## 0.2.0\n\n### Minor Changes\n\n- a9386a9: Views.\n\n### Patch Changes\n\n${second}\n${first}\n\n${old}`
+
+  // Whatever order the files were read in, the text is the same, and an older version keeps its own order.
+  expect(SortNote(one)).toBe(other)
+  expect(SortNote(other)).toBe(other)
+  expect(SortNote("# find3r\n")).toBe("# find3r\n")
+  expect(SortNote("## 0.1.0\n\n### Patch Changes\n\n- b: Two.\n- a: One.")).toBe(
+    "## 0.1.0\n\n### Patch Changes\n\n- a: One.\n- b: Two."
+  )
+})

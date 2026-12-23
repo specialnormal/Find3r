@@ -3,6 +3,8 @@ import { tmpdir } from "node:os"
 import { Effect, FileSystem, Path, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 
+import { SortNote } from "./release"
+
 /**
  * Shared Git, subprocess and isolated Changesets helpers for `cmd/ci.bun.ts` and `cmd/release.bun.ts`.
  */
@@ -79,6 +81,21 @@ export const HasPendingChangeset = (dir = ".") =>
   })
 
 /**
+ * Runs `changeset version` in `dir` and, when that made a new version, puts its notes in one order (`SortNote`). Every
+ * step that makes or checks a version commit runs this, so they all produce the same tree.
+ */
+export const Version = (dir = ".") =>
+  Effect.gen(function* () {
+    const file = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const before = yield* ReadVersion(dir)
+    yield* RunIn(dir, "bun", "./node_modules/.bin/changeset", "version")
+    const changelog = path.join(dir, "CHANGELOG.md")
+    if ((yield* ReadVersion(dir)) === before || !(yield* file.exists(changelog))) return
+    yield* file.writeFileString(changelog, SortNote(yield* file.readFileString(changelog)))
+  })
+
+/**
  * Checks out `ref` into a scratch detached worktree under `os.tmpdir()` (outside the enclosing checkout so module
  * resolution never walks up to a newer checkout's `node_modules`), installs `ref`'s frozen dependencies, runs its own
  * `@changesets/cli`, and returns the resulting versions, `CHANGELOG.md` text and Git tree SHA.
@@ -98,7 +115,7 @@ export const SimulateChangesetVersion = (ref: string) =>
         const before = yield* ReadVersion(work)
         if (yield* HasPendingChangeset(work)) {
           yield* RunIn(work, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
-          yield* RunIn(work, "bun", "./node_modules/.bin/changeset", "version")
+          yield* Version(work)
         }
         const after = yield* ReadVersion(work)
         const changelogPath = path.join(work, "CHANGELOG.md")

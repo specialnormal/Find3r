@@ -187,7 +187,8 @@ hand.
   when `Gate` was not enforced), it is never published; when pending changesets exist, `release.yml` moves on
   automatically and opens the next version pull request. If a pure release commit `A` itself is broken and cannot pass
   the build, merge a fix with a changeset and manually dispatch [release.yml](.github/workflows/release.yml) on `main`
-  with **`skip_unpublished = true`** (or merge a `changeset version` pull request for the next version).
+  with **`skip_unpublished = true`**. Never make a version commit with plain `changeset version`: it lists notes in an
+  order that differs between machines, and the check would refuse it. The workflow's own version pull request sorts them.
 
 ## Run in Docker
 

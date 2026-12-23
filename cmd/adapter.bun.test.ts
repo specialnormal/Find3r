@@ -4,10 +4,12 @@ import { inflateSync } from "node:zlib"
 
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Logger, Option, Stream } from "effect"
+import { vi } from "vitest"
 
 import { Disk } from "@/server/adapter/disk.adapter"
 import { DiskBunLayer } from "@/server/adapter/disk.bun.adapter"
 import { DiskSuite } from "@/server/adapter/disk.suite.adapter"
+import { PlaceOver } from "@/server/adapter/durable.bun.adapter"
 import { File, FileReason } from "@/server/adapter/file.adapter"
 import { FileBunFrom, FileFrom } from "@/server/adapter/file.bun.adapter"
 import { FileSuite } from "@/server/adapter/file.suite.adapter"
@@ -23,7 +25,7 @@ import { DiskReason } from "@/server/entity/disk.entity"
 import { DataFolder, DataPath, KeySourceName } from "@/shared/config/app.config"
 
 import { Sample } from "./sample.bun"
-import { Expose, Folder, IsPrivate, IsWindows, IsWritable } from "./stage.bun"
+import { AccountOf, Expose, Folder, IsPrivate, IsWindows, IsWritable, OnlyUser } from "./stage.bun"
 
 it("makes PNG samples a browser can open", () => {
   for (const { body, key } of Sample.file.filter(({ key }) => key.endsWith(".png"))) {
@@ -127,7 +129,7 @@ it.effect("closes a data directory that was open to others", () =>
     for (const name of inner) {
       yield* expectPrivate(directory, name, "700")
       // On Windows a closed folder keeps nobody from what is in it, so that must be closed as well.
-      if (IsWindows) expect(yield* IsPrivate(join(directory, name, "old")), name).toBe(true)
+      if (IsWindows) expect(yield* AccountOf(join(directory, name, "old")), name).toEqual(yield* OnlyUser)
     }
     for (const name of own) yield* expectPrivate(directory, name, "600")
     // The user chose the folder itself, and this file is not ours.
@@ -209,6 +211,105 @@ it.effect("says how to close a key file that belongs to somebody else, and start
     yield* start(PrivacyBunLayer)
     expect(said).toHaveLength(1)
     yield* expectPrivate(directory, DataPath.MASTER_KEY, "600")
+  }).pipe(Effect.scoped)
+)
+
+it.effect("uses no key on Windows that others may read or that a link leads to, and tells of it elsewhere", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const [directory, other] = [yield* Folder, yield* Folder]
+    const [path, target] = [join(directory, DataPath.MASTER_KEY), join(other, "key")]
+    const content = "ab".repeat(32)
+    const said: string[] = []
+    const logger = Logger.layer([Logger.make(({ message }) => void said.push(String(message)))])
+    /** Starts over this directory and reads the key, as the first start and every later one do. */
+    const start = (privacy: Layer.Layer<Privacy>) => {
+      const file = FileFrom(directory).pipe(Layer.provide(privacy))
+      const key = KeyBunFrom({ ...none, keychain: false }).pipe(Layer.provideMerge(file))
+      return Effect.gen(function* () {
+        yield* (yield* File).lock
+        return Option.isSome(yield* (yield* KeySource).read(KeySourceName.DATA_FILE))
+      }).pipe(Effect.scoped, Effect.provide([key, logger]))
+    }
+    const refused = { reason: KeyReason.UNAVAILABLE, source: KeySourceName.DATA_FILE }
+
+    yield* Effect.promise(() => fs.writeFile(path, content))
+    if (IsWindows) {
+      const detail = expect.stringMatching(/^master\.key is open to other users or groups/)
+      expect(yield* RefusalOf(start(denied))).toMatchObject({ ...refused, detail })
+    } else expect(yield* start(denied)).toBe(true)
+    expect(said).toEqual([expect.stringContaining("Run this as an administrator: ")])
+    // Once it could be closed, it is a key like any other.
+    expect(yield* start(PrivacyBunLayer)).toBe(true)
+    expect(said).toHaveLength(1)
+
+    yield* Effect.promise(async () => {
+      await fs.rename(path, target)
+      await fs.symlink(target, path)
+    })
+    if (IsWindows) {
+      const detail = expect.stringMatching(/^master\.key only leads to another file/)
+      expect(yield* RefusalOf(start(PrivacyBunLayer))).toMatchObject({ ...refused, detail })
+    } else expect(yield* start(PrivacyBunLayer)).toBe(true)
+    expect(said).toHaveLength(1)
+    // Nobody changes what a link leads to, but it does not stay unsaid.
+    yield* Expose(target)
+    yield* Effect.exit(start(PrivacyBunLayer))
+    expect(said).toHaveLength(2)
+    expect(yield* IsPrivate(target)).toBe(false)
+  }).pipe(Effect.scoped)
+)
+
+it.effect("adds to a private journal, also when it vanishes right before", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const directory = yield* Folder
+    const path = join(directory, "job/a")
+    const file = yield* File.pipe(Effect.provide(FileBunFrom(directory)))
+    yield* file.append("job/a", "old")
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const open = fs.open
+        return vi.spyOn(fs, "open").mockImplementationOnce(async (...input) => {
+          await fs.unlink(path)
+          return await open(...input)
+        })
+      }),
+      (spy) => Effect.sync(() => spy.mockRestore())
+    )
+    yield* file.append("job/a", "ไทย")
+    yield* file.append("job/a", " and more")
+    expect(yield* file.read("job/a")).toEqual(Option.some("ไทย and more"))
+    yield* expectPrivate(directory, "job/a", "600")
+  }).pipe(Effect.scoped)
+)
+
+it.effect("locks a file again that it could not replace, but no other that came meanwhile", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const [path, temporary] = [join(directory, "a"), join(directory, "new")]
+    // Windows looks once more after it has unlocked the file.
+    const last = IsWindows ? 2 : 1
+    for (const isOther of [false, true]) {
+      yield* Effect.promise(async () => {
+        await fs.writeFile(temporary, "new")
+        await fs.writeFile(path, "old")
+        await fs.chmod(path, 0o400)
+        let look = 0
+        const placed = PlaceOver(temporary, path, async () => {
+          if (++look < last) return
+          if (isOther) {
+            // The first one stays under another name, so that its number is not given again.
+            await fs.rename(path, join(directory, "kept"))
+            await fs.writeFile(path, "other")
+          }
+          throw new Error("changed")
+        })
+        await expect(placed).rejects.toThrow("changed")
+      })
+      expect(yield* IsWritable(path)).toBe(isOther)
+      if (!isOther) yield* Effect.promise(() => fs.chmod(path, 0o600))
+    }
   }).pipe(Effect.scoped)
 )
 
@@ -325,26 +426,34 @@ it.effect("tells Windows that a file came from elsewhere, and records the time a
 )
 
 if (IsWindows) {
+  it.effect("takes back what belongs to somebody else, or is closed only through the folder above", () =>
+    Effect.gen(function* () {
+      const privacy = yield* Privacy
+      const folder = join(yield* Folder, "own")
+      yield* privacy.create(folder, PrivacyKind.FOLDER)
+      for (const kind of Object.values(PrivacyKind)) {
+        const path = join(folder, kind)
+        yield* privacy.create(path, kind)
+        // `S-1-5-32-545` are all users of this computer. The list stays as it is.
+        for (const change of [["/setowner", "*S-1-5-32-545"], ["/inheritance:e"]]) {
+          yield* Effect.promise(() => Bun.$`icacls ${path} ${change}`.quiet())
+          expect(yield* AccountOf(path), change[0]).toEqual(yield* OnlyUser)
+          expect(yield* privacy.isClosed(path), change[0]).toBe(false)
+          if (kind === PrivacyKind.FILE) expect((yield* RefusalOf(privacy.read(path))).code).toBe(PrivacyCode.OPEN)
+          yield* privacy.close(path, kind)
+          expect(yield* privacy.isClosed(path), change[0]).toBe(true)
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(PrivacyBunLayer))
+  )
+
   it.effect("another program of Windows sees the same access list", () =>
     Effect.gen(function* () {
       const disk = yield* Disk
       const directory = yield* disk.temporary
       yield* disk.save({ directory, name: "a", size: 1, replace: null, private: true }, text("1"))
       for (const path of [directory, join(directory, "a")]) {
-        const seen = yield* Effect.promise(() => Bun.$`icacls ${path}`.quiet().text())
-        const user = (yield* Effect.promise(() =>
-          Bun.$`${process.env["SystemRoot"]}\\System32\\whoami.exe`.quiet().text()
-        ))
-          .trim()
-          .toLowerCase()
-        const who = Array.from(
-          seen
-            .toLowerCase()
-            .replace(path.toLowerCase(), "")
-            .matchAll(/(\S.*?):\(/g),
-          ([, one]) => one
-        )
-        expect(who.sort()).toEqual(["nt authority\\system", user].sort())
+        expect(yield* AccountOf(path)).toEqual(yield* OnlyUser)
       }
     }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
   )

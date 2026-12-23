@@ -39,6 +39,18 @@ export const Expose = (path: string, kind?: PrivacyKind) =>
 export const IsPrivate = (path: string) =>
   Effect.flatMap(Privacy, (privacy) => privacy.isClosed(path)).pipe(Effect.provide(PrivacyBunLayer), Effect.orDie)
 
+/** Windows only: every account in the list, whoever gave it that right, as another program sees it. */
+export const AccountOf = (path: string) =>
+  Effect.promise(async () => {
+    const seen = (await Bun.$`icacls ${path}`.quiet().text()).toLowerCase().replace(path.toLowerCase(), "")
+    return Array.from(new Set(Array.from(seen.matchAll(/(\S.*?):\(/g), ([, name = ""]) => name))).sort()
+  })
+export const OnlyUser = Effect.promise(async () => {
+  // Git brings another `whoami`, which leaves out the name of the computer.
+  const user = await Bun.$`${process.env["SystemRoot"]}\\System32\\whoami.exe`.quiet().text()
+  return ["nt authority\\system", user.trim().toLowerCase()].sort()
+})
+
 /** Whether the user may change the file. */
 export const IsWritable = (path: string) => Effect.promise(async () => ((await fs.lstat(path)).mode & 0o200) !== 0)
 

@@ -1,7 +1,7 @@
 import { dlopen } from "bun:ffi"
 import fs from "node:fs/promises"
 
-import { AccessListOf, IsClosedList, LongPath } from "./access-list.adapter"
+import { AccessListOf, AdministratorId, IsClosedList, IsTrustedOwner, LongPath } from "./access-list.adapter"
 import { PrivacyCode, PrivacyKind } from "./privacy.adapter"
 
 /**
@@ -9,12 +9,19 @@ import { PrivacyCode, PrivacyKind } from "./privacy.adapter"
  * Windows Server 2025 with Bun 1.5.0, and `Get-Acl` saw the same lists. Handles and addresses are numbers of 64 bits.
  */
 
-const Access = { GENERIC_WRITE: 0x4000_0000 } as const
+const Access = { GENERIC_READ: 0x8000_0000, GENERIC_WRITE: 0x4000_0000 } as const
 const Information = { OWNER: 1, DACL: 4, PROTECTED: 0x8000_0000 } as const
-const Token = { QUERY: 8, USER: 1 } as const
+const Token = { QUERY: 8, USER: 1, GROUP: 2 } as const
+/** To read a file while others have it open, and a link rather than what it leads to. */
+const Share = { READ: 1, WRITE: 2, DELETE: 4 } as const
+const OpenLink = 0x0020_0000
+const Attribute = { FOLDER: 0x10, LINK: 0x400 } as const
+/** More than any key in text form. */
+const SecretSize = 4_096
 const Revision = 1
 const FileObject = 1
 const CreateNew = 1
+const OpenExisting = 3
 const InvalidHandle = 0xffff_ffff_ffff_ffffn
 
 /** Windows's own numbers for what the other systems name. */
@@ -40,6 +47,8 @@ const open = () => {
     ConvertStringSecurityDescriptorToSecurityDescriptorW: { args: ["ptr", "u32", "ptr", "ptr"], returns: "i32" },
     ConvertSecurityDescriptorToStringSecurityDescriptorW: { args: ["u64", "u32", "u32", "ptr", "ptr"], returns: "i32" },
     GetSecurityDescriptorDacl: { args: ["u64", "ptr", "ptr", "ptr"], returns: "i32" },
+    GetSecurityDescriptorOwner: { args: ["u64", "ptr", "ptr"], returns: "i32" },
+    GetSecurityInfo: { args: ["u64", "i32", "u32", "ptr", "ptr", "ptr", "ptr", "ptr"], returns: "u32" },
     SetNamedSecurityInfoW: { args: ["ptr", "i32", "u32", "u64", "u64", "u64", "u64"], returns: "u32" },
     GetNamedSecurityInfoW: { args: ["ptr", "i32", "u32", "ptr", "ptr", "ptr", "ptr", "ptr"], returns: "u32" }
   }).symbols
@@ -51,7 +60,9 @@ const open = () => {
     lstrlenW: { args: ["u64"], returns: "i32" },
     RtlMoveMemory: { args: ["ptr", "u64", "u64"], returns: "void" },
     CreateDirectoryW: { args: ["ptr", "ptr"], returns: "i32" },
-    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "u64"], returns: "u64" }
+    CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "u64"], returns: "u64" },
+    GetFileInformationByHandle: { args: ["u64", "ptr"], returns: "i32" },
+    ReadFile: { args: ["u64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
   }).symbols
 
   /** For calls that say only yes or no, and keep the reason. */
@@ -93,12 +104,29 @@ const open = () => {
     )
 
   const token = address((out) => must(advapi.OpenProcessToken(kernel.GetCurrentProcess(), Token.QUERY, out)))
-  const room = Buffer.alloc(256)
-  const answered = advapi.GetTokenInformation(token, Token.USER, room, room.length, Buffer.alloc(4))
-  kernel.CloseHandle(token)
-  must(answered)
-  // The first field points at the account's number, which lies further on in the same room.
-  const user = take(address((out) => must(advapi.ConvertSidToStringSidW(room.readBigUInt64LE(), out))))
+  const tokenOf = (kind: number) => {
+    const size = Buffer.alloc(4)
+    // Without room it only says how much it needs.
+    advapi.GetTokenInformation(token, kind, null, 0, size)
+    const room = Buffer.alloc(size.readUInt32LE())
+    must(advapi.GetTokenInformation(token, kind, room, room.length, size))
+    return room
+  }
+  /** The accounts of a list that starts there. Each entry points at a number further on in the same room. */
+  const accountOf = (room: Buffer, start: number, count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      take(address((out) => must(advapi.ConvertSidToStringSidW(room.readBigUInt64LE(start + index * 16), out))))
+    )
+  const [user = "", ...group] = (() => {
+    try {
+      const all = tokenOf(Token.GROUP)
+      return [...accountOf(tokenOf(Token.USER), 0, 1), ...accountOf(all, 8, all.readUInt32LE())]
+    } finally {
+      kernel.CloseHandle(token)
+    }
+  })()
+  // Windows names the group also when the program was started without its rights, and it owns the same files then.
+  const isAdministrator = group.includes(AdministratorId)
   /** Both ways in which Windows writes this user. */
   const name = [user, using(parse(`O:${user}`), (security) => print(security, Information.OWNER)).slice("O:".length)]
 
@@ -109,18 +137,39 @@ const open = () => {
     data.writeBigUInt64LE(security, 8)
     return data
   }
+  const wanted = Information.OWNER | Information.DACL
+  /** The owner and the list, in text form. */
+  const listOf = (path: string) =>
+    using(
+      address((out) =>
+        zero(advapi.GetNamedSecurityInfoW(wide(LongPath(path)), FileObject, wanted, null, null, null, null, out))
+      ),
+      (at) => print(at, wanted)
+    )
   return {
     user,
-    isClosed: (path: string) => {
-      const security = address((out) =>
-        zero(
-          advapi.GetNamedSecurityInfoW(wide(LongPath(path)), FileObject, Information.DACL, null, null, null, null, out)
+    isClosed: (path: string) => IsClosedList(listOf(path), name, isAdministrator),
+    /** Judges and reads through one handle, so nobody can exchange the file in between. */
+    read: (path: string) => {
+      const share = Share.READ | Share.WRITE | Share.DELETE
+      const at = wide(LongPath(path))
+      const handle = kernel.CreateFileW(at, Access.GENERIC_READ, share, null, OpenExisting, OpenLink, 0)
+      if (handle === InvalidHandle) throw refuse(kernel.GetLastError())
+      try {
+        const about = Buffer.alloc(52)
+        must(kernel.GetFileInformationByHandle(handle, about))
+        if ((about.readUInt32LE() & (Attribute.LINK | Attribute.FOLDER)) !== 0) throw failure(PrivacyCode.LINK)
+        const list = using(
+          address((out) => zero(advapi.GetSecurityInfo(handle, FileObject, wanted, null, null, null, null, out))),
+          (security) => print(security, wanted)
         )
-      )
-      return IsClosedList(
-        using(security, (at) => print(at, Information.DACL)),
-        name
-      )
+        if (!IsClosedList(list, name, isAdministrator)) throw failure(PrivacyCode.OPEN)
+        const [content, count] = [Buffer.alloc(SecretSize), Buffer.alloc(4)]
+        must(kernel.ReadFile(handle, content, content.length, count, null))
+        return content.toString("utf8", 0, count.readUInt32LE())
+      } finally {
+        kernel.CloseHandle(handle)
+      }
     },
     create: (path: string, kind: PrivacyKind) =>
       using(parse(AccessListOf(kind, user)), (security) => {
@@ -132,12 +181,17 @@ const open = () => {
       }),
     /** What a folder holds already gets the same, apart from rights that it was given itself. */
     close: (path: string, kind: PrivacyKind) =>
-      using(parse(AccessListOf(kind, user)), (security) => {
+      using(parse(`O:${user}${AccessListOf(kind, user)}`), (security) => {
         const list = address((out) =>
           must(advapi.GetSecurityDescriptorDacl(security, Buffer.alloc(4), out, Buffer.alloc(4)))
         )
-        const what = (Information.DACL | Information.PROTECTED) >>> 0
-        zero(advapi.SetNamedSecurityInfoW(wide(LongPath(path)), FileObject, what, 0, 0, list, 0))
+        // Only when it must be, since not everybody who may change the list may also take the file.
+        const isTrusted = IsTrustedOwner(listOf(path), name, isAdministrator)
+        const owner = isTrusted
+          ? 0
+          : address((out) => must(advapi.GetSecurityDescriptorOwner(security, out, Buffer.alloc(4))))
+        const what = (Information.DACL | Information.PROTECTED | (isTrusted ? 0 : Information.OWNER)) >>> 0
+        zero(advapi.SetNamedSecurityInfoW(wide(LongPath(path)), FileObject, what, owner, 0, list, 0))
       })
   }
 }
@@ -154,6 +208,7 @@ const verify = (path: string) => {
 /** Steps for `privacy.bun.adapter.ts`. Each throws an error with a `code`. */
 export const WindowsAccess = {
   isClosed: async (path: string) => own().isClosed(path),
+  read: async (path: string) => own().read(path),
   create: async (path: string, kind: PrivacyKind) => {
     own().create(path, kind)
     try {

@@ -379,7 +379,7 @@ The lock is one the kernel drops when its process dies, taken through
 exclusive lock keeps nobody out. A file with a process id cannot be judged stale in a container, where
 every id is 1. Everything in the directory is private from its first byte, whatever the umask or the folder above says.
 Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
-`master.key` that another user owns cannot be closed. Find3r starts all the same, because refusing would lock people out
+`master.key` that another user owns cannot be closed. On macOS and Linux Find3r starts all the same, because refusing would lock people out
 after an update, and logs the command that repairs it. The app cannot show that without a new warning in the contract. The
 directory itself stays as the user made it and shows only our own fixed names.
 
@@ -390,6 +390,13 @@ and takes nothing over from the folder above.
 - **`chmod` never counts as proof on Windows.** Measured there: every mode reads 666 or 444, and `chmod` only sets the
   mark "read-only". So the list is read back from the disk and judged (`IsClosedList` in
   [`access-list.adapter.ts`](server/adapter/access-list.adapter.ts)), and whatever the judge does not know counts as open.
+- **The owner and the folder above count too.** An owner may change the list at any time, so it must be the user,
+  `SYSTEM` or, for one of them, the administrators, who own what an administrator makes. A list that takes over from the
+  folder above is only as closed as that one. Closing something therefore protects its list and takes it back from any
+  other owner. What apps put into our folders inherits from them and is not judged.
+- **On Windows a `master.key` that is not private is refused, a link too.** It is judged and read through one handle, or
+  somebody could exchange it in between. macOS and Linux read it all the same and only warn, as above: there a link is how
+  containers hand over a secret. Since a link was passed over in silence, they now warn when others can read its target.
 - **Files and folders are made with their list, not closed afterwards**, since a moment is enough to open a file. The
   content follows only after the check. A disk without owners, such as exFAT, accepts the list and ignores it, so what
   was made there is removed again and the write fails. A `master.key` that others can read is worse than no start.
@@ -455,6 +462,9 @@ systems are tested on any machine.
   name first. Windows never replaces one, so the claim itself would be in the way.
 - **A link is recognised before a file is opened.** Windows has no `O_NOFOLLOW`, and a junction needs no rights to make.
   Between the look and the opening somebody could still swap the file, which macOS and Linux rule out.
+- **Known limit: a folder above the target can be swapped for a junction during a transfer**, by another program of the
+  same user, which could write there anyway.
+- **Known limit: a part of a path longer than 255 characters is refused**, on Windows as on the Mac, and not shortened.
 
 ## Web app
 
@@ -550,7 +560,10 @@ only call them and the scripts in `deploy/`.
   own frozen dependencies and CLI — produces the exact Git tree hash of that commit. Any `package.json` version edit in
   a pull request or merge group (including a version decrease) that is not an exact generated increase fails `plan` in
   [`ci.bun.ts`](cmd/ci.bun.ts), and [`release.bun.ts`](cmd/release.bun.ts) enforces purity again on unpublished versions
-  on `main` (skipping replay for already-published versions) because `Gate` is optional today. Enforced by
+  on `main` (skipping replay for already-published versions) because `Gate` is optional today. `changeset version`
+  lists notes of one kind in the order it read their files, which differs between machines, and that made the plan
+  refuse v0.2.0 at random. So every step runs it through `Version` in [`git.bun.ts`](cmd/git.bun.ts), which sorts the
+  notes of the new version (`SortNote`); older versions keep their published order. Enforced by
   [`release.test.ts`](cmd/release.test.ts) and [`ci.test.ts`](cmd/ci.test.ts).
 - **Skipped versions never lose their notes.** Both the GitHub release notes (`NOTES.md`) and the version pull request's
   body (`NoteOf` in [`release.ts`](cmd/release.ts)) include every `CHANGELOG.md` section above the newest published

@@ -47,10 +47,14 @@ export const SyncFolder = async (path: string) => {
   }
 }
 
-/** Writes every byte. One write call may take only a part. */
-export const WriteWhole = async (handle: FileHandle, byte: Uint8Array) => {
+/**
+ * Writes every byte. One write call may take only a part. `start` is where to begin in the file, otherwise where the
+ * handle stands.
+ */
+export const WriteWhole = async (handle: FileHandle, byte: Uint8Array, start?: number) => {
   for (let offset = 0; offset < byte.length;) {
-    offset += (await handle.write(byte, offset, byte.length - offset)).bytesWritten
+    const at = start === undefined ? null : start + offset
+    offset += (await handle.write(byte, offset, byte.length - offset, at)).bytesWritten
   }
 }
 
@@ -95,14 +99,17 @@ export const PlaceOver = async (temporary: string, path: string, check: () => Pr
       await fs.rename(temporary, path)
     })
   // Windows replaces no read-only file. Elsewhere the folder alone decides.
-  const old = isWindows ? await fs.lstat(path).catch(() => undefined) : undefined
-  if (!old?.isFile() || (old.mode & 0o200) !== 0) return await place()
+  const look = () => fs.lstat(path, { bigint: true }).catch(() => undefined)
+  const old = isWindows ? await look() : undefined
+  if (!old?.isFile() || (old.mode & 0o200n) !== 0n) return await place()
   await check()
   await fs.chmod(path, 0o600)
   try {
     await place()
   } catch (error) {
-    await fs.chmod(path, LockedMode).catch(() => undefined)
+    // Another file may have come meanwhile, and nobody asked to lock that one.
+    const now = await look()
+    if (now?.ino === old.ino && now.dev === old.dev) await fs.chmod(path, LockedMode).catch(() => undefined)
     throw error
   }
 }
