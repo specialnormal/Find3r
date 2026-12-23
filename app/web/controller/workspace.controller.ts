@@ -1,5 +1,5 @@
-import { Schema } from "effect"
-import { UiSchema } from "effect/ui"
+import { Effect, Queue, Schema, Stream } from "effect"
+import { Mount, UiSchema } from "effect/ui"
 import { Html, HtmlSubscription } from "effect/ui/html"
 import { ToasterRelay, ToastProvider } from "effect/ui/kit"
 
@@ -12,6 +12,7 @@ import { Files } from "./files.controller"
 import { Glyph, GlyphIcon } from "./icon.controller"
 import { JobPanel } from "./job.controller"
 import { Info, Look } from "./look.controller"
+import { Option } from "./option.controller"
 import { SheetHost } from "./sheet.controller"
 import { Sidebar } from "./sidebar.controller"
 import { Toolbar } from "./toolbar.controller"
@@ -31,6 +32,25 @@ interface Side {
 }
 const isOpen = ({ narrow, seen, sidebar }: Side, finder: FinderModel) =>
   sidebar && (!narrow || seen === visitOf(finder))
+
+/**
+ * Whether Option is down while something is dragged. A drop does not tell which keys are held, and no key event comes
+ * during a drag, so this listens to the drag itself, before any folder takes it.
+ */
+export const WatchCopy = Mount.makeStream("WatchCopy", {}, (node: HTMLElement) =>
+  Stream.callback<boolean>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const tell = ({ altKey }: DragEvent) => {
+          Queue.offerUnsafe(queue, altKey)
+        }
+        node.addEventListener("dragover", tell, { capture: true })
+        return tell
+      }),
+      (tell) => Effect.sync(() => node.removeEventListener("dragover", tell, { capture: true }))
+    )
+  ).pipe(Stream.changes)
+)
 
 /** The window: sidebar, toolbar, files, path and status bars, and everything that opens over them. */
 export const Workspace = Html.component({
@@ -65,68 +85,72 @@ export const Workspace = Html.component({
     return ToastProvider(h, {
       props: { limit: 3 },
       view: (toast) =>
-        h.div.class("window", sidebar && "with-sidebar", narrow && "narrow").children(
-          ToasterRelay(h, {}),
-          sidebar && narrow && h.div.class("scrim").on("click", Local.ClosedSidebar()),
-          sidebar && Sidebar(h, { key: "sidebar" }),
-          h.main
-            .key("main")
-            .class("main")
-            .children(
-              Toolbar(h, { props: { sidebar }, onEmit: { ToggledSidebar: () => Local.ToggledSidebar() } }),
-              h.div.class("stage").children(
-                pane
-                  ? Files(h, { key: "files" })
-                  : h.div
-                      .key("welcome")
-                      .class("welcome")
-                      .children(
-                        h.span.class("gate-mark").children(GlyphIcon(h, Glyph.BUCKET)),
-                        h.h2(empty ? `Welcome to ${ProductName}` : "Choose a bucket"),
-                        h.p(
-                          empty
-                            ? "Add an S3 remote to see its buckets and files here."
-                            : "Open a bucket in the sidebar to see its files."
+        h.div
+          .class("window", sidebar && "with-sidebar", narrow && "narrow")
+          .onMount(WatchCopy().pipe(Mount.map((copy) => FinderMessage.HeldCopy({ copy }))))
+          .children(
+            ToasterRelay(h, {}),
+            sidebar && narrow && h.div.class("scrim").on("click", Local.ClosedSidebar()),
+            sidebar && Sidebar(h, { key: "sidebar" }),
+            h.main
+              .key("main")
+              .class("main")
+              .children(
+                Toolbar(h, { props: { sidebar }, onEmit: { ToggledSidebar: () => Local.ToggledSidebar() } }),
+                h.div.class("stage").children(
+                  pane
+                    ? Files(h, { key: "files" })
+                    : h.div
+                        .key("welcome")
+                        .class("welcome")
+                        .children(
+                          h.span.class("gate-mark").children(GlyphIcon(h, Glyph.BUCKET)),
+                          h.h2(empty ? `Welcome to ${ProductName}` : "Choose a bucket"),
+                          h.p(
+                            empty
+                              ? "Add an S3 remote to see its buckets and files here."
+                              : "Open a bucket in the sidebar to see its files."
+                          ),
+                          empty &&
+                            h.button
+                              .class("button", "primary")
+                              .attrs({ type: "button" })
+                              .on("click", FinderMessage.AskedRemote({ remote: null }))
+                              .children("Add Remote…")
                         ),
-                        empty &&
-                          h.button
-                            .class("button", "primary")
-                            .attrs({ type: "button" })
-                            .on("click", FinderMessage.AskedRemote({ remote: null }))
-                            .children("Add Remote…")
-                      ),
-                Look(h, { key: "look" }),
-                JobPanel(h, { key: "panel" })
+                  Look(h, { key: "look" }),
+                  JobPanel(h, { key: "panel" })
+                ),
+                Footer(h, {})
               ),
-              Footer(h, {})
-            ),
-          SheetHost(h, {}),
-          Info(h, {}),
-          // The browser saves what these answer. Their address never opens as a page.
-          h.div
-            .attrs({ hidden: "" })
-            .children(
-              finder.download.map(({ id, url }) =>
-                h.iframe.key(String(id)).attrs({ src: url, title: "Download", tabindex: "-1" })
+            SheetHost(h, {}),
+            Info(h, {}),
+            Option(h, {}),
+            // The browser saves what these answer. Their address never opens as a page.
+            h.div
+              .attrs({ hidden: "" })
+              .children(
+                finder.download.map(({ id, url }) =>
+                  h.iframe.key(String(id)).attrs({ src: url, title: "Download", tabindex: "-1" })
+                )
+              ),
+            toast
+              .viewport(h.div.class("toast-list"))
+              .children(
+                toast.toasts.map((one) =>
+                  toast
+                    .root({ element: h.div.key(one.id).class("toast"), toast: one })
+                    .children(
+                      toast.title({ element: h.p.class("toast-title"), toast: one }).children(one.title),
+                      one.description !== undefined &&
+                        toast.description({ element: h.p.class("toast-text"), toast: one }).children(one.description),
+                      toast
+                        .close({ element: h.button.class("quiet").attrs({ "aria-label": "Dismiss" }), toast: one })
+                        .children(GlyphIcon(h, Glyph.CLOSE))
+                    )
+                )
               )
-            ),
-          toast
-            .viewport(h.div.class("toast-list"))
-            .children(
-              toast.toasts.map((one) =>
-                toast
-                  .root({ element: h.div.key(one.id).class("toast"), toast: one })
-                  .children(
-                    toast.title({ element: h.p.class("toast-title"), toast: one }).children(one.title),
-                    one.description !== undefined &&
-                      toast.description({ element: h.p.class("toast-text"), toast: one }).children(one.description),
-                    toast
-                      .close({ element: h.button.class("quiet").attrs({ "aria-label": "Dismiss" }), toast: one })
-                      .children(GlyphIcon(h, Glyph.CLOSE))
-                  )
-              )
-            )
-        )
+          )
     })
   }
 })

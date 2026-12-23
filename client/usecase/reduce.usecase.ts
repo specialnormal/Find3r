@@ -2,7 +2,7 @@ import { Equal, Schema } from "effect"
 import { Command, Component } from "effect/ui"
 import { HtmlFiles } from "effect/ui/html"
 
-import { SearchScope, ViewMode } from "@/client/config/finder.config"
+import { PaneConfig, SearchScope } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
 import { CancelJob, DismissJob, PlanJob, ResolveJob, ResumeJob, StartJob } from "@/client/repository/job.repository"
 import {
@@ -20,7 +20,8 @@ import { CreateFolder } from "@/client/repository/object.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
 import { DescribeUpload } from "@/client/repository/upload.repository"
 import { JobAction, JobState } from "@/shared/config/job.config"
-import { ListingLimit, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
+import { ListingLimit, ListingPhase, RowKind, SortOrder } from "@/shared/config/listing.config"
+import { DefaultOrder, ViewMode } from "@/shared/config/look.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobRequest } from "@/shared/dto/job.dto"
 import { EntryName, IsAddressable, ObjectKey } from "@/shared/dto/key.dto"
@@ -31,6 +32,7 @@ import type { UploadId } from "@/shared/dto/upload.dto"
 
 import { CanDo } from "./action.usecase"
 import { FailureDetail, FailureText, type FinderFailure } from "./failure.usecase"
+import { LaneOf, PageOf, SectionIn } from "./grid.usecase"
 import { NeedConfirm } from "./job.usecase"
 import { StepFrom } from "./keyboard.usecase"
 import {
@@ -39,8 +41,11 @@ import {
   Notify,
   PrepareJob,
   RenewUpload,
-  SaveDesk,
+  RestFolder,
+  Reconnect,
+  SaveLook,
   SaveObject,
+  SavePlace,
   SettleSearch,
   type RecallDesk
 } from "./order.usecase"
@@ -50,17 +55,23 @@ import {
   DropNeed,
   DropStale,
   FolderTarget,
+  IsLoading,
+  LiveListing,
   MakePane,
+  PaneState,
   PutWindow,
   RowAt,
   RowCount,
   RowNow,
   RowsBetween,
   SearchTarget,
+  Sleep,
   type Pane
 } from "./pane.usecase"
 import { Above, CurrentPlace, Forget, Go, Inside, SamePlace, Trail, Visit } from "./place.usecase"
+import { VisibleOf } from "./section.usecase"
 import {
+  ChoiceCount,
   Freeze,
   IsChosen,
   NoChoice,
@@ -77,6 +88,7 @@ import {
   ActivePlace,
   FinderMessage,
   IsSearching,
+  LookOf,
   RefOf,
   Seek,
   Sheet,
@@ -102,13 +114,15 @@ export type FinderService =
   | OpenListing
   | PlanJob
   | RecallDesk
+  | Reconnect
   | RefreshListing
   | ReleaseSelection
   | RemoveRemote
   | ResolveJob
   | ResumeJob
-  | SaveDesk
+  | SaveLook
   | SaveObject
+  | SavePlace
   | SendUpload
   | StartJob
 
@@ -150,18 +164,28 @@ const openAt = (model: FinderModel, at: number): Order[] => {
   ]
 }
 
-/** Shows these targets, keeping panes that are already open so that columns do not blink. */
-const show = (model: FinderModel, target: ReadonlyArray<ListingTarget>, active: number): Next => {
-  let { serial } = model
-  const fresh: number[] = []
-  const pane = target.map((one, index) => {
-    const old = model.pane.find((item) => Equal.equals(item.target, one))
-    if (old && old.problem === null && (old.listing?.arrangement.filter ?? "") === "") return old
-    fresh.push(index)
-    return MakePane(++serial, one)
+/** Brings listings in line with the arrangement their pane should have now. */
+const conform = (model: FinderModel, only?: number): Order[] =>
+  model.pane.flatMap((pane, at) => {
+    const listing = LiveListing(pane)
+    const wanted = arrangementAt(model, at)
+    if (!listing || (only !== undefined && at !== only) || Equal.equals(listing.arrangement, wanted)) return []
+    const { listingId } = listing
+    return Command.match(ArrangeListing.make({ listingId, arrangement: wanted }), {
+      onSuccess: (changed) => FinderMessage.ChangedListing({ listing: changed }),
+      onFailure: (failure) =>
+        failure._tag === "ListingExpired" ? FinderMessage.LostListing({ listingId }) : complain(failure)
+    })
   })
-  const next = { ...model, pane, active, serial }
-  return [next, fresh.flatMap((at) => openAt(next, at))]
+
+/** Shows these targets, keeping panes that are already there so that columns do not blink. `tidy` opens the new ones. */
+const show = (model: FinderModel, target: ReadonlyArray<ListingTarget>, active: number): FinderModel => {
+  let { serial } = model
+  const pane = target.map((one) => {
+    const old = model.pane.find((item) => Equal.equals(item.target, one))
+    return old && old.problem === null && (old.listing?.arrangement.filter ?? "") === "" ? old : MakePane(++serial, one)
+  })
+  return { ...model, pane, active, serial }
 }
 
 const rest = {
@@ -178,20 +202,20 @@ const rest = {
 /** Goes to a folder. `wanted` names a row to select there. */
 const go = (model: FinderModel, location: Location, wanted: ObjectKey | null = null): Next => {
   const target = model.mode === ViewMode.COLUMN ? Trail(location).map(FolderTarget) : [FolderTarget(location)]
-  return then(
+  return seekWanted(
     show(
       {
         ...model,
         ...rest,
         wanted,
+        room: PaneConfig.LIVE,
         history: Visit(model.history, location),
         search: { ...model.search, text: "" },
         arrangement: { ...model.arrangement, filter: "" }
       },
       target,
       target.length - 1
-    ),
-    seekWanted
+    )
   )
 }
 
@@ -211,9 +235,15 @@ const travel = (model: FinderModel, by: -1 | 1): Next => {
     : stay(model)
 }
 
+/** The active pane's listing, while the server knows it. */
+const openListing = (model: FinderModel): Listing | null => {
+  const pane = ActivePane(model)
+  return pane ? LiveListing(pane) : null
+}
+
 /** Whether an answer is about the rows as they are now. */
 const isCurrent = (model: FinderModel, { listingId, revision }: Pick<Listing, "listingId" | "revision">) => {
-  const listing = ActivePane(model)?.listing
+  const listing = openListing(model)
   return listing?.listingId === listingId && listing.revision === revision
 }
 
@@ -233,7 +263,7 @@ const inquire = (model: FinderModel, seek: Seek | null) => {
 
 /** Looks for a row in order to select it. */
 const pursue = (model: FinderModel, seek: Seek): Next => {
-  const listing = ActivePane(model)?.listing
+  const listing = openListing(model)
   if (!listing) return stay(model)
   const { listingId, revision } = listing
   const next = inquire(model, seek)
@@ -251,7 +281,7 @@ const pursue = (model: FinderModel, seek: Seek): Next => {
 
 const seekWanted = (model: FinderModel): Next => {
   const { wanted } = model
-  return wanted !== null && ActivePane(model)?.listing
+  return wanted !== null && openListing(model)
     ? pursue({ ...model, wanted: null }, Seek.cases.Key.make({ key: wanted }))
     : stay(model)
 }
@@ -263,25 +293,37 @@ const reveal = (model: FinderModel, index: number, top = false): FinderModel => 
   reveal: { id: (model.reveal?.id ?? 0) + 1, index, top }
 })
 
-/** In column view a selected folder opens beside its parent, and anything else closes the columns after it. */
-const unfold = (model: FinderModel): Next => {
+/**
+ * In column view a selected folder opens beside its parent, and anything else closes the columns after it. The keyboard
+ * passes many folders on its way, so there one opens only after a rest, unless it is open already.
+ */
+const unfold = (model: FinderModel, quick: boolean): Next => {
   const place = ActivePlace(model)
   if (model.mode !== ViewMode.COLUMN || !place || IsSearching(model)) return stay(model)
+  const { active } = model
   const row = OnlyRow(model.choice)
-  const target = model.pane.slice(0, model.active + 1).map((pane) => pane.target)
-  const kept = { ...model, history: Visit(model.history, place) }
-  return row?.kind === RowKind.FOLDER && row.addressable
-    ? show(kept, [...target, FolderTarget(Inside(place, row))], model.active)
-    : [{ ...kept, pane: kept.pane.slice(0, target.length) }, []]
+  const upTo = (end: number) => ({
+    ...model,
+    history: Visit(model.history, place),
+    pane: model.pane.slice(0, end)
+  })
+  const child = row?.kind === RowKind.FOLDER && row.addressable ? FolderTarget(Inside(place, row)) : undefined
+  if (!child) return stay(upTo(active + 1))
+  if (Equal.equals(model.pane[active + 1]?.target, child)) return stay(upTo(active + 2))
+  const kept = upTo(active + 1)
+  return quick
+    ? stay(show(kept, [...kept.pane.map(({ target }) => target), child], active))
+    : [kept, [RestFolder.make()]]
 }
 
-const choose = (model: FinderModel, choice: Choice): Next =>
-  unfold({ ...model, choice, quest: null, awaited: null, rename: null })
+const choose = (model: FinderModel, choice: Choice, quick = false): Next =>
+  unfold({ ...model, choice, quest: null, awaited: null, rename: null }, quick)
 
 /** Asks for exactly the rows listed here. The server may have read more by now, and those nobody has seen. */
 const freeze = (model: FinderModel, pane: Pane, range: { readonly start: number; readonly end: number }): Next => {
-  if (!pane.listing) return stay(model)
-  const { listingId, revision } = pane.listing
+  const listing = LiveListing(pane)
+  if (!listing) return stay(model)
+  const { listingId, revision } = listing
   const next = inquire(model, null)
   const quest = next.quest.id
   return [
@@ -295,7 +337,7 @@ const freeze = (model: FinderModel, pane: Pane, range: { readonly start: number;
   ]
 }
 
-const pickAt = (model: FinderModel, index: number, extend: boolean): Next => {
+const pickAt = (model: FinderModel, index: number, extend: boolean, quick = false): Next => {
   const pane = ActivePane(model)
   if (!pane) return stay(model)
   if (extend) {
@@ -303,7 +345,7 @@ const pickAt = (model: FinderModel, index: number, extend: boolean): Next => {
     const range = { start: Math.min(anchor, index), end: Math.max(anchor, index) + 1 }
     const row =
       range.end - range.start <= ListingLimit.SELECTION ? RowsBetween(pane, range.start, range.end) : undefined
-    if (row) return choose(model, PickRange({ ...model.choice, anchor }, row, index))
+    if (row) return choose(model, PickRange({ ...model.choice, anchor }, row, index), quick)
     return freeze({ ...model, choice: { ...model.choice, anchor, cursor: index } }, pane, range)
   }
   const row = RowNow(pane, index)
@@ -326,31 +368,48 @@ const selectAll = (model: FinderModel): Next => {
 }
 
 /** Makes a pane the active one. Leaving a column ends its filter and its selection. */
-const enter = (model: FinderModel, at: number): FinderModel =>
-  at === model.active || !model.pane[at] ? model : { ...model, ...rest, active: at }
+const enter = (model: FinderModel, at: number): Next => {
+  if (at === model.active || !model.pane[at]) return stay(model)
+  const next = {
+    ...model,
+    ...rest,
+    active: at,
+    search: { ...model.search, text: "" },
+    arrangement: { ...model.arrangement, filter: "" }
+  }
+  return [next, model.arrangement.filter === "" ? [] : conform(next)]
+}
+
+/** Right goes into the selected folder, which opens at once for that. */
+const deeper = (model: FinderModel): Next => {
+  if (ChoiceCount(model.choice) === 0) return goAt(model, 0)
+  if (OnlyRow(model.choice)?.kind !== RowKind.FOLDER) return stay(model)
+  return then(unfold(model, true), (next) => {
+    const child = next.pane[next.active + 1]
+    if (!child || child.state === PaneState.FAILED) return stay(next)
+    if (RowCount(child) > 0) return then(enter(next, next.active + 1), (inner) => goAt(inner, 0))
+    // Still on its way: its first row is selected once it is there.
+    return IsLoading(child) ? then(enter(next, next.active + 1), (inner) => stay({ ...inner, awaited: 0 })) : stay(next)
+  })
+}
+
+const shallower = (model: FinderModel): Next => {
+  const place = ActivePlace(model)
+  if (!place || model.active === 0) return stay(model)
+  return then(enter(model, model.active - 1), (next) => seekWanted({ ...next, wanted: ObjectKey.make(place.prefix) }))
+}
 
 const step = (model: FinderModel, message: { readonly step: Step; readonly extend: boolean }): Next => {
   const pane = ActivePane(model)
   if (!pane) return stay(model)
-  if (model.mode === ViewMode.COLUMN) {
-    if (message.step === Step.RIGHT) {
-      const next = model.pane[model.active + 1]
-      return next && RowCount(next) > 0 ? goAt(enter(model, model.active + 1), 0) : stay(model)
-    }
-    if (message.step === Step.LEFT) {
-      const place = ActivePlace(model)
-      const parent = model.pane[model.active - 1]
-      if (!place || !parent) return stay(model)
-      const back = { ...enter(model, model.active - 1), wanted: ObjectKey.make(place.prefix) }
-      return seekWanted(back)
-    }
+  if (model.mode === ViewMode.COLUMN && !IsSearching(model)) {
+    if (message.step === Step.RIGHT) return deeper(model)
+    if (message.step === Step.LEFT) return shallower(model)
   }
-  const lane = model.mode === ViewMode.ICON ? model.grid.lane : 1
   const index = StepFrom(model.choice.cursor, message.step, {
     mode: model.mode,
-    count: RowCount(pane),
-    lane,
-    line: model.grid.line
+    section: SectionIn(model, pane),
+    page: PageOf(model)
   })
   return index === undefined ? stay(model) : goAt(model, index, message.extend)
 }
@@ -463,7 +522,7 @@ const onUpload = (model: FinderModel, uploadId: UploadId, event: UploadEvent): N
 const changeMode = (model: FinderModel, mode: ViewMode): Next => {
   const pane = ActivePane(model)
   if (mode === model.mode) return stay(model)
-  const next = { ...model, mode, reveal: null, rename: null }
+  const next = { ...model, mode, reveal: null }
   if (!pane) return stay(next)
   const place = pane.target.location
   if (IsSearching(model) || mode !== ViewMode.COLUMN) {
@@ -472,29 +531,18 @@ const changeMode = (model: FinderModel, mode: ViewMode): Next => {
     return stay(cursor === null ? alone : reveal(alone, cursor))
   }
   const trail = Trail(place).map(FolderTarget)
-  return then(show(next, trail, trail.length - 1), unfold)
+  return unfold(show(next, trail, trail.length - 1), true)
 }
 
-const arrange = (model: FinderModel, arrangement: Arrangement): Next => {
+const arrange = (model: FinderModel, change: Partial<Arrangement>): Next => {
+  const arrangement = { ...model.arrangement, ...change }
+  if (Equal.equals(arrangement, model.arrangement)) return stay(model)
   const next = {
     ...model,
     arrangement,
     pane: model.pane.map((pane, at) => (at === model.active ? { ...pane, first: 0 } : pane))
   }
-  return [
-    model.choice.row.length === 0 ? reveal(next, 0, true) : next,
-    next.pane.flatMap(({ listing }, at) => {
-      const wanted = arrangementAt(next, at)
-      if (!listing || Equal.equals(listing.arrangement, wanted)) return []
-      return Command.match(ArrangeListing.make({ listingId: listing.listingId, arrangement: wanted }), {
-        onSuccess: (changed) => FinderMessage.ChangedListing({ listing: changed }),
-        onFailure: (failure) =>
-          failure._tag === "ListingExpired"
-            ? FinderMessage.LostListing({ listingId: listing.listingId })
-            : complain(failure)
-      })
-    })
-  ]
+  return [ChoiceCount(model.choice) === 0 ? reveal(next, 0, true) : next, conform(next)]
 }
 
 const filterOf = (model: FinderModel) =>
@@ -502,10 +550,7 @@ const filterOf = (model: FinderModel) =>
 
 /** Applies the search field: a filter works on loaded rows at once, a prefix search waits for a pause in typing. */
 const search = (model: FinderModel): Next => {
-  const next = arrange(
-    { ...model, choice: NoChoice, quest: null, awaited: null },
-    { ...model.arrangement, filter: filterOf(model) }
-  )
+  const next = arrange({ ...model, choice: NoChoice, quest: null, awaited: null }, { filter: filterOf(model) })
   return IsSearching(model) || model.search.scope === SearchScope.PREFIX ? also(next, SettleSearch.make()) : next
 }
 
@@ -513,7 +558,7 @@ const settle = (model: FinderModel): Next => {
   const place = ActivePlace(model)
   if (!place) return stay(model)
   if (model.search.scope === SearchScope.PREFIX && model.search.text !== "") {
-    return show({ ...model, ...rest }, [SearchTarget(place, model.search.text)], 0)
+    return stay(show({ ...model, ...rest }, [SearchTarget(place, model.search.text)], 0))
   }
   if (!IsSearching(model)) return stay(model)
   const { search: kept } = model
@@ -522,10 +567,28 @@ const settle = (model: FinderModel): Next => {
 
 // ---- Actions
 
+const reload = (model: FinderModel, at: number): Next => {
+  const pane = model.pane[at]
+  if (!pane) return stay(model)
+  const listing = LiveListing(pane)
+  // `tidy` opens a pane that sleeps where it should not.
+  if (!listing) return stay(pane.state === PaneState.FAILED ? edit(model, at, Sleep) : model)
+  const { listingId } = listing
+  return [
+    model,
+    [
+      Command.match(RefreshListing.make({ listingId }), {
+        onSuccess: (changed) => FinderMessage.ChangedListing({ listing: changed }),
+        onFailure: (failure) =>
+          failure._tag === "ListingExpired" ? FinderMessage.LostListing({ listingId }) : complain(failure)
+      })
+    ]
+  ]
+}
+
 const act = (model: FinderModel, action: Action): Next => {
   if (!CanDo(model, action)) return stay(model)
   const place = ActivePlace(model)
-  const pane = ActivePane(model)
   const only = OnlyRow(model.choice)
   switch (action) {
     case Action.OPEN:
@@ -541,17 +604,11 @@ const act = (model: FinderModel, action: Action): Next => {
     case Action.FORWARD:
       return travel(model, 1)
     case Action.RENAME:
-      return stay(only ? { ...model, rename: { row: only, problem: null } } : model)
+      return stay(only ? { ...model, rename: { row: only, name: only.name, problem: null } } : model)
     case Action.LOOK:
       return stay({ ...model, looking: !model.looking })
     case Action.INFO:
-      if (!place) return stay(model)
-      return stay({
-        ...model,
-        info: only
-          ? RefOf(place, only)
-          : { remoteId: place.remoteId, bucket: place.bucket, key: ObjectKey.make(place.prefix) }
-      })
+      return stay({ ...model, info: !model.info })
     case Action.NEW_FOLDER:
       return stay({ ...model, sheet: Sheet.cases.Folder.make({ busy: false, problem: null }) })
     case Action.DELETE: {
@@ -566,30 +623,23 @@ const act = (model: FinderModel, action: Action): Next => {
       return paste(model, "Move")
     case Action.DOWNLOAD:
       return [model, place ? model.choice.row.map((row) => SaveObject.make({ ref: RefOf(place, row) })) : []]
-    case Action.REFRESH: {
-      if (!pane?.listing) return [model, openAt(model, model.active)]
-      const { listingId } = pane.listing
-      return [
-        model,
-        [
-          Command.match(RefreshListing.make({ listingId }), {
-            onSuccess: (listing) => FinderMessage.ChangedListing({ listing }),
-            onFailure: (failure) =>
-              failure._tag === "ListingExpired" ? FinderMessage.LostListing({ listingId }) : complain(failure)
-          })
-        ]
-      ]
-    }
+    case Action.REFRESH:
+      return reload(model, model.active)
     case Action.VIEW_ICON:
       return changeMode(model, ViewMode.ICON)
     case Action.VIEW_LIST:
       return changeMode(model, ViewMode.LIST)
     case Action.VIEW_COLUMN:
       return changeMode(model, ViewMode.COLUMN)
+    case Action.VIEW_GALLERY:
+      return changeMode(model, ViewMode.GALLERY)
+    case Action.VIEW_OPTION:
+      return stay({ ...model, option: !model.option })
     case Action.SELECT_ALL:
       return selectAll(model)
     case Action.CLEAR:
       if (model.looking) return stay({ ...model, looking: false })
+      if (model.option) return stay({ ...model, option: false })
       if (model.search.text !== "") return search({ ...model, search: { ...model.search, text: "" } })
       return choose(model, NoChoice)
     case Action.SEARCH:
@@ -609,10 +659,14 @@ const rename = (model: FinderModel, name: string): Next => {
   if (name === row.name) return stay({ ...model, rename: null })
   if (!Schema.is(EntryName)(name)) {
     const problem = name === "" ? "Enter a name." : "A name cannot contain “/” or be “.” or “..”."
-    return stay({ ...model, rename: { row, problem } })
+    return stay({ ...model, rename: { row, name, problem } })
   }
   return prepare({ ...model, rename: null }, JobRequest.cases.Rename.make({ source: RefOf(place, row), name }))
 }
+
+/** What takes the user away from a name being typed also takes that name, or gives it up when it is not one. */
+const leaveName = (model: FinderModel): Next =>
+  model.rename ? then(rename(model, model.rename.name), (next) => stay({ ...next, rename: null })) : stay(model)
 
 /** Whether the row is still where it was when it was clicked. */
 const isInPlace = (model: FinderModel, { key }: Row, index: number) => {
@@ -620,22 +674,45 @@ const isInPlace = (model: FinderModel, { key }: Row, index: number) => {
   return pane !== undefined && RowNow(pane, index)?.key === key
 }
 
+/** Goes where a click went: a name being typed is taken first, then the column under the pointer has the keyboard. */
+const visit = (model: FinderModel, at: number): Next => then(leaveName(model), (next) => enter(next, at))
+
+/** Lines are about to change their height, and with it their place. */
+const keepSight = (model: FinderModel): FinderModel =>
+  model.mode === ViewMode.ICON ? reveal(model, ActivePane(model)?.first ?? 0, true) : model
+
 /** Rows chosen by key alone, for when their offsets are not known. */
 const named = (row: ReadonlyArray<Row>): Choice => ({ row, frozen: null, anchor: null, cursor: null })
 
+const click = (model: FinderModel, message: Extract<FinderMessage, { readonly _tag: "ClickedRow" }>): Next => {
+  const { extend, index, row, toggle } = message
+  const inPlace = isInPlace(model, row, index)
+  if (extend && inPlace) return pickAt(model, index, true, true)
+  if (!toggle) return choose(model, inPlace ? PickRow(row, index) : named([row]), true)
+  // Whether a row that has moved is in a frozen selection is not known here.
+  if (!inPlace && model.choice.frozen) return stay(model)
+  const choice = ToggleRow(model.choice, row, index)
+  if (choice) return choose(model, inPlace ? choice : named(choice.row), true)
+  const detail = "Use Shift or Select All instead."
+  return [model, [Notify.make({ title: "This selection cannot grow one by one", detail })]]
+}
+
 /** After the rows changed places: offsets mean something else now, and a row being looked for is looked for again. */
 const resume = (model: FinderModel): Next =>
-  model.quest?.seek ? pursue(model, model.quest.seek) : stay({ ...model, awaited: null })
+  model.quest?.seek
+    ? pursue(model, model.quest.seek)
+    : // The first row is the first one in any order.
+      stay({ ...model, awaited: model.awaited === 0 ? 0 : null })
 
 const isWaiting = ({ state }: { readonly state: JobState }) => state === JobState.WAITING
 
 const respond = (model: FinderModel, message: FinderMessage): Next => {
   switch (message._tag) {
     case "Recalled": {
-      const { desk } = message
-      if (!desk) return stay(model)
-      const { field, mode, order, place } = desk
-      const next = { ...model, mode, arrangement: { ...model.arrangement, field, order } }
+      const { look, place } = message
+      const { detail, field, group, iconSize, itemInfo, order, view } = look
+      const arrangement = { ...model.arrangement, field, order, group }
+      const next = { ...model, mode: view, iconSize, itemInfo, detail, arrangement }
       return place && !ActivePlace(model) ? go(next, place) : stay(next)
     }
     case "ChangedRemote":
@@ -646,12 +723,11 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return stay({ ...model, status: message.status })
     case "ChangedConnection": {
       const { epoch, online } = message
-      const next = { ...model, online, epoch }
       // The server forgot what the old socket had open. A pane that could not open gets another chance too.
-      const again = model.pane.flatMap(({ problem }, at) =>
-        epoch > model.epoch && (model.epoch > 0 || problem !== null) ? [at] : []
+      const pane = model.pane.map((one) =>
+        epoch > model.epoch && (model.epoch > 0 || one.problem !== null) ? Sleep(one) : one
       )
-      return [next, again.flatMap((at) => openAt(next, at))]
+      return stay({ ...model, online, epoch, pane })
     }
     // The component passes this on to the session.
     case "Expired":
@@ -661,76 +737,75 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const place = ActivePlace(model)
       return place && SamePlace(place, message.location) && !IsSearching(model)
         ? stay(model)
-        : go(model, message.location)
+        : then(leaveName(model), (next) => go(next, message.location))
     }
     case "Acted":
-      return act(model, message.action)
+      return then(leaveName(model), (next) => act(next, message.action))
     case "Stepped":
       return step(model, message)
     case "Typed": {
-      if (!ActivePane(model)?.listing) return stay(model)
+      if (!openListing(model)) return stay(model)
       const typed = model.typed + message.text
       return also(pursue({ ...model, typed }, Seek.cases.Name.make({ name: typed })), ForgetTyping.make())
     }
     case "ForgotTyping":
       return stay({ ...model, typed: "" })
-    case "ClickedRow": {
-      const next = enter(model, message.pane)
-      const { index, row } = message
-      const inPlace = isInPlace(next, row, index)
-      if (message.extend && inPlace) return pickAt(next, index, true)
-      if (!message.toggle) return choose(next, inPlace ? PickRow(row, index) : named([row]))
-      // Whether a row that has moved is in a frozen selection is not known here.
-      if (!inPlace && next.choice.frozen) return stay(next)
-      const choice = ToggleRow(next.choice, row, index)
-      return choice && !inPlace
-        ? choose(next, named(choice.row))
-        : choice
-          ? choose(next, choice)
-          : also(
-              stay(next),
-              Notify.make({
-                title: "This selection cannot grow one by one",
-                detail: "Use Shift or Select All instead."
-              })
-            )
-    }
+    case "ClickedRow":
+      return then(visit(model, message.pane), (next) => click(next, message))
     case "OpenedRow":
-      return then(choose(enter(model, message.pane), PickRow(message.row, message.index)), (next) =>
-        act(next, Action.OPEN)
+      return then(visit(model, message.pane), (next) =>
+        then(choose(next, PickRow(message.row, message.index), true), (picked) => act(picked, Action.OPEN))
       )
-    case "PointedRow": {
-      const next = enter(model, message.pane)
-      const { index, row } = message
-      const inPlace = isInPlace(next, row, index)
-      if (IsChosen(next.choice, row, index) && (inPlace || !next.choice.frozen)) return stay(next)
-      return choose(next, inPlace ? PickRow(row, index) : named([row]))
-    }
+    case "PointedRow":
+      return then(visit(model, message.pane), (next) => {
+        const { index, row } = message
+        const inPlace = isInPlace(next, row, index)
+        if (IsChosen(next.choice, row, index) && (inPlace || !next.choice.frozen)) return stay(next)
+        return choose(next, inPlace ? PickRow(row, index) : named([row]), true)
+      })
     case "ClickedBlank":
-      return choose(enter(model, message.pane), NoChoice)
+      return then(visit(model, message.pane), (next) => choose(next, NoChoice))
+    case "RestedFolder":
+      return unfold(model, true)
     case "Scrolled": {
       const { first, last, serial } = message
-      return stay({
-        ...model,
-        pane: model.pane.map((pane) => (pane.serial === serial ? { ...pane, first, last } : pane))
-      })
+      const at = model.pane.findIndex((pane) => pane.serial === serial)
+      const pane = model.pane[at]
+      if (!pane) return stay(model)
+      const section = SectionIn(model, pane)
+      const seen = section.lane === null ? { start: first, end: last + 1 } : VisibleOf(section, first, last)
+      return stay(seen ? edit(model, at, (old) => ({ ...old, first: seen.start, last: seen.end - 1 })) : model)
     }
-    case "Measured":
-      return stay({ ...model, grid: { lane: Math.max(message.lane, 1), line: Math.max(message.line, 1) } })
+    case "Measured": {
+      const { height, width } = message
+      const next = { ...model, size: { width, height } }
+      if (model.mode !== ViewMode.ICON || LaneOf(next) === LaneOf(model)) return stay(next)
+      // The rows are on other lines now. What was in sight stays there.
+      const first = ActivePane(model)?.first ?? 0
+      return stay(first > 0 ? reveal(next, first, true) : next)
+    }
     case "ChangedSort": {
       const { field, order } = model.arrangement
       const flipped = order === SortOrder.ASCENDING ? SortOrder.DESCENDING : SortOrder.ASCENDING
-      // Finder starts with the newest and the largest.
-      const first =
-        message.field === SortField.SIZE || message.field === SortField.MODIFIED
-          ? SortOrder.DESCENDING
-          : SortOrder.ASCENDING
       return arrange(model, {
-        ...model.arrangement,
         field: message.field,
-        order: field === message.field ? flipped : first
+        order: field === message.field ? flipped : DefaultOrder[message.field]
       })
     }
+    case "PickedSort": {
+      const { field } = message
+      return field === model.arrangement.field ? stay(model) : arrange(model, { field, order: DefaultOrder[field] })
+    }
+    case "PickedOrder":
+      return arrange(model, { order: message.order })
+    case "PickedGroup":
+      return arrange(model, { group: message.group })
+    case "PickedIconSize":
+      return stay(keepSight({ ...model, iconSize: message.iconSize }))
+    case "PickedItemInfo":
+      return stay(keepSight({ ...model, itemInfo: message.on }))
+    case "PickedDetail":
+      return stay({ ...model, detail: message.on })
     case "ChangedSearch":
       return search({ ...model, search: { ...model.search, text: message.text } })
     case "ChangedScope":
@@ -739,7 +814,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return settle(model)
 
     case "AskedMore": {
-      const listing = ActivePane(model)?.listing
+      const listing = openListing(model)
       if (!listing) return stay(model)
       const { listingId } = listing
       return [
@@ -754,18 +829,31 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       ]
     }
 
+    case "AskedRetry":
+      return reload(
+        model,
+        model.pane.findIndex(({ serial }) => serial === message.serial)
+      )
+    case "AskedReconnect":
+      return [model, [Reconnect.make()]]
+
     case "OpenedListing": {
+      const { listing } = message
       const at = model.pane.findIndex(({ serial }) => serial === message.serial)
-      // The user has already gone elsewhere.
-      if (at < 0) return [model, [Command.match(CloseListing.make({ listingId: message.listing.listingId }), quiet)]]
       const pane = model.pane[at]
-      const next = edit(model, at, (old) => Adopt(old, message.listing))
-      if (!pane || at !== model.active) return seekWanted(next)
-      return then(resume({ ...next, choice: Resettle(model.choice, pane, message.listing) }), seekWanted)
+      // The user has already gone elsewhere, and maybe so far that this column went to sleep again.
+      if (!pane || pane.state === PaneState.ASLEEP) {
+        return [model, [Command.match(CloseListing.make({ listingId: listing.listingId }), quiet)]]
+      }
+      const next = edit(model, at, (old) => ({ ...Adopt(old, listing), state: PaneState.LIVE }))
+      // Another sort or group may have been chosen while this was on its way.
+      const news: Next = [next, conform(next, at)]
+      if (at !== model.active) return news
+      return then(news, (open) => then(resume({ ...open, choice: Resettle(model.choice, pane, listing) }), seekWanted))
     }
     case "FailedListing": {
       const at = model.pane.findIndex(({ serial }) => serial === message.serial)
-      return stay(edit(model, at, (pane) => ({ ...pane, problem: message.text })))
+      return stay(edit(model, at, (pane) => ({ ...pane, state: PaneState.FAILED, problem: message.text })))
     }
     case "ChangedListing": {
       const { listing } = message
@@ -781,7 +869,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return also(resume(settled), ...(anchor ? [locate(listing, anchor.key)] : []))
     }
     case "LostListing":
-      return [model, openAt(model, paneOf(model, message.listingId))]
+      return stay(edit(model, paneOf(model, message.listingId), Sleep))
     case "LoadedWindow": {
       const next = edit(model, paneOf(model, message.window.listingId), (pane) => PutWindow(pane, message.window))
       return next.awaited === null ? stay(next) : pickAt({ ...next, awaited: null }, next.awaited, false)
@@ -826,6 +914,8 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     case "Failed":
       return [model, [Notify.make({ title: message.text, detail: message.detail })]]
 
+    case "HeldCopy":
+      return stay({ ...model, copying: message.copy })
     case "DroppedRow": {
       const place = ActivePlace(model)
       const source = sourceOf(model, place, model.choice)
@@ -833,7 +923,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const near = place.remoteId === message.target.remoteId && place.bucket === message.target.bucket
       if (near && place.prefix === message.target.prefix && !IsSearching(model)) return stay(model)
       // Like Finder: a drag moves within one volume and copies to another.
-      const tag = near && !message.copy ? "Move" : "Copy"
+      const tag = near && !model.copying ? "Move" : "Copy"
       return prepare(model, JobRequest.cases[tag].make({ source, target: message.target }))
     }
     case "PreparedJob": {
@@ -909,6 +999,8 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     case "ToggledPanel":
       return stay({ ...model, panel: message.open })
 
+    case "DraftedName":
+      return stay(model.rename ? { ...model, rename: { ...model.rename, name: message.name } } : model)
     case "SubmittedName":
       return rename(model, message.name)
     case "CanceledRename":
@@ -1081,7 +1173,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     case "SavedRemote": {
       const next = { ...model, sheet: null }
       // New credentials may open what the old ones could not.
-      return [next, next.pane.flatMap(({ problem }, at) => (problem === null ? [] : openAt(next, at)))]
+      return stay({ ...next, pane: next.pane.map((pane) => (pane.problem === null ? pane : Sleep(pane))) })
     }
     case "ConfirmedRemove": {
       const { sheet } = model
@@ -1113,7 +1205,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       }
       if (ActivePlace(model)?.remoteId !== remoteId) return stay(next)
       const place = CurrentPlace(next.history)
-      return place ? go(next, place) : stay({ ...next, ...rest, pane: [], active: 0, info: null })
+      return place ? go(next, place) : stay({ ...next, ...rest, pane: [], active: 0, info: false })
     }
     case "ClosedSheet":
       // Interrupting the count drops the plan on the server.
@@ -1121,7 +1213,9 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     case "ClosedLook":
       return stay({ ...model, looking: false })
     case "ClosedInfo":
-      return stay({ ...model, info: null })
+      return stay({ ...model, info: false })
+    case "ClosedOption":
+      return stay({ ...model, option: false })
   }
 }
 
@@ -1143,8 +1237,40 @@ const frozenOf = ({ choice, clipboard, sheet }: FinderModel) => {
   return held
 }
 
+/** The panes that may be live: those nearest to the active one. Of two as far away, the one on the right. */
+const nearest = ({ active, pane, room }: FinderModel): ReadonlySet<number> =>
+  new Set(
+    pane
+      .map((_, at) => at)
+      .toSorted((left, right) => Math.abs(left - active) - Math.abs(right - active) || right - left)
+      .slice(0, room)
+  )
+
+/**
+ * Opens panes that came near and puts those to sleep that are far away. When the server has no memory left for the active
+ * pane, one pane less may be live, and one less again each time it says so.
+ */
+const balance = (before: FinderModel, after: FinderModel): Next => {
+  const listing = openListing(after)
+  const crowded = listing?.phase === ListingPhase.CROWDED && listing !== openListing(before)
+  const room = crowded ? Math.max(Math.min(after.room, after.pane.length) - 1, 1) : after.room
+  const near = nearest({ ...after, room })
+  const settled = after.pane.every(({ state }, at) => near.has(at) !== (state === PaneState.ASLEEP))
+  if (settled && !crowded) return stay(after)
+  const wake = after.pane.flatMap(({ state }, at) => (near.has(at) && state === PaneState.ASLEEP ? [at] : []))
+  const pane = after.pane.map((one, at) => {
+    if (!near.has(at)) return one.state === PaneState.ASLEEP ? one : Sleep(one)
+    return one.state === PaneState.ASLEEP ? { ...one, state: PaneState.OPENING } : one
+  })
+  const next = { ...after, room, pane }
+  return [next, wake.flatMap((at) => openAt(next, at))]
+}
+
+const liveOf = ({ pane }: FinderModel) => pane.flatMap((one) => LiveListing(one)?.listingId ?? [])
+
 /** Keeps promises no single message should have to remember: rows on screen get loaded, and what is dropped is freed. */
-const tidy = (before: FinderModel, [after, order]: Next): Next => {
+const tidy = (before: FinderModel, result: Next): Next => {
+  const [after, order] = then(result, (next) => balance(before, next))
   const load: Order[] = []
   const pane = after.pane.map((old) => {
     const [next, need] = Ask(old)
@@ -1163,25 +1289,22 @@ const tidy = (before: FinderModel, [after, order]: Next): Next => {
   })
   const model = load.length === 0 ? after : { ...after, pane }
 
-  const open = new Set(model.pane.map(({ listing }) => listing?.listingId))
-  const close = before.pane.flatMap(({ listing }) =>
-    listing && !open.has(listing.listingId)
-      ? [Command.match(CloseListing.make({ listingId: listing.listingId }), quiet)]
-      : []
-  )
+  const open = new Set(liveOf(model))
+  // A new socket knows nothing of what the old one had open.
+  const close = (before.epoch === model.epoch ? liveOf(before) : [])
+    .filter((listingId) => !open.has(listingId))
+    .map((listingId) => Command.match(CloseListing.make({ listingId }), quiet))
   const held = frozenOf(model)
   const release = Array.from(frozenOf(before))
     .filter((manifestId) => !held.has(manifestId))
     .map((manifestId) => Command.match(ReleaseSelection.make({ manifestId }), quiet))
 
-  const deskOf = (state: FinderModel) => ({
-    place: ActivePlace(state) ?? null,
-    mode: state.mode,
-    field: state.arrangement.field,
-    order: state.arrangement.order
-  })
-  const desk = deskOf(model)
-  const save = Equal.equals(deskOf(before), desk) ? [] : [SaveDesk.make({ desk })]
+  const look = LookOf(model)
+  const place = ActivePlace(model) ?? null
+  const save = [
+    ...(Equal.equals(LookOf(before), look) ? [] : [SaveLook.make({ look })]),
+    ...(Equal.equals(ActivePlace(before) ?? null, place) ? [] : [SavePlace.make({ place })])
+  ]
   return [model, [...order, ...load, ...close, ...release, ...save]]
 }
 

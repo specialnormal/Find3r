@@ -13,6 +13,7 @@ import {
   IndexOf,
   IsLoading,
   MakePane,
+  PaneState,
   PutWindow,
   RowAt,
   RowsBetween,
@@ -43,9 +44,10 @@ const window = (offset: number, count: number, revision = 1, tag = "") => ({
   offset,
   row: row(offset, count, tag)
 })
-const opened = (rowCount: number) => Adopt(MakePane(1, target), listing(rowCount))
+const opened = (rowCount: number) => Adopt(live, listing(rowCount))
 const offsetOf = (pane: Pane) => Ask(pane)[1].map(({ offset }) => offset)
 const see = (pane: Pane, first: number, last: number): Pane => ({ ...pane, first, last })
+const live = { ...MakePane(1, target), state: PaneState.LIVE }
 
 it("asks for the visible window and its neighbours only", () => {
   const pane = see(opened(100_000), 50_000, 50_040)
@@ -60,7 +62,7 @@ it("asks for the visible window and its neighbours only", () => {
 })
 
 it("reads the last window again when more rows arrive", () => {
-  const pane = PutWindow(see(Adopt(MakePane(1, target), listing(150, 1, ListingPhase.LOADING)), 0, 30), window(0, 150))
+  const pane = PutWindow(see(Adopt(live, listing(150, 1, ListingPhase.LOADING)), 0, 30), window(0, 150))
   expect(offsetOf(pane)).toEqual([])
   expect(offsetOf(Adopt(pane, listing(400, 1, ListingPhase.LOADING)))).toEqual([0])
 })

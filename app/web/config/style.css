@@ -25,8 +25,6 @@
   --shadow:
     0 0 0 0.5px light-dark(rgb(0 0 0 / 0.22), rgb(255 255 255 / 0.18)),
     0 12px 34px light-dark(rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.55));
-  --row: 24px;
-  --icon-width: 116px;
   --ease: cubic-bezier(0.2, 0.8, 0.3, 1);
   font:
     13px/1.35 -apple-system,
@@ -472,6 +470,28 @@ button {
   background: var(--accent);
   color: #fff;
 }
+.pick {
+  display: contents;
+}
+.pick-button {
+  width: auto;
+  padding: 0 5px 0 7px;
+  grid-auto-flow: column;
+  gap: 2px;
+}
+.pick-more {
+  display: grid;
+  rotate: 90deg;
+  opacity: 0.6;
+}
+.pick-more .glyph {
+  width: 9px;
+  height: 9px;
+  stroke-width: 2;
+}
+.look-tools {
+  gap: 2px;
+}
 .title {
   flex: 1;
   font-size: 15px;
@@ -540,6 +560,9 @@ button {
 }
 
 /* Files */
+.later {
+  color: var(--dim);
+}
 .files-frame {
   display: flex;
   min-height: 0;
@@ -720,15 +743,28 @@ button {
   background: var(--hover);
 }
 
+/* The header of a group is as tall as the virtual list says. Nothing about it can be selected. */
+.group-head {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--dim);
+  box-shadow: inset 0 -0.5px 0 var(--line);
+}
+
 /* The accent marks the selection only while the files have the focus, as on the Mac. */
 .row.chosen {
   background: var(--quiet-pick);
 }
-.files-frame:is(:focus-within, .held) .row.chosen:not(.trail) {
+.files-frame:is(:focus-within, .held) .row.chosen {
   background: var(--accent);
   color: #fff;
 }
-.files-frame:is(:focus-within, .held) .row.chosen:not(.trail) .cell {
+.files-frame:is(:focus-within, .held) .row.chosen .cell {
   color: #fff;
 }
 .list .row.chosen:has(+ .row.chosen) {
@@ -739,6 +775,10 @@ button {
   border-start-start-radius: 0;
   border-start-end-radius: 0;
 }
+/* The way down to the open column: highlighted, but not selected. */
+.row.trail {
+  background: light-dark(#dbe7f8, #2b3d55);
+}
 .row.over:not(.chosen) {
   background: light-dark(#cfe3ff, #1d3f6e);
   box-shadow: inset 0 0 0 1.5px var(--accent);
@@ -746,13 +786,23 @@ button {
 
 /* Icons */
 .icon .viewport {
-  padding: 12px 12px 0;
+  padding-top: 12px;
 }
 .icon .lines {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--icon-width), 1fr));
+  margin: 0 12px;
 }
-.icon .row {
+.icon .line {
+  display: grid;
+  grid-template-columns: repeat(var(--lane), minmax(0, 1fr));
+}
+.icon .group-head {
+  align-items: end;
+  padding: 0 6px 5px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.icon .row,
+.strip .row {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -760,19 +810,31 @@ button {
   min-width: 0;
   padding: 2px 4px;
 }
-.icon .row.waiting::before {
+.icon .row.waiting::before,
+.strip .row.waiting::before {
   left: 50%;
-  top: 14px;
-  width: 48px;
-  height: 48px;
-  margin-left: -24px;
+  top: 10px;
+  width: calc(var(--art) * 0.8);
+  height: calc(var(--art) * 0.8);
+  translate: -50% 0;
 }
 .icon .thumb {
   display: grid;
   place-items: center;
-  width: 72px;
-  height: 72px;
+  width: calc(var(--art) + 8px);
+  height: calc(var(--art) + 8px);
   border-radius: 7px;
+}
+.icon .thumb .picture {
+  width: var(--art);
+  height: var(--art);
+}
+.fact {
+  margin-top: -3px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--accent-text);
+  white-space: nowrap;
 }
 .thumb .picture {
   width: 62px;
@@ -794,26 +856,26 @@ button {
   line-height: 17px;
   overflow-wrap: anywhere;
 }
-.icon .row.chosen,
-.files-frame:is(:focus-within, .held) .icon .row.chosen:not(.trail) {
+:is(.icon, .strip) .row.chosen,
+.files-frame:is(:focus-within, .held) :is(.icon, .strip) .row.chosen {
   background: none;
   color: inherit;
 }
-.icon .row.chosen .thumb {
+:is(.icon, .strip) .row.chosen .thumb {
   background: var(--quiet-pick);
 }
-.icon .row.chosen .caption-text {
+:is(.icon, .strip) .row.chosen .caption-text {
   background: var(--quiet-pick);
 }
-.files-frame:is(:focus-within, .held) .icon .row.chosen .caption-text {
+.files-frame:is(:focus-within, .held) :is(.icon, .strip) .row.chosen .caption-text {
   background: var(--accent);
   color: #fff;
 }
-.icon .row.over:not(.chosen) {
+:is(.icon, .strip) .row.over:not(.chosen) {
   background: none;
   box-shadow: none;
 }
-.icon .row.over .thumb {
+:is(.icon, .strip) .row.over .thumb {
   background: light-dark(#cfe3ff, #1d3f6e);
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
@@ -831,6 +893,24 @@ button {
 }
 .files.column .lines {
   margin: 0 5px;
+}
+/* The column that the keyboard works in. */
+.files.column > .column.active {
+  z-index: 1;
+}
+.column-foot {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: var(--chrome);
+  box-shadow: 0 -0.5px 0 var(--line);
+}
+.files.column .line > .row {
+  height: 100%;
 }
 .files.column .row {
   display: flex;
@@ -889,7 +969,7 @@ button {
   user-select: text;
   -webkit-user-select: text;
 }
-.icon .rename {
+:is(.icon, .strip) .rename {
   width: 100%;
 }
 .rename-problem {
@@ -1092,6 +1172,31 @@ button.path-item:hover {
   opacity: 0.38;
   background: none;
   color: inherit;
+}
+.menu-text {
+  flex: 1;
+  min-width: 0;
+}
+.menu-item.ticked {
+  gap: 7px;
+  padding-inline-start: 5px;
+}
+.menu-tick {
+  display: grid;
+  width: 14px;
+  align-items: center;
+}
+.menu-tick .glyph,
+.menu-item > .glyph {
+  width: 12px;
+  height: 12px;
+  align-self: center;
+  stroke-width: 1.9;
+}
+.menu-list + .menu-list {
+  margin-top: 5px;
+  padding-top: 5px;
+  background: linear-gradient(var(--line) 0 0) top / calc(100% - 20px) 1px no-repeat;
 }
 .menu-hint {
   opacity: 0.55;
@@ -1524,6 +1629,137 @@ button.path-item:hover {
     justify-content: center;
   }
 }
+/* Gallery */
+.files.gallery {
+  background: var(--window);
+}
+.files.gallery > .gallery {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+}
+.gallery > .look-text,
+.gallery > .look-image {
+  min-width: 0;
+  min-height: 0;
+}
+.gallery > .look-image {
+  padding: 14px;
+  background: none;
+}
+.gallery > .look-none {
+  overflow: hidden;
+}
+.gallery .look-none > .picture {
+  width: 148px;
+  height: 148px;
+  min-height: 0;
+  flex-shrink: 1;
+}
+.gallery-act {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.gallery-foot {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  padding: 6px 16px 9px;
+  text-align: center;
+}
+.gallery-foot > * {
+  max-width: 100%;
+}
+.gallery-foot > p {
+  font-size: 12px;
+}
+.strip {
+  flex: none;
+  height: 112px;
+  background: var(--chrome);
+  box-shadow: 0 -0.5px 0 var(--line);
+}
+.strip:only-child {
+  flex: 1;
+  background: none;
+  box-shadow: none;
+}
+.strip .viewport {
+  overflow: auto hidden;
+}
+.strip .lines {
+  display: flex;
+  height: 100%;
+  inline-size: max-content;
+}
+.strip-item {
+  position: relative;
+  flex: none;
+  padding-top: 20px;
+}
+.strip-head {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  z-index: 1;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.strip-item:has(.strip-head)::before {
+  content: "";
+  position: absolute;
+  inset: 4px auto 6px 0;
+  width: 0.5px;
+  background: var(--line);
+}
+.strip .thumb {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  border-radius: 7px;
+}
+.strip .thumb .picture {
+  width: 44px;
+  height: 44px;
+}
+.strip .caption-text {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+/* View Options */
+.option-panel {
+  top: 92px;
+  right: 46px;
+  width: min(280px, calc(100vw - 24px));
+}
+.option-body {
+  display: grid;
+  gap: 9px;
+  padding: 6px 16px 4px;
+}
+.option-line {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.option-line > label {
+  text-align: end;
+}
+.option-check {
+  padding-inline-start: 84px;
+}
+
 /* The Activity panel and the sidebar take their width from the files, so the columns follow the list, not the window. */
 @container files (max-width: 860px) {
   .head,

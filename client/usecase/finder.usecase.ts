@@ -13,6 +13,7 @@ import { ClaimsKey } from "./action.usecase"
 import { FailureText } from "./failure.usecase"
 import { ResolveShortcut } from "./keyboard.usecase"
 import { RecallDesk } from "./order.usecase"
+import { LiveListing } from "./pane.usecase"
 import { Reduce } from "./reduce.usecase"
 import { Session, SessionMessage } from "./session.usecase"
 import { FinderMessage, FinderModel, StartModel } from "./state.usecase"
@@ -98,14 +99,24 @@ export const Finder = Component.define({
       "Scrolled",
       "Measured",
       "ChangedSort",
+      "PickedSort",
+      "PickedOrder",
+      "PickedGroup",
+      "PickedIconSize",
+      "PickedItemInfo",
+      "PickedDetail",
       "ChangedSearch",
       "ChangedScope",
       "AskedMore",
+      "AskedRetry",
+      "AskedReconnect",
+      "HeldCopy",
       "DroppedRow",
       "ConfirmedJob",
       "ActedOnJob",
       "AnsweredJob",
       "ToggledPanel",
+      "DraftedName",
       "SubmittedName",
       "CanceledRename",
       "SubmittedFolder",
@@ -119,7 +130,8 @@ export const Finder = Component.define({
       "ConfirmedRemove",
       "ClosedSheet",
       "ClosedLook",
-      "ClosedInfo"
+      "ClosedInfo",
+      "ClosedOption"
     ]
   },
   restore: false
@@ -148,6 +160,9 @@ export const Finder = Component.define({
     ),
     connection,
     feed(model.epoch),
-    ...model.pane.flatMap(({ listing }) => (listing ? [watch(model.epoch, listing.listingId)] : []))
+    ...model.pane.flatMap((pane) => {
+      const listing = LiveListing(pane)
+      return listing ? [watch(model.epoch, listing.listingId)] : []
+    })
   ]
 })

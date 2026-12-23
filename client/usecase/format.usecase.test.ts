@@ -83,6 +83,19 @@ it("offers a way out of a partial folder", () => {
   expect(ItemText(0)).toBe("0 items")
 })
 
+it("says that groups come later while the rows are unsorted", () => {
+  const { listing } = holding(ListingPhase.LOADING, 9)
+  if (!listing) throw new Error("not open")
+  const later = (group: GroupField, sorted: boolean) =>
+    PartialOf({ ...pane, listing: { ...listing, sorted, arrangement: { ...listing.arrangement, group } } }).later
+  expect([later(GroupField.KIND, false), later(GroupField.KIND, true), later(GroupField.NONE, false)]).toEqual([
+    true,
+    false,
+    false
+  ])
+  expect(PartialOf(pane).later).toBe(false)
+})
+
 it("cuts a long name in its middle and never inside a letter", () => {
   expect(SplitName("short.txt")).toEqual(["short.txt", ""])
   const name = "Meeting notes from the quarterly session.txt"

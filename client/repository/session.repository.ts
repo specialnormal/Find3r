@@ -25,6 +25,8 @@ export const SessionRepositoryLayer = Layer.effect(
 export interface ConnectionRepositoryInterface {
   /** The socket's state now and after every change. */
   readonly change: Stream.Stream<ConnectionState>
+  /** Tries a lost connection now instead of after the pause between two tries. */
+  readonly retry: Effect.Effect<void>
 }
 
 export class ConnectionRepository extends Context.Service<ConnectionRepository, ConnectionRepositoryInterface>()(
@@ -33,5 +35,5 @@ export class ConnectionRepository extends Context.Service<ConnectionRepository, 
 
 export const ConnectionRepositoryLayer = Layer.effect(
   ConnectionRepository,
-  Effect.map(Connection, ({ state }) => ({ change: SubscriptionRef.changes(state) }))
+  Effect.map(Connection, ({ retry, state }) => ({ change: SubscriptionRef.changes(state), retry }))
 )
