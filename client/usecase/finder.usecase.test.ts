@@ -370,7 +370,9 @@ test("the Finder window", (it) => {
       yield* window.send(M.SubmittedFolder({ name: ".." }))
       expect(window.model.sheet).toMatchObject({ problem: expect.stringContaining("cannot") })
       yield* window.send(M.SubmittedFolder({ name: "ใหม่" }))
-      expect([window.model.sheet, window.chosen()]).toEqual([null, ["ใหม่"]])
+      expect(window.model.sheet).toBeNull()
+      yield* window.act(Action.REFRESH)
+      expect(window.chosen()).toEqual(["ใหม่"])
     })
   )
 

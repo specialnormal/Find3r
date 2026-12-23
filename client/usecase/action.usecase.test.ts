@@ -2,25 +2,40 @@ import { expect, it } from "@effect/vitest"
 
 import { FolderRow, ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapter"
 import { Action } from "@/client/config/keyboard.config"
+import { ListingPhase } from "@/shared/config/listing.config"
 import { ViewMode } from "@/shared/config/look.config"
 import { FolderPrefix } from "@/shared/dto/key.dto"
+import { ListingId, Revision, type Listing } from "@/shared/dto/listing.dto"
 import type { Row } from "@/shared/dto/object.dto"
 
 import { CanDo, ClaimsKey, HintOf, MenuOf } from "./action.usecase"
-import { FolderTarget, MakePane } from "./pane.usecase"
-import { NoChoice, PickRow } from "./selection.usecase"
+import { Adopt, FolderTarget, MakePane } from "./pane.usecase"
+import { NoChoice, PickRow, See } from "./selection.usecase"
 import { StartModel, type FinderModel } from "./state.usecase"
 
 const folder = FolderRow("trip/")
 const file = ObjectRow("a.txt", 12)
 const unsafe: Row = { ...ObjectRow("../x", 1), addressable: false }
 
-const root: FinderModel = { ...StartModel, pane: [MakePane(1, FolderTarget(SampleLocation))] }
+const listing: Listing = {
+  listingId: ListingId.make("00000001-0000-4000-8000-000000000001"),
+  revision: Revision.make(1),
+  target: FolderTarget(SampleLocation),
+  arrangement: StartModel.arrangement,
+  phase: ListingPhase.COMPLETE,
+  rowCount: 3,
+  loadedCount: 3,
+  complete: true,
+  sorted: true,
+  group: [],
+  failure: null
+}
+const root: FinderModel = { ...StartModel, pane: [Adopt(MakePane(1, FolderTarget(SampleLocation)), listing)] }
 const inside: FinderModel = {
   ...root,
   pane: [MakePane(1, FolderTarget({ ...SampleLocation, prefix: FolderPrefix.make("trip/") }))]
 }
-const picked = (...row: ReadonlyArray<Row>): FinderModel => ({ ...root, choice: { ...NoChoice, row } })
+const picked = (...row: ReadonlyArray<Row>): FinderModel => ({ ...root, choice: See({ ...NoChoice, row }, listing) })
 const allowed = (model: FinderModel) => Object.values(Action).filter((action) => CanDo(model, action))
 
 it("offers nothing that needs a folder before one is open", () => {
@@ -48,6 +63,21 @@ it.each([
   const can = allowed(model)
   expect(can).toEqual(expect.arrayContaining(yes))
   expect(can.filter((action) => no.some((one) => one === action))).toEqual([])
+})
+
+it("lets nothing act on a selection that may still change", () => {
+  const using = [Action.OPEN, Action.RENAME, Action.DELETE, Action.COPY, Action.DOWNLOAD]
+  const one = picked(file)
+  expect(using.filter((action) => CanDo(one, action))).toEqual(using)
+  for (const model of [
+    { ...one, quest: { id: 1, seek: null } },
+    { ...one, awaited: 9 },
+    { ...one, choice: { ...one.choice, seen: null } },
+    { ...one, choice: See(one.choice, { ...listing, revision: Revision.make(2) }) }
+  ]) {
+    expect(using.filter((action) => CanDo(model, action))).toEqual([])
+    expect([CanDo(model, Action.INFO), CanDo(model, Action.LOOK)]).toEqual([true, true])
+  }
 })
 
 it("pastes only after a copy", () => {

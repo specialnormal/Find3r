@@ -2,7 +2,7 @@ import { Schema } from "effect"
 
 import { ListingLimit, RowKind } from "@/shared/config/listing.config"
 import { ObjectKey } from "@/shared/dto/key.dto"
-import { Manifest, type Listing } from "@/shared/dto/listing.dto"
+import { ListingId, Manifest, Revision, type Listing } from "@/shared/dto/listing.dto"
 import { Row, Selection } from "@/shared/dto/object.dto"
 
 import type { Pane } from "./pane.usecase"
@@ -18,6 +18,8 @@ export const Choice = Schema.Struct({
   row: Schema.Array(Row),
   /** Set instead of `row` when there are too many rows to name one by one. */
   frozen: Schema.NullOr(Frozen),
+  /** The rows in which every name of `row` is known to be. Null until the server was asked. */
+  seen: Schema.NullOr(Schema.Struct({ listingId: ListingId, revision: Revision })),
   /** Where a Shift selection starts. */
   anchor: Schema.NullOr(Schema.Int),
   /** Where the keyboard is. */
@@ -25,13 +27,20 @@ export const Choice = Schema.Struct({
 })
 export interface Choice extends Schema.Schema.Type<typeof Choice> {}
 
-export const NoChoice: Choice = { row: [], frozen: null, anchor: null, cursor: null }
+export const NoChoice: Choice = { row: [], frozen: null, seen: null, anchor: null, cursor: null }
 
-export const PickRow = (row: Row, index: number): Choice => ({ row: [row], frozen: null, anchor: index, cursor: index })
+export const PickRow = (row: Row, index: number): Choice => ({
+  row: [row],
+  frozen: null,
+  seen: null,
+  anchor: index,
+  cursor: index
+})
 
 export const PickRange = (choice: Choice, row: ReadonlyArray<Row>, cursor: number): Choice => ({
   row,
   frozen: null,
+  seen: null,
   anchor: choice.anchor ?? cursor,
   cursor
 })
@@ -41,6 +50,16 @@ export const Freeze = (choice: Choice, manifest: Manifest): Choice => ({
   row: [],
   frozen: { manifest, except: [] }
 })
+
+/** Whether all of these rows are listed in `listing`. A frozen selection always is, because it ends with its rows. */
+export const IsSeen = ({ frozen, row, seen }: Choice, listing: Listing | null | undefined) =>
+  frozen !== null ||
+  row.length === 0 ||
+  (seen !== null && seen.listingId === listing?.listingId && seen.revision === listing.revision)
+
+/** Notes that all of these rows are listed in `listing`. */
+export const See = (choice: Choice, listing: Listing | null | undefined): Choice =>
+  listing ? { ...choice, seen: { listingId: listing.listingId, revision: listing.revision } } : choice
 
 const isInside = ({ end, start }: Manifest, index: number) => index >= start && index < end
 
@@ -85,7 +104,7 @@ export const HasFolder = ({ frozen, row }: Choice) =>
   frozen ? frozen.manifest.folderCount > 0 : row.some(({ kind }) => kind === RowKind.FOLDER)
 
 /**
- * What survives when the rows change places. Named rows always do. A frozen selection never does: its highlight is a
+ * What survives when the rows change places. Named rows do until the server has said which are gone. A frozen selection never does: its highlight is a
  * range of offsets, and nothing here can tell whether the rows now at those offsets are the ones on the server's list.
  * Not even an equal count proves that.
  */

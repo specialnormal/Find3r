@@ -28,7 +28,7 @@ import { UploadId, UploadRequest } from "@/shared/dto/upload.dto"
 import { Clipboard } from "./job.usecase"
 import { Pane } from "./pane.usecase"
 import { EmptyHistory, History } from "./place.usecase"
-import { Choice, NoChoice } from "./selection.usecase"
+import { Choice, IsSeen, NoChoice } from "./selection.usecase"
 import { UploadEvent } from "./upload.usecase"
 
 export const UploadPhase = {
@@ -188,6 +188,14 @@ export const FinderMessage = UiSchema.TaggedEnum({
   /** Where the row to select is. */
   FoundPick: { quest: Schema.Int, position: ListingPosition },
   FrozeSelection: { quest: Schema.Int, manifest: Manifest },
+  MissedFreeze: { quest: Schema.Int, ...Trouble },
+  /** Which of the selected keys are gone from the rows of a revision. */
+  CheckedRow: {
+    listingId: ListingId,
+    revision: Revision,
+    key: Schema.Array(ObjectKey),
+    gone: Schema.Array(ObjectKey)
+  },
   /** Something could not be done. The words are for the user. */
   Failed: Trouble,
 
@@ -298,6 +306,14 @@ export const ActivePane = ({ active, pane }: FinderModel): Pane | undefined => p
 export const ActivePlace = (model: FinderModel): Place | undefined => ActivePane(model)?.target.location
 
 export const IsSearching = (model: FinderModel) => ActivePane(model)?.target._tag === "Search"
+
+/**
+ * Whether the selection is final. It is not while the server freezes one, looks for a row to select, or has not said
+ * yet which of the selected rows are still there. No action may use it before that, because it could touch something
+ * else than what is highlighted a moment later.
+ */
+export const IsSettled = (model: FinderModel) =>
+  model.quest === null && model.awaited === null && IsSeen(model.choice, ActivePane(model)?.listing)
 
 export const LookOf = ({ arrangement, detail, iconSize, itemInfo, mode }: FinderModel): Look => ({
   view: mode,
