@@ -148,10 +148,18 @@ export const Gesture = Schema.TaggedUnion({
     /** What the file chooser answers, for commands that open one. */
     file: Schema.optionalKey(Schema.Array(File)),
     /** What is typed into the form that the command sends. */
-    text: Schema.optionalKey(Schema.String)
+    text: Schema.optionalKey(Schema.String),
+    /** A person tries it and may find it disabled. Never missing: what is seen then tells that nothing happened. */
+    attempt: Schema.optionalKey(Schema.Boolean)
   },
   /** Ticks an item: a `SortField`, a `SortOrder`, a `GroupField`, an `IconSize`, or "on" and "off". */
-  Choose: { menu: Schema.Enum(Choice), item: Schema.String, by: Schema.optionalKey(Schema.Enum(Route)) },
+  Choose: {
+    menu: Schema.Enum(Choice),
+    item: Schema.String,
+    by: Schema.optionalKey(Schema.Enum(Route)),
+    /** The next gesture comes at once, before the server has answered this one. */
+    quick: Schema.optionalKey(Schema.Boolean)
+  },
   /** One click on a row by its name. In columns the row may be in any of them. */
   Click: { row: Schema.String, hold: held },
   DoubleClick: { row: Schema.String },
@@ -170,7 +178,13 @@ export const Gesture = Schema.TaggedUnion({
   Agree: {},
   /** Answers the question about a taken name. */
   Answer: { choice: Schema.Enum(ConflictChoice), everyItem: Schema.Boolean },
-  Drag: { row: Schema.Array(Schema.String), onto: Target, hold: held },
+  Drag: {
+    row: Schema.Array(Schema.String),
+    onto: Target,
+    hold: held,
+    /** The keys are down before the mouse is. Without it they are pressed on the way. */
+    early: Schema.optionalKey(Schema.Boolean)
+  },
   /** Files from the computer. Without `onto` they fall on the empty space of the open folder. */
   DropFile: { file: Schema.Array(File), onto: Schema.optionalKey(Target) },
   /** Nobody touches anything for so long. */
@@ -402,12 +416,25 @@ export interface Report extends Schema.Schema.Type<typeof Report> {}
 
 interface Gap {
   readonly miss: string
+  readonly instead?: Readonly<Record<string, unknown>>
   readonly reason: string
 }
 const gapOf = (platform: Platform): ReadonlyMap<string, Gap> => new Map(Object.entries(FeatureGap[platform]))
 
 const partOf = (see: Observation) => Object.keys(see).filter(isPart)
 const commandOf = (gesture: Gesture | undefined) => (gesture?._tag === "Press" ? gesture.command : undefined)
+
+/**
+ * What an app with this gap must show: all that the scenario asks for, with the declared difference put into the
+ * missing part. So the part still has to be there, and about the same object.
+ */
+const lackOf = (see: Observation, gap: Gap | undefined): Readonly<Record<string, unknown>> => {
+  if (gap?.instead === undefined || !isPart(gap.miss)) return see
+  const whole = see[gap.miss]
+  // Null is the absence of this part, which no app lacks.
+  if (typeof whole !== "object" || whole === null) return see
+  return { ...see, [gap.miss]: { ...whole, ...gap.instead } }
+}
 
 /** What is wrong with the scenarios themselves. */
 export const ScenarioProblem = (scenario: ReadonlyArray<Scenario>): ReadonlyArray<string> => {
@@ -428,7 +455,7 @@ export const ScenarioProblem = (scenario: ReadonlyArray<Scenario>): ReadonlyArra
       if (!gap) continue
       for (const { act, name } of own) {
         const shown = act.some(
-          (one) => partOf(one.see).some((part) => part === gap.miss) || one.do.some((it) => commandOf(it) === gap.miss)
+          (one) => !Equal.equals(lackOf(one.see, gap), one.see) || one.do.some((it) => commandOf(it) === gap.miss)
         )
         if (!shown) problem.push(`"${name}" never comes to "${gap.miss}", which ${platform} is said to lack.`)
       }
@@ -442,25 +469,28 @@ const judge = (scenario: Scenario, result: Report["result"][number], gap: Gap | 
   if (error !== null) return `It broke off: ${error}`
   const reached = missing === null ? scenario.act.length : missing.act
   if (seen.length !== reached) return `It reports ${seen.length} looks instead of ${reached}.`
-  const wrong = scenario.act.slice(0, reached).flatMap(({ see }, at) =>
-    partOf(see)
-      .filter((part) => !Equal.equals(see[part], seen[at]?.[part]))
-      .map((part) => ({
-        part,
-        at,
-        detail: `${JSON.stringify(see[part])}, but saw ${JSON.stringify(seen[at]?.[part])}`
-      }))
-  )
-  const tell = ({ at, detail, part }: (typeof wrong)[number]) => `Act ${at + 1}, ${part}: expected ${detail}.`
-  const other = wrong.find(({ part }) => part !== gap?.miss)
-  if (other) return tell(other)
+  /** The first difference from what an app must show, with a gap or without one. */
+  const wrong = (lack: Gap | undefined) => {
+    for (const [at, { see }] of scenario.act.slice(0, reached).entries()) {
+      const wanted = lackOf(see, lack)
+      for (const part of partOf(see)) {
+        const [expected, found] = [wanted[part], seen[at]?.[part]]
+        if (Equal.equals(expected, found)) continue
+        return `Act ${at + 1}, ${part}: expected ${JSON.stringify(expected)}, but saw ${JSON.stringify(found)}.`
+      }
+    }
+  }
   if (missing !== null) {
     const gesture = scenario.act[missing.act]?.do[missing.gesture]
     if (!gesture) return "It reports a gesture as missing that the scenario does not have."
-    if (gap && commandOf(gesture) === gap.miss && wrong.length === 0) return
-    return `Act ${missing.act + 1}: nobody can do ${JSON.stringify(gesture)} here.`
+    return gap && commandOf(gesture) === gap.miss
+      ? wrong(undefined)
+      : (wrong(undefined) ?? `Act ${missing.act + 1}: nobody can do ${JSON.stringify(gesture)} here.`)
   }
-  if (gap && wrong.length === 0) return `It passes, although "${gap.miss}" is said to be missing: ${gap.reason}`
+  if (gap && wrong(undefined) === undefined) {
+    return `It passes, although "${gap.miss}" is said to be missing: ${gap.reason}`
+  }
+  return wrong(gap)
 }
 
 /** Compares what a player saw with what it should have seen. Empty means parity, except for the declared gaps. */

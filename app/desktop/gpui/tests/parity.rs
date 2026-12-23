@@ -154,11 +154,15 @@ enum Gesture {
         on: Option<String>,
         #[serde(default)]
         file: Vec<Local>,
+        #[serde(default)]
+        attempt: bool,
     },
     Choose {
         menu: Choice,
         item: String,
         by: Option<Route>,
+        #[serde(default)]
+        quick: bool,
     },
     Click {
         row: String,
@@ -197,6 +201,8 @@ enum Gesture {
         onto: Target,
         #[serde(default)]
         hold: Vec<Hold>,
+        #[serde(default)]
+        early: bool,
     },
     DropFile {
         file: Vec<Local>,
@@ -707,7 +713,7 @@ impl Player {
             }
         ))
     }
-    fn drag(&mut self, row: &[String], onto: &Target, hold: &[Hold]) -> Done {
+    fn drag(&mut self, row: &[String], onto: &Target, hold: &[Hold], early: bool) -> Done {
         let (first, more) = row.split_first().ok_or(Missing)?;
         if !more.is_empty() {
             let at = self.row(first)?;
@@ -719,10 +725,11 @@ impl Player {
         }
         let from = self.row(first)?;
         let to = self.spot(onto.spot, &onto.name)?;
-        let (none, held) = (Modifiers::default(), held(hold));
+        let held = held(hold);
+        let first = if early { held } else { Modifiers::default() };
         let cx = &mut self.stage.cx;
-        cx.simulate_mouse_down(from, MouseButton::Left, none);
-        cx.simulate_mouse_move(from + point(px(9.), px(3.)), MouseButton::Left, none);
+        cx.simulate_mouse_down(from, MouseButton::Left, first);
+        cx.simulate_mouse_move(from + point(px(9.), px(3.)), MouseButton::Left, first);
         cx.simulate_mouse_move(to, MouseButton::Left, held);
         cx.simulate_mouse_move(to + point(px(1.), px(0.)), MouseButton::Left, held);
         cx.run_until_parked();
@@ -737,8 +744,24 @@ impl Player {
                 by,
                 on,
                 file,
-            } => self.command(*command, *by, on.as_deref(), file)?,
-            Gesture::Choose { menu, item, by } => self.choose(*menu, item, *by)?,
+                attempt,
+            } => {
+                let done = self.command(*command, *by, on.as_deref(), file);
+                if !attempt {
+                    done?;
+                }
+            }
+            Gesture::Choose {
+                menu,
+                item,
+                by,
+                quick,
+            } => {
+                self.choose(*menu, item, *by)?;
+                if *quick {
+                    return Ok(());
+                }
+            }
             Gesture::Click { row, hold } => {
                 let at = self.row(row)?;
                 self.click(at, 1, held(hold));
@@ -774,7 +797,12 @@ impl Player {
             }
             Gesture::Agree => self.agree()?,
             Gesture::Answer { choice, every_item } => self.answer(choice, *every_item)?,
-            Gesture::Drag { row, onto, hold } => self.drag(row, onto, hold)?,
+            Gesture::Drag {
+                row,
+                onto,
+                hold,
+                early,
+            } => self.drag(row, onto, hold, *early)?,
             Gesture::DropFile { file, onto } => {
                 let position = match onto {
                     Some(onto) => self.spot(onto.spot, &onto.name)?,
