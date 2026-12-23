@@ -5,8 +5,10 @@ use std::{
 };
 
 pub const PAGE: usize = 200;
-/// About 8,000 rows, far more than any screen shows.
-const KEEP: usize = 40;
+/// About 8,000 rows, far more than any screen shows. Panes side by side share them; see [`Listing::bound`].
+pub const KEEP: usize = 40;
+/// The most pages one listing waits for. A fling asks for more, and only the last of them still matter.
+const PENDING: usize = 6;
 
 /// The key identifies a row. Its position is only where it was last seen.
 pub trait Row {
@@ -25,6 +27,9 @@ pub struct Listing<R> {
     count: usize,
     page: BTreeMap<usize, Page<R>>,
     pending: HashSet<usize>,
+    /// The most pages held, and the pages last asked for, which stay whatever the limit.
+    limit: usize,
+    near: Range<usize>,
 }
 
 impl<R> Default for Listing<R> {
@@ -34,6 +39,8 @@ impl<R> Default for Listing<R> {
             count: 0,
             page: BTreeMap::new(),
             pending: HashSet::new(),
+            limit: KEEP,
+            near: 0..0,
         }
     }
 }
@@ -68,8 +75,14 @@ impl<R: Row> Listing<R> {
         if range.start >= end {
             return Vec::new();
         }
+        let near = range.start / PAGE..(end - 1) / PAGE + 1;
+        let new = near.clone().filter(|page| !self.pending.contains(page));
+        if self.pending.len() + new.count() > PENDING {
+            self.pending.retain(|page| near.contains(page));
+        }
+        self.near = near.clone();
         let mut offset = Vec::new();
-        for page in range.start / PAGE..=(end - 1) / PAGE {
+        for page in near {
             if !self.complete(page) && self.pending.insert(page) {
                 offset.push(page * PAGE);
             }
@@ -91,16 +104,43 @@ impl<R: Row> Listing<R> {
         let page = offset / PAGE;
         self.pending.remove(&page);
         self.page.insert(page, Page { revision, row });
-        while self.page.len() > KEEP {
-            let far = |held: Option<usize>| held.map_or(0, |held| held.abs_diff(page));
-            let first = self.page.keys().next().copied();
-            let last = self.page.keys().next_back().copied();
-            let gone = if far(first) > far(last) { first } else { last };
-            if let Some(gone) = gone {
-                self.page.remove(&gone);
-            }
-        }
+        let near = if self.near.is_empty() {
+            page..page + 1
+        } else {
+            self.near.clone()
+        };
+        self.trim(near);
         true
+    }
+
+    /// Whether a page is still on its way. The request for one that is not wanted any more can be dropped.
+    pub fn waits(&self, offset: usize) -> bool {
+        self.pending.contains(&(offset / PAGE))
+    }
+    pub fn held(&self) -> usize {
+        self.page.len()
+    }
+    /// How many pages the last range asked for takes.
+    pub fn near(&self) -> usize {
+        self.near.len()
+    }
+    /// Sets how many pages may be held, and lets go of the ones farthest from the last range asked for.
+    pub fn bound(&mut self, limit: usize) {
+        self.limit = limit;
+        self.trim(self.near.clone());
+    }
+    fn trim(&mut self, near: Range<usize>) {
+        let far =
+            |page: &usize| near.start.saturating_sub(*page) + (page + 1).saturating_sub(near.end);
+        while self.page.len() > self.limit {
+            let end = [self.page.keys().next(), self.page.keys().next_back()];
+            let gone = end.into_iter().flatten().copied().max_by_key(far);
+            // What is in sight stays, even beyond the limit.
+            let Some(gone) = gone.filter(|page| far(page) > 0) else {
+                break;
+            };
+            self.page.remove(&gone);
+        }
     }
 
     /// Lets a failed page be asked for again.
@@ -250,6 +290,44 @@ mod test {
         listing.accept(1, 400, rows(400..600, "a"));
         assert_eq!(listing.span(2, 1).unwrap(), ["a1", "a2"]);
         assert_eq!(listing.span(100, 450), None);
+    }
+
+    #[test]
+    fn a_smaller_share_lets_go_of_far_pages_but_never_of_those_in_sight() {
+        let mut listing = Listing::default();
+        listing.announce(1, 100_000);
+        for page in 0..10 {
+            listing.accept(1, page * PAGE, rows(page * PAGE..(page + 1) * PAGE, "a"));
+        }
+        listing.want(700..1_100);
+        assert_eq!(listing.near(), 3);
+        listing.bound(4);
+        assert_eq!(listing.held(), 4);
+        listing.bound(1);
+        let held: Vec<_> = (0..10)
+            .filter(|page| listing.row(page * PAGE).is_some())
+            .collect();
+        assert_eq!(held, [3, 4, 5], "the last range asked for");
+        // A page that arrives late, from where the view was before, does not push one of these out.
+        listing.accept(1, 0, rows(0..200, "a"));
+        assert!(listing.row(0).is_none() && listing.row(700).is_some());
+    }
+
+    #[test]
+    fn a_fling_leaves_only_a_few_requests_open() {
+        let mut listing = Listing::<String>::default();
+        listing.announce(1, 100_000);
+        for page in 0..50 {
+            listing.want(page * PAGE..page * PAGE + 10);
+        }
+        let open = (0..50).filter(|page| listing.waits(page * PAGE)).count();
+        assert!(open <= PENDING, "{open}");
+        assert!(listing.waits(49 * PAGE));
+        assert_eq!(
+            listing.want(0..10),
+            [0],
+            "a dropped one may be asked for again"
+        );
     }
 
     #[test]
