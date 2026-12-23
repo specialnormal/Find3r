@@ -2,7 +2,7 @@ import { Schema } from "effect"
 
 import type { GiftNote } from "../entity/gift.entity"
 
-/** `DATA_DIR/open/<id>.json`. A new version of this shape needs a new number and a decoder for the old one. */
+/** `DATA_DIR/gift/<id>.json`. A new version of this shape needs a new number and a decoder for the old one. */
 const Document = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(1),

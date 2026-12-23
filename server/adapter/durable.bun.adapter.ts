@@ -47,7 +47,7 @@ export const CodeOf = (error: unknown): string =>
   error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNKNOWN"
 
 /** For folders and files that only the user may use. */
-export const PrivateMode = { FOLDER: 0o700, FILE: 0o600 } as const
+export const PrivateMode = { FOLDER: 0o700, FILE: 0o600, LOCKED: 0o400 } as const
 
 const linkUnsupported = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK"])
 

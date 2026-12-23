@@ -26,7 +26,7 @@ it.effect("denies every path on the web server", () =>
       Effect.flip(path.save(save, Stream.empty)),
       Effect.flip(path.makeFolder("/etc", "a")),
       Effect.flip(path.digest(file)),
-      Effect.flip(path.move(file, "/etc", "a")),
+      Effect.flip(path.move(file, { directory: "/etc", name: "a" })),
       Effect.flip(path.remove(file)),
       Effect.flip(path.temporary)
     ])

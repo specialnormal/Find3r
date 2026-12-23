@@ -118,7 +118,6 @@ const make = Effect.sync(() => {
       if (found && !(found.byte && replace && agreed)) return yield* failure(DiskReason.EXISTS, path)
       const now = yield* Clock.currentTimeMillis
       addFile(path, byte, now)
-      if (input.locked) node.set(fold(path), { path, byte, modifiedEpoch: now, locked: true })
       return { path, name: input.name, folder: false, size: byte.length, modifiedEpoch: now }
     }),
     makeFolder: (directory, name) =>
@@ -131,17 +130,18 @@ const make = Effect.sync(() => {
       Effect.map(Stream.runCollect(disk.read(file, { start: 0, end: file.size - 1 })), (chunk) =>
         chunk.map((part) => part.join(" ")).join(" ")
       ),
-    move: (file, directory, name) =>
+    move: (file, { directory, locked = false, name }) =>
       Effect.gen(function* () {
         const path = yield* resolve(directory, name)
         const found = get(file.path)
         if (!found) return yield* failure(DiskReason.NOT_FOUND, file.path)
         if (get(path)) return yield* failure(DiskReason.EXISTS, path)
+        addFolder(parentOf(path), found.modifiedEpoch)
         for (const one of Array.from(node.values())) {
           if (!`${one.path}/`.startsWith(`${found.path}/`)) continue
           node.delete(fold(one.path))
           const next = `${path}${one.path.slice(found.path.length)}`
-          node.set(fold(next), { path: next, byte: one.byte, modifiedEpoch: one.modifiedEpoch })
+          node.set(fold(next), { path: next, byte: one.byte, modifiedEpoch: one.modifiedEpoch, locked })
         }
       }),
     remove: (file) =>

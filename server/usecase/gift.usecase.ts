@@ -2,20 +2,14 @@ import { Effect, Option } from "effect"
 
 import { DataPath } from "@/shared/config/app.config"
 
-import { PartialPrefix, type DiskFile } from "../entity/disk.entity"
+import type { DiskFile } from "../entity/disk.entity"
 import type { GiftNote } from "../entity/gift.entity"
 import { GiftRepository } from "../repository/gift.repository"
 import { AlternateName } from "./media.usecase"
 
-/** What Finder writes into every folder that somebody opens. */
-const finderFile = ".DS_Store"
-
-/** Whether deleting this loses nothing: we wrote every byte of it. */
+/** Whether deleting this loses nothing: it is what the note says. No name proves that. */
 const isOurs = Effect.fnUntraced(function* (note: Option.Option<GiftNote>, file: DiskFile) {
-  if (file.folder) return false
-  // A download that was cut off, which nobody was given.
-  if (file.name.startsWith(PartialPrefix) || file.name === finderFile) return true
-  if (Option.isNone(note)) return false
+  if (file.folder || Option.isNone(note)) return false
   const { digest, modifiedEpoch, name, size } = note.value
   if (file.name !== name || file.size !== size || file.modifiedEpoch !== modifiedEpoch) return false
   // An app may write as many bytes as before and put the old time back.
@@ -40,12 +34,6 @@ const settle = Effect.fnUntraced(function* (id: string) {
   yield* gift.forget(id)
 })
 
-const list = Effect.gen(function* () {
-  return yield* (yield* GiftRepository).list
-}).pipe(
-  Effect.tapError(({ detail }) => Effect.logWarning(`Files given to other apps cannot be listed: ${detail}`)),
-  Effect.orElseSucceed(() => [])
-)
 const settleEvery = Effect.fnUntraced(function* (every: ReadonlyArray<string>) {
   for (const id of every) {
     yield* settle(id).pipe(
@@ -53,13 +41,20 @@ const settleEvery = Effect.fnUntraced(function* (every: ReadonlyArray<string>) {
     )
   }
 })
+const settleSome = Effect.fnUntraced(function* (which: "list" | "earlier") {
+  const list = (yield* GiftRepository)[which].pipe(
+    Effect.tapError(({ detail }) => Effect.logWarning(`Files given to other apps cannot be listed: ${detail}`)),
+    Effect.orElseSucceed(() => [])
+  )
+  yield* settleEvery(yield* list)
+})
 
 /**
  * Settles what other apps were given when the scope closes, and now what an earlier run left when it crashed. Nobody
  * waits for the latter.
  */
 export const CareForGift = Effect.gen(function* () {
-  const old = yield* list
-  yield* Effect.addFinalizer(() => Effect.flatMap(list, settleEvery))
-  yield* Effect.forkScoped(settleEvery(old))
+  yield* Effect.addFinalizer(() => settleSome("list"))
+  const { clear } = yield* GiftRepository
+  yield* Effect.forkScoped(Effect.andThen(settleSome("earlier"), Effect.ignore(clear)))
 })

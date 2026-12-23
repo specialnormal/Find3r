@@ -46,7 +46,12 @@ export interface DiskSaveInput extends DiskShare {
    * this name fails with `exists`. Null replaces nothing.
    */
   readonly replace: DiskVersion | null
-  /** Nobody may write the file from the moment it has its name, so that an editor says so instead of saving. */
+}
+
+export interface DiskMoveInput {
+  readonly directory: string
+  readonly name: string
+  /** Nobody may write the file from the moment it has its new name, so that an editor says so instead of saving. */
   readonly locked?: boolean
 }
 
@@ -82,10 +87,10 @@ export interface DiskAccess {
   /** The same text for the same content only. Fails with `changed` unless the file is as described. */
   readonly digest: (file: DiskFile) => Effect.Effect<string, DiskError>
   /**
-   * Gives a file or a folder another place, where the user may change it and nobody else may do anything. Never replaces anything: a taken name
-   * fails with `exists`.
+   * Gives a file or a folder another place, where the user may change it and nobody else may do anything. Never
+   * replaces anything: a taken name fails with `exists`.
    */
-  readonly move: (file: DiskFile, directory: string, name: string) => Effect.Effect<void, DiskError>
+  readonly move: (file: DiskFile, input: DiskMoveInput) => Effect.Effect<void, DiskError>
   /**
    * Deletes a file that is still as described, and otherwise fails with `changed`. A folder must be empty, or it fails
    * with `exists`. Succeeds for what is gone.

@@ -138,6 +138,8 @@ it.effect(
       yield* Effect.promise(() => expect(fs.writeFile(same, "edits")).rejects.toMatchObject({ code: "EACCES" }))
       expect(yield* isPrivate(yield* first.look("a.txt"))).toBe(true)
       yield* replace(yield* first.give("a.txt"), "edits that are longer")
+      // Named like our own unfinished downloads.
+      yield* replace(yield* first.give(".find3r-tmp-notes.txt"), "notes")
       // As many bytes, and the old time put back.
       const sly = yield* first.give("sly.txt")
       const { atime, mtime } = yield* Effect.promise(() => fs.stat(sly))
@@ -152,7 +154,7 @@ it.effect(
         Effect.filterOrFail((name) => name.length === 0),
         Effect.retry({ schedule: Schedule.spaced(50), times: 200 })
       )
-      const saved = { "a.txt": "edits that are longer", "sly.txt": "edits" }
+      const saved = { ".find3r-tmp-notes.txt": "notes", "a.txt": "edits that are longer", "sly.txt": "edits" }
       expect(yield* contentOf(kept)).toEqual(saved)
 
       yield* second.give("same.txt")

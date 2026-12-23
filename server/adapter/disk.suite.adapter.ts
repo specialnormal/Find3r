@@ -99,8 +99,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
       Effect.gen(function* () {
         const disk = yield* Disk
         const directory = yield* disk.temporary
-        const input = { directory, name: "a", size: 3, replace: null, locked: true }
-        const first = yield* disk.save(input, Stream.make(byte("old")))
+        const first = yield* save(directory, "a", "old")
         const second = yield* save(directory, "b", "new")
         const same = yield* save(directory, "c", "old")
         const digest = yield* Effect.forEach([first, second, same], disk.digest)
@@ -109,13 +108,13 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
 
         yield* disk.makeFolder(directory, "kept")
         const kept = `${directory}/kept`
-        yield* disk.move(first, kept, "a")
+        yield* disk.move(first, { directory: kept, name: "a", locked: true })
         for (const [from, name] of [
           [second, "a"],
           [first, "z"]
         ] as const) {
           const reason = from === second ? DiskReason.EXISTS : DiskReason.NOT_FOUND
-          expect((yield* Effect.flip(disk.move(from, kept, name))).reason).toBe(reason)
+          expect((yield* Effect.flip(disk.move(from, { directory: kept, name }))).reason).toBe(reason)
         }
         yield* disk.makeFolder(directory, "pack")
         yield* save(directory, "pack/one", "1")
@@ -126,11 +125,11 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
         if (!pack) return yield* Effect.die("The folder is not there.")
         // A folder with something in it never goes, and moves as a whole.
         expect((yield* Effect.flip(disk.remove(pack))).reason).toBe(DiskReason.EXISTS)
-        expect((yield* Effect.flip(disk.move(pack, kept, "a"))).reason).toBe(DiskReason.EXISTS)
-        yield* disk.move(pack, kept, "pack")
+        expect((yield* Effect.flip(disk.move(pack, { directory: kept, name: "a" }))).reason).toBe(DiskReason.EXISTS)
+        yield* disk.move(pack, { directory: kept, name: "pack" })
         expect((yield* disk.exist(kept, ["a", "pack", "pack/one"])).map(({ size }) => size)).toEqual([3, 0, 1])
 
-        // What was moved belongs to the user and can be written again.
+        // Another file may still take the place of one that nobody may write.
         const [moved] = yield* disk.exist(kept, ["a"])
         if (!moved) return yield* Effect.die("The file is not there.")
         yield* save(kept, "a", "newer", { replace: moved })

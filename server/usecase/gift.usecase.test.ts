@@ -15,8 +15,10 @@ const layer = GiftFrom("/data").pipe(
   Layer.provideMerge(Layer.mergeAll(DiskMemoryLayer, FileMemoryLayer, SecureRandom.layerWebCrypto))
 )
 
-/** One run of the program. Without `end` it was killed. */
-const run = Effect.fnUntraced(function* <A, E, R>(work: Effect.Effect<A, E, R>, end = true) {
+/** One run of the program, which knows nothing of the one before. Without `end` it was killed. */
+const run = <A, E, R>(work: Effect.Effect<A, E, R>, end = true) =>
+  Effect.provide(play(work, end), GiftFrom("/data"), { local: true })
+const play = Effect.fnUntraced(function* <A, E, R>(work: Effect.Effect<A, E, R>, end: boolean) {
   const scope = yield* Scope.make()
   yield* Effect.provideService(CareForGift, Scope.Scope, scope)
   yield* TestClock.adjust("1 second")
@@ -72,7 +74,6 @@ it.effect("keeps every file that an app changed, never over another one", () =>
         const { directory } = yield* give("b.txt", "hello")
         yield* write(`${directory}/b copy.txt`, "copy")
         yield* write(`${directory}/pack/one.txt`, "one")
-        yield* write(`${directory}/.DS_Store`, "Finder")
       })
     )
     expect(yield* left).toEqual({
@@ -90,6 +91,43 @@ it.effect("keeps every file that an app changed, never over another one", () =>
       "other"
     ])
     expect([yield* note, yield* disk.locked]).toEqual([[], []])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("goes by what is in a file, never by its name", () =>
+  Effect.gen(function* () {
+    const name = [".find3r-tmp-notes.txt", ".DS_Store", "._a.txt"]
+    const edit = Effect.gen(function* () {
+      for (const one of name) yield* write(`${(yield* give(one, "hello")).directory}/${one}`, "edits")
+      // As it was given.
+      yield* give(".find3r-tmp-same.txt", "hello")
+    })
+    yield* run(edit)
+    expect(yield* left).toEqual(Object.fromEntries(name.map((one) => [`kept/${one}`, "edits"])))
+    yield* run(edit, false)
+    yield* run(Effect.void)
+    expect(Object.values(yield* left)).toEqual(Array.from({ length: 6 }, () => "edits"))
+    expect(yield* note).toEqual([])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("gives nobody a download that is not whole, and deletes it after a crash", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make()
+    yield* Effect.provideService(CareForGift, Scope.Scope, scope)
+    let early: unknown
+    const body = Stream.fromEffect(Effect.map(left, (found) => ((early = found), byte("hello"))))
+    const gift = yield* GiftRepository
+    const { directory } = yield* gift.create("a.txt", 5, body)
+    expect([early, yield* left]).toEqual([{}, { "open/id/a.txt": "hello" }])
+    // What a crash cut off, before and after its last byte arrived.
+    const [cut, whole] = [crypto.randomUUID(), crypto.randomUUID()]
+    yield* write(`/data/partial/${cut}/.find3r-tmp-0123`, "hel")
+    yield* write(`/data/partial/${whole}/${whole}`, "hello")
+    yield* write("/data/partial/readme.txt", "mine")
+    yield* run(Effect.void)
+    expect(yield* left).toEqual({ "partial/readme.txt": "mine" })
+    expect(directory).toContain("/data/open/")
   }).pipe(Effect.provide(layer))
 )
 
@@ -116,11 +154,10 @@ it.effect("does the same at the next start after a crash, and keeps what it know
           ["later.txt", '{"version":2}']
         ] as const) {
           const { id } = yield* give(name, "hello")
-          yield* file.plant(`open/${id}.json`, text)
+          yield* file.plant(`gift/${id}.json`, text)
         }
-        // A download that the crash cut off, and a note whose folder is gone.
-        yield* write(`/data/open/${crypto.randomUUID()}/.find3r-tmp-0123`, "hel")
-        yield* file.plant(`open/${crypto.randomUUID()}.json`, "{}")
+        // A note whose folder is gone.
+        yield* file.plant(`gift/${crypto.randomUUID()}.json`, "{}")
         // Nothing of ours.
         yield* write("/data/open/readme.txt", "mine")
       }),
@@ -170,7 +207,7 @@ it.effect("gives nothing without a note of what it was", () =>
 
 it.effect("has nothing to give and nothing to care for on the web server", () =>
   Effect.gen(function* () {
-    yield* run(Effect.void)
+    yield* play(Effect.void, true)
     const gift = yield* GiftRepository
     const file = { path: "/a", name: "a", folder: false, size: 0, modifiedEpoch: 0 }
     for (const refused of [

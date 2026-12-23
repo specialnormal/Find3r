@@ -6,7 +6,14 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
 
 import { Effect, Layer, Option, Stream } from "effect"
 
-import { DiskError, DiskReason, type DiskFile, type DiskSaveInput, type DiskShare } from "../entity/disk.entity"
+import {
+  DiskError,
+  DiskReason,
+  type DiskFile,
+  type DiskMoveInput,
+  type DiskSaveInput,
+  type DiskShare
+} from "../entity/disk.entity"
 import { CollideName, IsPlainName } from "./disk-name.adapter"
 import { Disk } from "./disk.adapter"
 import { CodeOf, PlaceNew, PrivateMode, SyncFolder, SyncHandle, TemporaryIn, WriteWhole } from "./durable.bun.adapter"
@@ -226,10 +233,7 @@ const save = <E, R>(input: DiskSaveInput, body: Stream.Stream<Uint8Array, E, R>)
       return size > input.size ? Effect.fail(count(size)) : attempt(target, () => WriteWhole(handle, chunk))
     })
     if (size !== input.size) return yield* count(size)
-    yield* attempt(target, async () => {
-      if (input.locked) await handle.chmod(0o400)
-      await SyncHandle(handle)
-    })
+    yield* attempt(target, () => SyncHandle(handle))
   })
 
   return Effect.uninterruptibleMask((restore) =>
@@ -263,14 +267,15 @@ const digest = (file: DiskFile) =>
     ).pipe(Effect.map(() => hash.digest("hex")))
   })
 
-const move = ({ folder, path }: DiskFile, directory: string, name: string) =>
+const move = ({ folder, path }: DiskFile, { directory, locked, name }: DiskMoveInput) =>
   attempt(path, async () => {
     const found = await stat(path)
     const parent = await enter(directory, partOf(directory, name).slice(0, -1), true)
     if (parent === undefined) throw unsafe(join(directory, name))
     const target = join(parent, basename(name))
     if (await orAbsent(stat(target))) throw failure(DiskReason.EXISTS, target, "Something with this name exists.")
-    await fs.chmod(path, (Number(found.mode) & 0o700) | PrivateMode[folder ? "FOLDER" : "FILE"])
+    const mode = (Number(found.mode) & 0o700) | PrivateMode[folder ? "FOLDER" : "FILE"]
+    await fs.chmod(path, locked ? PrivateMode.LOCKED : mode)
     if (folder) {
       // A rename replaces an empty folder, and only this one can be there: making it fails when the name is taken.
       await fs.mkdir(target)

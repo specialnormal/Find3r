@@ -70,8 +70,10 @@ it.effect("shares nothing private, also in folders that are there already", () =
 
     // Whatever an app made of it, what is moved belongs to the user alone.
     yield* Effect.promise(() => fs.chmod(saved.path, 0o644))
-    yield* disk.move(saved, directory, "b")
-    expect(yield* modeOf(directory, "b")).toBe("600")
+    yield* disk.move(saved, { directory, name: "b", locked: true })
+    expect(yield* modeOf(directory, "b")).toBe("400")
+    yield* disk.move({ ...saved, path: join(directory, "b") }, { directory, name: "c" })
+    expect(yield* modeOf(directory, "c")).toBe("600")
     // The user's own downloads are as the user's settings say.
     yield* disk.save({ ...input, name: "mine/a" }, Stream.make(new Uint8Array(1)))
     expect([yield* modeOf(directory, "mine"), yield* modeOf(directory, "mine/a")]).toEqual(["755", "644"])

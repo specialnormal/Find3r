@@ -151,7 +151,7 @@ const acquire = async (directory: string) => {
     database.run("PRAGMA journal_mode = MEMORY")
     database.run("BEGIN EXCLUSIVE")
     // Only the holder may do this: elsewhere a temporary file can be a write in progress.
-    const place = [DataPath.REMOTE, DataPath.JOB, DataPath.OPEN].map((name) => join(real, name))
+    const place = [DataPath.REMOTE, DataPath.JOB, DataPath.GIFT].map((name) => join(real, name))
     for (const folder of [real, ...place]) await sweep(folder)
     return { real, database }
   } catch (error) {

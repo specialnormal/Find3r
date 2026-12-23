@@ -295,7 +295,9 @@ stay when the bytes change, and then every request reads the object again.
 
 Open in App gets a file of its own. The user may edit it there, so no preview shows it and nothing writes to it. Opening
 the object again gives the same file only while neither has changed.
-Such a file is read-only and lies in `DATA_DIR/open`. At the end, and at the next start after a crash, it is deleted only
+Such a file is read-only and lies in `DATA_DIR/open`. It arrives in `DATA_DIR/partial` and gets its place only when it is
+whole and its note in `DATA_DIR/gift` is durable. So no name ever says what may be deleted: an object can have any name,
+also that of our own temporary files. At the end, and at the next start after a crash, it is deleted only
 if its size, time and content are what we wrote; anything else, or anything uncertain, moves to `DATA_DIR/kept`.
 
 ## Parity
