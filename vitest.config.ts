@@ -3,7 +3,6 @@ import { configDefaults, defineConfig } from "vitest/config"
 export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
-    pool: "threads",
     // Tests that move whole parts take 3 to 6 seconds on a shared CI machine. A test that hangs still fails.
     testTimeout: 30_000,
     exclude: [...configDefaults.exclude, "**/*.bun.test.ts", "app/desktop/gpui/**", ".eval/**", ".build/**"],

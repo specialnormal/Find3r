@@ -1,16 +1,27 @@
+import { posix } from "node:path"
+
+import type { CoverageMap } from "@vitest/istanbul-lib-coverage"
 import { Effect, Schema } from "effect"
+
+import vitestConfig from "@/vitest.config"
 
 export class CiError extends Schema.TaggedError<CiError>()("CiError", { message: Schema.String }) {}
 
-export interface Scope {
-  readonly check: boolean
+export interface SlowScope {
+  readonly test: boolean
   readonly smoke: boolean
   readonly server: boolean
   readonly mac: boolean
 }
 
-const All: Scope = { check: true, smoke: true, server: true, mac: true }
-const None: Scope = { check: false, smoke: false, server: false, mac: false }
+export interface ImportGraph {
+  readonly smoke: ReadonlySet<string>
+  readonly server: ReadonlySet<string>
+  readonly mac: ReadonlySet<string>
+}
+
+const AllSlow: SlowScope = { test: true, smoke: true, server: true, mac: true }
+const NoSlow: SlowScope = { test: false, smoke: false, server: false, mac: false }
 
 const InertExact: ReadonlySet<string> = new Set([
   "README.md",
@@ -19,10 +30,8 @@ const InertExact: ReadonlySet<string> = new Set([
   "AGENTS.md",
   "CLAUDE.md",
   "CHANGELOG.md",
-  ".gitignore",
   "app/desktop/gpui/README.md",
   "app/desktop/gpui/RULES.md",
-  "app/desktop/gpui/.gitignore",
   "deploy/compose.yaml",
   "deploy/drive.sh",
   "deploy/large.compose.yaml",
@@ -31,59 +40,92 @@ const InertExact: ReadonlySet<string> = new Set([
   "deploy/page.sh"
 ])
 
-const CheckOnlyExact: ReadonlySet<string> = new Set([
-  "oxlint.config.ts",
-  "oxfmt.config.ts",
-  "vitest.config.ts",
-  "cmd/frame.ts",
-  "cmd/frame.bun.ts",
-  "cmd/fence.ts",
-  "cmd/live.ts",
-  "cmd/live.bun.ts",
-  "cmd/run.ts",
-  "cmd/large.bun.ts",
-  "cmd/page.bun.ts",
-  "cmd/drive.bun.ts",
-  "cmd/helper.bun.ts"
-])
+const ImportPattern = /(?:from|import)\s*\(?["']([^"']+)["']\)?/g
 
-const SmokeCheckExact: ReadonlySet<string> = new Set([
-  "vitest.live.config.ts",
-  "cmd/smoke.bun.ts",
-  "cmd/seed.bun.ts",
-  "cmd/sample.bun.ts",
-  "cmd/origin.bun.ts",
-  "cmd/origin.ts",
-  "cmd/wait.ts"
-])
-
-const SmokeOnlyExact: ReadonlySet<string> = new Set([
-  ".dockerignore",
-  "deploy/Dockerfile",
-  "deploy/smoke.sh",
-  "deploy/remote.compose.yaml"
-])
-
-const MacOnlyExact: ReadonlySet<string> = new Set(["deploy/gpui.sh", "deploy/mac.sh", "deploy/icon.svg"])
-
-const scopeOfPath = (path: string): Scope => {
-  if (InertExact.has(path)) return None
-  if (/^(?:docs|plan|\.agents|\.claude|\.changeset)\//.test(path)) return None
-
-  if (CheckOnlyExact.has(path) || path.startsWith("lint/")) {
-    return { check: true, smoke: false, server: false, mac: false }
+const resolveModule = (from: string, specifier: string, readFile: (path: string) => string | undefined) => {
+  let base: string | undefined
+  if (specifier.startsWith("@/")) base = posix.normalize(specifier.slice(2))
+  else if (specifier.startsWith("./") || specifier.startsWith("../")) base = posix.join(posix.dirname(from), specifier)
+  else return
+  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}/index.ts`]) {
+    if (readFile(candidate) !== undefined) return candidate
   }
-  if (SmokeCheckExact.has(path) || /^cmd\/.+\.bun\.test\.ts$/.test(path)) {
-    return { check: true, smoke: true, server: false, mac: false }
+}
+
+/** Walks static local imports from `root` files and returns every reachable repository-relative file path. */
+export const TraceImport = (
+  root: ReadonlyArray<string>,
+  readFile: (path: string) => string | undefined
+): ReadonlySet<string> => {
+  const seen = new Set<string>()
+  const queue = [...root]
+  while (queue.length > 0) {
+    const current = queue.pop()
+    if (!current || seen.has(current)) continue
+    const source = readFile(current)
+    if (source === undefined) continue
+    seen.add(current)
+    for (const match of source.matchAll(ImportPattern)) {
+      const specifier = match[1]
+      if (!specifier) continue
+      const target = resolveModule(current, specifier, readFile)
+      if (target && !seen.has(target)) queue.push(target)
+    }
   }
-  if (SmokeOnlyExact.has(path)) return { check: false, smoke: true, server: false, mac: false }
-  if (path === "deploy/server.sh") return { check: false, smoke: false, server: true, mac: false }
-  if (MacOnlyExact.has(path) || path.startsWith("deploy/notice/crate/")) {
-    return { check: false, smoke: false, server: false, mac: true }
+  return seen
+}
+
+/** Entrypoints whose transitive local imports determine which slow CI jobs a `cmd/` or app file affects. */
+export const BuildImportGraph = (readFile: (path: string) => string | undefined): ImportGraph => ({
+  smoke: TraceImport(
+    [
+      "cmd/smoke.bun.ts",
+      "cmd/seed.bun.ts",
+      "cmd/adapter.bun.test.ts",
+      "cmd/stop.bun.test.ts",
+      "cmd/build-web.bun.ts",
+      "cmd/notice.bun.ts",
+      "app/api/main.bun.ts",
+      "app/web/main.ts"
+    ],
+    readFile
+  ),
+  server: TraceImport(
+    ["app/api/main.bun.ts", "app/web/main.ts", "cmd/build-web.bun.ts", "cmd/notice.bun.ts"],
+    readFile
+  ),
+  mac: TraceImport(["app/desktop/main.bun.ts", "cmd/notice.bun.ts"], readFile)
+})
+
+const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
+  if (InertExact.has(path)) return NoSlow
+  if (/^(?:docs|plan|\.agents|\.claude|\.changeset)\/.+\.(?:md|png|svg)$/.test(path)) return NoSlow
+
+  if (
+    path === "oxlint.config.ts" ||
+    path === "oxfmt.config.ts" ||
+    path === "vitest.config.ts" ||
+    path.startsWith("lint/")
+  ) {
+    return { test: true, smoke: false, server: false, mac: false }
   }
-  if (/^deploy\/notice\/bun-[^/]+\.txt$/.test(path)) {
-    return { check: false, smoke: true, server: true, mac: true }
+  if (path === "vitest.live.config.ts" || /^cmd\/.+\.bun\.test\.ts$/.test(path)) {
+    return { test: true, smoke: true, server: false, mac: false }
   }
+  if (
+    path === ".dockerignore" ||
+    path === "deploy/Dockerfile" ||
+    path === "deploy/smoke.sh" ||
+    path === "deploy/remote.compose.yaml"
+  ) {
+    return { test: false, smoke: true, server: false, mac: false }
+  }
+  if (path === "deploy/server.sh") return { test: false, smoke: false, server: true, mac: false }
+  if (path === "deploy/gpui.sh" || path === "deploy/mac.sh" || path === "deploy/icon.svg") {
+    return { test: false, smoke: false, server: false, mac: true }
+  }
+  if (path.startsWith("deploy/notice/crate/")) return { test: true, smoke: true, server: false, mac: true }
+  if (/^deploy\/notice\/bun-[^/]+\.txt$/.test(path)) return AllSlow
 
   // Test modules and memory doubles are forbidden from production imports by lint/policy.ts.
   if (
@@ -91,62 +133,103 @@ const scopeOfPath = (path: string): Scope => {
     !path.endsWith(".bun.test.ts") &&
     !path.startsWith("app/desktop/gpui/")
   ) {
-    return { check: true, smoke: false, server: false, mac: false }
+    return { test: true, smoke: false, server: false, mac: false }
   }
   if (/^(?:server|client)\/.+\.memory\.[^/]+\.ts$/.test(path)) {
-    return { check: true, smoke: false, server: false, mac: false }
+    return { test: true, smoke: false, server: false, mac: false }
   }
   if (/^(?:server|client)\/.+\.suite\.[^/]+\.ts$/.test(path)) {
-    return { check: true, smoke: true, server: false, mac: false }
+    return { test: true, smoke: true, server: false, mac: false }
   }
 
   // Browser and web-server code never enters the Mac app (enforced by lint/policy.ts and deploy/gpui.sh).
-  if (
-    path === "cmd/build-web.bun.ts" ||
-    path.startsWith("client/") ||
-    path.startsWith("app/web/") ||
-    path.startsWith("app/api/")
-  ) {
-    return { check: true, smoke: true, server: true, mac: false }
+  if (path.startsWith("client/") || path.startsWith("app/web/") || path.startsWith("app/api/")) {
+    return { test: true, smoke: true, server: true, mac: false }
   }
 
-  if (path.startsWith("app/desktop/gpui/")) return { check: false, smoke: false, server: false, mac: true }
+  if (path.startsWith("app/desktop/gpui/")) return { test: false, smoke: false, server: false, mac: true }
   if (path === "app/desktop/main.bun.ts" || path.startsWith("app/desktop/frame/")) {
-    return { check: true, smoke: false, server: false, mac: true }
+    return { test: true, smoke: false, server: false, mac: true }
   }
 
-  // Shared core, shared notice collector, workflows, manifests and any unknown path run everything.
-  return All
+  if (path.startsWith("cmd/")) {
+    if (/^cmd\/(?:ci|release)(?:\.bun)?\.ts$/.test(path)) return AllSlow
+    return {
+      test: true,
+      smoke: graph.smoke.has(path),
+      server: graph.server.has(path),
+      mac: graph.mac.has(path)
+    }
+  }
+
+  // Core shared/server code, .gitignore, workflows, manifests, code under docs/plan and any unknown path run all.
+  return AllSlow
 }
 
 /**
- * Computes the minimal set of CI jobs affected by `path`. An empty list or any unknown path conservatively enables
- * every job.
+ * Computes which slow CI jobs (`test`, `smoke`, `server`, `mac`) must run. `lint`, `format` and `typecheck` always run
+ * unconditionally. If `main`'s base commit has no verified `Gate`, or `changed` is empty, every slow job runs.
  */
-export const ScopeOf = (path: ReadonlyArray<string>): Scope => {
-  if (path.length === 0) return All
-  let check = false
+export const PlanScope = (input: {
+  readonly changed: ReadonlyArray<string>
+  readonly baseVerified: boolean
+  readonly graph: ImportGraph
+}): SlowScope => {
+  if (!input.baseVerified || input.changed.length === 0) return AllSlow
+  let test = false
   let smoke = false
   let server = false
   let mac = false
-  for (const one of path) {
-    const part = scopeOfPath(one)
-    check = check || part.check
+  for (const one of input.changed) {
+    const part = scopeOfPath(one, input.graph)
+    test = test || part.test
     smoke = smoke || part.smoke
     server = server || part.server
     mac = mac || part.mac
-    if (check && smoke && server && mac) return All
+    if (test && smoke && server && mac) return AllSlow
   }
-  return { check, smoke, server, mac }
+  return { test, smoke, server, mac }
 }
 
-/** Greedy bin-packing of test files across `total` shards (1-indexed `index`), descending by weight. */
-export const ShardFile = (
-  item: ReadonlyArray<{ readonly path: string; readonly weight: number }>,
-  index: number,
-  total: number
-): ReadonlyArray<string> => {
-  const ordered = [...item].sort((left, right) => right.weight - left.weight || (left.path < right.path ? -1 : 1))
+/** Whether any changed path affects versioning, archive building, notices or release workflows. */
+export const IsReleaseInput = (changed: ReadonlyArray<string>): boolean =>
+  changed.some(
+    (path) =>
+      path.startsWith(".github/workflows/") ||
+      path.startsWith(".github/actions/") ||
+      /^cmd\/(?:release|ci|notice)(?:\.bun)?\.ts$/.test(path) ||
+      path === "deploy/server.sh" ||
+      path === "deploy/gpui.sh" ||
+      path === "deploy/mac.sh" ||
+      path.startsWith("deploy/notice/") ||
+      path === "package.json" ||
+      path === "LICENSE"
+  )
+
+/** Recorded relative durations (ms) of the slowest unit test files so shards stay balanced. */
+const SlowTestWeight: Readonly<Record<string, number>> = {
+  "server/usecase/work.usecase.test.ts": 35_000,
+  "server/usecase/transfer.usecase.test.ts": 26_000,
+  "server/usecase/listing.usecase.test.ts": 8_000,
+  "cmd/run.test.ts": 3_600,
+  "cmd/reservation.test.ts": 3_500,
+  "cmd/wait.test.ts": 2_800,
+  "app/web/main.test.ts": 2_400,
+  "server/adapter/s3.adapter.test.ts": 1_100,
+  "server/usecase/plan.usecase.test.ts": 950,
+  "cmd/metadata.test.ts": 950,
+  "server/usecase/job.usecase.test.ts": 870,
+  "client/usecase/reduce.usecase.test.ts": 650,
+  "server/usecase/spelling.usecase.test.ts": 525
+}
+const DefaultTestWeight = 200
+
+/** Greedy bin-packing of Vitest test files across `total` shards (1-indexed `index`), descending by recorded duration. */
+export const ShardFile = (file: ReadonlyArray<string>, index: number, total: number): ReadonlyArray<string> => {
+  const ordered = [...file].sort((left, right) => {
+    const diff = (SlowTestWeight[right] ?? DefaultTestWeight) - (SlowTestWeight[left] ?? DefaultTestWeight)
+    return diff !== 0 ? diff : left < right ? -1 : left > right ? 1 : 0
+  })
   const bucket: Array<{ weight: number; path: string[] }> = Array.from({ length: total }, () => ({
     weight: 0,
     path: []
@@ -158,12 +241,39 @@ export const ShardFile = (
     }
     const target = bucket[best]
     if (target) {
-      target.weight += one.weight
-      target.path.push(one.path)
+      target.weight += SlowTestWeight[one] ?? DefaultTestWeight
+      target.path.push(one)
     }
   }
   return bucket[index - 1]?.path ?? []
 }
+
+/** Verifies that the union of all shards equals `expected` with no missing, extra or duplicate test files. */
+export const VerifyShardUnion = Effect.fn("Ci.verifyShardUnion")(function* (
+  expected: ReadonlyArray<string>,
+  shard: ReadonlyArray<ReadonlyArray<string>>
+) {
+  const seen = new Set<string>()
+  const duplicate: string[] = []
+  for (const list of shard) {
+    for (const one of list) {
+      if (seen.has(one)) duplicate.push(one)
+      seen.add(one)
+    }
+  }
+  if (duplicate.length > 0) {
+    return yield* new CiError({ message: `Shard assignment has duplicate test files: ${duplicate.join(", ")}.` })
+  }
+  const expectedSet = new Set(expected)
+  const missing = expected.filter((one) => !seen.has(one))
+  if (missing.length > 0) {
+    return yield* new CiError({ message: `Shard coverage is missing test files: ${missing.join(", ")}.` })
+  }
+  const extra = [...seen].filter((one) => !expectedSet.has(one))
+  if (extra.length > 0) {
+    return yield* new CiError({ message: `Shard coverage has unexpected test files: ${extra.join(", ")}.` })
+  }
+})
 
 const Semver = /^\d+\.\d+\.\d+$/
 
@@ -173,16 +283,15 @@ export const IsSemverAbove = (candidate: string, base: string): boolean => {
 }
 
 /**
- * Recognises a pure version pull request (created by `changeset version`) so the PR changeset check does not require
- * a dummy empty changeset while still refusing any code change without a changeset.
+ * Cheap pre-check for a pure version bump diff. `ci.bun.ts` additionally verifies exact Git tree equality against
+ * `bunx changeset version` run on the PR base before bypassing `changeset status`.
  */
-export const IsVersionPull = (input: {
+export const IsVersionPullShape = (input: {
   readonly file: ReadonlyArray<{ readonly status: string; readonly path: string }>
   readonly baseVersion: string
   readonly headVersion: string
-  readonly hasNote: boolean
 }): boolean => {
-  if (input.file.length === 0 || !input.hasNote) return false
+  if (input.file.length === 0) return false
   if (!IsSemverAbove(input.headVersion, input.baseVersion)) return false
   let packageChanged = false
   let changelogChanged = false
@@ -204,131 +313,62 @@ export const IsVersionPull = (input: {
   return packageChanged && changelogChanged && changesetDeleted
 }
 
-const Position = Schema.Struct({ line: Schema.Finite, column: Schema.NullOr(Schema.Finite) })
-const Range = Schema.Struct({ start: Position, end: Position })
+const MetricKey = ["statements", "branches", "functions", "lines"] as const
 
-export const CoverageFile = Schema.Struct({
-  path: Schema.String,
-  statementMap: Schema.Record(Schema.String, Range),
-  fnMap: Schema.Record(Schema.String, Schema.Unknown),
-  branchMap: Schema.Record(Schema.String, Schema.Unknown),
-  s: Schema.Record(Schema.String, Schema.Finite),
-  f: Schema.Record(Schema.String, Schema.Finite),
-  b: Schema.Record(Schema.String, Schema.Array(Schema.Finite))
-})
-export type CoverageFile = typeof CoverageFile.Type
-
-export const CoverageReport = Schema.Record(Schema.String, CoverageFile)
-export type CoverageReport = typeof CoverageReport.Type
-
-export interface CoverageSummary {
-  readonly statement: number
-  readonly branch: number
-  readonly function: number
-  readonly line: number
-}
-
-const mergeCounter = (left: Readonly<Record<string, number>>, right: Readonly<Record<string, number>>) => {
-  const out: Record<string, number> = { ...left }
-  for (const [key, value] of Object.entries(right)) out[key] = (out[key] ?? 0) + value
-  return out
-}
-
-const mergeBranch = (
-  left: Readonly<Record<string, ReadonlyArray<number>>>,
-  right: Readonly<Record<string, ReadonlyArray<number>>>
-) => {
-  const out: Record<string, ReadonlyArray<number>> = { ...left }
-  for (const [key, list] of Object.entries(right)) {
-    const existing = out[key]
-    if (!existing) {
-      out[key] = list
-    } else {
-      const length = Math.max(existing.length, list.length)
-      out[key] = Array.from({ length }, (_, index) => (existing[index] ?? 0) + (list[index] ?? 0))
-    }
-  }
-  return out
-}
-
-const mergeFile = (left: CoverageFile, right: CoverageFile): CoverageFile => ({
-  path: left.path,
-  statementMap: { ...left.statementMap, ...right.statementMap },
-  fnMap: { ...left.fnMap, ...right.fnMap },
-  branchMap: { ...left.branchMap, ...right.branchMap },
-  s: mergeCounter(left.s, right.s),
-  f: mergeCounter(left.f, right.f),
-  b: mergeBranch(left.b, right.b)
+const MetricTotals = Schema.Struct({
+  total: Schema.Finite,
+  covered: Schema.Finite,
+  pct: Schema.Union([Schema.Finite, Schema.String])
 })
 
-/** Combines Istanbul coverage JSON reports emitted by Vitest shards into one report. */
-export const MergeCoverage = Effect.fn("Ci.mergeCoverage")(function* (report: ReadonlyArray<CoverageReport>) {
-  if (report.length === 0) return yield* new CiError({ message: "No coverage reports found to merge." })
-  const merged: Record<string, CoverageFile> = {}
-  for (const one of report) {
-    for (const [file, data] of Object.entries(one)) {
-      const existing = merged[file]
-      merged[file] = existing ? mergeFile(existing, data) : data
+export const CoverageSummaryFile = Schema.fromJsonString(
+  Schema.Struct({
+    total: Schema.Struct({
+      statements: MetricTotals,
+      branches: MetricTotals,
+      functions: MetricTotals,
+      lines: MetricTotals
+    })
+  })
+)
+
+/**
+ * Verifies an Istanbul summary object against the thresholds declared in `vitest.config.ts`, rejecting empty reports
+ * (`total === 0` or `"Unknown"`) and any metric below threshold.
+ */
+export const VerifyCoverageSummary = Effect.fn("Ci.verifyCoverageSummary")(function* (
+  summary: Readonly<
+    Record<
+      (typeof MetricKey)[number],
+      { readonly total: number; readonly covered: number; readonly pct: number | string }
+    >
+  >
+) {
+  const threshold = vitestConfig.test?.coverage?.thresholds
+  if (!threshold) return yield* new CiError({ message: "vitest.config.ts defines no coverage thresholds." })
+  const missed: string[] = []
+  const result = { statements: 0, branches: 0, functions: 0, lines: 0 }
+  for (const key of MetricKey) {
+    const minimum = threshold[key]
+    if (minimum === undefined) continue
+    const metric = summary[key]
+    if (metric.total === 0 || typeof metric.pct !== "number") {
+      return yield* new CiError({ message: `Merged coverage report is empty for ${key}.` })
     }
+    result[key] = metric.pct
+    if (metric.pct < minimum) missed.push(`${key} ${metric.pct}% < ${minimum}%`)
   }
-  return merged
-})
-
-const percent = (covered: number, total: number) => (total === 0 ? 100 : Math.round((covered / total) * 10_000) / 100)
-
-/** Computes Istanbul-compatible totals and enforces one combined percentage threshold across all four metrics. */
-export const CheckThreshold = Effect.fn("Ci.checkThreshold")(function* (report: CoverageReport, minimum: number) {
-  let statementTotal = 0
-  let statementCovered = 0
-  let functionTotal = 0
-  let functionCovered = 0
-  let branchTotal = 0
-  let branchCovered = 0
-  let lineTotal = 0
-  let lineCovered = 0
-
-  for (const data of Object.values(report)) {
-    for (const count of Object.values(data.s)) {
-      statementTotal++
-      if (count > 0) statementCovered++
-    }
-    for (const count of Object.values(data.f)) {
-      functionTotal++
-      if (count > 0) functionCovered++
-    }
-    for (const branch of Object.values(data.b)) {
-      for (const count of branch) {
-        branchTotal++
-        if (count > 0) branchCovered++
-      }
-    }
-    const line = new Map<number, number>()
-    for (const [id, range] of Object.entries(data.statementMap)) {
-      const number = range.start.line
-      const count = data.s[id] ?? 0
-      line.set(number, Math.max(line.get(number) ?? 0, count))
-    }
-    for (const count of line.values()) {
-      lineTotal++
-      if (count > 0) lineCovered++
-    }
-  }
-
-  const summary: CoverageSummary = {
-    statement: percent(statementCovered, statementTotal),
-    branch: percent(branchCovered, branchTotal),
-    function: percent(functionCovered, functionTotal),
-    line: percent(lineCovered, lineTotal)
-  }
-  const missed = [
-    ["statements", summary.statement],
-    ["branches", summary.branch],
-    ["functions", summary.function],
-    ["lines", summary.line]
-  ].filter(([, value]) => Number(value) < minimum)
   if (missed.length > 0) {
-    const detail = missed.map(([name, value]) => `${name} ${value}% < ${minimum}%`).join(", ")
-    return yield* new CiError({ message: `Merged coverage below ${minimum}%: ${detail}.` })
+    return yield* new CiError({ message: `Merged coverage below threshold: ${missed.join(", ")}.` })
   }
-  return summary
+  return result
+})
+
+/**
+ * Verifies an Istanbul `CoverageMap` against the thresholds declared in `vitest.config.ts`, rejecting empty reports
+ * (`total === 0` or `"Unknown"`) and any metric below threshold (Istanbul floors percentages, so 2699/2999 = 89.99%).
+ */
+export const VerifyCoverageMap = Effect.fn("Ci.verifyCoverageMap")(function* (map: CoverageMap) {
+  if (map.files().length === 0) return yield* new CiError({ message: "Merged coverage report is empty." })
+  return yield* VerifyCoverageSummary(map.getCoverageSummary())
 })
