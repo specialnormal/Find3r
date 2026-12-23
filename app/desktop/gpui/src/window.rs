@@ -1,5 +1,6 @@
-//! One Finder window: native traffic lights, a transparent title bar and the system's blur.
-use crate::{action, finder::Finder, view::tone};
+//! One Finder window. On a Mac it has native traffic lights, a transparent title bar and the system's blur. On Windows
+//! it draws its own buttons and is opaque, because dragging a blurred window lags there.
+use crate::{action, finder::Finder, host::Host, view::tone};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme};
 use std::path::PathBuf;
@@ -8,8 +9,13 @@ use std::path::PathBuf;
 pub fn prepare(cx: &mut App) {
     gpui_component::init(cx);
     tone::apply(cx);
-    action::bind(cx);
-    action::menu(cx);
+    action::bind(Host::OWN, cx);
+    cx.set_menus(action::menu(Host::OWN));
+}
+
+/// Below this the toolbar has no room for its buttons. Windows also has the window's own there.
+pub fn smallest(host: Host) -> Size<Pixels> {
+    size(host.pick(px(860.), px(960.)), px(420.))
 }
 
 pub fn open(program: PathBuf, cx: &mut App) -> Result<WindowHandle<Root>> {
@@ -21,8 +27,11 @@ pub fn open(program: PathBuf, cx: &mut App) -> Result<WindowHandle<Root>> {
             appears_transparent: true,
             traffic_light_position: Some(point(px(18.), px(18.))),
         }),
-        window_background: WindowBackgroundAppearance::Blurred,
-        window_min_size: Some(size(px(860.), px(420.))),
+        window_background: Host::OWN.pick(
+            WindowBackgroundAppearance::Blurred,
+            WindowBackgroundAppearance::Opaque,
+        ),
+        window_min_size: Some(smallest(Host::OWN)),
         ..Default::default()
     };
     cx.open_window(option, |window, cx| {

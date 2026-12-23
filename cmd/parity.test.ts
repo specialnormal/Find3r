@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest"
 
-import { Feature, Platform } from "@/shared/config/feature.config"
+import { Feature, FeatureGap, Platform } from "@/shared/config/feature.config"
 import { LookDefault } from "@/shared/config/look.config"
 
 import {
@@ -126,10 +126,24 @@ it("finds features without a scenario, names used twice, idle acts and gaps that
   expect(problem.filter((one) => one.includes("copy"))).toHaveLength(2)
 })
 
-it("plays one app when it is named, and otherwise both", () => {
-  expect(PlayedBy([])).toEqual([Platform.WEB, Platform.MAC])
-  expect(PlayedBy(["web"])).toEqual([Platform.WEB])
-  expect(PlayedBy(["mac"])).toEqual([Platform.MAC])
-  // A misspelt name must not pass for a check that found nothing.
-  for (const wrong of [["ios"], ["Web"], [""], ["web", "mac"]]) expect(PlayedBy(wrong), wrong.join()).toBeUndefined()
+it("plays one app when it is named, and otherwise the web app and the desktop app of this computer", () => {
+  expect(PlayedBy([], "darwin")).toEqual([Platform.WEB, Platform.MAC])
+  expect(PlayedBy([], "win32")).toEqual([Platform.WEB, Platform.WINDOWS])
+  for (const system of ["darwin", "win32"]) {
+    expect(PlayedBy(["web"], system)).toEqual([Platform.WEB])
+    expect(PlayedBy(["mac"], system)).toEqual([Platform.MAC])
+    expect(PlayedBy(["windows"], system)).toEqual([Platform.WINDOWS])
+    // A misspelt name must not pass for a check that found nothing.
+    for (const wrong of [["ios"], ["Web"], [""], ["web", "mac"]])
+      expect(PlayedBy(wrong, system), wrong.join()).toBeUndefined()
+  }
+})
+
+it("lets the Windows app lack what the Mac app lacks, and nothing else", () => {
+  expect(FeatureGap[Platform.WINDOWS]).toEqual(FeatureGap[Platform.MAC])
+  const [first = {}] = saw(pdf).seen
+  const drawn: Observation = { dialog: "look", preview: { name: "a.pdf", kind: "none", text: null } }
+  expect(check(Platform.WINDOWS, pdf, saw(pdf, { seen: [first, drawn] }))).toEqual([])
+  const lacking = saw(openApp, { seen: [first], missing: { act: 1, gesture: 1 } })
+  expect(check(Platform.WINDOWS, openApp, lacking)[0]).toMatch(/nobody can do/)
 })

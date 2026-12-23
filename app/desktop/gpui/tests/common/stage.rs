@@ -5,6 +5,7 @@ use find3r_gpui::{
     asset::Asset,
     contract::{JobRequest, JobState, ListingPhase},
     finder::Finder,
+    host::Host,
     state::place::Place,
     view::{sheet::Sheet, tone},
 };
@@ -42,7 +43,11 @@ pub struct Stage {
 
 impl Stage {
     pub fn open(cx: &mut TestAppContext) -> Self {
-        let mut stage = Self::over(env!("CARGO_BIN_EXE_find3r-fake").into(), cx);
+        Self::on(Host::OWN, cx)
+    }
+    /// The window as it is on that system, except that `secondary-` is always this one's key.
+    pub fn on(host: Host, cx: &mut TestAppContext) -> Self {
+        let mut stage = Self::over_on(host, env!("CARGO_BIN_EXE_find3r-fake").into(), cx);
         stage.until("the first remote's buckets", |finder| {
             finder.pane().listing.count() == 3 && finder.pane().listing.current(0).is_some()
         });
@@ -50,14 +55,20 @@ impl Stage {
     }
     /// A window over any helper, before the first reply.
     pub fn over(program: PathBuf, cx: &mut TestAppContext) -> Self {
+        Self::over_on(Host::OWN, program, cx)
+    }
+    fn over_on(host: Host, program: PathBuf, cx: &mut TestAppContext) -> Self {
         let _ = Asset;
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
             tone::apply(cx);
-            action::bind(cx);
+            action::bind(host, cx);
         });
-        Self::window(program, cx)
+        let stage = Self::window(program, cx);
+        let own = stage.finder.clone();
+        own.update(stage.cx, |finder, _| finder.outside.host = host);
+        stage
     }
     pub fn window(program: PathBuf, cx: &mut TestAppContext) -> Self {
         let mut made = None;
@@ -219,7 +230,10 @@ impl Stage {
         });
     }
     pub fn photo(cx: &mut TestAppContext) -> Self {
-        let mut stage = Self::open(cx);
+        Self::photo_on(Host::OWN, cx)
+    }
+    pub fn photo_on(host: Host, cx: &mut TestAppContext) -> Self {
+        let mut stage = Self::on(host, cx);
         stage.go(Place::bucket(NAS, "photo"));
         stage
     }

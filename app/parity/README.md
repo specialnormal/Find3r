@@ -1,7 +1,7 @@
 # Parity
 
-Both apps must be able to do the same things. `shared/config/feature.config.ts` lists every feature and the few gaps
-that are allowed. The files here say how each feature is tried, and `bun run check:parity` tries them in both real
+All apps must be able to do the same things. `shared/config/feature.config.ts` lists every feature and the few gaps
+that are allowed. The files here say how each feature is tried, and `bun run check:parity` tries them in the real
 interfaces. It fails when an app lacks something, and also when an app no longer lacks a declared gap.
 
 | File | Content | Made by |
@@ -20,7 +20,10 @@ A player drives one app and tells what it sees. It never says whether that is ri
 | App | Player | Pretend server |
 |---|---|---|
 | Web | `cmd/parity-web.test.ts`, on the app assembled as in `app/web/main.test.ts` | `FinderMemory.follow(world)` and `FinderMemory.arrive` |
-| Mac | `app/desktop/gpui/tests/parity.rs`, on the window as in `tests/window.rs` | `fake/demo.rs`, answering from `listing.json` |
+| Mac, Windows | `app/desktop/gpui/tests/parity.rs`, on the window as in `tests/window.rs` | `fake/demo.rs`, answering from `listing.json` |
+
+The Mac and the Windows app have one player. It reports the system it runs on, as `mac` or `windows`, so neither can be
+tried on the other's.
 
 For each scenario a player:
 
@@ -66,6 +69,9 @@ first, as in the ordinary tests, a player plays and writes nothing.
 | `Lose`, `Regain` | The server or helper goes away; it would answer again, but nobody tells the app. |
 | `Restart` | The app closes and opens again with what it saved. The server keeps its state. |
 
+`hold` names a Mac's keys. A player for another system presses what does the same there: on Windows Control for `command`,
+and Control for `option` in a drag, which copies.
+
 A command about a job may need the job panel open. The player opens it when it is closed; only `job-panel` itself is
 always one press.
 
@@ -74,7 +80,7 @@ always one press.
 - Names are shown names, in reading order. A `pane` is a list of `{ "header" }` and `{ "row" }` lines. All rows of a
   scenario fit on a screen that is large enough, so make it large enough. Only the folder `paper/bulk/`, with more rows
   than a selection can name, does not; no scenario asks for its panes or its selection.
-- `pane` begins at the open bucket. The Mac's first column lists the buckets of the remote and the web has none. That
+- `pane` begins at the open bucket. The desktop app's first column lists the buckets of the remote and the web has none. That
   difference is accepted, so leave that column out; `active` then counts from the bucket's column, too.
   Only a page with the buckets of a remote (`open-remote`) lists buckets as its rows.
 - `selection` is what an action would touch now. The way down to an open column is highlighted but not selected.
@@ -90,6 +96,9 @@ always one press.
   Reading (listings, previews, facts) does not count, except for `reload`, `reload-bucket` and `load-more`.
 
 ## Gaps
+
+The Mac and the Windows app are one window, so they share one list of gaps (`DesktopGap`). A gap that only one of them had
+would need a list of its own.
 
 `FeatureGap` names what an app is expected to lack in `miss`:
 

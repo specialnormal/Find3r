@@ -1,4 +1,5 @@
 //! Finder's colors in light and dark.
+use crate::host::Host;
 use gpui::{App, Hsla, Rgba, px, rgba};
 use gpui_component::{ActiveTheme, Theme};
 
@@ -6,7 +7,7 @@ use gpui_component::{ActiveTheme, Theme};
 pub struct Tone {
     pub content: Hsla,
     pub stripe: Hsla,
-    /// Translucent: the window's blur shows through.
+    /// Translucent on a Mac, where the window's blur shows through.
     pub sidebar: Hsla,
     pub bar: Hsla,
     pub sheet: Hsla,
@@ -26,6 +27,8 @@ pub struct Tone {
     pub danger: Hsla,
     pub caution: Hsla,
     pub scrim: Hsla,
+    /// Behind the button that closes a window on Windows.
+    pub leave: Hsla,
 }
 
 fn color(value: u32) -> Hsla {
@@ -39,7 +42,7 @@ impl Tone {
             Self {
                 content: color(0x1e1e1fff),
                 stripe: color(0x272728ff),
-                sidebar: color(0x2a2a2de0),
+                sidebar: color(Host::OWN.pick(0x2a2a2de0, 0x2a2a2dff)),
                 bar: color(0x2a2a2cff),
                 sheet: color(0x2f2f32ff),
                 field: color(0x1b1b1cff),
@@ -55,12 +58,13 @@ impl Tone {
                 danger: color(0xff5f57ff),
                 caution: color(0xffc25cff),
                 scrim: color(0x00000066),
+                leave: color(0xc42b1cff),
             }
         } else {
             Self {
                 content: color(0xffffffff),
                 stripe: color(0xf4f5f6ff),
-                sidebar: color(0xeeeef2e0),
+                sidebar: color(Host::OWN.pick(0xeeeef2e0, 0xeeeef2ff)),
                 bar: color(0xf8f8f9ff),
                 sheet: color(0xf5f5f7ff),
                 field: color(0xffffffff),
@@ -76,6 +80,7 @@ impl Tone {
                 danger: color(0xc9291dff),
                 caution: color(0x9a6100ff),
                 scrim: color(0x00000033),
+                leave: color(0xc42b1cff),
             }
         }
     }

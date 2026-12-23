@@ -111,7 +111,8 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 |---|---|
 | `bun run frame` | Rewrites the golden RPC frames after an intended contract change. Review the diff. |
 | `bun run parity` | Records the parity scenarios again after an intended change. Review the diff. |
-| `bun run check:parity` | Plays every feature in the web app and in the Mac app, and compares what is seen. Add `web` or `mac` for one app. Only the Mac app needs macOS and Rust. Every pull request runs the half it can break. |
+| `bun run check:parity` | Plays every feature in the web app and in this computer's desktop app, and compares what is seen. Add `web`, `mac` or `windows` for one app. `mac` needs macOS and Rust, `windows` needs Windows and Rust. Every pull request runs the part it can break. |
+| `bun run icon` | On a Mac, draws the icon of the Windows app again after a change to `deploy/icon.svg`. |
 | `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
@@ -197,12 +198,13 @@ them. If an app changes the copy all the same, Find3r keeps it in `~/Library/App
 quits. It refuses a copy that would leave less than 1 GB free on your disk.
 
 Drag rows onto a folder, a column, a bucket or a step of the path. Within a bucket this moves them, to another bucket it
-copies them, and ⌥ always copies. Find3r says which before you let go, and asks first when a name is already taken or
-there is something you should know.
+copies them, and ⌥ (Ctrl in the Windows app) always copies. Find3r says which before you let go, and asks first when a
+name is already taken or there is something you should know.
 
-The two apps do the same things apart from [a short list](shared/config/feature.config.ts), with a reason for each.
+The apps do the same things apart from [a short list](shared/config/feature.config.ts), with a reason for each.
 
-The keys are Finder's, and the same in both apps. In a browser on Windows and Linux, Control stands in for ⌘. A browser
+The keys are Finder's, and the same in the Mac app and the web app. In a browser on Windows and Linux, Control stands in
+for ⌘. A browser
 keeps some shortcuts for itself, so there each one also works with ⌥ (Alt) in place of ⌘.
 
 | Keys | Or, in a browser | Does |
@@ -225,7 +227,24 @@ keeps some shortcuts for itself, so there each one also works with ⌥ (Alt) in 
 | ⌘A, ⌘F, ⌘R | ⌥A, ⌥F, ⌥R | Select all, search, refresh |
 | Escape | | Clear the selection or close |
 
-Drop files on the window or on a folder to upload them. The Mac app also takes folders; browsers hand over files only.
+In the Windows app, Ctrl stands in for ⌘ and Alt for ⌥, and Explorer's own keys work as well. The button at the upper left
+opens the menu that a Mac has at the top of the screen.
+
+| Keys on Windows | Does |
+|---|---|
+| Enter, F2 | Rename |
+| Ctrl+↓, Ctrl+O | Open |
+| Alt+↑, Ctrl+↑ | Enclosing folder |
+| Alt+← and Alt+→, Ctrl+[ and Ctrl+] | Back and forward |
+| Delete, Ctrl+Backspace | Delete, after asking |
+| F5, Ctrl+R | Refresh |
+| Ctrl+U, Ctrl+Shift+U | Upload files, upload a folder |
+| Ctrl+Shift+N | New folder |
+| Ctrl+C, Ctrl+V, Ctrl+Alt+V | Copy, paste, move here |
+| Ctrl and a click | Add a row to the selection or take it out |
+| Ctrl while dragging | Copy instead of move |
+
+Drop files on the window or on a folder to upload them. The desktop apps also take folders; browsers hand over files only.
 
 ## Configure the server
 

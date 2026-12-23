@@ -1,4 +1,5 @@
-//! Stands in until the Windows port: the window cannot be dragged by its toolbar, and no script can drive it.
+//! Windows moves a window by the part of it that is named as its title bar, see `view/caption.rs`. No script can drive
+//! this one yet.
 
 pub fn drag_window() {}
 

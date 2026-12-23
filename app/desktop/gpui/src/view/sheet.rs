@@ -168,9 +168,10 @@ impl Finder {
                 let name = widget::fitted(name, px(14.), px(250.), window);
                 sheet(420., tone)
                     .child(title(format!("Remove “{name}” from Find3r?")))
-                    .child(
+                    .child(self.outside.host.pick(
                         "Its stored credential is deleted from this Mac. Nothing in its buckets changes.",
-                    )
+                        "Its stored credential is deleted from this PC. Nothing in its buckets changes.",
+                    ))
                     .child(foot().child(cancel("Cancel", true, cx)).child(button(
                         "remove",
                         "Remove",

@@ -6,6 +6,7 @@ use find3r_gpui::{
     contract::{JobAction, JobState, ViewMode},
     finder::{Catalog, Finder, Report},
     gallery,
+    host::Host,
     state::place::Place,
     view::{
         look::Scene,
@@ -229,6 +230,7 @@ type Done = Result<(), Missing>;
 #[derive(Default)]
 struct Chooser {
     answer: Vec<PathBuf>,
+    file: bool,
     folder: bool,
 }
 
@@ -273,41 +275,53 @@ struct Player {
     glance: Option<HashMap<String, Option<Bounds<Pixels>>>>,
 }
 
+/// The scenarios name a Mac's keys. On Windows, Control does what Command and, for a drag, Option do.
 fn held(hold: &[Hold]) -> Modifiers {
-    Modifiers {
-        shift: hold.contains(&Hold::Shift),
-        platform: hold.contains(&Hold::Command),
-        alt: hold.contains(&Hold::Option),
-        ..Modifiers::default()
+    let shift = hold.contains(&Hold::Shift);
+    let (command, option) = (hold.contains(&Hold::Command), hold.contains(&Hold::Option));
+    match Host::OWN {
+        Host::Mac => Modifiers {
+            shift,
+            platform: command,
+            alt: option,
+            ..Modifiers::default()
+        },
+        Host::Windows => Modifiers {
+            shift,
+            control: command || option,
+            ..Modifiers::default()
+        },
     }
 }
-/// The key of a command, for those that have one.
+/// The key of a command, for those that have one. Where the system has a key of its own, that one is tried.
 fn key(command: Command) -> Option<&'static str> {
+    let host = Host::OWN;
     Some(match command {
-        Command::Open => "cmd-down",
-        Command::Parent => "cmd-up",
-        Command::Back => "cmd-[",
-        Command::Forward => "cmd-]",
-        Command::Reload => "cmd-r",
-        Command::Sidebar => "cmd-alt-s",
-        Command::ViewIcon => "cmd-1",
-        Command::ViewList => "cmd-2",
-        Command::ViewColumn => "cmd-3",
-        Command::ViewGallery => "cmd-4",
-        Command::ViewOption => "cmd-j",
-        Command::Search => "cmd-f",
-        Command::SelectAll => "cmd-a",
-        Command::NewFolder => "cmd-shift-n",
-        Command::Rename => "enter",
-        Command::Delete => "cmd-backspace",
-        Command::Copy => "cmd-c",
-        Command::Paste => "cmd-v",
-        Command::Move => "cmd-alt-v",
-        Command::Upload | Command::UploadFolder => "cmd-u",
-        Command::Look => "cmd-y",
-        Command::Info => "cmd-i",
-        Command::JobPanel => "cmd-alt-j",
-        Command::Quit => "cmd-q",
+        Command::Open => "secondary-down",
+        Command::Parent => host.pick("secondary-up", "alt-up"),
+        Command::Back => host.pick("secondary-[", "alt-left"),
+        Command::Forward => host.pick("secondary-]", "alt-right"),
+        Command::Reload => host.pick("secondary-r", "f5"),
+        Command::Sidebar => "secondary-alt-s",
+        Command::ViewIcon => "secondary-1",
+        Command::ViewList => "secondary-2",
+        Command::ViewColumn => "secondary-3",
+        Command::ViewGallery => "secondary-4",
+        Command::ViewOption => "secondary-j",
+        Command::Search => "secondary-f",
+        Command::SelectAll => "secondary-a",
+        Command::NewFolder => "secondary-shift-n",
+        Command::Rename => host.pick("enter", "f2"),
+        Command::Delete => host.pick("secondary-backspace", "delete"),
+        Command::Copy => "secondary-c",
+        Command::Paste => "secondary-v",
+        Command::Move => "secondary-alt-v",
+        Command::Upload => "secondary-u",
+        Command::UploadFolder => host.pick("secondary-u", "secondary-shift-u"),
+        Command::Look => "secondary-y",
+        Command::Info => "secondary-i",
+        Command::JobPanel => "secondary-alt-j",
+        Command::Quit => "secondary-q",
         _ => return None,
     })
 }
@@ -349,7 +363,8 @@ fn word(command: Command) -> Option<&'static str> {
         Command::Download => "Download",
         Command::Delete => "Delete",
         Command::NewFolder => "New Folder",
-        Command::Upload | Command::UploadFolder => "Upload",
+        Command::Upload => "Upload",
+        Command::UploadFolder => Host::OWN.pick("Upload", "Upload Folder"),
         Command::Reload => "Reload",
         Command::ViewOption => "Show View Options",
         _ => return None,
@@ -361,6 +376,8 @@ fn trigger(kind: Kind) -> &'static str {
         Kind::View => "view-menu",
         Kind::Group => "group-menu",
         Kind::Sort => "sort-menu",
+        Kind::Upload => "upload",
+        Kind::Main => "menu",
     }
 }
 /// The words of a choice in the menus.
@@ -425,7 +442,7 @@ impl Player {
         self.stage.finder.update(self.stage.cx, |finder, _| {
             finder.outside.choose = Box::new(move |option, _| {
                 let mut chooser = chooser.borrow_mut();
-                chooser.folder = option.directories;
+                (chooser.file, chooser.folder) = (option.files, option.directories);
                 Task::ready(Some(std::mem::take(&mut chooser.answer)))
             });
             finder.outside.open = Box::new(|_, _| {});
@@ -744,16 +761,23 @@ impl Player {
         }
         let named = button(command).filter(|_| by != Some(Route::Key));
         let keyed = key(command).filter(|_| by != Some(Route::Toolbar));
+        let upload = matches!(command, Command::Upload | Command::UploadFolder);
         match (keyed, named) {
             (Some(key), _) => self.key(key),
+            // Two commands share the button where one dialog cannot do both.
+            (None, Some(_)) if upload && Host::OWN == Host::Windows => {
+                self.by_toolbar(Kind::Upload, word(command).ok_or(Missing)?)?
+            }
             (None, Some(name)) => self.press(name)?,
             (None, None) => self.by_toolbar(Kind::View, word(command).ok_or(Missing)?)?,
         }
-        // The same button chooses files and folders. It counts for folders only if the panel lets them be chosen.
-        if command == Command::UploadFolder && !self.chooser.borrow().folder {
-            return Err(Missing);
+        // It counts only if the panel lets such things be chosen.
+        let chooser = self.chooser.borrow();
+        match command {
+            Command::Upload if !chooser.file => Err(Missing),
+            Command::UploadFolder if !chooser.folder => Err(Missing),
+            _ => Ok(()),
         }
-        Ok(())
     }
     fn choose(&mut self, menu: Choice, item: &str, by: Option<Route>) -> Done {
         let (kind, sub) = match menu {
@@ -793,7 +817,7 @@ impl Player {
             Field::Password => "field-Password",
         };
         self.press(name)?;
-        self.key("cmd-a backspace");
+        self.key("secondary-a backspace");
         self.stage.cx.simulate_input(text);
         Ok(())
     }
@@ -896,7 +920,7 @@ impl Player {
                 for hold in hold {
                     full += match hold {
                         Hold::Shift => "shift-",
-                        Hold::Command => "cmd-",
+                        Hold::Command => "secondary-",
                         Hold::Option => "alt-",
                     };
                 }
@@ -1344,7 +1368,7 @@ fn plays_every_scenario_that_both_apps_must_pass() {
         .collect();
     if let Ok(path) = std::env::var("FIND3R_PARITY_REPORT") {
         let run = std::env::var("FIND3R_PARITY_RUN").unwrap_or_default();
-        let report = json!({"platform":"mac","run":run,"result":result});
+        let report = json!({"platform":Host::OWN.pick("mac", "windows"),"run":run,"result":result});
         fs::write(path, report.to_string()).unwrap();
     }
     assert!(broken.is_empty(), "{}", broken.join("\n"));
