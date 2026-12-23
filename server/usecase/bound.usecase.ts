@@ -8,15 +8,17 @@ import type { ObjectRef } from "@/shared/dto/object.dto"
 import type { Preview } from "@/shared/dto/preview.dto"
 
 import { VersionText, type ObjectHead } from "../entity/object.entity"
-import { CompressionOf, InlineTypeOf, PreviewKindOf } from "./media.usecase"
+import { CompressionOf, EncodingOf, InlineTypeOf, PreviewKindOf } from "./media.usecase"
 
 const shapeOf = (name: string, { header, size }: ObjectHead) => {
   const contentType = InlineTypeOf(name, header.contentType)
   const kind = PreviewKindOf(contentType) ?? PreviewKind.NONE
   const long = kind === PreviewKind.TEXT && size > PreviewLimit.TEXT_BYTE
   const compressed = CompressionOf(header.contentEncoding) !== undefined
+  // Two encodings, or one that no client knows, would be shown as they are.
+  const unreadable = !compressed && EncodingOf(header.contentEncoding) !== ""
   // A compressed text cannot be cut, and a huge image would fill the client's memory.
-  const hidden = (long && compressed) || (kind === PreviewKind.IMAGE && size > PreviewLimit.IMAGE_BYTE)
+  const hidden = unreadable || (long && compressed) || (kind === PreviewKind.IMAGE && size > PreviewLimit.IMAGE_BYTE)
   if (contentType === undefined || hidden) {
     return { kind: PreviewKind.NONE, contentType: "application/octet-stream", previewSize: 0, automatic: false }
   }
@@ -36,18 +38,8 @@ export const DescribePreview = (ref: ObjectRef, head: ObjectHead): Preview => {
   return { ref, name, size: head.size, ...shape, version }
 }
 
-/** Says only how the bytes were sent. Every other encoding, known or not, changes what they mean. */
-const transport: ReadonlySet<string> = new Set(["", "identity", "aws-chunked"])
-const encodingOf = (encoding = "") =>
-  encoding
-    .toLowerCase()
-    .split(",")
-    .map((one) => one.trim())
-    .filter((one) => !transport.has(one))
-    .join()
-
 const meaningOf = ({ header, key }: ObjectHead) =>
-  `${InlineTypeOf(DisplayName(key), header.contentType)} ${encodingOf(header.contentEncoding)}`
+  `${InlineTypeOf(DisplayName(key), header.contentType)} ${EncodingOf(header.contentEncoding)}`
 
 /**
  * Fails when a body is not what the HEAD before it said, before any of it is read. Both may be the same version all the

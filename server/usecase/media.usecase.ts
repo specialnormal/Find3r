@@ -156,9 +156,23 @@ export const InlineTypeOf = (name: string, stored: string | undefined): string |
 /** How an allow-listed type is shown. */
 export const PreviewKindOf = (type: string | undefined): PreviewKind | undefined => inline.get(type ?? "")
 
-/** The compression a client has to undo. Other values, such as `aws-chunked`, only say how the bytes were uploaded. */
-export const CompressionOf = (encoding: string | undefined): string | undefined =>
-  encoding !== undefined && /^(?:gzip|br|zstd|deflate)$/i.test(encoding) ? encoding : undefined
+/** These only say how the bytes were sent. Every other encoding, known or not, changes what they mean. */
+const transport: ReadonlySet<string> = new Set(["", "identity", "aws-chunked"])
+
+/** What has to be undone before the bytes are what their type says, in the order it was done. Empty for nothing. */
+export const EncodingOf = (encoding = ""): string =>
+  encoding
+    .toLowerCase()
+    .split(",")
+    .map((one) => one.trim())
+    .filter((one) => !transport.has(one))
+    .join()
+
+/** The compression a client can undo by itself. */
+export const CompressionOf = (encoding: string | undefined): string | undefined => {
+  const one = EncodingOf(encoding)
+  return /^(?:gzip|br|zstd|deflate)$/.test(one) ? one : undefined
+}
 
 /** One file name that any disk accepts and that keeps its extension when cut. */
 export const SafeName = (name: string): string => {

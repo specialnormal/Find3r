@@ -289,13 +289,14 @@ it.effect("shows nothing whose type or encoding is another one than the look bef
       return memory.seed(endpoint, bucket, [{ ...object, header: { ...header, metadata: {} } }])
     }
     // Written within one second, as long as before and with the same weak ETag, so no version tells them apart.
-    for (const other of [
+    const change: ReadonlyArray<{ readonly contentType: string; readonly contentEncoding?: string }> = [
       { contentType: "image/png" },
       { contentType: "application/zip" },
       { ...text, contentEncoding: "gzip" },
       { ...text, contentEncoding: "gzip, br" },
       { ...text, contentEncoding: "aws-chunked,x-secret" }
-    ]) {
+    ]
+    for (const other of change) {
       for (const bound of [PreviewBound.LOOK, PreviewBound.GALLERY]) {
         yield* put(text)
         yield* memory.before("getObject", put(other))
@@ -305,7 +306,12 @@ it.effect("shows nothing whose type or encoding is another one than the look bef
       }
       yield* put(text)
       yield* memory.before("getObject", put(other))
-      expect((yield* fetch("a.txt")).preview.kind).toBe(PreviewKindOf(other.contentType) ?? PreviewKind.NONE)
+      expect((yield* fetch("a.txt")).preview.kind).toBe(
+        // Nobody can show what was encoded twice or in an unknown way.
+        /,/.test(other.contentEncoding ?? "")
+          ? PreviewKind.NONE
+          : (PreviewKindOf(other.contentType) ?? PreviewKind.NONE)
+      )
     }
     // Only what it means counts, not how it is written.
     yield* put(text)
