@@ -209,6 +209,8 @@ const NativeMemoryLayer = NativeRpc.toLayer(
               count: 1,
               size: 12,
               label: "a.txt",
+              rootCount: 1,
+              root: ["a.txt"],
               conflictCount: 1,
               conflict: [{ item: 0, name: "a.txt", sourceSize: 12, targetSize: 10, targetModified: moment }],
               notice: ["race"],

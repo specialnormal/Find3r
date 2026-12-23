@@ -148,23 +148,6 @@ impl<R: Row + Clone> Selection<R> {
             .map(|(key, _)| key.clone())
             .collect()
     }
-    /// The first selected rows, as they are listed. Those not held here come last, and of a manifest only those held
-    /// from its start on are known.
-    pub fn first<'a>(&'a self, listing: &'a Listing<R>, count: usize) -> Vec<&'a R> {
-        match &self.frozen {
-            None => {
-                let mut row: Vec<_> = self.row.values().map(|pick| &pick.row).collect();
-                row.sort_by_cached_key(|row| listing.find(row.key()).unwrap_or(usize::MAX));
-                row.truncate(count);
-                row
-            }
-            Some(frozen) => (frozen.range.clone())
-                .map_while(|index| listing.current(index))
-                .filter(|row| !frozen.except.contains_key(row.key()))
-                .take(count)
-                .collect(),
-        }
-    }
     /// Whether a row is picked by its name.
     pub fn names(&self, key: &str) -> bool {
         self.row.contains_key(key)

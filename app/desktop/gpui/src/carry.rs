@@ -91,7 +91,7 @@ impl Finder {
             }
             self.intend();
         }
-        let source = carry.source;
+        let source = self.listed(carry.source);
         match verb {
             Some(Verb::Copy) => self.plan(JobRequest::Copy { source, target }, cx),
             Some(Verb::Move) => self.plan(JobRequest::Move { source, target }, cx),

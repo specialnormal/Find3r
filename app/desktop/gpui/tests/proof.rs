@@ -6,7 +6,7 @@ use find3r_gpui::{
     contract::{ListingPhase, SortField},
     finder::Finder,
     state::place::Place,
-    view::sheet::Sheet,
+    view::sheet::{Sheet, list, more},
 };
 use gpui::TestAppContext;
 use serde_json::{Value, json};
@@ -232,13 +232,13 @@ fn a_listing_that_stops_half_way_says_that_the_choice_is_unsure(cx: &mut TestApp
     refuses(&mut stage);
 }
 
-/// What the open question says: how many objects it holds, and the names of what was chosen.
+/// What the open question says: how many objects it holds, and the first names of what was chosen.
 fn said(finder: &Finder) -> Option<(u64, Vec<String>, u64)> {
     let Some(Sheet::Plan(plan)) = &finder.sheet else {
         return None;
     };
     let ready = plan.ready.as_ref()?;
-    Some((ready.count, plan.chosen.list(), plan.chosen.more()))
+    Some((ready.count, list(ready).to_vec(), more(ready)))
 }
 
 #[gpui::test]
@@ -295,6 +295,23 @@ fn a_question_about_everything_names_the_first_rows(cx: &mut TestAppContext) {
     stage.until("the question about a move", |finder| said(finder).is_some());
     let (_, name, more) = stage.read(said).unwrap();
     assert_eq!((name, more), (first, 9));
+}
+
+#[gpui::test]
+fn a_question_names_nothing_that_is_gone(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let name = stage.name();
+    stage.steer("Put", json!(["0/only.txt"]));
+    reload(&mut stage);
+    stage.key("cmd-a");
+    stage.until("everything", |finder| finder.selection.count() == 13);
+    assert_eq!(stage.name()[0], "0");
+    // Somebody else deletes it, and nobody here knows.
+    stage.steer("Drop", json!("0/only.txt"));
+    stage.key("cmd-backspace");
+    stage.until("the question", |finder| said(finder).is_some());
+    let (_, root, more) = stage.read(said).unwrap();
+    assert_eq!((root, more), (name[..3].to_vec(), 9));
 }
 
 #[gpui::test]
