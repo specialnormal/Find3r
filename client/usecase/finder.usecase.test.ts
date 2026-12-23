@@ -28,8 +28,9 @@ import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/
 import { IconSize, LookDefault, ViewMode } from "@/shared/config/look.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobId, PlanEvent, type Job } from "@/shared/dto/job.dto"
-import { FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { BucketName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingId, Revision } from "@/shared/dto/listing.dto"
+import type { Location } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 
 import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "./order.usecase"
@@ -111,6 +112,10 @@ const makeWindow = Effect.gen(function* () {
     place: () => ActivePlace(model)?.prefix,
     click: (index: number, held: { extend?: true; toggle?: true } = {}) =>
       send(M.ClickedRow({ ...at(index), extend: held.extend ?? false, toggle: held.toggle ?? false })),
+    /** Picks up a row, as the browser tells it after a press and a small move. */
+    drag: (index: number) => send(M.DraggedRow(at(index))),
+    /** Lets go of what is dragged. */
+    drop: (target: Location) => send(M.DroppedRow({ target, id: model.carry?.id ?? "" })),
     open: (index: number) => send(M.OpenedRow(at(index))),
     press: (step: Step, extend = false) => send(M.Stepped({ step, extend }))
   }
@@ -325,18 +330,78 @@ test("the Finder window", (it) => {
     })
   )
 
-  it.effect("moves a dragged row within the bucket and copies it to another", () =>
+  it.effect("moves a dragged row within the bucket and copies it with Option or to another", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      const work = { ...SampleLocation, prefix: FolderPrefix.make("work/") }
+      yield* window.click(2)
+      yield* window.drag(2)
+      yield* window.drop(SampleLocation)
+      expect(window.model.job).toEqual([])
+      yield* window.drop(work)
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, label: "a.txt" })
+      yield* window.drag(2)
+      yield* window.send(M.HeldCopy({ copy: true }))
+      yield* window.drop(work)
+      expect(window.model.job[0]?.kind).toBe(JobKind.COPY)
+      yield* window.send(M.HeldCopy({ copy: false }))
+      yield* window.drag(2)
+      yield* window.drop({ ...SampleLocation, bucket: BucketName.make("backup") })
+      expect(window.model.job[0]?.kind).toBe(JobKind.COPY)
+    })
+  )
+
+  it.effect("drags the row under the pointer, not an older selection", () =>
     Effect.gen(function* () {
       const window = yield* makeOpen
       yield* window.click(2)
-      yield* window.send(M.DroppedRow({ target: SampleLocation }))
-      expect(window.model.job).toEqual([])
-      yield* window.send(M.DroppedRow({ target: { ...SampleLocation, prefix: FolderPrefix.make("work/") } }))
-      expect(window.model.job[0]?.kind).toBe(JobKind.MOVE)
-      yield* window.click(2)
+      // Pressing with Option selects nothing, so only the drag itself can tell.
+      yield* window.drag(3)
+      expect(window.chosen()).toEqual(["b.txt"])
       yield* window.send(M.HeldCopy({ copy: true }))
-      yield* window.send(M.DroppedRow({ target: { ...SampleLocation, prefix: FolderPrefix.make("work/") } }))
-      expect(window.model.job[0]?.kind).toBe(JobKind.COPY)
+      yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make("work/") })
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.COPY, label: "b.txt" })
+    })
+  )
+
+  it.effect("keeps to what was picked up, whatever is selected or listed while it is dragged", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      yield* window.click(2)
+      yield* window.click(3, { toggle: true })
+      yield* window.drag(3)
+      yield* window.send(M.ChangedSearch({ text: "c" }))
+      yield* window.click(0)
+      expect(window.chosen()).toEqual(["c.txt"])
+      yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make("work/") })
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, count: 2, label: "2 items" })
+    })
+  )
+
+  it.effect("drops nothing that is not the drag under way", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      const target = { ...SampleLocation, prefix: FolderPrefix.make("work/") }
+      yield* window.click(2)
+      yield* window.send(M.DroppedRow({ target, id: "1:a.txt" }))
+      yield* window.drag(3)
+      yield* window.send(M.DroppedRow({ target, id: "1:a.txt" }))
+      yield* window.send(M.EndedDrag())
+      yield* window.send(M.DroppedRow({ target, id: "1:b.txt" }))
+      expect([window.model.carry, window.model.job]).toEqual([null, []])
+    })
+  )
+
+  it.effect("puts no folder into itself or into what is below it", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      yield* window.click(2)
+      yield* window.click(0, { toggle: true })
+      yield* window.drag(0)
+      for (const prefix of ["trip/", "trip/day/"]) {
+        yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make(prefix) })
+      }
+      expect(window.model.job).toEqual([])
     })
   )
 
@@ -466,7 +531,13 @@ test("a long folder", (it) => {
       expect(window.model.sheet).toMatchObject({ plan: { count: 4_999 } })
       yield* window.send(M.ClosedSheet())
       expect(yield* memory.call).not.toContain("SelectionRelease")
+      // A drag keeps its rows, also after something else was selected.
+      yield* window.drag(9)
       yield* window.click(0)
+      expect(yield* memory.call).not.toContain("SelectionRelease")
+      yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make("work/") })
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, count: 4_999 })
+      yield* window.send(M.EndedDrag())
       expect(yield* memory.call).toContain("SelectionRelease")
     })
   )
@@ -642,7 +713,7 @@ test("jobs and remotes", (it) => {
       const passive = Object.values(Action).filter((action) => !/^view-|^search$|^upload$/.test(action))
       yield* Effect.forEach(passive, window.act, { discard: true })
       yield* window.press(Step.DOWN)
-      yield* window.send(M.DroppedRow({ target: SampleLocation }))
+      yield* window.drop(SampleLocation)
       expect(window.model).toEqual(StartModel)
     })
   )

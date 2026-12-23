@@ -111,6 +111,8 @@ export const Finder = Component.define({
       "AskedRetry",
       "AskedReconnect",
       "HeldCopy",
+      "DraggedRow",
+      "EndedDrag",
       "DroppedRow",
       "ConfirmedJob",
       "ActedOnJob",

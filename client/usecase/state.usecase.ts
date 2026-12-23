@@ -25,6 +25,7 @@ import { Remote, RemoteId } from "@/shared/dto/remote.dto"
 import { AppStatus } from "@/shared/dto/status.dto"
 import { UploadId, UploadRequest } from "@/shared/dto/upload.dto"
 
+import { Carry } from "./carry.usecase"
 import { Clipboard } from "./job.usecase"
 import { IsMoving, Pane } from "./pane.usecase"
 import { EmptyHistory, History } from "./place.usecase"
@@ -118,6 +119,8 @@ export const FinderModel = Schema.Struct({
   info: Schema.Boolean,
   /** View Options are open. */
   option: Schema.Boolean,
+  /** What is being dragged. Only this is dropped, whatever is selected by then. */
+  carry: Schema.NullOr(Carry),
   /** Option is down while rows are dragged, so letting go copies them. */
   copying: Schema.Boolean,
   panel: Schema.Boolean,
@@ -201,8 +204,10 @@ export const FinderMessage = UiSchema.TaggedEnum({
   Failed: Trouble,
 
   HeldCopy: { copy: Schema.Boolean },
-  /** What is selected was let go of on a folder. `HeldCopy` says whether to copy it. */
-  DroppedRow: { target: Location },
+  DraggedRow: { pane: Schema.Int, row: Row, index: Schema.Int },
+  EndedDrag: {},
+  /** The drag with this id was let go of on a folder. `HeldCopy` says whether to copy it. */
+  DroppedRow: { target: Location, id: Schema.String },
   PreparedJob: { jobId: JobId, request: JobRequest },
   ChangedPlan: { jobId: JobId, event: PlanEvent },
   FailedPlan: Trouble,
@@ -289,6 +294,7 @@ export const StartModel: FinderModel = {
   looking: false,
   info: false,
   option: false,
+  carry: null,
   copying: false,
   panel: false,
   job: [],

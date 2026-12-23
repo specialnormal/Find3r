@@ -20,7 +20,6 @@ import { Locator, TestHost } from "effect/ui/testing"
 import { afterAll, vi } from "vitest"
 
 import section from "@/app/parity/section.json"
-import { DragType } from "@/app/web/config/view.config"
 import { WatchCopy } from "@/app/web/controller/workspace.controller"
 import { Assemble } from "@/app/web/main"
 import { Connection } from "@/client/adapter/connection.adapter"
@@ -635,6 +634,8 @@ const tall = Virtualizer.Message.MovedViewport({
   anchor: null,
   scrolled: null
 })
+const DragData = Schema.Struct({ data: Schema.Record(Schema.String, Schema.String) })
+const DropTarget = Schema.Struct({ accepts: Schema.Array(Schema.String) })
 const Care = Schema.Struct({ token: Schema.String })
 const Seek = Schema.Struct({ seek: Schema.Int })
 
@@ -814,7 +815,12 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
   const drop = Effect.fnUntraced(function* (onto: Locator.Locator, payload: Parameters<typeof app.play.drop>[1]) {
     const node = yield* use(onto)
     let taker = node._tag === "Element" ? node : undefined
-    while (taker && !Object.hasOwn(taker.handlers, "drop")) taker = taker.parent
+    const kind = Object.keys(payload?.data ?? { Files: "" })
+    const takes = (one: typeof taker) =>
+      Option.exists(Schema.decodeUnknownOption(DropTarget)(one?.eventOptions["drop"]), ({ accepts }) =>
+        kind.some((type) => accepts.includes(type))
+      )
+    while (taker && !takes(taker)) taker = taker.parent
     if (!taker) return yield* new Missing({ what: `a place to drop on ${onto.description}` })
     if (Object.hasOwn(taker.handlers, "dragenter")) yield* fire(onto, "dragenter")
     yield* app.play.drop(onto, payload)
@@ -873,14 +879,22 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
         return yield* click(inside(ask, button(PolicyText[gesture.choice])))
       }
       case "Drag": {
-        for (const [at, name] of gesture.row.entries()) {
-          const row = rowNamed(name)
-          const node = yield* use(row)
-          if (node._tag !== "Element" || node.attrs["draggable"] !== "true") return yield* new Missing({ what: name })
-          yield* at === 0 ? fire(row, "mousedown") : clickRow(name, [Hold.COMMAND])
+        // Several rows are selected first. A single one is just picked up, whatever is selected.
+        if (gesture.row.length > 1) {
+          for (const [at, name] of gesture.row.entries()) yield* clickRow(name, at === 0 ? [] : [Hold.COMMAND])
         }
-        yield* app.play.mounted(WatchCopy, gesture.hold?.includes(Hold.OPTION) ?? false)
-        return yield* drop(spotOf(gesture.onto), { data: { [DragType]: gesture.row.join() } })
+        const last = gesture.row.at(-1) ?? ""
+        const row = rowNamed(last)
+        const held = heldOf(gesture.hold)
+        yield* fire(row, "mousedown", held)
+        const node = yield* use(row)
+        if (node._tag !== "Element" || node.attrs["draggable"] !== "true") return yield* new Missing({ what: last })
+        const { data } = yield* Effect.orDie(Schema.decodeUnknownEffect(DragData)(node.eventOptions["dragstart"]))
+        yield* fire(row, "dragstart")
+        yield* app.play.mounted(WatchCopy, held.alt)
+        yield* drop(spotOf(gesture.onto), { data })
+        // The browser tells the row that was picked up, if it is still there.
+        return app.play.root.query(row) ? yield* fire(row, "dragend", { dropped: true }) : undefined
       }
       case "DropFile":
         return yield* drop(gesture.onto ? spotOf(gesture.onto) : space, { files: fileOf(gesture.file) })

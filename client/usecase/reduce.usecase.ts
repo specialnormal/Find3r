@@ -32,6 +32,7 @@ import type { QuestionId } from "@/shared/dto/question.dto"
 import type { UploadId } from "@/shared/dto/upload.dto"
 
 import { CanDo } from "./action.usecase"
+import { CanTake, CarryId, IsNear } from "./carry.usecase"
 import { FailureDetail, FailureText, type FinderFailure } from "./failure.usecase"
 import { LaneOf, PageOf, SectionIn } from "./grid.usecase"
 import { NeedConfirm } from "./job.usecase"
@@ -75,6 +76,7 @@ import { VisibleOf } from "./section.usecase"
 import {
   ChoiceCount,
   Freeze,
+  HasUnsafe,
   IsChosen,
   IsSeen,
   NoChoice,
@@ -92,6 +94,7 @@ import {
   ActivePlace,
   FinderMessage,
   IsSearching,
+  IsSettled,
   LookOf,
   RefOf,
   Seek,
@@ -436,7 +439,7 @@ const step = (model: FinderModel, message: { readonly step: Step; readonly exten
 
 // ---- Jobs
 
-const sourceOf = (model: FinderModel, place: Location | undefined, choice: Choice) => {
+const sourceOf = (place: Location | undefined, choice: Choice) => {
   const selection = ToSelection(choice)
   return place && selection && { remoteId: place.remoteId, bucket: place.bucket, selection }
 }
@@ -446,7 +449,7 @@ const prepare = (model: FinderModel, request: JobRequest): Next => [model, [Prep
 const paste = (model: FinderModel, tag: "Copy" | "Move"): Next => {
   const { clipboard } = model
   const target = ActivePlace(model)
-  const source = clipboard && sourceOf(model, clipboard.source, clipboard.choice)
+  const source = clipboard && sourceOf(clipboard.source, clipboard.choice)
   return source && target ? prepare(model, JobRequest.cases[tag].make({ source, target })) : stay(model)
 }
 
@@ -638,7 +641,7 @@ const act = (model: FinderModel, action: Action): Next => {
     case Action.NEW_FOLDER:
       return stay({ ...model, sheet: Sheet.cases.Folder.make({ busy: false, problem: null }) })
     case Action.DELETE: {
-      const source = sourceOf(model, place, model.choice)
+      const source = sourceOf(place, model.choice)
       return source ? prepare(model, JobRequest.cases.Delete.make({ source })) : stay(model)
     }
     case Action.COPY:
@@ -742,6 +745,27 @@ const click = (model: FinderModel, message: Extract<FinderMessage, { readonly _t
   }
   const detail = "Use Shift or Select All instead."
   return [model, [Notify.make({ title: "This selection cannot grow one by one", detail })]]
+}
+
+/**
+ * Starts a drag. It takes the selection when the pressed row is in it, and otherwise that row alone, which is then
+ * selected. Pressing with Option selects nothing before, so the row under the pointer has the last word here.
+ */
+const lift = (model: FinderModel, row: Row, index: number): Next => {
+  const pane = ActivePane(model)
+  if (!pane || !row.addressable) return stay(model)
+  const { choice } = model
+  const together = IsSettled(model) && IsChosen(choice, row, index) && (!choice.frozen || isInPlace(model, row, index))
+  return then(together ? stay(model) : pointAt(model, row, index), (next) => {
+    const { target } = pane
+    const carry = {
+      id: CarryId(pane, row),
+      source: target.location,
+      search: target._tag === "Search",
+      choice: next.choice
+    }
+    return stay({ ...next, carry: HasUnsafe(next.choice) ? null : carry })
+  })
 }
 
 /** After the rows changed places: offsets mean something else now, and a row being looked for is looked for again. */
@@ -997,15 +1021,18 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
 
     case "HeldCopy":
       return stay({ ...model, copying: message.copy })
+    case "DraggedRow":
+      return then(visit({ ...model, carry: null }, message.pane), (next) => lift(next, message.row, message.index))
+    case "EndedDrag":
+      return stay({ ...model, carry: null })
     case "DroppedRow": {
-      const place = ActivePlace(model)
-      const source = sourceOf(model, place, model.choice)
-      if (!source || !place) return stay(model)
-      const near = place.remoteId === message.target.remoteId && place.bucket === message.target.bucket
-      if (near && place.prefix === message.target.prefix && !IsSearching(model)) return stay(model)
+      const { id, target } = message
+      const { carry } = model
+      if (carry?.id !== id || !CanTake(carry, target)) return stay(model)
+      const source = sourceOf(carry.source, carry.choice)
       // Like Finder: a drag moves within one volume and copies to another.
-      const tag = near && !model.copying ? "Move" : "Copy"
-      return prepare(model, JobRequest.cases[tag].make({ source, target: message.target }))
+      const tag = IsNear(carry, target) && !model.copying ? "Move" : "Copy"
+      return source ? prepare(model, JobRequest.cases[tag].make({ source, target })) : stay(model)
     }
     case "PreparedJob": {
       const { jobId, request } = message
@@ -1302,12 +1329,13 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
 const ignore = () => Component.noop
 const quiet = { onSuccess: ignore, onFailure: ignore } as const
 
-/** Manifests still needed: the selection, the clipboard, and what a plan being counted reads. */
-const frozenOf = ({ choice, clipboard, sheet }: FinderModel) => {
+/** Manifests still needed: the selection, a drag, the clipboard, and what a plan being counted reads. */
+const frozenOf = ({ carry, choice, clipboard, sheet }: FinderModel) => {
   const request = sheet?._tag === "Counting" && sheet.request._tag !== "Rename" ? sheet.request : undefined
   const held = new Set<ManifestId>()
   for (const selection of [
     ToSelection(choice),
+    carry && ToSelection(carry.choice),
     clipboard && ToSelection(clipboard.choice),
     request?.source.selection
   ]) {

@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Context, Effect, Layer, Ref, Stream, SubscriptionRef, type Duration } from "effect"
+import { Context, Effect, Layer, Ref, Schema, Stream, SubscriptionRef, type Duration } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { RpcTest } from "effect/rpc"
@@ -186,6 +186,19 @@ type Play = Effect.Success<ReturnType<typeof open>>["play"]
 /** Picks an item in one of the toolbar's menus. */
 const choose = (play: Play, menu: string, item: string) =>
   Effect.andThen(play.click(role("button", { name: menu })), play.click(role("menuitemradio", { name: item })))
+
+const DragData = Schema.Struct({ data: Schema.Record(Schema.String, Schema.String) })
+const pointer = { button: 0, x: 0, y: 0, shift: false, ctrl: false, alt: false, meta: false }
+/** Picks a row up with the mouse, and tells what the browser then puts on the drag. */
+const lift = Effect.fnUntraced(function* (play: Play, source: Locator.Locator, held: { alt?: boolean } = {}) {
+  yield* play.fire(source, "mousedown", { ...pointer, ...held })
+  if (held.alt) yield* play.expectIgnored()
+  const node = play.root.query(source)
+  if (node?._tag !== "Element") throw new Error("nothing to drag")
+  const { data } = yield* Effect.orDie(Schema.decodeUnknownEffect(DragData)(node.eventOptions["dragstart"]))
+  yield* play.fire(source, "dragstart", {})
+  return data
+})
 
 const startIn = (client: Client, request: UploadRequest) =>
   Effect.catchTag(client.UploadStart(request), ["SessionExpired", "RpcClientError"], (error) => Effect.die(error))
@@ -770,8 +783,7 @@ test("the web window", (it) => {
     Effect.gen(function* () {
       const { memory, play } = yield* openBucket()
       const plans = Effect.map(memory.call, (call) => call.filter((tag) => tag === "JobPlan").length)
-      const data = { [DragType]: "a.txt" }
-      yield* play.click(row("a.txt"))
+      const data = yield* lift(play, row("a.txt"))
       yield* play.fire(row("trip"), "dragenter")
       yield* play.expect(row("trip")).toHaveAttribute("class", /over/)
       yield* play.drop(row("trip"), { data })
@@ -779,11 +791,11 @@ test("the web window", (it) => {
       expect(yield* plans).toBe(1)
 
       yield* play.fire(row("trip"), "dblclick")
-      yield* play.click(row("sun.jpg"))
+      const other = yield* lift(play, row("sun.jpg"))
       const bucket = Locator.inside(role("navigation", { name: "Remotes" }), role("button", { name: SampleBucket }))
       yield* play.fire(bucket, "dragenter")
       yield* play.fire(bucket, "dragleave")
-      yield* play.drop(bucket, { data })
+      yield* play.drop(bucket, { data: other })
       expect(yield* plans).toBe(2)
       yield* play.drop(row("sun.jpg"), { files: [new File(["x"], "e.txt")] })
       yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/e\.txt/)
@@ -1130,14 +1142,33 @@ test("the web window", (it) => {
     })
   )
 
-  it.effect("copies instead of moving while Option is down", () =>
+  it.effect("copies the row under the pointer while Option is down, and not an older selection", () =>
     Effect.gen(function* () {
       const { play } = yield* openBucket()
-      const data = { [DragType]: "a.txt" }
       yield* play.click(row("a.txt"))
+      const data = yield* lift(play, row("b.txt"), { alt: true })
       yield* play.mounted(WatchCopy, true)
       yield* play.drop(row("trip"), { data })
-      yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/Cop(y|ied)/)
+      yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/Cop(y|ied).*b\.txt/)
+      yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/^(?!.*a\.txt)/)
+    })
+  )
+
+  it.effect("takes rows only where they may go, and only from a drag of this window", () =>
+    Effect.gen(function* () {
+      const { play } = yield* openBucket()
+      const accepts = (locator: Locator.Locator) => {
+        const node = play.root.query(locator)
+        return node?._tag === "Element" ? node.eventOptions["drop"] : undefined
+      }
+      const path = Locator.inside(role("navigation", { name: "Path" }), role("button", { name: SampleBucket }))
+      expect([accepts(row("trip")), accepts(path)]).toMatchObject([{ accepts: ["Files"] }, { accepts: [] }])
+      yield* lift(play, row("a.txt"))
+      expect([accepts(row("trip")), accepts(path)]).toMatchObject([{ accepts: [DragType, "Files"] }, { accepts: [] }])
+      yield* play.fire(row("a.txt"), "dragend", { dropped: false })
+      expect(accepts(row("trip"))).toMatchObject({ accepts: ["Files"] })
+      yield* lift(play, row("trip"))
+      expect(accepts(row("trip"))).toMatchObject({ accepts: ["Files"] })
     })
   )
 

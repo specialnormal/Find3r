@@ -23,6 +23,7 @@ import {
   RemoteSetting
 } from "@/shared/dto/remote.dto"
 
+import { Carry } from "./carry.usecase"
 import { FailureText } from "./failure.usecase"
 
 const Secret = Schema.Redacted(Schema.String)
@@ -250,7 +251,8 @@ export const BucketListMessage = UiSchema.TaggedEnum({ Toggled: {} })
 /** The buckets below one remote in the sidebar. They are asked for only while the remote is unfolded. `place` is the open folder. */
 export const BucketListLogic = Component.define({
   name: "BucketList",
-  props: Schema.Struct({ remote: Remote, place: Schema.NullOr(Location) }),
+  /** `carry` is what is dragged, because a bucket takes rows. */
+  props: Schema.Struct({ remote: Remote, place: Schema.NullOr(Location), carry: Schema.NullOr(Carry) }),
   model: Schema.Struct({ open: Schema.Boolean }),
   message: BucketListMessage,
   queries: {

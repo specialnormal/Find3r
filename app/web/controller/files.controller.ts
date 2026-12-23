@@ -159,7 +159,7 @@ export const Files = Html.component({
       ],
       [ViewMode.COLUMN]: () => [
         ...finder.pane.map((one, at) =>
-          DropInto(h.div.key(String(one.serial)), one.target.location, `pane:${one.serial}`)
+          DropInto(h.div.key(String(one.serial)), finder.carry, one.target.location, `pane:${one.serial}`)
             .class("column", at === active && "active", over === `pane:${one.serial}` && "over")
             .children(PaneOf(h, scene, at, one), NoticeIn(h, finder, one))
         ),

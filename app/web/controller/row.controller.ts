@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 import { Component, Mount, UiSchema } from "effect/ui"
 import type { Html } from "effect/ui/html"
 
+import { CanTake, CarryId, type Carry } from "@/client/usecase/carry.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { SizeText, SplitName } from "@/client/usecase/format.usecase"
 import type { Pane } from "@/client/usecase/pane.usecase"
@@ -87,15 +88,24 @@ const nameOf = (h: FilesHelper, { finder }: Scene, row: Row) => {
     .children(h.span.class("name-head").children(head), tail !== "" && h.span.class("name-tail").children(tail))
 }
 
-export const DropInto = <B extends ReturnType<FilesHelper["div"]["key"]>>(target: B, location: Location, key: string) =>
+/** The kinds of drag that a place accepts besides files: the rows of this window, when they may go there. */
+export const TakenBy = (carry: Carry | null, location: Location) => (CanTake(carry, location) ? [DragType] : [])
+/** The drag itself says which rows it has, never the selection. */
+export const LetGo = (target: Location, data: Readonly<Record<string, string>>) =>
+  FinderMessage.DroppedRow({ target, id: data[DragType] ?? "" })
+
+export const DropInto = <B extends ReturnType<FilesHelper["div"]["key"]>>(
+  target: B,
+  carry: Carry | null,
+  location: Location,
+  key: string
+) =>
   target
-    .dropTarget({ accepts: [DragType, "Files"] })
+    .dropTarget({ accepts: [...TakenBy(carry, location), "Files"] })
     .on("dragenter", FilesLocal.Hovered({ key }))
     .on("dragleave", FilesLocal.Hovered({ key: null }))
-    .on("drop", ({ files }) =>
-      files.length > 0
-        ? FinderMessage.PickedFile({ file: files, location })
-        : FinderMessage.DroppedRow({ target: location })
+    .on("drop", ({ data, files }) =>
+      files.length > 0 ? FinderMessage.PickedFile({ file: files, location }) : LetGo(location, data)
     )
 
 /** What every view's rows share: pressing, opening, dragging, and taking what is dropped on a folder. */
@@ -139,8 +149,13 @@ const frameOf = (h: FilesHelper, { finder, over }: Scene, at: number, pane: Pane
   const moved =
     finder.rename?.row.key === row.key || !row.addressable
       ? base
-      : base.draggable({ [DragType]: row.key }, { effectAllowed: DragEffect })
-  return row.kind === RowKind.FOLDER && row.addressable ? DropInto(moved, Inside(place, row), row.key) : moved
+      : base
+          .draggable({ [DragType]: CarryId(pane, row) }, { effectAllowed: DragEffect })
+          .on("dragstart", () => FinderMessage.DraggedRow({ pane: at, row, index }))
+          .on("dragend", () => FinderMessage.EndedDrag())
+  return row.kind === RowKind.FOLDER && row.addressable
+    ? DropInto(moved, finder.carry, Inside(place, row), row.key)
+    : moved
 }
 
 const listRow = (h: FilesHelper, scene: Scene, at: number, pane: Pane, row: Row, index: number) => {
