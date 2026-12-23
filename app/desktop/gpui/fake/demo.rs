@@ -829,8 +829,11 @@ impl Demo {
             }
             "ListingArrange" => {
                 let listing = self.listing.get_mut(&id)?;
-                listing.arrangement = payload["arrangement"].clone();
-                listing.arrange();
+                // An equal one changes nothing, as on the real helper.
+                if listing.arrangement != payload["arrangement"] {
+                    listing.arrangement = payload["arrangement"].clone();
+                    listing.arrange();
+                }
                 now(listing.value(&id))
             }
             "ListingMore" => {

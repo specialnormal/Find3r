@@ -682,6 +682,36 @@ it.effect("freezes exactly the rows shown, whatever loads or changes later", () 
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("gives an equal arrangement no new revision, so that a selection outlives it", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* seed(many(20_000))
+    const { listingId } = yield* listing.open({ target: folder(), arrangement: byName })
+    const seen = yield* watch(listingId)
+    const opened = yield* seen.phase(ListingPhase.COMPLETE)
+    const all = yield* listing.freeze({ ...opened, range: null })
+    expect(yield* listing.arrange({ listingId, arrangement: { ...byName } })).toEqual(opened)
+    expect(yield* listing.freeze({ ...opened, range: null })).toMatchObject({ count: all.count })
+
+    // Asked for again while it is still being sorted, as by a client that heard nothing.
+    const down = { ...byName, order: SortOrder.DESCENDING }
+    const [first, second] = yield* Effect.all(
+      [listing.arrange({ listingId, arrangement: down }), listing.arrange({ listingId, arrangement: { ...down } })],
+      { concurrency: 2 }
+    )
+    expect(second).toEqual(first)
+    expect([first.revision, yield* nameOf(second, 0, 1)]).toEqual([opened.revision + 1, ["f19999"]])
+
+    // Whoever asked may go before it is sorted. The next one must not get the old order under the new name.
+    const gone = yield* Effect.forkChild(listing.arrange({ listingId, arrangement: byName }))
+    yield* Effect.yieldNow
+    yield* Fiber.interrupt(gone)
+    const again = yield* listing.arrange({ listingId, arrangement: byName })
+    expect([again.arrangement, yield* nameOf(again, 0, 1)]).toEqual([byName, ["f0"]])
+    yield* Fiber.interrupt(seen.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
 // Turns of the event loop into the sorting of a reload. The last ones fall just before its rows become the shown ones.
 it.effect.each([5, 25, 36, 37, 38, 39])(
   "answers for one revision with the same rows, rearranged at turn %i",

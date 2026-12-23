@@ -29,6 +29,7 @@ import {
   ManifestId,
   Revision,
   ListingTarget,
+  SameArrangement,
   type Arrangement,
   type Listing
 } from "@/shared/dto/listing.dto"
@@ -459,7 +460,11 @@ const makeHandler = Effect.gen(function* () {
     ListingArrange: ({ arrangement, listingId }) =>
       Effect.andThen(
         note("ListingArrange"),
-        Effect.flatMap(find(listingId), (found) => show(found, arrangement))
+        Effect.gen(function* () {
+          const found = yield* find(listingId)
+          const now = yield* SubscriptionRef.get(found.state)
+          return SameArrangement(now.arrangement, arrangement) ? now : yield* show(found, arrangement)
+        })
       ),
     ListingLocate: ({ listingId, revision, seek }) =>
       Effect.andThen(

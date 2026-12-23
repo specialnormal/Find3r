@@ -17,6 +17,7 @@ import {
   ListingId,
   ManifestId,
   Revision,
+  SameArrangement,
   type Arrangement,
   type Listing,
   type ListingGroup,
@@ -727,11 +728,18 @@ const make = Effect.fnUntraced(function* (cache: number) {
 
     arrange: Effect.fn("Listing.arrange")(function* ({ arrangement, listingId }) {
       const view = yield* find(listingId)
+      if (SameArrangement(view.arrangement, arrangement)) {
+        // It may be in the middle of being sorted that way. The rows it has then are the answer to this one too.
+        yield* view.gate.withPermit(Effect.void)
+        yield* redate(view)
+        return snapshot(view)
+      }
       view.arrangement = arrangement
       yield* arrange(view)
       yield* view.source.signal.bump
       return snapshot(view)
-    }),
+      // A caller who goes must not leave the old order under the name of the new one.
+    }, Effect.uninterruptible),
 
     locate: Effect.fn("Listing.locate")(function* ({ listingId, revision, seek }) {
       // Both taken at once, so a change while this yields cannot mix two orders.
