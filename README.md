@@ -20,7 +20,7 @@ sums: `shasum -a 256 --check --ignore-missing SHA256SUMS`. On Windows, see below
 | File | For |
 |---|---|
 | `Find3r-<version>-macos-arm64.zip` | Macs with Apple silicon, macOS 13 or later |
-| `Find3r-<version>-windows-x64.zip` | Windows 10 and 11 on x64 |
+| `Find3r-<version>-windows-x64.zip` | Windows 10 (version 1809 or later) and 11 on x64 |
 | `find3r-server-<version>-linux-x64.tar.gz` | The web app on Linux, for processors with AVX2 |
 | `find3r-server-<version>-linux-arm64.tar.gz` | The web app on 64-bit ARM Linux |
 

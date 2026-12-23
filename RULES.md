@@ -503,6 +503,11 @@ Only entrypoints choose implementations. The desktop helper reports a failed sta
 to stdout, where the window expects frames and nothing else ([`start.bun.test.ts`](cmd/start.bun.test.ts)). Runtime APIs stay in `.bun` files so everything else is tested in memory.
 [`lint/plugin.test.ts`](lint/plugin.test.ts) shows what is refused.
 
+On Windows the same layers run, and each authority owns its own part: the window what is on screen, the helper the rules
+and the secrets, Windows the storage and who may read it, GitHub the proof and the release.
+
+![The layers of Find3r on Windows, grouped by who owns what](docs/diagram/windows.svg)
+
 ## Tests
 
 A memory layer and the real implementation pass the same `.suite` file; otherwise tests would prove things about the
