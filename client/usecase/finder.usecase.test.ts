@@ -258,6 +258,27 @@ test("the Finder window", (it) => {
     })
   )
 
+  it.effect("goes on from a row that is still selected after another one was taken out", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      yield* window.click(1)
+      yield* window.click(4, { toggle: true })
+      yield* window.click(4, { toggle: true })
+      yield* window.press(Step.DOWN)
+      expect(window.chosen()).toEqual(["a.txt"])
+      // The nearest one, on either side.
+      yield* window.click(0, { toggle: true })
+      yield* window.click(4, { toggle: true })
+      yield* window.click(0, { toggle: true })
+      yield* window.press(Step.UP)
+      expect(window.chosen()).toEqual(["work"])
+      // With nothing left, it stays where the last click was.
+      yield* window.click(1, { toggle: true })
+      yield* window.press(Step.DOWN)
+      expect(window.chosen()).toEqual(["a.txt"])
+    })
+  )
+
   it.effect("deletes only after a confirmation that shows the frozen count", () =>
     Effect.gen(function* () {
       const window = yield* makeOpen

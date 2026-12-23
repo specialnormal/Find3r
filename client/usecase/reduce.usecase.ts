@@ -684,6 +684,21 @@ const keepSight = (model: FinderModel): FinderModel =>
 /** Rows chosen by key alone, for when their offsets are not known. */
 const named = (row: ReadonlyArray<Row>): Choice => ({ row, frozen: null, anchor: null, cursor: null })
 
+/** A row that was taken out leaves the keyboard on the nearest one that is still selected, as in Finder. */
+const beside = (model: FinderModel, choice: Choice, index: number): Choice => {
+  const pane = ActivePane(model)
+  const { frozen, row } = choice
+  if (!pane || frozen || row.length === 0 || row.length > model.choice.row.length) return choice
+  const key = new Set<string>(row.map((one) => one.key))
+  const isThere = (at: number) => key.has(RowNow(pane, at)?.key ?? "")
+  // The rows near a click are here. Those of a long way off are not worth looking for.
+  for (let step = 1; step <= ListingLimit.SELECTION; step++) {
+    const at = [index - step, index + step].find(isThere)
+    if (at !== undefined) return { ...choice, anchor: at, cursor: at }
+  }
+  return choice
+}
+
 const click = (model: FinderModel, message: Extract<FinderMessage, { readonly _tag: "ClickedRow" }>): Next => {
   const { extend, index, row, toggle } = message
   const inPlace = isInPlace(model, row, index)
@@ -692,7 +707,7 @@ const click = (model: FinderModel, message: Extract<FinderMessage, { readonly _t
   // Whether a row that has moved is in a frozen selection is not known here.
   if (!inPlace && model.choice.frozen) return stay(model)
   const choice = ToggleRow(model.choice, row, index)
-  if (choice) return choose(model, inPlace ? choice : named(choice.row), true)
+  if (choice) return choose(model, inPlace ? beside(model, choice, index) : named(choice.row), true)
   const detail = "Use Shift or Select All instead."
   return [model, [Notify.make({ title: "This selection cannot grow one by one", detail })]]
 }

@@ -25,7 +25,9 @@ import { PickList } from "./menu.controller"
 import { HeadingOf, NoticeIn, PaneOf } from "./pane.controller"
 import { DropInto, FilesLocal, FilesMessage, RowId, type FilesHelper, type Scene } from "./row.controller"
 
-const isTyping = (node: Element | null) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement
+/** Someone who writes, or who sets something in a panel, keeps the keyboard there. */
+const isBusy = (node: Element | null) =>
+  node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || Boolean(node?.closest('[role="dialog"]'))
 
 const Care = Schema.Struct({
   /** Changes whenever the focus has to come back to the files. */
@@ -34,10 +36,10 @@ const Care = Schema.Struct({
   sight: Schema.NullOr(Schema.Struct({ at: Schema.Int, name: Schema.String }))
 })
 
-/** Keeps the keyboard in the files, unless the user is typing somewhere else, and the active column in sight. */
+/** Keeps the keyboard in the files, unless the user is busy somewhere else, and the active column in sight. */
 const TendFiles = Mount.make("TendFiles", { args: Care.fields }, (node: HTMLElement, start, changes) => {
   const take = () => {
-    if (!isTyping(node.ownerDocument.activeElement)) node.focus({ preventScroll: true })
+    if (!isBusy(node.ownerDocument.activeElement)) node.focus({ preventScroll: true })
   }
   const show = ({ sight }: typeof Care.Type) => {
     if (!sight) return
@@ -130,7 +132,17 @@ export const Files = Html.component({
     const next = finder.pane[active + 1]
     const section = SectionIn(finder, pane)
     const care: typeof Care.Type = {
-      token: `${history.index}:${history.entry.length}:${pane.serial}:${mode}:${rename === null}:${finder.sheet === null}`,
+      token: [
+        history.index,
+        history.entry.length,
+        pane.serial,
+        mode,
+        finder.arrangement.group,
+        finder.arrangement.field,
+        finder.arrangement.order,
+        rename === null,
+        finder.sheet === null
+      ].join(":"),
       sight:
         mode === ViewMode.COLUMN
           ? { at: active, name: `${pane.serial}:${next?.serial ?? (only?.kind === RowKind.OBJECT ? only.key : "")}` }

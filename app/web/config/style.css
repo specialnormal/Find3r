@@ -1729,11 +1729,11 @@ button.path-item:hover {
   height: 44px;
 }
 .strip .caption-text {
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
+  display: block;
   font-size: 11px;
   line-height: 16px;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* View Options */
