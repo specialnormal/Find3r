@@ -50,7 +50,16 @@ import { SendUpload, UploadEvent } from "./upload.usecase"
 
 const M = FinderMessage
 /** Each test says itself when time has passed. */
-const timer = new Set(["ForgetTyping", "SettleSearch", "RestFolder"])
+const timer = new Set([
+  "ForgetTyping",
+  "SettleSearch",
+  "RestFolder",
+  "LimitCheck",
+  "RestCheck",
+  "LimitPick",
+  "LimitArrange",
+  "RestArrange"
+])
 
 const layer = Layer.mergeAll(
   JobRepositoryLayer,
@@ -411,7 +420,7 @@ test("the Finder window", (it) => {
     })
   )
 
-  it.effect("keeps to what was picked up, whatever is selected or listed while it is dragged", () =>
+  it.effect("drops nothing when something else is selected by then, and says so", () =>
     Effect.gen(function* () {
       const window = yield* makeOpen
       yield* window.click(2)
@@ -421,7 +430,7 @@ test("the Finder window", (it) => {
       yield* window.press(Step.DOWN)
       expect(window.chosen()).toEqual(["c.txt"])
       yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make("work/") })
-      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, count: 2, label: "2 items" })
+      expect([window.model.job, window.order.at(-1)]).toEqual([[], "find3r/Notify"])
     })
   )
 
@@ -614,12 +623,15 @@ test("a long folder", (it) => {
       expect(window.model.sheet).toMatchObject({ plan: { count: 4_999 } })
       yield* window.send(M.ClosedSheet())
       expect(yield* memory.call).not.toContain("SelectionRelease")
-      // A drag keeps its rows, also after something else was selected.
+      const work = { ...SampleLocation, prefix: FolderPrefix.make("work/") }
       yield* window.drag(9)
+      yield* window.drop(work)
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, count: 4_999 })
+      // A drag holds its rows, but a drop has no use for them after something else was selected.
       yield* window.press(Step.FIRST)
       expect(yield* memory.call).not.toContain("SelectionRelease")
-      yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make("work/") })
-      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, count: 4_999 })
+      yield* window.drop(work)
+      expect(window.model.job).toHaveLength(1)
       yield* window.send(M.EndedDrag())
       expect(yield* memory.call).toContain("SelectionRelease")
     })

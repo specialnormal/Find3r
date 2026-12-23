@@ -4,9 +4,10 @@ import { UiSchema } from "effect/ui"
 import { PaneConfig, SearchScope } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
 import { JobAction } from "@/shared/config/job.config"
-import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { IconSize, LookDefault, ViewMode } from "@/shared/config/look.config"
 import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
+import type { ValueOf } from "@/shared/config/value.config"
 import { Look } from "@/shared/dto/desk.dto"
 import { Created, Job, JobId, JobPlan, JobRequest, PlanEvent } from "@/shared/dto/job.dto"
 import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
@@ -29,7 +30,7 @@ import { Carry } from "./carry.usecase"
 import { Clipboard } from "./job.usecase"
 import { IsMoving, Pane } from "./pane.usecase"
 import { EmptyHistory, History } from "./place.usecase"
-import { Choice, IsSeen, NoChoice } from "./selection.usecase"
+import { Choice, Held, IsSeen, NoChoice } from "./selection.usecase"
 import { UploadEvent } from "./upload.usecase"
 
 export const UploadPhase = {
@@ -66,14 +67,42 @@ export type Seek = typeof Seek.Type
 /** The one dialog on screen. */
 export const Sheet = Schema.TaggedUnion({
   /** The server is still counting. */
-  Counting: { jobId: JobId, request: JobRequest, count: Schema.Int, size: Schema.Int },
-  Confirm: { plan: JobPlan, request: JobRequest },
+  Counting: { jobId: JobId, request: JobRequest, held: Held, count: Schema.Int, size: Schema.Int },
+  Confirm: { plan: JobPlan, request: JobRequest, held: Held },
   Folder: { busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) },
   /** Null adds a remote. */
   Remote: { remote: Schema.NullOr(Remote) },
   Remove: { remoteId: RemoteId, name: Schema.String, busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) }
 })
 export type Sheet = typeof Sheet.Type
+
+export const CheckState = {
+  ASKING: "asking",
+  /** Some rows were not there, but the folder is still being read. It is asked again when there is more. */
+  GROWING: "growing",
+  /** There was no answer. It is asked again after a pause, or as soon as there is news of the rows. */
+  RESTING: "resting",
+  /** There was no answer several times. The user is told, and may ask again. */
+  LOST: "lost"
+} as const
+export type CheckState = ValueOf<typeof CheckState>
+
+/** The question whether each selected row is listed in the rows as they are now. */
+const Check = Schema.Struct({
+  /** A new one for each selection and each revision, so that an answer for another one is known as such. */
+  id: Schema.Int,
+  listingId: ListingId,
+  revision: Revision,
+  state: Schema.Enum(CheckState),
+  /** Counts the questions, so that a clock ends only the one it was started for. */
+  turn: Schema.Int,
+  /** Questions without an answer, one after another. */
+  miss: Schema.Int,
+  /** How far the folder was read when this was asked. */
+  loadedCount: Schema.Int,
+  phase: Schema.Enum(ListingPhase)
+})
+export type Check = typeof Check.Type
 
 export const FinderModel = Schema.Struct({
   mode: Schema.Enum(ViewMode),
@@ -98,6 +127,8 @@ export const FinderModel = Schema.Struct({
    * What it looks for is kept, to ask again when the rows change places in the meantime.
    */
   quest: Schema.NullOr(Schema.Struct({ id: Schema.Int, seek: Schema.NullOr(Seek) })),
+  /** The question whether the selected rows are still listed. Null when nothing has to be asked. */
+  check: Schema.NullOr(Check),
   /** Letters typed so far to jump to a name. */
   typed: Schema.String,
   /** A row the keyboard went to before it was loaded. */
@@ -202,7 +233,11 @@ export const FinderMessage = UiSchema.TaggedEnum({
   OpenedListing: { serial: Schema.Int, listing: Listing },
   FailedListing: { serial: Schema.Int, ...Trouble },
   ChangedListing: { listing: Listing },
-  MissedArrangement: { listingId: ListingId, ...Trouble },
+  MissedArrangement: { turn: Schema.Int, ...Trouble },
+  /** The server took too long to bring the rows into another arrangement. */
+  SlowArrangement: { turn: Schema.Int },
+  /** The pause after that is over. */
+  RestedArrangement: { turn: Schema.Int },
   LostListing: { listingId: ListingId },
   LoadedWindow: { window: ListingWindow },
   MissedWindow: { listingId: ListingId, revision: Revision, offset: Schema.Int },
@@ -212,13 +247,15 @@ export const FinderMessage = UiSchema.TaggedEnum({
   FoundPick: { quest: Schema.Int, position: ListingPosition },
   FrozeSelection: { quest: Schema.Int, manifest: Manifest },
   MissedFreeze: { quest: Schema.Int, ...Trouble },
-  /** Which of the selected keys are gone from the rows of a revision. */
-  CheckedRow: {
-    listingId: ListingId,
-    revision: Revision,
-    key: Schema.Array(ObjectKey),
-    gone: Schema.Array(ObjectKey)
-  },
+  MissedCheck: { check: Schema.Int, turn: Schema.Int },
+  /** The pause after a question without an answer is over. */
+  RestedCheck: { check: Schema.Int, turn: Schema.Int },
+  /** The user wants the server to be asked again, for the arrangement or about the selection. */
+  AskedCheck: {},
+  /** The server took too long to say what a key or Select All chooses. */
+  LostPick: { quest: Schema.NullOr(Schema.Int), awaited: Schema.NullOr(Schema.Int) },
+  /** Which of the selected keys are not listed. Only when the folder was read to its end does that mean gone. */
+  CheckedRow: { check: Schema.Int, gone: Schema.Array(ObjectKey), finished: Schema.Boolean },
   /** Something could not be done. The words are for the user. */
   Failed: Trouble,
 
@@ -227,7 +264,7 @@ export const FinderMessage = UiSchema.TaggedEnum({
   EndedDrag: {},
   /** The drag with this id was let go of on a folder. `HeldCopy` says whether to copy it. */
   DroppedRow: { target: Location, id: Schema.String },
-  PreparedJob: { jobId: JobId, request: JobRequest },
+  PreparedJob: { jobId: JobId, request: JobRequest, held: Held },
   ChangedPlan: { jobId: JobId, event: PlanEvent },
   FailedPlan: Trouble,
   ConfirmedJob: { conflict: Schema.Enum(ConflictPolicy) },
@@ -301,6 +338,7 @@ export const StartModel: FinderModel = {
   search: { text: "", scope: SearchScope.FILTER },
   choice: NoChoice,
   quest: null,
+  check: null,
   typed: "",
   awaited: null,
   wanted: null,

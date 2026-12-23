@@ -44,6 +44,7 @@ import { IconBox } from "@/client/config/grid.config"
 import { GroupText, OrderText, PickMenu, PickMenuText, SortText, ViewText } from "@/client/config/menu.config"
 import { PolicyText } from "@/client/usecase/job.usecase"
 import { CellAt, HeaderOf, SectionOf, VisibleOf } from "@/client/usecase/section.usecase"
+import { LostText } from "@/client/usecase/status.usecase"
 import { Platform } from "@/shared/config/feature.config"
 import { JobAction, JobState } from "@/shared/config/job.config"
 import { ListingLimit, GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
@@ -173,13 +174,14 @@ const noteIn = (root: Node): ReadonlyArray<Note> => {
   // A notice that alerts or waits is about something else.
   const area = first(root, activeColumn) ?? first(root, files)
   const empty = area && all(area, className("notice")).some((node) => node.attrs?.["role"] === undefined)
+  const lost = first(root, className("lost"))
   const says = (text: RegExp) => all(root, className("later")).some((node) => text.test(textOf(node)))
   return [
     ...(empty ? [Note.EMPTY] : []),
     ...(first(root, className("tag")) ? [Note.PARTIAL] : []),
     ...(says(/^Groups appear/) ? [Note.GROUP_LATER] : []),
     ...(first(root, className("offline")) ? [Note.AWAY] : []),
-    ...(says(/could not be checked/) ? [Note.UNSURE] : [])
+    ...(lost && textOf(lost) === LostText.CHECK.short ? [Note.UNSURE] : [])
   ]
 }
 

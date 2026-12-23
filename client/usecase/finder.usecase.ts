@@ -109,6 +109,7 @@ export const Finder = Component.define({
       "ChangedSearch",
       "ChangedScope",
       "AskedMore",
+      "AskedCheck",
       "AskedRetry",
       "AskedReconnect",
       "HeldCopy",

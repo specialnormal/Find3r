@@ -10,7 +10,9 @@ import type { Pane } from "./pane.usecase"
 const Frozen = Schema.Struct({
   /** Its offsets are the highlight. They mean something only for their revision, so the selection ends with that. */
   manifest: Manifest,
-  except: Schema.Array(ObjectKey)
+  except: Schema.Array(ObjectKey),
+  /** Some of its rows, the first ones known here, to tell the user what it holds. */
+  sample: Schema.Array(Row)
 })
 
 /** What is highlighted. Rows are remembered by key; the two offsets only steer the keyboard. */
@@ -45,11 +47,28 @@ export const PickRange = (choice: Choice, row: ReadonlyArray<Row>, cursor: numbe
   cursor
 })
 
-export const Freeze = (choice: Choice, manifest: Manifest): Choice => ({
+export const Freeze = (choice: Choice, manifest: Manifest, sample: ReadonlyArray<Row>): Choice => ({
   ...choice,
   row: [],
-  frozen: { manifest, except: [] }
+  frozen: { manifest, except: [], sample }
 })
+
+/** What a request was made for, in words. It goes with the request, so a dialog never has to look at the selection. */
+export const Held = Schema.Struct({ name: Schema.Array(Schema.String), count: Schema.Int })
+export interface Held extends Schema.Schema.Type<typeof Held> {}
+
+export const HeldLimit = {
+  /** Names a dialog shows. */
+  NAME: 3,
+  /** Rows kept for that. A few of them may be taken out again. */
+  SAMPLE: 10
+} as const
+
+export const HeldOf = (choice: Choice): Held => {
+  const { frozen, row } = choice
+  const known = frozen ? frozen.sample.filter(({ key }) => !frozen.except.includes(key)) : row
+  return { name: known.slice(0, HeldLimit.NAME).map(({ name }) => name), count: ChoiceCount(choice) }
+}
 
 /** Whether all of these rows are listed in `listing`. A frozen selection always is, because it ends with its rows. */
 export const IsSeen = ({ frozen, row, seen }: Choice, listing: Listing | null | undefined) =>

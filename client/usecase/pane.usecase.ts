@@ -29,6 +29,29 @@ export const PaneState = {
 } as const
 export type PaneState = ValueOf<typeof PaneState>
 
+export const WaitState = {
+  ASKING: "asking",
+  /** There was no answer. It is asked again after a pause, or as soon as there is news of the rows. */
+  RESTING: "resting",
+  /** There was no answer several times. The user is told, and may ask again. */
+  LOST: "lost"
+} as const
+export type WaitState = ValueOf<typeof WaitState>
+
+/** The wait for the rows to follow the arrangement last asked for. */
+const Wait = Schema.Struct({
+  /** A new one for each question, so that a clock or a refusal counts only for its own. */
+  turn: Schema.Int,
+  /** Questions without an answer, one after another. */
+  miss: Schema.Int,
+  state: Schema.Enum(WaitState),
+  /** How the listing was when this was asked. */
+  revision: Revision,
+  loadedCount: Schema.Int,
+  phase: Schema.Enum(ListingPhase)
+})
+type Wait = typeof Wait.Type
+
 /** One folder or search on screen: a single one in list and icon view, one per column in column view. */
 export const Pane = Schema.Struct({
   /** Tells an answer for this pane from one for the pane that was here before. */
@@ -39,6 +62,8 @@ export const Pane = Schema.Struct({
   listing: Schema.NullOr(Listing),
   /** The arrangement last asked for. Null when nothing was asked since the listing was opened. */
   sought: Schema.NullOr(Arrangement),
+  /** Null when no answer to that is awaited. */
+  wait: Schema.NullOr(Wait),
   /** Why it could not be opened. */
   problem: Schema.NullOr(Schema.String),
   /** Rows by window. Only the ones near the visible part are kept. */
@@ -66,6 +91,7 @@ export const MakePane = (serial: number, target: ListingTarget): Pane => ({
   state: PaneState.ASLEEP,
   listing: null,
   sought: null,
+  wait: null,
   problem: null,
   page: [],
   asked: [],
@@ -78,6 +104,7 @@ export const Sleep = (pane: Pane): Pane => ({
   ...pane,
   state: PaneState.ASLEEP,
   sought: null,
+  wait: null,
   problem: null,
   asked: []
 })
@@ -91,6 +118,10 @@ export const SoughtBy = ({ listing, sought }: Pane): Arrangement | undefined => 
 /** Whether the rows are about to change places because the user asked for that. */
 export const IsMoving = (pane: Pane) =>
   LiveListing(pane) !== null && !Equal.equals(SoughtBy(pane), pane.listing?.arrangement)
+
+/** Whether the listing has changed since its arrangement was asked for. */
+export const HasNews = ({ listing }: Pane, wait: Wait) =>
+  listing?.revision !== wait.revision || listing.loadedCount !== wait.loadedCount || listing.phase !== wait.phase
 
 export const FolderTarget = (location: Location) => ListingTarget.cases.Folder.make({ location })
 

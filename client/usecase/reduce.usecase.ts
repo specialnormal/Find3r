@@ -2,14 +2,14 @@ import { Equal, Schema } from "effect"
 import { Command, Component } from "effect/ui"
 import { HtmlFiles } from "effect/ui/html"
 
-import { PaneConfig, SearchScope } from "@/client/config/finder.config"
+import { CheckConfig, PaneConfig, SearchScope } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
 import { CancelJob, DismissJob, PlanJob, ResolveJob, ResumeJob, StartJob } from "@/client/repository/job.repository"
 import {
   ArrangeListing,
   CloseListing,
   FreezeSelection,
-  LackRow,
+  CheckListing,
   LoadMore,
   LoadWindow,
   LocateRow,
@@ -26,7 +26,7 @@ import { DefaultOrder, ViewMode } from "@/shared/config/look.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobRequest } from "@/shared/dto/job.dto"
 import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
-import { ManifestId, type Arrangement, type Listing, type ListingTarget } from "@/shared/dto/listing.dto"
+import { ManifestId, type Arrangement, type Listing, type ListingTarget, type Manifest } from "@/shared/dto/listing.dto"
 import type { Location, Row } from "@/shared/dto/object.dto"
 import type { QuestionId } from "@/shared/dto/question.dto"
 import type { UploadId } from "@/shared/dto/upload.dto"
@@ -41,7 +41,12 @@ import {
   EnlistFile,
   ForgetTyping,
   Notify,
+  LimitArrange,
+  LimitCheck,
+  LimitPick,
   PrepareJob,
+  RestArrange,
+  RestCheck,
   RenewUpload,
   RestFolder,
   Reconnect,
@@ -57,7 +62,9 @@ import {
   DropNeed,
   DropStale,
   FolderTarget,
+  HasNews,
   IsLoading,
+  IsMoving,
   LiveListing,
   MakePane,
   PaneState,
@@ -69,6 +76,7 @@ import {
   SearchTarget,
   Sleep,
   SoughtBy,
+  WaitState,
   type Pane
 } from "./pane.usecase"
 import { Above, CurrentPlace, Forget, Go, Inside, SamePlace, Trail, Visit } from "./place.usecase"
@@ -85,6 +93,9 @@ import {
   PickRow,
   Resettle,
   See,
+  HeldLimit,
+  HeldOf,
+  type Held,
   ToggleRow,
   ToSelection,
   type Choice
@@ -94,6 +105,8 @@ import {
   ActivePlace,
   FinderMessage,
   IsSearching,
+  CheckState,
+  type Check,
   IsSettled,
   LookOf,
   RefOf,
@@ -114,7 +127,7 @@ export type FinderService =
   | DescribeUpload
   | DismissJob
   | FreezeSelection
-  | LackRow
+  | CheckListing
   | LoadMore
   | LoadWindow
   | LocateRow
@@ -172,30 +185,61 @@ const openAt = (model: FinderModel, at: number): Order[] => {
   ]
 }
 
-/**
- * Brings listings in line with the arrangement their pane should have now. What counts is what each was last asked for:
- * its rows may still be on their way to another arrangement than the one they have.
- */
-const conform = (model: FinderModel, only?: number): Next => {
-  const work: Order[] = []
-  const pane = model.pane.map((one, at) => {
-    const listing = LiveListing(one)
-    const wanted = arrangementAt(model, at)
-    if (!listing || (only !== undefined && at !== only) || Equal.equals(SoughtBy(one), wanted)) return one
-    const { listingId } = listing
-    work.push(
+/** Asks for another arrangement of one pane. `miss` counts the times this was asked in vain. */
+const rearrange = (model: FinderModel, at: number, wanted: Arrangement, miss: number): Next => {
+  const listing = model.pane[at] && LiveListing(model.pane[at])
+  if (!listing) return stay(model)
+  const { listingId, loadedCount, phase, revision } = listing
+  const turn = model.serial + 1
+  const wait = { turn, miss, state: WaitState.ASKING, revision, loadedCount, phase }
+  return [
+    { ...edit(model, at, (old) => ({ ...old, sought: wanted, wait })), serial: turn },
+    [
       Command.match(ArrangeListing.make({ listingId, arrangement: wanted }), {
         onSuccess: (changed) => FinderMessage.ChangedListing({ listing: changed }),
         onFailure: (failure) =>
           failure._tag === "ListingExpired"
             ? FinderMessage.LostListing({ listingId })
-            : failed(failure, (trouble) => FinderMessage.MissedArrangement({ listingId, ...trouble }))
-      })
-    )
-    return { ...one, sought: wanted }
-  })
-  return work.length === 0 ? stay(model) : [{ ...model, pane }, work]
+            : failed(failure, (trouble) => FinderMessage.MissedArrangement({ turn, ...trouble }))
+      }),
+      LimitArrange.make({ turn })
+    ]
+  ]
 }
+
+/** Does the same to each pane, one after another. */
+const each = (model: FinderModel, change: (model: FinderModel, pane: Pane, at: number) => Next): Next =>
+  model.pane.reduce<Next>((done, pane, at) => then(done, (next) => change(next, pane, at)), stay(model))
+
+/**
+ * Brings listings in line with the arrangement their pane should have now. What counts is what each was last asked for:
+ * its rows may still be on their way to another arrangement than the one they have.
+ */
+const conform = (model: FinderModel, only?: number): Next =>
+  each(model, (next, pane, at) => {
+    const wanted = arrangementAt(next, at)
+    const right = !LiveListing(pane) || (only !== undefined && at !== only) || Equal.equals(SoughtBy(pane), wanted)
+    return right ? stay(next) : rearrange(next, at, wanted, 0)
+  })
+
+const waiting = ({ pane }: FinderModel, turn: number) => pane.findIndex(({ wait }) => wait?.turn === turn)
+
+/**
+ * Sees to it that rows follow the arrangement asked for, however late. An answer to an earlier question is as good, and
+ * so is news of the listing: either may show the rows as they should be.
+ */
+const insist = (model: FinderModel): Next =>
+  each(model, (next, pane, at) => {
+    const { sought, wait } = pane
+    if (sought === null || !IsMoving(pane)) {
+      // An older arrangement may still arrive, and this question brings the right one back.
+      return wait === null || wait.state === WaitState.ASKING
+        ? stay(next)
+        : stay(edit(next, at, (old) => ({ ...old, wait: null })))
+    }
+    const again = wait === null || (wait.state !== WaitState.ASKING && HasNews(pane, wait))
+    return again ? rearrange(next, at, sought, wait?.miss ?? 0) : stay(next)
+  })
 
 /** Shows these targets, keeping panes that are already there so that columns do not blink. `tidy` opens the new ones. */
 const show = (model: FinderModel, target: ReadonlyArray<ListingTarget>, active: number): FinderModel => {
@@ -343,6 +387,21 @@ const choose = (model: FinderModel, choice: Choice, quick = false): Next =>
 const chooseSeen = (model: FinderModel, choice: Choice, quick = false): Next =>
   choose(model, See(choice, ActivePane(model)?.listing), quick)
 
+/** The first rows of a frozen selection that are loaded. */
+const sampleOf = (model: FinderModel, { end, start }: Manifest): ReadonlyArray<Row> => {
+  const pane = ActivePane(model)
+  const found: Row[] = []
+  for (const { number } of pane?.page.toSorted((left, right) => left.number - right.number) ?? []) {
+    const first = number * PaneConfig.PAGE
+    for (let index = Math.max(first, start); index < Math.min(first + PaneConfig.PAGE, end); index++) {
+      const row = pane && RowNow(pane, index)
+      if (row) found.push(row)
+      if (found.length === HeldLimit.SAMPLE) return found
+    }
+  }
+  return found
+}
+
 /** Asks for exactly the rows listed here. The server may have read more by now, and those nobody has seen. */
 const freeze = (model: FinderModel, pane: Pane, range: { readonly start: number; readonly end: number }): Next => {
   const listing = LiveListing(pane)
@@ -447,13 +506,18 @@ const sourceOf = (place: Location | undefined, choice: Choice) => {
   return place && selection && { remoteId: place.remoteId, bucket: place.bucket, selection }
 }
 
-const prepare = (model: FinderModel, request: JobRequest): Next => [model, [PrepareJob.make({ request })]]
+const prepare = (model: FinderModel, request: JobRequest, held: Held): Next => [
+  model,
+  [PrepareJob.make({ request, held })]
+]
 
 const paste = (model: FinderModel, tag: "Copy" | "Move"): Next => {
   const { clipboard } = model
   const target = ActivePlace(model)
   const source = clipboard && sourceOf(clipboard.source, clipboard.choice)
-  return source && target ? prepare(model, JobRequest.cases[tag].make({ source, target })) : stay(model)
+  return source && target
+    ? prepare(model, JobRequest.cases[tag].make({ source, target }), HeldOf(clipboard.choice))
+    : stay(model)
 }
 
 const start = (
@@ -645,7 +709,7 @@ const act = (model: FinderModel, action: Action): Next => {
       return stay({ ...model, sheet: Sheet.cases.Folder.make({ busy: false, problem: null }) })
     case Action.DELETE: {
       const source = sourceOf(place, model.choice)
-      return source ? prepare(model, JobRequest.cases.Delete.make({ source })) : stay(model)
+      return source ? prepare(model, JobRequest.cases.Delete.make({ source }), HeldOf(model.choice)) : stay(model)
     }
     case Action.COPY:
       return stay(place ? { ...model, clipboard: { source: place, choice: model.choice } } : model)
@@ -693,7 +757,8 @@ const rename = (model: FinderModel, name: string): Next => {
     const problem = name === "" ? "Enter a name." : "A name cannot contain “/” or be “.” or “..”."
     return stay({ ...model, rename: { row, name, problem } })
   }
-  return prepare({ ...model, rename: null }, JobRequest.cases.Rename.make({ source: RefOf(place, row), name }))
+  const request = JobRequest.cases.Rename.make({ source: RefOf(place, row), name })
+  return prepare({ ...model, rename: null }, request, { name: [row.name], count: 1 })
 }
 
 /** What takes the user away from a name being typed also takes that name, or gives it up when it is not one. */
@@ -795,6 +860,12 @@ const lift = (model: FinderModel, row: Row, index: number): Next => {
     return stay({ ...next, carry: HasUnsafe(next.choice) ? null : carry })
   })
 }
+
+/** Why a drop does nothing. Both apps use the same words. */
+const Refusal = {
+  CHANGED: { title: "The selection changed during the drag.", detail: "Nothing was moved or copied." },
+  UNSETTLED: { title: "The selection is still being checked.", detail: "Try again in a moment." }
+} as const
 
 /** After the rows changed places: offsets mean something else now, and a row being looked for is looked for again. */
 const resume = (model: FinderModel): Next =>
@@ -982,14 +1053,30 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return also(resume(settled), ...(anchor ? [locate(listing, anchor.key)] : []))
     }
     case "MissedArrangement": {
-      const { detail, listingId, text } = message
-      const at = paneOf(model, listingId)
+      const { detail, text, turn } = message
+      const at = waiting(model, turn)
       const listing = model.pane[at]?.listing
       if (!listing) return stay(model)
       // The menus say again how the rows are, and the other columns follow.
-      const next = edit(model, at, (old) => ({ ...old, sought: null }))
+      const next = edit(model, at, (old) => ({ ...old, sought: null, wait: null }))
       const back = at === model.active ? { ...next, arrangement: listing.arrangement } : next
       return also(at === model.active ? conform(back) : stay(back), Notify.make({ title: text, detail }))
+    }
+    case "SlowArrangement": {
+      const at = waiting(model, message.turn)
+      const pane = model.pane[at]
+      if (pane?.wait?.state !== WaitState.ASKING) return stay(model)
+      const miss = pane.wait.miss + 1
+      const wait = { ...pane.wait, miss, state: miss >= CheckConfig.TRY ? WaitState.LOST : WaitState.RESTING }
+      const next = edit(model, at, (old) => ({ ...old, wait: IsMoving(old) ? wait : null }))
+      return IsMoving(pane) && wait.state === WaitState.RESTING
+        ? [next, [RestArrange.make({ turn: message.turn, miss })]]
+        : stay(next)
+    }
+    case "RestedArrangement": {
+      const at = waiting(model, message.turn)
+      const { sought, wait } = model.pane[at] ?? {}
+      return sought && wait?.state === WaitState.RESTING ? rearrange(model, at, sought, wait.miss) : stay(model)
     }
     case "LostListing":
       return stay(edit(model, paneOf(model, message.listingId), Sleep))
@@ -1025,7 +1112,8 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const wanted = quest === model.quest?.id
       if (wanted && isCurrent(model, manifest) && manifest.count > 0) {
         // The answer says which rows were frozen, whatever was asked for. The highlight now goes by those offsets, so rows from before may not stay on screen.
-        return choose(edit(model, model.active, DropStale), Freeze(model.choice, manifest))
+        const next = edit(model, model.active, DropStale)
+        return choose(next, Freeze(model.choice, manifest, sampleOf(next, manifest)))
       }
       const release = Command.match(ReleaseSelection.make({ manifestId: manifest.manifestId }), quiet)
       return wanted
@@ -1039,20 +1127,46 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const next = message.quest === model.quest?.id ? { ...model, quest: null } : model
       return [next, [Notify.make({ title: message.text, detail: message.detail })]]
     }
+    case "MissedCheck": {
+      const { check } = model
+      return check && isAsked(check, message, CheckState.ASKING) ? miss(model, check) : stay(model)
+    }
+    case "RestedCheck": {
+      const { check } = model
+      return check && isAsked(check, message, CheckState.RESTING) ? question(model, check) : stay(model)
+    }
+    case "AskedCheck": {
+      const next = each(model, (now, { sought, wait }, at) =>
+        sought && wait?.state === WaitState.LOST ? rearrange(now, at, sought, 0) : stay(now)
+      )
+      return then(next, (now) =>
+        now.check?.state === CheckState.LOST ? question(now, { ...now.check, miss: 0 }) : stay(now)
+      )
+    }
+    case "LostPick": {
+      const { awaited, quest } = message
+      if (!isPicking(model) || (model.quest?.id ?? null) !== quest || model.awaited !== awaited) return stay(model)
+      const said = { title: "The server did not answer", detail: "Nothing else was selected. Try again." }
+      return [{ ...model, quest: null, awaited: null }, [Notify.make(said)]]
+    }
     case "CheckedRow": {
-      const { choice, rename: naming } = model
-      const asked = new Set(message.key)
-      // The rows moved on, or others were chosen. Then that was asked about by itself.
-      if (choice.frozen || !isCurrent(model, message) || !choice.row.every(({ key }) => asked.has(key))) {
-        return stay(model)
-      }
+      const { check, choice, rename: naming } = model
+      // Others were chosen in the meantime, or the rows moved on. Then that was asked about by itself.
+      if (check?.id !== message.check) return stay(model)
       const listing = openListing(model)
+      if (message.gone.length === 0) return stay({ ...model, check: null, choice: See(choice, listing) })
+      if (!message.finished) {
+        // Nothing more comes of a folder that could not be read. Then waiting for it would be for ever.
+        return listing && reading.has(listing.phase)
+          ? stay({ ...model, check: { ...check, state: CheckState.GROWING, miss: 0 } })
+          : miss(model, check)
+      }
       const gone = new Set(message.gone)
       const row = choice.row.filter(({ key }) => !gone.has(key))
-      if (row.length === choice.row.length) return stay({ ...model, choice: See(choice, listing) })
       const [first] = row
       const next = {
         ...model,
+        check: null,
         choice: first ? See(named(row), listing) : NoChoice,
         rename: naming && gone.has(naming.row.key) ? null : naming
       }
@@ -1075,14 +1189,19 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const { carry } = model
       if (carry?.id !== id || !CanTake(carry, target)) return stay(model)
       const source = sourceOf(carry.source, carry.choice)
+      const place = ActivePlace(model)
+      const same =
+        place && SamePlace(place, carry.source) && Equal.equals(ToSelection(model.choice), ToSelection(carry.choice))
+      if (!same) return [model, [Notify.make(Refusal.CHANGED)]]
+      if (!IsSettled(model)) return [model, [Notify.make(Refusal.UNSETTLED)]]
       // Like Finder: a drag moves within one volume and copies to another.
       const tag = IsNear(carry, target) && !model.copying ? "Move" : "Copy"
-      return source ? prepare(model, JobRequest.cases[tag].make({ source, target })) : stay(model)
+      return source ? prepare(model, JobRequest.cases[tag].make({ source, target }), HeldOf(carry.choice)) : stay(model)
     }
     case "PreparedJob": {
-      const { jobId, request } = message
+      const { held, jobId, request } = message
       return [
-        { ...model, sheet: Sheet.cases.Counting.make({ jobId, request, count: 0, size: 0 }) },
+        { ...model, sheet: Sheet.cases.Counting.make({ jobId, request, held, count: 0, size: 0 }) },
         [
           Command.match(PlanJob.make({ jobId, request }), {
             onSuccess: (event) => FinderMessage.ChangedPlan({ jobId, event }),
@@ -1097,7 +1216,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const { event } = message
       if (event._tag === "Counting")
         return stay({ ...model, sheet: { ...sheet, count: event.count, size: event.size } })
-      const confirm = Sheet.cases.Confirm.make({ plan: event.plan, request: sheet.request })
+      const confirm = Sheet.cases.Confirm.make({ plan: event.plan, request: sheet.request, held: sheet.held })
       return NeedConfirm(event.plan) ? stay({ ...model, sheet: confirm }) : start(model, confirm, ConflictPolicy.ASK)
     }
     case "FailedPlan":
@@ -1418,32 +1537,92 @@ const balance = (before: FinderModel, after: FinderModel): Next => {
   return [next, wake.flatMap((at) => openAt(next, at))]
 }
 
-/** Asks which of the selected rows are still there, once for every selection and every change of the rows. */
-const verify = (before: FinderModel, after: FinderModel): Order[] => {
-  const doubt = (model: FinderModel) => {
-    const listing = openListing(model)
-    return listing && !IsSeen(model.choice, listing) ? listing : undefined
-  }
-  const listing = doubt(after)
-  if (!listing) return []
-  const { listingId, revision, rowCount } = listing
-  const old = doubt(before)
-  if (old?.listingId === listingId && old.revision === revision && before.choice.row === after.choice.row) return []
-  const key = after.choice.row.map((row) => row.key)
+const reading: ReadonlySet<ListingPhase> = new Set([ListingPhase.LOADING, ListingPhase.IDLE])
+
+const isAsked = (check: Check, { check: id, turn }: { check: number; turn: number }, state: CheckState) =>
+  check.id === id && check.turn === turn && check.state === state
+
+/** Asks which of the selected rows are listed. An answer to an earlier question about the same rows is as good. */
+const question = (model: FinderModel, old: Pick<Check, "id" | "turn" | "miss">): Next => {
+  const listing = openListing(model)
+  if (!listing) return stay(model)
+  const { listingId, loadedCount, phase, revision } = listing
+  const key = model.choice.row.map((row) => row.key)
+  const { id: check, miss } = old
+  const turn = old.turn + 1
+  const missed = () => FinderMessage.MissedCheck({ check, turn })
   return [
-    Command.match(LackRow.make({ listingId, revision, rowCount, key }), {
-      onSuccess: (gone) => FinderMessage.CheckedRow({ listingId, revision, key, gone }),
-      // When the rows moved again or the listing is lost, the next one is asked.
-      onFailure: (failure) => (failure._tag === "SessionExpired" ? FinderMessage.Expired() : Component.noop)
-    })
+    {
+      ...model,
+      check: { id: check, turn, miss, listingId, revision, state: CheckState.ASKING, loadedCount, phase }
+    },
+    [
+      Command.match(CheckListing.make({ listingId, revision, key }), {
+        onSuccess: ({ finished, offset }) =>
+          FinderMessage.CheckedRow({ check, gone: key.filter((_, at) => offset[at] === null), finished }),
+        onFailure: (failure) => {
+          if (failure._tag === "ListingExpired") return FinderMessage.LostListing({ listingId })
+          return failure._tag === "SessionExpired" ? FinderMessage.Expired() : missed()
+        }
+      }),
+      LimitCheck.make({ check, turn })
+    ]
   ]
+}
+
+/** A question had no answer. That says nothing about any row, so the selection stays, and no action may use it. */
+const miss = (model: FinderModel, old: Check): Next => {
+  const check = { ...old, miss: old.miss + 1 }
+  return check.miss >= CheckConfig.TRY
+    ? stay({ ...model, check: { ...check, state: CheckState.LOST } })
+    : [
+        { ...model, check: { ...check, state: CheckState.RESTING } },
+        [RestCheck.make({ check: check.id, turn: check.turn, miss: check.miss })]
+      ]
+}
+
+/**
+ * Asks about the selected rows once for every selection and every change of the rows. While the folder is being read a
+ * row may only be missing for now, so that is asked again whenever more of it is here. So is a question that had no
+ * answer.
+ */
+const verify = (before: FinderModel, after: FinderModel): Next => {
+  const { check, choice } = after
+  const listing = openListing(after)
+  if (!listing || IsSeen(choice, listing)) return stay(check === null ? after : { ...after, check: null })
+  const { listingId, loadedCount, phase, revision } = listing
+  if (
+    check === null ||
+    before.choice.row !== choice.row ||
+    check.listingId !== listingId ||
+    check.revision !== revision
+  ) {
+    const serial = after.serial + 1
+    return question({ ...after, serial }, { id: serial, turn: 0, miss: 0 })
+  }
+  const news = check.loadedCount !== loadedCount || check.phase !== phase
+  return news && check.state !== CheckState.ASKING ? question(after, check) : stay(after)
+}
+
+/** Whether actions wait for the server to say what was chosen. A row looked for while nothing is selected stops none. */
+const isPicking = ({ awaited, choice, quest }: FinderModel) =>
+  awaited !== null || (quest !== null && (quest.seek?._tag !== "Key" || ChoiceCount(choice) > 0))
+
+const limitPick = (before: FinderModel, after: FinderModel): Order[] => {
+  const { awaited } = after
+  const quest = after.quest?.id ?? null
+  const same = (before.quest?.id ?? null) === quest && before.awaited === awaited
+  return !isPicking(after) || (same && isPicking(before)) ? [] : [LimitPick.make({ quest, awaited })]
 }
 
 const liveOf = ({ pane }: FinderModel) => pane.flatMap((one) => LiveListing(one)?.listingId ?? [])
 
 /** Keeps promises no single message should have to remember: rows on screen get loaded, and what is dropped is freed. */
 const tidy = (before: FinderModel, result: Next): Next => {
-  const [after, order] = then(result, (next) => balance(before, next))
+  const [after, order] = then(
+    then(result, (next) => balance(before, next)),
+    insist
+  )
   const load: Order[] = []
   const pane = after.pane.map((old) => {
     const [next, need] = Ask(old)
@@ -1460,7 +1639,7 @@ const tidy = (before: FinderModel, result: Next): Next => {
     }
     return next
   })
-  const model = load.length === 0 ? after : { ...after, pane }
+  const [model, ask] = verify(before, load.length === 0 ? after : { ...after, pane })
 
   const open = new Set(liveOf(model))
   // A new socket knows nothing of what the old one had open.
@@ -1478,7 +1657,7 @@ const tidy = (before: FinderModel, result: Next): Next => {
     ...(Equal.equals(LookOf(before), look) ? [] : [SaveLook.make({ look })]),
     ...(Equal.equals(ActivePlace(before) ?? null, place) ? [] : [SavePlace.make({ place })])
   ]
-  return [model, [...order, ...load, ...verify(before, model), ...close, ...release, ...save]]
+  return [model, [...order, ...load, ...ask, ...limitPick(before, model), ...close, ...release, ...save]]
 }
 
 /** The whole behaviour of the window: what each message changes and which work it starts. */

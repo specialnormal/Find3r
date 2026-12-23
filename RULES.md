@@ -258,9 +258,16 @@ Settled in [view.md](plan/spec/finder/view.md); the Mac's own reasons are in its
   farthest from the active pane closes first and opens again when it is entered.
 - A child folder opens after 150 ms of rest, or at once on a click. Without the rest, holding an arrow key would list
   every folder on the way.
-- An action touches exactly what is highlighted. Named rows are checked against every new revision, and actions wait for
-  that check or for a freeze. A drag carries its own source from the moment it starts. Rows are drawn by object and not
-  by place, and a click counts only for the row that was pressed, since rows move while a button is held.
+- An action takes exactly what is highlighted when it is chosen, and a confirmation names what it holds: count, size and
+  first names, never the present selection. An open one is not cancelled by a refresh, or nobody could delete anything in
+  a busy folder.
+- Named rows are checked against every revision with one `ListingCheck`. A row is let go only when it is missing from a
+  finished listing; a failure says nothing about any row. No action uses the selection before that answer. The wait is
+  limited, repeated a few times, and then said with a way to try again. An order or a filter that never comes is
+  treated the same way.
+- A drag carries its own source from the start, and a drop is refused unless the settled selection still is that source.
+  Rows are drawn by object and not by place, and a click counts only for the row that was pressed, since rows move while
+  a button is held.
 - One pure function in each app maps rows and headers to lines. Both are tested against
   [`section.json`](app/parity/section.json), and neither walks over all rows.
 - A look holds for all folders. Every part of it is decoded by itself, and a bad one gives its default: a remembered

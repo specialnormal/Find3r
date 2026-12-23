@@ -26,6 +26,21 @@ export const RestMillis = {
   FACT: 250
 } as const
 
+/**
+ * How the page asks whether the selected rows are still listed, and for another order or filter. No action uses the
+ * selection before the answer is there.
+ */
+export const CheckConfig = {
+  /** An answer that takes longer counts as none. It is still welcome when it comes. */
+  WAIT_MILLIS: 4_000,
+  /** Pause before the second question. It doubles each time. */
+  REST_MILLIS: 1_000,
+  /** Questions without an answer before the user is told. */
+  TRY: 4
+} as const
+/** How long the server may take to say which rows a key or Select All chooses. */
+export const PickMillis = 10_000
+
 export const StoreName = {
   /** In `localStorage`: one look for every window. */
   LOOK: "find3r.look",
