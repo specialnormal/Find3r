@@ -118,7 +118,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run pack:mac` | Packs that app into `.build/release` and checks the unpacked copy. |
 | `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
 | `bun run build:docker` | Builds the image `find3r:local`. |
-| `bun run test:live` | Runs the shared suites against the real disk and Keychain, under Bun. |
+| `bun run test:live` | Runs the shared suites against the real disk and password store, under Bun, on macOS, Linux and Windows. It also compiles the desktop helper and downloads with it; `FIND3R_HELPER` names a helper that is built already. |
 | `bun run smoke` | Checks a real image against Garage and Versity in about a minute. Needs Docker. Evidence goes to `.eval/smoke`. |
 | `bun run smoke:page` | Uses the image's page in WebKit and takes pictures. Needs the image and the test servers. |
 | `bun run smoke:gpui` | Plays a script in the real Mac app and takes pictures in `.eval/gpui`. Needs `build:gpui` and the test servers. |

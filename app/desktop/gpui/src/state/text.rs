@@ -21,7 +21,9 @@ pub fn typed(error: &Value) -> String {
     let text = match (error["_tag"].as_str().unwrap_or_default(), reason) {
         ("ProviderError", "access-denied") => "Access was denied by the storage provider.",
         ("ProviderError", "invalid-credential") => "The access key or secret is not valid.",
-        ("ProviderError", "clock-skew") => "This computer's clock differs too much from the provider's.",
+        ("ProviderError", "clock-skew") => {
+            "This computer's clock differs too much from the provider's."
+        }
         ("ProviderError", "no-such-bucket") => "This bucket no longer exists.",
         ("ProviderError", "no-such-key") => "This item no longer exists.",
         ("ProviderError", "wrong-region") => "This bucket is in another region.",
@@ -108,7 +110,11 @@ pub fn app_warning(warning: AppWarning) -> &'static str {
             "This key is stored beside the data it protects. Anyone who copies this volume can read the credentials."
         }
         AppWarning::KeychainUnavailable => {
-            "The macOS Keychain was unavailable at first setup, so the key is stored in a file only you can read."
+            if cfg!(windows) {
+                "The Windows Credential Manager was unavailable at first setup, so the key is stored in a file only you can read."
+            } else {
+                "The macOS Keychain was unavailable at first setup, so the key is stored in a file only you can read."
+            }
         }
         AppWarning::NoPassword => {
             "No operator password is set. Find3r only accepts connections from this machine."

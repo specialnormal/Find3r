@@ -329,13 +329,13 @@ if (IsWindows) {
   )
 }
 
-// An SSH session cannot open the Keychain, and Linux has none.
-if (process.platform === "darwin" && process.env["SSH_CONNECTION"] === undefined) {
+// An SSH session cannot open the Keychain or the Credential Manager, and Linux has neither.
+if (process.platform !== "linux" && process.env["SSH_CONNECTION"] === undefined) {
   /** Never the app's own item, which holds the key to real credentials. */
   const keychainItem = { service: "homelab.find3r.test", name: crypto.randomUUID() }
   const cleaned = Layer.effectDiscard(Effect.addFinalizer(() => Effect.promise(() => Bun.secrets.delete(keychainItem))))
   KeySuite(
-    "Keychain",
+    "password store",
     KeyBunFrom({ ...none, keychain: true, keychainItem }).pipe(Layer.provide(fileLayer), Layer.merge(cleaned)),
     KeySourceName.KEYCHAIN
   )

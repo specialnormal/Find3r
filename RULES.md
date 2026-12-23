@@ -353,9 +353,21 @@ macOS ties a Keychain item to the signature of the app that made it. Measured on
 its own item without a question, but after a rebuild macOS asks a person first. Release builds need one stable
 signing identity.
 
+On Windows the same source `keychain` is the Credential Manager. The value stays, because it is recorded on disk and
+part of the contract, so only the words differ: the helper and the desktop window name the store of their host, and what
+the web client shares with others says "the system's password store". The key is stored with `persist: "local"`. The
+default would copy it to every computer of a domain that the user signs in to, while the data it opens stays on one. Any
+program of the same user can read it there, as it can read the data itself. If the store fails at the first setup,
+`master.key` takes its place, but only when the disk proves that nobody else can read it (see
+[Data directory](#data-directory)). Otherwise the setup fails.
+
 See [Remotes and secrets](plan/spec/finder/spec.md#remotes-and-secrets).
 
 ## Data directory
+
+The desktop app keeps it in `~/Library/Application Support/Find3r` or in `%LOCALAPPDATA%\Find3r`
+([`data.config.ts`](server/config/data.config.ts)). The roaming folder of Windows would carry the data to other computers
+without the key, and the lock would not hold there.
 
 The lock is one the kernel drops when its process dies, taken through
 [SQLite](server/adapter/file.bun.adapter.ts). A file with a process id cannot be judged stale in a container, where
@@ -464,7 +476,8 @@ that returns the next state and the orders to carry out. So every behaviour is t
 ## Layers
 
 `server/entity` holds types shared by adapters, repositories and usecases, since a usecase must not import an adapter.
-Only entrypoints choose implementations. Runtime APIs stay in `.bun` files so everything else is tested in memory.
+Only entrypoints choose implementations. The desktop helper reports a failed start itself, on stderr: `runMain` writes it
+to stdout, where the window expects frames and nothing else ([`start.bun.test.ts`](cmd/start.bun.test.ts)). Runtime APIs stay in `.bun` files so everything else is tested in memory.
 [`lint/plugin.test.ts`](lint/plugin.test.ts) shows what is refused.
 
 ## Tests

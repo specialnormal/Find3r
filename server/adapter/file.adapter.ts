@@ -16,7 +16,12 @@ export class FileError extends Schema.TaggedError<FileError>()("FileError", {
   /** Relative to the data directory. */
   name: Schema.String,
   detail: Schema.String
-}) {}
+}) {
+  /** What a log shows, since a data directory in use ends the start before anything can map it. */
+  override get message() {
+    return this.detail
+  }
+}
 
 /**
  * Small private files below the data directory. Names are relative, such as `remote/<id>.json`; absolute names
