@@ -1,7 +1,7 @@
 //! What the gallery shows large: one file at a time, read only when it is small and the selection has rested on it.
 use crate::{
     client,
-    contract::{PreviewBound, PreviewKind, Row, ViewMode},
+    contract::{Preview, PreviewBound, PreviewKind, Row, ViewMode},
     finder::Finder,
     picture,
     state::{listing::Row as _, text},
@@ -9,7 +9,7 @@ use crate::{
     wire::Failure,
 };
 use gpui::{prelude::*, *};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 /// How long a file stays selected before anything is asked about it.
 const REST: Duration = Duration::from_millis(250);
@@ -74,8 +74,9 @@ impl Finder {
         self.large_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REST).await;
             let stage = async {
-                let preview = client.describe(&object).await?;
-                if !preview.automatic {
+                let small = |preview: &Preview| preview.automatic;
+                let (preview, path) = client.show(&object, PreviewBound::Gallery, small).await?;
+                let Some(path) = path else {
                     return Ok(match preview.kind {
                         PreviewKind::Image | PreviewKind::Text => {
                             let size = widget::size(preview.size);
@@ -94,11 +95,7 @@ impl Finder {
                             Stage::reason("There is no preview for this kind of file.")
                         }
                     });
-                }
-                let file = client
-                    .fetch_shown(&object, &preview, PreviewBound::Gallery)
-                    .await?;
-                let path = PathBuf::from(file.path);
+                };
                 let read = cx.background_executor();
                 if preview.kind == PreviewKind::Image {
                     let image = read.spawn(async move { picture::read(&path) }).await;

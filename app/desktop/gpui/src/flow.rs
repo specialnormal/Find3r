@@ -422,14 +422,13 @@ impl Finder {
         let client = self.client.clone();
         self.look_task = Some(cx.spawn(async move |this, cx| {
             let scene = async {
-                let preview = client.describe(&object).await?;
-                if !matches!(preview.kind, PreviewKind::Image | PreviewKind::Text) {
+                let known = |preview: &Preview| {
+                    matches!(preview.kind, PreviewKind::Image | PreviewKind::Text)
+                };
+                let (preview, path) = client.show(&object, PreviewBound::Look, known).await?;
+                let Some(path) = path else {
                     return Ok(Scene::Plain);
-                }
-                let file = client
-                    .fetch_shown(&object, &preview, PreviewBound::Look)
-                    .await?;
-                let path = PathBuf::from(file.path);
+                };
                 if preview.kind == PreviewKind::Image {
                     let copy = path.clone();
                     let check = cx.background_executor();

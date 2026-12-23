@@ -61,7 +61,9 @@ million pixels, and keeps at most 2,560 points a side. A file that is not read s
 Look, Open in App or a download.
 
 **Preview bound.** Quick Look asks for `look`, the gallery for `gallery`, Open in App for `none`. A bounded text may end
-inside a character, and that end is dropped. Never open a bounded copy in an app.
+inside a character, and that end is dropped. Never open a bounded copy in an app. A bounded fetch names the version that
+was described. If the object changed in between, `Client::show` describes it once more, so that a file that grew is
+refused as large; the second time the window says that it changed.
 
 **Search.** The field narrows the loaded rows, or asks the provider for keys that begin with its text. Results of the
 latter lie in many folders, so the column view shows them as a list, and dragging one asks where it came from.

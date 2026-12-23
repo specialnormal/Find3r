@@ -7,7 +7,7 @@ use find3r_gpui::{
     gallery,
     search::Scope,
     state::place::Place,
-    view::sheet::Sheet,
+    view::{look::Scene, sheet::Sheet},
 };
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
 use serde_json::{Value, json};
@@ -457,4 +457,59 @@ fn a_smaller_window_keeps_the_selected_icon_of_the_strip_in_sight(cx: &mut TestA
         let (icon, strip) = (part[0].expect("the icon"), part[1].expect("the strip"));
         assert!(icon.right() <= strip.right(), "{wide}: {icon:?} {strip:?}");
     }
+}
+
+/// What Quick Look or the gallery says about a file, if it shows only its icon.
+fn why(finder: &Finder) -> Option<String> {
+    if let Some(gallery::Stage::Plain { why, .. }) = finder.large.as_ref().map(|one| &one.stage) {
+        return why.clone();
+    }
+    match &finder.look.as_ref()?.scene {
+        Scene::Failed(why) => Some(why.clone()),
+        _ => None,
+    }
+}
+
+#[gpui::test]
+fn a_file_that_changes_while_it_is_looked_at_is_described_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.pick("notes", "notes.txt");
+    let look = |stage: &mut Stage| {
+        stage
+            .finder
+            .update(stage.cx, |finder, cx| finder.toggle_look(cx))
+    };
+    stage.steer("Race", json!({"count":1}));
+    look(&mut stage);
+    stage.until(
+        "its text",
+        |finder| matches!(&finder.look, Some(look) if matches!(look.scene, Scene::Text { .. })),
+    );
+    look(&mut stage);
+    // One that never rests is given up, and the window says why.
+    stage.steer("Race", json!({"count":5}));
+    look(&mut stage);
+    stage.until("a reason", |finder| why(finder).is_some());
+    assert!(stage.read(why).unwrap().contains("changed"));
+    assert_eq!(stage.steer("Race", json!({"count":0})), 3, "two attempts");
+}
+
+#[gpui::test]
+fn the_gallery_does_not_load_a_file_that_grew_meanwhile(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    view(&mut stage, "cmd-4");
+    stage.steer("Race", json!({"count":1,"size":900_000_000}));
+    click(&mut stage, "name-0-sunset.jpg");
+    stage.until("a reason", |finder| why(finder).is_some());
+    let text = stage.read(why).unwrap();
+    assert!(text.contains("only when you ask"), "{text}");
+    // It changes twice while it is small enough.
+    click(&mut stage, "name-0-notes.txt");
+    stage.until("text", |finder| large(finder) == Some("text"));
+    stage.steer("Race", json!({"count":5}));
+    click(&mut stage, "name-0-install.command");
+    click(&mut stage, "name-0-notes.txt");
+    stage.until("a reason", |finder| why(finder).is_some());
+    let text = stage.read(why).unwrap();
+    assert!(text.contains("changed"), "{text}");
 }
