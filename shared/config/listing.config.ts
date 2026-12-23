@@ -45,5 +45,15 @@ export const ListingPhase = {
 } as const
 export type ListingPhase = ValueOf<typeof ListingPhase>
 
+/**
+ * Phases in which no row is on its way unless the user asks. In every other one, a row that is not there may only be
+ * not there yet.
+ */
+export const FinishedPhase: ReadonlyArray<ListingPhase> = [
+  ListingPhase.COMPLETE,
+  ListingPhase.PAUSED,
+  ListingPhase.FULL
+]
+
 export const RowKind = { FOLDER: "folder", OBJECT: "object" } as const
 export type RowKind = ValueOf<typeof RowKind>

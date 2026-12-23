@@ -43,6 +43,14 @@ it.effect("opens, windows, sorts, filters and locates rows", () =>
     expect(yield* client.ListingLocate({ listingId, revision: next.revision, seek: key })).toMatchObject({
       offset: null
     })
+    const check = { listingId, revision: next.revision, key: [ObjectKey.make("none"), ObjectKey.make("a.txt")] }
+    expect(yield* client.ListingCheck(check)).toEqual({
+      listingId,
+      revision: next.revision,
+      offset: [null, 1],
+      finished: true
+    })
+    expect(yield* tagOf(client.ListingCheck({ ...check, revision }))).toBe("RevisionStale")
     expect(yield* client.ListingMore({ listingId })).toEqual(next)
     yield* client.ListingClose({ listingId })
     expect(yield* tagOf(client.ListingMore({ listingId }))).toBe("ListingExpired")

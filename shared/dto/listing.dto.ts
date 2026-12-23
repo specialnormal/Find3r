@@ -83,6 +83,21 @@ export const ListingPosition = Schema.Struct({
 })
 export interface ListingPosition extends Schema.Schema.Type<typeof ListingPosition> {}
 
+/** Where many rows are, all in one revision. */
+export const ListingCheck = Schema.Struct({
+  listingId: ListingId,
+  /** The revision asked about. An answer for another one than the client shows is late and must be ignored. */
+  revision: Revision,
+  /** One for each key asked about, in the same order. Null when the key is not a row of this revision. */
+  offset: Schema.Array(Schema.NullOr(Count)).check(Schema.isMaxLength(ListingLimit.SELECTION)),
+  /**
+   * Taken in the same moment as the rows: the phase is one of `FinishedPhase` and no reload is due. When false, a null
+   * offset means "not there yet".
+   */
+  finished: Schema.Boolean
+})
+export interface ListingCheck extends Schema.Schema.Type<typeof ListingCheck> {}
+
 export const ManifestId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("ManifestId"))
 export type ManifestId = typeof ManifestId.Type
 
