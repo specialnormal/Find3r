@@ -96,6 +96,8 @@ export interface S3Seed {
   readonly size?: number
   readonly header?: ObjectHeader
   readonly modifiedEpoch?: number
+  /** Quoted. Left out, it follows from the bytes, as with a strong one. */
+  readonly etag?: string
 }
 
 /** The test's view of the providers. Endpoints exist from first use; buckets must be added. */
@@ -563,9 +565,9 @@ const make = Effect.sync(() => {
         const server = at(endpoint)
         const place = server.bucket.get(bucket) ?? { createdEpoch: now, object: new Map(), sorted: undefined }
         server.bucket.set(bucket, place)
-        for (const { byte, header, key, modifiedEpoch, size } of seed) {
+        for (const { byte, etag, header, key, modifiedEpoch, size } of seed) {
           const content = byte || !size ? solid(byte ?? new Uint8Array()) : [{ length: size, byte: null }]
-          store(server, place, key, content, header ?? { metadata: {} }, modifiedEpoch ?? now)
+          store(server, place, key, content, header ?? { metadata: {} }, modifiedEpoch ?? now, etag)
         }
       }),
     key: (endpoint, bucket) =>

@@ -155,6 +155,9 @@ const place: ReadonlyArray<Place> = [
     target: folder(PhotoFolder("slow/")),
     stage: [
       { phase: ListingPhase.LOADING, item: slow.slice(0, 4) },
+      { phase: ListingPhase.COMPLETE, item: slow },
+      // Read again, for example by a server that has forgotten it, it begins with its first page once more.
+      { phase: ListingPhase.LOADING, item: slow.slice(0, 4) },
       { phase: ListingPhase.COMPLETE, item: slow }
     ]
   },

@@ -173,11 +173,13 @@ const noteIn = (root: Node): ReadonlyArray<Note> => {
   // A notice that alerts or waits is about something else.
   const area = first(root, activeColumn) ?? first(root, files)
   const empty = area && all(area, className("notice")).some((node) => node.attrs?.["role"] === undefined)
+  const says = (text: RegExp) => all(root, className("later")).some((node) => text.test(textOf(node)))
   return [
     ...(empty ? [Note.EMPTY] : []),
     ...(first(root, className("tag")) ? [Note.PARTIAL] : []),
-    ...(first(root, className("later")) ? [Note.GROUP_LATER] : []),
-    ...(first(root, className("offline")) ? [Note.AWAY] : [])
+    ...(says(/^Groups appear/) ? [Note.GROUP_LATER] : []),
+    ...(first(root, className("offline")) ? [Note.AWAY] : []),
+    ...(says(/could not be checked/) ? [Note.UNSURE] : [])
   ]
 }
 
@@ -294,6 +296,8 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
   const begun = new Set<string>()
   /** Closed while a person ticks one item after the other faster than the server answers. */
   const arranging = yield* Latch.make(true)
+  /** False while nobody says which of the selected rows are still there. */
+  let checking = true
   let away = false
 
   const note = (act: Act, item: string | ReadonlyArray<string>, target: string | null = null) => {
@@ -346,6 +350,9 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
       ),
       FinderRpc.toLayerHandler("ListingArrange", (request) =>
         Effect.andThen(arranging.await, Effect.orDie(memory.ListingArrange(request)))
+      ),
+      FinderRpc.toLayerHandler("ListingCheck", (request) =>
+        Effect.suspend(() => (checking ? Effect.orDie(memory.ListingCheck(request)) : Effect.never))
       ),
       FinderRpc.toLayerHandler("ListingRefresh", (request) => {
         // An app that looks again after it changed something was not asked to.
@@ -479,6 +486,7 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
     outside: Layer.succeedContext(context),
     arrive: memory.arrive,
     arranging,
+    check: (answer: boolean) => Effect.sync(() => (checking = answer)),
     note,
     /** What came in since the last time. */
     take: Effect.sync(() => told.splice(0)),
@@ -555,6 +563,7 @@ const buttonOf: Partial<Record<Command, Locator.Locator>> = {
   [Command.DELETE]: button("Delete"),
   [Command.LOAD_MORE]: button("Load More"),
   [Command.RECONNECT]: button("Try Now"),
+  [Command.CHECK_AGAIN]: button("Try Again"),
   [Command.SEARCH_PREFIX]: button("Names starting with"),
   [Command.JOB_PANEL]: button(/^Activity/),
   [Command.REMOTE_ADD]: button("Add remote"),
@@ -921,6 +930,8 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
         return yield* TestClock.adjust(gesture.millis)
       case "Arrive":
         return yield* server.arrive
+      case "Check":
+        return yield* server.check(gesture.answer)
       case "Lose":
         return yield* server.lose
       case "Regain":

@@ -124,6 +124,13 @@ impl Client {
             json!({"listingId":id,"revision":revision,"seek":{"_tag":"Name","name":name}}),
         )
     }
+    /// At most a thousand keys in one call.
+    pub fn listing_check(&self, id: &str, revision: u64, key: &[String]) -> Ask<ListingCheck> {
+        self.ask(
+            "ListingCheck",
+            json!({"listingId":id,"revision":revision,"key":key}),
+        )
+    }
     pub fn listing_more(&self, id: &str) -> Ask<Listing> {
         self.ask("ListingMore", json!({"listingId":id}))
     }

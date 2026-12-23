@@ -1,0 +1,2 @@
+{"_tag":"Request","id":"0","tag":"ListingOpen","payload":{"target":{"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},"arrangement":{"field":"name","order":"ascending","filter":"","group":"none"}},"headers":[]}
+{"_tag":"Request","id":"1","tag":"ListingCheck","payload":{"listingId":"00000001-0000-4000-8000-000000000001","revision":1,"key":["none","a.txt"]},"headers":[]}

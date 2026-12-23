@@ -67,6 +67,13 @@ it.effect("goes on from a pause when asked, and from loading when the provider a
 
     const slow = yield* open("slow/")
     expect(slow.opened).toMatchObject({ phase: ListingPhase.LOADING, sorted: false, group: [], rowCount: 4 })
+    // What is not there while it loads is only not there yet.
+    const check = ({ listingId, revision }: Listing) =>
+      Effect.map(
+        client.ListingCheck({ listingId, revision, key: [ObjectKey.make("slow/none")] }),
+        (one) => one.finished
+      )
+    expect([yield* check(more), yield* check(slow.opened)]).toEqual([true, false])
     // Asking for more does nothing while it still loads.
     expect((yield* client.ListingMore({ listingId: slow.opened.listingId })).rowCount).toBe(4)
     yield* memory.arrive
@@ -74,6 +81,12 @@ it.effect("goes on from a pause when asked, and from loading when the provider a
       .ListingWatch({ listingId: slow.opened.listingId })
       .pipe(Stream.take(1), Stream.runCollect)
     expect(now).toMatchObject({ phase: ListingPhase.COMPLETE, sorted: true, group: slow.last?.span })
+    // Read again, it begins with its first page once more.
+    const again = yield* client.ListingRefresh({ listingId: slow.opened.listingId })
+    expect(again).toMatchObject({ phase: ListingPhase.LOADING, rowCount: 4 })
+    yield* memory.arrive
+    const done = yield* client.ListingRefresh({ listingId: slow.opened.listingId })
+    expect(done).toMatchObject({ phase: ListingPhase.COMPLETE, rowCount: 6 })
   }).pipe(Effect.provide(FinderMemoryLayer))
 )
 

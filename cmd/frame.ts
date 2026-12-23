@@ -100,6 +100,12 @@ export const FrameCase: Readonly<Record<string, ReadonlyArray<Step>>> = {
     { send: request("1", "ListingLocate", { listingId, revision: 1, seek: { _tag: "Key", key: "a.txt" } }) },
     { wait: 2 }
   ],
+  "listing-check": [
+    { send: open },
+    { wait: 1 },
+    { send: request("1", "ListingCheck", { listingId, revision: 1, key: ["none", "a.txt"] }) },
+    { wait: 2 }
+  ],
   "selection-freeze": [
     { send: open },
     { wait: 1 },

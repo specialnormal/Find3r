@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { BigIntStats } from "node:fs"
 import fs, { constants, type FileHandle } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -215,7 +216,10 @@ const save = <E, R>(input: DiskSaveInput, body: Stream.Stream<Uint8Array, E, R>)
       return size > input.size ? Effect.fail(count(size)) : attempt(target, () => WriteWhole(handle, chunk))
     })
     if (size !== input.size) return yield* count(size)
-    yield* attempt(target, () => SyncHandle(handle))
+    yield* attempt(target, async () => {
+      if (input.locked) await handle.chmod(0o400)
+      await SyncHandle(handle)
+    })
   })
 
   return Effect.uninterruptibleMask((restore) =>
@@ -241,6 +245,45 @@ const makeFolder = (directory: string, name: string) =>
     await enter(directory, partOf(directory, name), true)
   })
 
+const digest = (file: DiskFile) =>
+  Effect.suspend(() => {
+    const hash = createHash("sha256")
+    return Stream.runForEach(read(file, { start: 0, end: file.size - 1 }), (chunk) =>
+      Effect.sync(() => void hash.update(chunk))
+    ).pipe(Effect.map(() => hash.digest("hex")))
+  })
+
+const move = ({ folder, path }: DiskFile, directory: string, name: string) =>
+  attempt(path, async () => {
+    const found = await stat(path)
+    const parent = await enter(directory, partOf(directory, name).slice(0, -1), true)
+    if (parent === undefined) throw unsafe(join(directory, name))
+    const target = join(parent, basename(name))
+    if (await orAbsent(stat(target))) throw failure(DiskReason.EXISTS, target, "Something with this name exists.")
+    await fs.chmod(path, (Number(found.mode) & 0o777) | (folder ? 0o700 : 0o600))
+    if (folder) {
+      // A rename replaces an empty folder, and only this one can be there: making it fails when the name is taken.
+      await fs.mkdir(target)
+      await fs.rename(path, target)
+    } else await PlaceNew(path, target)
+    await SyncFolder(parent)
+    await SyncFolder(dirname(path))
+  }).pipe(Effect.uninterruptible)
+
+const remove = (file: DiskFile) =>
+  attempt(file.path, async () => {
+    const found = await orAbsent(stat(file.path))
+    if (!found) return
+    if (file.folder) await fs.rmdir(file.path)
+    else {
+      if (!found.isFile() || Number(found.size) !== file.size || epochOf(found) !== file.modifiedEpoch) {
+        throw changed(file.path)
+      }
+      await fs.unlink(file.path)
+    }
+    await SyncFolder(dirname(file.path))
+  }).pipe(Effect.uninterruptible)
+
 const temporary = Effect.acquireRelease(
   attempt(tmpdir(), async () => fs.mkdtemp(join(await fs.realpath(tmpdir()), "find3r-"))),
   (path) => Effect.ignore(attempt(path, () => fs.rm(path, { recursive: true, force: true })))
@@ -249,5 +292,5 @@ const temporary = Effect.acquireRelease(
 /** The Mac user's own files. Nothing here follows a symlink out of a folder the user chose. */
 export const DiskBunLayer = Layer.succeed(
   Disk,
-  Disk.of({ walk, read, exist, collide: CollideName, save, makeFolder, temporary })
+  Disk.of({ walk, read, exist, collide: CollideName, save, makeFolder, digest, move, remove, temporary })
 )

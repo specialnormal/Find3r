@@ -370,6 +370,65 @@ it.effect("finds a row by key and by the start of its name", () =>
   }).pipe(Effect.provide(layer))
 )
 
+const keyOf = (name: ReadonlyArray<string>) => name.map((one) => ObjectKey.make(one))
+
+it.effect("finds many rows of one revision in one pass", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* seed(["b", "a", "Card", "car"])
+    const { listingId, revision } = yield* listing.open({ target: folder(), arrangement: byName })
+    const key = keyOf(["car", "gone", "b", "car", "a"])
+    expect(yield* listing.check({ listingId, revision, key })).toEqual({
+      listingId,
+      revision,
+      offset: [2, null, 1, 2, 0],
+      finished: true
+    })
+    const filtered = yield* listing.arrange({ listingId, arrangement: { ...byName, filter: "car" } })
+    expect(yield* listing.check({ ...filtered, key })).toMatchObject({ offset: [0, null, null, 0, null] })
+    expect(yield* Effect.flip(listing.check({ listingId, revision, key }))).toMatchObject({
+      _tag: "RevisionStale",
+      current: filtered.revision
+    })
+    yield* listing.close({ listingId })
+    expect(yield* Effect.flip(listing.check({ ...filtered, key }))).toMatchObject({ _tag: "ListingExpired" })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("tells a row that is not there from one that is not there yet", () =>
+  Effect.gen(function* () {
+    const [listing, memory] = [yield* ListingUsecase, yield* S3Memory]
+    yield* seed(many(3_000))
+    const target = folder()
+    const opened = yield* listing.open({ target, arrangement: byName })
+    const key = keyOf(["f0", "f2999", "new"])
+    const check = ({ listingId, revision }: Listing) =>
+      Effect.map(listing.check({ listingId, revision, key }), ({ finished, offset }) => [finished, ...offset])
+    // Nobody watches yet, so the load rests although more is there.
+    expect(yield* check(opened)).toEqual([false, 0, null, null])
+    const seen = yield* watch(opened.listingId)
+    const done = yield* seen.phase(ListingPhase.COMPLETE)
+    expect(yield* check(done)).toEqual([true, 0, 2_999, null])
+
+    // Our own change is known before it is read, and until then the old rows answer.
+    yield* seed([...many(3_000), "new"])
+    const hold = yield* Deferred.make<void>()
+    yield* memory.before("listObject", Deferred.await(hold))
+    yield* listing.invalidate(target.location)
+    expect(yield* check(done)).toEqual([false, 0, 2_999, null])
+    yield* Deferred.succeed(hold, undefined)
+    const next = yield* seen.until(({ complete, rowCount }) => complete && rowCount === 3_001)
+    expect(yield* check(next)).toEqual([true, 0, 2_999, 3_000])
+
+    // A page that failed proves nothing about the rows it had.
+    yield* memory.fail({ after: 0 })
+    yield* Effect.ignore(listing.refresh(next))
+    const failed = yield* seen.phase(ListingPhase.FAILED)
+    expect((yield* check(failed))[0]).toBe(false)
+    yield* Fiber.interrupt(seen.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("searches a prefix without offering folder markers as objects", () =>
   Effect.gen(function* () {
     const listing = yield* ListingUsecase

@@ -29,6 +29,7 @@ import {
   Arrangement,
   Listing,
   ListingId,
+  ListingCheck,
   ListingPosition,
   ListingTarget,
   ListingWindow,
@@ -156,6 +157,23 @@ export const FinderRpc = RpcGroup.make(
     success: ListingPosition,
     error: Schema.Union([ListingExpired, RevisionStale])
   }),
+  /**
+   * Where the rows a client named are in this revision, for example the picked ones after a refresh. One call answers
+   * for all of them, so never ask `ListingLocate` for each.
+   *
+   * A client may let go of a key ONLY when an answer about the revision it shows has a null offset for it AND says
+   * `finished`. In any other case it keeps the key and asks again about the next revision. A failure of any kind, an
+   * answer that never came included, says nothing about any key.
+   */
+  Rpc.make("ListingCheck", {
+    payload: {
+      listingId: ListingId,
+      revision: Revision,
+      key: Schema.Array(ObjectKey).check(Schema.isBetweenLength(1, ListingLimit.SELECTION))
+    },
+    success: ListingCheck,
+    error: Schema.Union([ListingExpired, RevisionStale])
+  }),
   /** Continues past the 100,000 pause, up to 250,000. Does nothing in any other phase. */
   Rpc.make("ListingMore", { payload: { listingId: ListingId }, success: Listing, error: ListingExpired }),
   /** Reads the location again from the first page, whatever its age. */
@@ -268,9 +286,10 @@ export const NativeRpc = RpcGroup.make(
   }),
   /**
    * Downloads an object to a private temporary file for Quick Look, the gallery or another app. Reuses an unchanged
-   * copy. A bounded copy never takes the place of a whole one. Fails with `too-large` when the bound allows no
-   * preview, and with `ObjectChanged` when the object is no longer the one that was described. Interrupting it
-   * deletes the partial file.
+   * copy. Without a bound the file is meant for another app and belongs to the user from then on: no other request
+   * shows, writes or deletes it. A bounded copy never takes the place of a whole one. Fails with `too-large` when
+   * the bound allows no preview, and with `ObjectChanged` when the object is no longer the one that was described.
+   * Interrupting it deletes the partial file.
    */
   Rpc.make("PreviewFetch", {
     payload: PreviewRequest,

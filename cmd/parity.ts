@@ -40,6 +40,8 @@ export const Command = {
   LOAD_MORE: "load-more",
   /** Tries the lost connection again. */
   RECONNECT: "reconnect",
+  /** Asks again whether the selected rows are still there, after the app has given up. */
+  CHECK_AGAIN: "check-again",
   SIDEBAR: "sidebar",
   VIEW_ICON: "view-icon",
   VIEW_LIST: "view-list",
@@ -191,6 +193,8 @@ export const Gesture = Schema.TaggedUnion({
   Rest: { millis: Schema.Int },
   /** The pretend provider answers with the rest: the open listing goes to its next stage. */
   Arrive: {},
+  /** From now on the server does, or does not, answer which of the selected rows are still there. */
+  Check: { answer: Schema.Boolean },
   /** The server or the helper goes away. */
   Lose: {},
   /** It would answer again. Nobody tells the app. */
@@ -228,7 +232,9 @@ export const Note = {
   /** Says that groups appear when loading pauses or ends. */
   GROUP_LATER: "group-later",
   /** Says that the connection is lost. */
-  AWAY: "away"
+  AWAY: "away",
+  /** Says that nobody could tell whether the selected rows are still there. */
+  UNSURE: "unsure"
 } as const
 export type Note = ValueOf<typeof Note>
 
@@ -357,7 +363,7 @@ export const World = Schema.Struct({
   listing: Schema.Array(
     Schema.Struct({
       target: ListingTarget,
-      /** `ListingMore`, or an `Arrive`, goes to the next one. */
+      /** `ListingMore`, an `Arrive` or `ListingRefresh` goes to the next one, by the phase of this one. */
       stage: Schema.NonEmptyArray(
         Schema.Struct({
           phase: Schema.Enum(ListingPhase),

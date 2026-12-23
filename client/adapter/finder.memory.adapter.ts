@@ -4,7 +4,7 @@ import { RpcTest } from "effect/rpc"
 import { AppHost, AppWarning, KeySourceName } from "@/shared/config/app.config"
 import { JobReason, ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobAction, JobKind, JobPhase, JobState } from "@/shared/config/job.config"
-import { GroupField, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
+import { FinishedPhase, GroupField, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
 import { DefaultOrder } from "@/shared/config/look.config"
 import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, GuardState, Provider, RemoteState } from "@/shared/config/remote.config"
@@ -471,6 +471,17 @@ const makeHandler = Effect.gen(function* () {
           return { listingId, revision, offset: index < 0 ? null : index }
         })
       ),
+    ListingCheck: ({ key, listingId, revision }) =>
+      Effect.andThen(
+        note("ListingCheck"),
+        Effect.gen(function* () {
+          const { row, state } = yield* fresh(listingId, revision)
+          const { phase } = yield* SubscriptionRef.get(state)
+          const at = new Map<string, number>(row.map((item, offset) => [item.key, offset]))
+          const offset = key.map((one) => at.get(one) ?? null)
+          return { listingId, revision, offset, finished: FinishedPhase.includes(phase) }
+        })
+      ),
     ListingMore: ({ listingId }) =>
       Effect.andThen(
         note("ListingMore"),
@@ -485,7 +496,10 @@ const makeHandler = Effect.gen(function* () {
         yield* note("ListingRefresh")
         const found = yield* find(listingId)
         yield* down
-        return yield* show(found, (yield* SubscriptionRef.get(found.state)).arrangement)
+        const { revision, target } = yield* SubscriptionRef.get(found.state)
+        yield* advance(ListingPhase.COMPLETE, target)
+        const now = yield* SubscriptionRef.get(found.state)
+        return now.revision === revision ? yield* show(found, now.arrangement) : now
       }),
     ListingClose: ({ listingId }) => Effect.map(note("ListingClose"), () => void opened.delete(listingId)),
 

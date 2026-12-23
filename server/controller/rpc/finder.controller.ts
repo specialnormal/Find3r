@@ -33,6 +33,7 @@ export const FinderControllerLayer = FinderRpc.toLayer(
       ListingWindow: (payload) => listing.window(payload),
       ListingArrange: (payload) => listing.arrange(payload),
       ListingLocate: (payload) => listing.locate(payload),
+      ListingCheck: (payload) => listing.check(payload),
       ListingMore: (payload) => listing.more(payload),
       ListingRefresh: (payload) => listing.refresh(payload),
       ListingClose: (payload) => listing.close(payload),
