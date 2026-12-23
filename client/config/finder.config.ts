@@ -26,7 +26,10 @@ export const RestMillis = {
   FACT: 250
 } as const
 
-/** How the page asks whether the selected rows are still listed. No action uses the selection before that is known. */
+/**
+ * How the page asks whether the selected rows are still listed, and for another order or filter. No action uses the
+ * selection before the answer is there.
+ */
 export const CheckConfig = {
   /** An answer that takes longer counts as none. It is still welcome when it comes. */
   WAIT_MILLIS: 4_000,

@@ -233,7 +233,11 @@ export const FinderMessage = UiSchema.TaggedEnum({
   OpenedListing: { serial: Schema.Int, listing: Listing },
   FailedListing: { serial: Schema.Int, ...Trouble },
   ChangedListing: { listing: Listing },
-  MissedArrangement: { listingId: ListingId, ...Trouble },
+  MissedArrangement: { turn: Schema.Int, ...Trouble },
+  /** The server took too long to bring the rows into another arrangement. */
+  SlowArrangement: { turn: Schema.Int },
+  /** The pause after that is over. */
+  RestedArrangement: { turn: Schema.Int },
   LostListing: { listingId: ListingId },
   LoadedWindow: { window: ListingWindow },
   MissedWindow: { listingId: ListingId, revision: Revision, offset: Schema.Int },
@@ -246,7 +250,7 @@ export const FinderMessage = UiSchema.TaggedEnum({
   MissedCheck: { check: Schema.Int, turn: Schema.Int },
   /** The pause after a question without an answer is over. */
   RestedCheck: { check: Schema.Int, turn: Schema.Int },
-  /** The user wants the selection to be checked again. */
+  /** The user wants the server to be asked again, for the arrangement or about the selection. */
   AskedCheck: {},
   /** The server took too long to say what a key or Select All chooses. */
   LostPick: { quest: Schema.NullOr(Schema.Int), awaited: Schema.NullOr(Schema.Int) },

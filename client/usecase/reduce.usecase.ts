@@ -41,9 +41,11 @@ import {
   EnlistFile,
   ForgetTyping,
   Notify,
+  LimitArrange,
   LimitCheck,
   LimitPick,
   PrepareJob,
+  RestArrange,
   RestCheck,
   RenewUpload,
   RestFolder,
@@ -60,7 +62,9 @@ import {
   DropNeed,
   DropStale,
   FolderTarget,
+  HasNews,
   IsLoading,
+  IsMoving,
   LiveListing,
   MakePane,
   PaneState,
@@ -72,6 +76,7 @@ import {
   SearchTarget,
   Sleep,
   SoughtBy,
+  WaitState,
   type Pane
 } from "./pane.usecase"
 import { Above, CurrentPlace, Forget, Go, Inside, SamePlace, Trail, Visit } from "./place.usecase"
@@ -180,30 +185,61 @@ const openAt = (model: FinderModel, at: number): Order[] => {
   ]
 }
 
-/**
- * Brings listings in line with the arrangement their pane should have now. What counts is what each was last asked for:
- * its rows may still be on their way to another arrangement than the one they have.
- */
-const conform = (model: FinderModel, only?: number): Next => {
-  const work: Order[] = []
-  const pane = model.pane.map((one, at) => {
-    const listing = LiveListing(one)
-    const wanted = arrangementAt(model, at)
-    if (!listing || (only !== undefined && at !== only) || Equal.equals(SoughtBy(one), wanted)) return one
-    const { listingId } = listing
-    work.push(
+/** Asks for another arrangement of one pane. `miss` counts the times this was asked in vain. */
+const rearrange = (model: FinderModel, at: number, wanted: Arrangement, miss: number): Next => {
+  const listing = model.pane[at] && LiveListing(model.pane[at])
+  if (!listing) return stay(model)
+  const { listingId, loadedCount, phase, revision } = listing
+  const turn = model.serial + 1
+  const wait = { turn, miss, state: WaitState.ASKING, revision, loadedCount, phase }
+  return [
+    { ...edit(model, at, (old) => ({ ...old, sought: wanted, wait })), serial: turn },
+    [
       Command.match(ArrangeListing.make({ listingId, arrangement: wanted }), {
         onSuccess: (changed) => FinderMessage.ChangedListing({ listing: changed }),
         onFailure: (failure) =>
           failure._tag === "ListingExpired"
             ? FinderMessage.LostListing({ listingId })
-            : failed(failure, (trouble) => FinderMessage.MissedArrangement({ listingId, ...trouble }))
-      })
-    )
-    return { ...one, sought: wanted }
-  })
-  return work.length === 0 ? stay(model) : [{ ...model, pane }, work]
+            : failed(failure, (trouble) => FinderMessage.MissedArrangement({ turn, ...trouble }))
+      }),
+      LimitArrange.make({ turn })
+    ]
+  ]
 }
+
+/** Does the same to each pane, one after another. */
+const each = (model: FinderModel, change: (model: FinderModel, pane: Pane, at: number) => Next): Next =>
+  model.pane.reduce<Next>((done, pane, at) => then(done, (next) => change(next, pane, at)), stay(model))
+
+/**
+ * Brings listings in line with the arrangement their pane should have now. What counts is what each was last asked for:
+ * its rows may still be on their way to another arrangement than the one they have.
+ */
+const conform = (model: FinderModel, only?: number): Next =>
+  each(model, (next, pane, at) => {
+    const wanted = arrangementAt(next, at)
+    const right = !LiveListing(pane) || (only !== undefined && at !== only) || Equal.equals(SoughtBy(pane), wanted)
+    return right ? stay(next) : rearrange(next, at, wanted, 0)
+  })
+
+const waiting = ({ pane }: FinderModel, turn: number) => pane.findIndex(({ wait }) => wait?.turn === turn)
+
+/**
+ * Sees to it that rows follow the arrangement asked for, however late. An answer to an earlier question is as good, and
+ * so is news of the listing: either may show the rows as they should be.
+ */
+const insist = (model: FinderModel): Next =>
+  each(model, (next, pane, at) => {
+    const { sought, wait } = pane
+    if (sought === null || !IsMoving(pane)) {
+      // An older arrangement may still arrive, and this question brings the right one back.
+      return wait === null || wait.state === WaitState.ASKING
+        ? stay(next)
+        : stay(edit(next, at, (old) => ({ ...old, wait: null })))
+    }
+    const again = wait === null || (wait.state !== WaitState.ASKING && HasNews(pane, wait))
+    return again ? rearrange(next, at, sought, wait?.miss ?? 0) : stay(next)
+  })
 
 /** Shows these targets, keeping panes that are already there so that columns do not blink. `tidy` opens the new ones. */
 const show = (model: FinderModel, target: ReadonlyArray<ListingTarget>, active: number): FinderModel => {
@@ -1017,14 +1053,30 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return also(resume(settled), ...(anchor ? [locate(listing, anchor.key)] : []))
     }
     case "MissedArrangement": {
-      const { detail, listingId, text } = message
-      const at = paneOf(model, listingId)
+      const { detail, text, turn } = message
+      const at = waiting(model, turn)
       const listing = model.pane[at]?.listing
       if (!listing) return stay(model)
       // The menus say again how the rows are, and the other columns follow.
-      const next = edit(model, at, (old) => ({ ...old, sought: null }))
+      const next = edit(model, at, (old) => ({ ...old, sought: null, wait: null }))
       const back = at === model.active ? { ...next, arrangement: listing.arrangement } : next
       return also(at === model.active ? conform(back) : stay(back), Notify.make({ title: text, detail }))
+    }
+    case "SlowArrangement": {
+      const at = waiting(model, message.turn)
+      const pane = model.pane[at]
+      if (pane?.wait?.state !== WaitState.ASKING) return stay(model)
+      const miss = pane.wait.miss + 1
+      const wait = { ...pane.wait, miss, state: miss >= CheckConfig.TRY ? WaitState.LOST : WaitState.RESTING }
+      const next = edit(model, at, (old) => ({ ...old, wait: IsMoving(old) ? wait : null }))
+      return IsMoving(pane) && wait.state === WaitState.RESTING
+        ? [next, [RestArrange.make({ turn: message.turn, miss })]]
+        : stay(next)
+    }
+    case "RestedArrangement": {
+      const at = waiting(model, message.turn)
+      const { sought, wait } = model.pane[at] ?? {}
+      return sought && wait?.state === WaitState.RESTING ? rearrange(model, at, sought, wait.miss) : stay(model)
     }
     case "LostListing":
       return stay(edit(model, paneOf(model, message.listingId), Sleep))
@@ -1083,8 +1135,14 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const { check } = model
       return check && isAsked(check, message, CheckState.RESTING) ? question(model, check) : stay(model)
     }
-    case "AskedCheck":
-      return model.check?.state === CheckState.LOST ? question(model, { ...model.check, miss: 0 }) : stay(model)
+    case "AskedCheck": {
+      const next = each(model, (now, { sought, wait }, at) =>
+        sought && wait?.state === WaitState.LOST ? rearrange(now, at, sought, 0) : stay(now)
+      )
+      return then(next, (now) =>
+        now.check?.state === CheckState.LOST ? question(now, { ...now.check, miss: 0 }) : stay(now)
+      )
+    }
     case "LostPick": {
       const { awaited, quest } = message
       if (!isPicking(model) || (model.quest?.id ?? null) !== quest || model.awaited !== awaited) return stay(model)
@@ -1561,7 +1619,10 @@ const liveOf = ({ pane }: FinderModel) => pane.flatMap((one) => LiveListing(one)
 
 /** Keeps promises no single message should have to remember: rows on screen get loaded, and what is dropped is freed. */
 const tidy = (before: FinderModel, result: Next): Next => {
-  const [after, order] = then(result, (next) => balance(before, next))
+  const [after, order] = then(
+    then(result, (next) => balance(before, next)),
+    insist
+  )
   const load: Order[] = []
   const pane = after.pane.map((old) => {
     const [next, need] = Ask(old)

@@ -24,21 +24,31 @@ import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repositor
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { ListingPhase, SortField } from "@/shared/config/listing.config"
 import { FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
-import { ListingId, ManifestId, Revision, type Listing } from "@/shared/dto/listing.dto"
+import { ManifestId, Revision, type Arrangement, type Listing } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
 
 import { CanDo } from "./action.usecase"
 import { ConfirmationOf } from "./job.usecase"
 import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "./order.usecase"
-import { RowAt, RowCount } from "./pane.usecase"
+import { RowAt, RowCount, WaitState } from "./pane.usecase"
 import { Reduce, type FinderService } from "./reduce.usecase"
 import { ChoiceCount, IsChosen, ToSelection } from "./selection.usecase"
 import { ActivePane, CheckState, FinderMessage, StartModel, type FinderModel } from "./state.usecase"
+import { LostOf, LostText } from "./status.usecase"
 import { SendUpload } from "./upload.usecase"
 
 const M = FinderMessage
 /** Each test says itself when time has passed. */
-const timer = new Set(["ForgetTyping", "SettleSearch", "RestFolder", "LimitCheck", "RestCheck", "LimitPick"])
+const timer = new Set([
+  "ForgetTyping",
+  "SettleSearch",
+  "RestFolder",
+  "LimitCheck",
+  "RestCheck",
+  "LimitPick",
+  "LimitArrange",
+  "RestArrange"
+])
 
 const layer = Layer.mergeAll(
   JobRepositoryLayer,
@@ -654,17 +664,122 @@ test("answers that arrive late", (it) => {
       const race = yield* makeRace
       const { listing } = ActivePane(race.model) ?? {}
       if (!listing) throw new Error("not open")
-      const { listingId } = listing
       yield* race.click(7)
       const [asked] = Reduce(race.model, M.PickedSort({ field: SortField.SIZE }))
-      const [next] = Reduce(asked, M.MissedArrangement({ listingId, text: "No.", detail: null }))
+      const turn = ActivePane(asked)?.wait?.turn ?? -1
+      const [next] = Reduce(asked, M.MissedArrangement({ turn, text: "No.", detail: null }))
       expect(next.arrangement).toEqual(listing.arrangement)
       expect(CanDo(next, Action.DELETE)).toBe(true)
       const [, again] = Reduce(next, M.PickedSort({ field: SortField.SIZE }))
       expect(again.map(({ name }) => name)).toContain("find3r/ArrangeListing")
-      // A listing that is gone by now changes nothing.
-      const gone = ListingId.make("00000001-0000-4000-8000-999999999999")
-      expect(Reduce(asked, M.MissedArrangement({ listingId: gone, text: "No.", detail: null }))[0]).toBe(asked)
+      // The refusal of an older wish changes nothing.
+      expect(Reduce(asked, M.MissedArrangement({ turn: turn - 1, text: "No.", detail: null }))[0]).toBe(asked)
+    })
+  )
+
+  /** A window that was just asked for another order, with a server that does not answer. */
+  const makeOrder = Effect.gen(function* () {
+    const race = yield* makeRace
+    yield* race.click(7)
+    const { listing } = ActivePane(race.model) ?? {}
+    if (!listing) throw new Error("not open")
+    let model = race.model
+    let order: ReadonlyArray<string> = []
+    const send = (message: FinderMessage) => {
+      const [next, work] = Reduce(model, message)
+      model = next
+      order = work.map(({ name }) => name)
+    }
+    const turn = () => ({ turn: ActivePane(model)?.wait?.turn ?? -1 })
+    send(M.PickedSort({ field: SortField.SIZE }))
+    return {
+      send,
+      turn,
+      order: () => order,
+      asked: () => order.includes("find3r/ArrangeListing"),
+      state: () => ActivePane(model)?.wait?.state ?? null,
+      /** News of the listing, in the order it had or in the one that was asked for. */
+      tell: (by: number, arrangement: Arrangement = listing.arrangement) =>
+        send(
+          M.ChangedListing({ listing: { ...listing, revision: Revision.make(listing.revision + by), arrangement } })
+        ),
+      giveUp: () => {
+        for (let miss = 1; miss < CheckConfig.TRY; miss++) {
+          send(M.SlowArrangement(turn()))
+          send(M.RestedArrangement(turn()))
+        }
+        send(M.SlowArrangement(turn()))
+      },
+      get model() {
+        return model
+      }
+    }
+  })
+
+  it.effect("asks again for an order that nobody confirms, then says so, and starts again when asked to", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOrder
+      expect(window.order()).toContain("LimitArrange")
+      for (let miss = 1; miss < CheckConfig.TRY; miss++) {
+        window.send(M.SlowArrangement(window.turn()))
+        expect([window.state(), window.order()]).toEqual([WaitState.RESTING, ["RestArrange"]])
+        window.send(M.RestedArrangement(window.turn()))
+        expect([window.state(), window.asked()]).toEqual([WaitState.ASKING, true])
+        expect(LostOf(window.model)).toBeNull()
+      }
+      const last = window.turn()
+      window.send(M.SlowArrangement(last))
+      expect([window.state(), LostOf(window.model)]).toEqual([WaitState.LOST, LostText.ORDER])
+      expect([nameOf(window.model.choice.row), CanDo(window.model, Action.DELETE)]).toEqual([["007.txt"], false])
+      window.send(M.AskedCheck())
+      expect([window.state(), window.asked(), LostOf(window.model)]).toEqual([WaitState.ASKING, true, null])
+      // A clock of an older question ends no newer one, and neither does its failure.
+      window.send(M.SlowArrangement(last))
+      window.send(M.RestedArrangement(last))
+      window.send(M.MissedArrangement({ ...last, text: "No.", detail: null }))
+      expect(ActivePane(window.model)?.wait).toMatchObject({ state: WaitState.ASKING, miss: 0 })
+      window.tell(1, window.model.arrangement)
+      window.send(M.CheckedRow({ check: window.model.check?.id ?? -1, gone: [], finished: true }))
+      expect(CanDo(window.model, Action.DELETE)).toBe(true)
+      // Its clock finds nothing left to wait for.
+      window.send(M.SlowArrangement(window.turn()))
+      expect([window.state(), window.order(), CanDo(window.model, Action.DELETE)]).toEqual([null, [], true])
+    })
+  )
+
+  it.effect("asks for the order again at the next news of the rows, and takes an answer that comes late", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOrder
+      window.giveUp()
+      expect(window.state()).toBe(WaitState.LOST)
+      window.tell(1)
+      expect([window.state(), window.asked()]).toEqual([WaitState.ASKING, true])
+      window.send(M.SlowArrangement(window.turn()))
+      expect([window.state(), LostOf(window.model)]).toEqual([WaitState.LOST, LostText.ORDER])
+      window.tell(2, window.model.arrangement)
+      expect([window.state(), window.asked(), LostOf(window.model)]).toEqual([null, false, null])
+    })
+  )
+
+  it.effect("goes after an older order that arrives when nobody waits any more", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOrder
+      const wished = window.model.arrangement
+      window.send(M.PickedSort({ field: SortField.NAME }))
+      window.send(M.SlowArrangement(window.turn()))
+      expect(window.state()).toBeNull()
+      window.tell(1, wished)
+      expect([window.state(), window.asked()]).toEqual([WaitState.ASKING, true])
+    })
+  )
+
+  it.effect("says that a filter was not applied", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOrder
+      window.tell(1, window.model.arrangement)
+      window.send(M.ChangedSearch({ text: "00" }))
+      window.giveUp()
+      expect(LostOf(window.model)).toEqual(LostText.FILTER)
     })
   )
 

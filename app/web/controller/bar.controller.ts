@@ -4,10 +4,10 @@ import { Html } from "effect/ui/html"
 import { SearchScope } from "@/client/config/finder.config"
 import { Action } from "@/client/config/keyboard.config"
 import { Finder } from "@/client/usecase/finder.usecase"
-import { LaterText, LostText, PartialOf, StatusText } from "@/client/usecase/format.usecase"
+import { LaterText, PartialOf, StatusText } from "@/client/usecase/format.usecase"
 import { PlaceName, Trail } from "@/client/usecase/place.usecase"
-import { ActivePane, ActivePlace, CheckState, FinderMessage } from "@/client/usecase/state.usecase"
-import { NoticeOf } from "@/client/usecase/status.usecase"
+import { ActivePane, ActivePlace, FinderMessage } from "@/client/usecase/state.usecase"
+import { LostOf, NoticeOf } from "@/client/usecase/status.usecase"
 import { RemoteState } from "@/shared/config/remote.config"
 
 import { Glyph, GlyphIcon, KindIcon } from "./icon.controller"
@@ -31,6 +31,7 @@ export const Footer = Html.component({
     const setting = home?.state === RemoteState.READY ? home.setting : undefined
     const trail = place ? Trail(place) : []
     const part = pane && PartialOf(pane)
+    const lost = LostOf(finder)
     const notice = NoticeOf(status, home)
     const link = (label: string, message: typeof Finder.receives.Type) =>
       h.button.class("link").attrs({ type: "button" }).on("click", message).children(label)
@@ -84,9 +85,9 @@ export const Footer = Html.component({
             part?.partial && h.span.class("tag").children("Partial"),
             part?.later && h.span.class("cut", "later").attrs({ title: LaterText }).children(LaterText),
             part?.more && link("Load More", FinderMessage.AskedMore()),
-            finder.check?.state === CheckState.LOST && [
-              h.span.class("lost").attrs({ title: LostText.full }).children(LostText.short),
-              // Reading the folder again checks the selection as well.
+            lost && [
+              h.span.class("lost").attrs({ title: lost.full }).children(lost.short),
+              // Reading the folder again also asks again for what is missing here.
               !part?.retry && link("Try Again", FinderMessage.AskedCheck())
             ],
             part?.retry && link("Try Again", FinderMessage.Acted({ action: Action.REFRESH })),

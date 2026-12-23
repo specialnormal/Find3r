@@ -65,6 +65,16 @@ export const RestCheck = Command.make(
   ({ miss, ...question }) =>
     Effect.as(Effect.sleep(CheckConfig.REST_MILLIS * 2 ** (miss - 1)), FinderMessage.RestedCheck(question))
 )
+/** Ends the wait for another arrangement. Several columns may be waiting, each with its own clock. */
+export const LimitArrange = Command.make("LimitArrange", { args: { turn: Schema.Int } }, (question) =>
+  Effect.as(Effect.sleep(CheckConfig.WAIT_MILLIS), FinderMessage.SlowArrangement(question))
+)
+export const RestArrange = Command.make(
+  "RestArrange",
+  { args: { turn: Schema.Int, miss: Schema.Int } },
+  ({ miss, turn }) =>
+    Effect.as(Effect.sleep(CheckConfig.REST_MILLIS * 2 ** (miss - 1)), FinderMessage.RestedArrangement({ turn }))
+)
 /** Ends the wait for the rows that a key or Select All chooses. */
 export const LimitPick = Command.make(
   "LimitPick",

@@ -944,6 +944,35 @@ test("the web window", (it) => {
     })
   )
 
+  it.effect("says when another order never comes, and offers to try again", () =>
+    Effect.gen(function* () {
+      let heard = false
+      let asked = 0
+      const { later, play } = yield* openBucket({
+        change: (client) =>
+          FinderRpc.toLayerHandler("ListingArrange", (request) => {
+            asked++
+            return heard ? Effect.orDie(client.ListingArrange(request)) : Effect.never
+          })
+      })
+      const status = Locator.className("status-main")
+      const remove = role("button", { name: /^Delete/ })
+      yield* play.click(row("a.txt"))
+      yield* play.click(role("button", { name: /^Size/ }))
+      for (const pause of ["5 seconds", "6 seconds", "8 seconds"] as const) yield* later(pause)
+      yield* play.expect(remove).toBeDisabled()
+      yield* later("4 seconds")
+      expect(asked).toBe(4)
+      yield* play.expect(status).toHaveText(/selected.*Order not applied/)
+      heard = true
+      yield* play.click(Locator.inside(status, role("button", { name: "Try Again" })))
+      yield* later("1 second")
+      yield* play.expect(status).toHaveText(/1 of 3 selected, 12 bytes$/)
+      yield* play.click(remove)
+      yield* play.expect(role("dialog")).toHaveText(/Delete “a\.txt”\?/)
+    })
+  )
+
   it.effect("offers a download when there is nothing to preview, and describes folders", () =>
     Effect.gen(function* () {
       const { later, play } = yield* openBucket({

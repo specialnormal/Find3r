@@ -1,14 +1,16 @@
 import { AppWarning, KeySourceName, WarningText } from "@/shared/config/app.config"
 import { JobAction } from "@/shared/config/job.config"
 import { RemoteState, RemoteWarning } from "@/shared/config/remote.config"
+import type { ValueOf } from "@/shared/config/value.config"
 import type { Job } from "@/shared/dto/job.dto"
 import type { Remote } from "@/shared/dto/remote.dto"
 import type { AppStatus } from "@/shared/dto/status.dto"
 
 import { SizeText } from "./format.usecase"
 import { IsActive } from "./job.usecase"
+import { WaitState } from "./pane.usecase"
 import { IsPlain, WarningOf } from "./remote.usecase"
-import { UploadPhase, type FinderModel, type Upload } from "./state.usecase"
+import { ActivePane, CheckState, UploadPhase, type FinderModel, type Upload } from "./state.usecase"
 
 export interface Notice {
   /** Fits a status bar. */
@@ -78,3 +80,25 @@ export const UploadLine = ({ detail, phase, sent, size }: Pick<Upload, "detail" 
     [UploadPhase.FAILED]: detail ?? "The upload failed",
     [UploadPhase.CANCELED]: "Canceled"
   })[phase]
+
+const unmoved =
+  "The server did not answer, so the rows are as they were, and nothing can be done with the selection yet."
+/** What the server left unanswered, for the status bar. */
+export const LostText = {
+  FILTER: { short: "Filter not applied", full: unmoved },
+  ORDER: { short: "Order not applied", full: unmoved },
+  CHECK: {
+    short: "Selection not checked",
+    full: "The server did not say whether the selected items are still there, so nothing can be done with them yet."
+  }
+} as const
+export type LostText = ValueOf<typeof LostText>
+
+/** The rows come first: once they have moved, the selection is checked anew. */
+export const LostOf = (model: FinderModel): LostText | null => {
+  const { listing, sought, wait } = ActivePane(model) ?? {}
+  if (wait?.state === WaitState.LOST) {
+    return sought?.filter === listing?.arrangement.filter ? LostText.ORDER : LostText.FILTER
+  }
+  return model.check?.state === CheckState.LOST ? LostText.CHECK : null
+}
