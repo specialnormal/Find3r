@@ -1189,6 +1189,39 @@ test("the web window", (it) => {
     })
   )
 
+  it.effect("leaves plain keys to a button in the file area, and takes them when the files have the focus", () =>
+    Effect.gen(function* () {
+      const { play } = yield* openBucket()
+      const settled = Effect.gen(function* () {
+        yield* play.expect(HtmlLocator.label("New name for a.txt")).toBeAbsent()
+        yield* play.expect(role("dialog")).toBeAbsent()
+        yield* play.expect(chosen).toHaveText(/a\.txt/)
+      })
+      const everyButton = Effect.fnUntraced(function* (least: number) {
+        const button = Locator.inside(files, Locator.tag("button"))
+        const { length } = play.root.all(button)
+        expect(length).toBeGreaterThanOrEqual(least)
+        for (let at = 0; at < length; at++) {
+          yield* play.focus(Locator.make("one button", (root) => Locator.all(root, button).slice(at, at + 1)))
+          for (const key of ["Enter", " ", "ArrowDown", "b"]) {
+            yield* play.press(key)
+            yield* play.expectIgnored()
+          }
+        }
+        yield* settled
+      })
+      yield* play.click(row("a.txt"))
+      yield* everyButton(4)
+      yield* choose(play, "View", "as Columns")
+      yield* everyButton(1)
+      yield* choose(play, "View", "as Gallery")
+      yield* play.expect(role("group", { name: "Preview" })).toExist()
+      yield* play.focus(files)
+      yield* play.press("Enter")
+      yield* play.expect(HtmlLocator.label("New name for a.txt")).toExist()
+    })
+  )
+
   it.effect("takes rows only where they may go, and only from a drag of this window", () =>
     Effect.gen(function* () {
       const { play } = yield* openBucket()

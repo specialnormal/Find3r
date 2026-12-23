@@ -17,6 +17,7 @@ import { DisplayName } from "@/shared/dto/key.dto"
 
 import { KindIcon } from "./icon.controller"
 import { PreviewIn } from "./preview.controller"
+import { Unheard } from "./row.controller"
 
 /** The picture or text of one file, or a large icon and the reason why there is none. */
 const GalleryBody = Html.component(GalleryLogic, { message: Finder.receives }).make({
@@ -72,7 +73,7 @@ export const Gallery = Html.component({
     const { finder } = h.reads
     const row = OnlyRow(finder.choice)
     const place = ActivePlace(finder)
-    const panel = h.div.class("gallery").attrs({ role: "group", "aria-label": "Preview" })
+    const panel = h.div.class("gallery").on("keydown", Unheard).attrs({ role: "group", "aria-label": "Preview" })
     if (!row || !place) {
       const subject = SubjectOf(finder)
       return panel.children(

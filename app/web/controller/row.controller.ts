@@ -34,6 +34,12 @@ export interface Scene {
   readonly over: string | null
 }
 
+/**
+ * For parts of the file area with buttons of their own. A key goes to the innermost handler only, so with this one the
+ * plain keys stay with the button that has the focus, and mean files only when the file area itself has it.
+ */
+export const Unheard = () => undefined
+
 export const IsApple = () => /Mac|iPhone|iPad/.test(navigator.userAgent)
 
 /** Selects the name without its extension, as Finder does. */
