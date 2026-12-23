@@ -174,9 +174,9 @@ it.effect("never gives another app a cut copy, whatever was looked at before", (
       expect(copy.path).toMatch(/\/long\.txt$/)
       if (bound === PreviewBound.NONE) expect(yield* disk.byte(copy.path)).toHaveLength(1_000_000)
     }
-    expect(new Set(path).size).toBe(3)
-    // Every copy is reused.
-    expect(yield* reads).toBe(3)
+    // Copies for previews are reused, and another app gets a new file each time.
+    expect(new Set(path).size).toBe(4)
+    expect(yield* reads).toBe(4)
     // What fits is the whole object, so one copy serves both previews. Another app never gets that one.
     yield* seed("short.txt", 5)
     const short = yield* Effect.forEach([PreviewBound.GALLERY, PreviewBound.LOOK, PreviewBound.NONE], (bound) =>
@@ -185,7 +185,7 @@ it.effect("never gives another app a cut copy, whatever was looked at before", (
     const [gallery, look, given] = short.map((copy) => copy.path)
     expect(look).toBe(gallery)
     expect(given).not.toBe(gallery)
-    expect(yield* reads).toBe(5)
+    expect(yield* reads).toBe(6)
   }).pipe(Effect.provide(layer))
 )
 
@@ -297,8 +297,6 @@ it.effect("leaves a file alone once another app was given it", () =>
   Effect.gen(function* () {
     const disk = yield* DiskMemory
     const text = (path: string) => Effect.map(disk.byte(path), (byte) => new TextDecoder().decode(byte))
-    const write = (path: string, value: string) =>
-      Effect.andThen(TestClock.adjust("1 second"), disk.plant(path, new TextEncoder().encode(value)))
     const upload = (value: string) =>
       Effect.flatMap(S3Memory, (memory) =>
         memory.seed(endpoint, bucket, [{ key: ObjectKey.make("a.txt"), byte: new TextEncoder().encode(value) }])
@@ -307,10 +305,9 @@ it.effect("leaves a file alone once another app was given it", () =>
     // Whether a preview or the other app comes first.
     const early = yield* fetch("a.txt", PreviewBound.GALLERY)
     const first = yield* fetch("a.txt")
-    expect((yield* fetch("a.txt")).path).toBe(first.path)
-    // Nobody may write it, but some apps put another file in its place.
+    // Nobody may write it, but some apps put another file in its place, here at the same time and as long.
     expect(yield* disk.locked).toEqual([first.path])
-    yield* write(first.path, "edits")
+    yield* disk.plant(first.path, new TextEncoder().encode("edits"))
     for (const bound of [PreviewBound.GALLERY, PreviewBound.LOOK]) {
       const shown = yield* fetch("a.txt", bound)
       expect([shown.path, yield* text(shown.path)]).toEqual([early.path, "hello"])

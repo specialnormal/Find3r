@@ -9,7 +9,6 @@ import type { PreviewRequest } from "@/shared/dto/preview.dto"
 
 import type { Call } from "../entity/call.entity"
 import type { DiskError } from "../entity/disk.entity"
-import type { Gift } from "../entity/gift.entity"
 import { IsStrongEtag } from "../entity/object.entity"
 import { GiftRepository } from "../repository/gift.repository"
 import { ObjectRepository } from "../repository/object.repository"
@@ -44,14 +43,6 @@ interface Copy {
   user: number
 }
 
-/**
- * A file that another app was given. It belongs to the user from then on and may hold their edits, so nothing here
- * shows it or writes to it. `gift.usecase.ts` decides what becomes of it when the program ends.
- */
-interface Given extends Gift {
-  readonly version: string
-}
-
 export interface PreviewCache {
   /** Bytes that copies for previews may hold together. */
   readonly byte: number
@@ -72,8 +63,6 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
    * of it. The least recently used comes first.
    */
   const copy = new Map<string, Copy>()
-  /** The last file given for each object address. */
-  const given = new Map<string, Given>()
 
   /** Makes a copy the most recent one. */
   const touch = (address: string, own: Copy) => {
@@ -161,19 +150,9 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     const fileIn = (directory: string) => Effect.map(path.exist(directory, [name]), ([found]) => found)
 
     if (request.bound === PreviewBound.NONE) {
-      const give = Effect.gen(function* () {
-        const known = given.get(place)
-        // Opening an object twice shows the file that is open already, unless the user has changed that one.
-        if (known && isCurrent(known.version)) {
-          const { size, modifiedEpoch } = known.written
-          const found = yield* fileIn(known.directory)
-          if (found?.size === size && found.modifiedEpoch === modifiedEpoch) return known.directory
-        }
-        const fresh = yield* gift.create(name, size, yield* read)
-        given.set(place, { ...fresh, version })
-        return fresh.directory
-      }).pipe(Effect.scoped)
-      const directory = yield* mutex.run(`${place}\ngift`, give)
+      // It belongs to the user from then on and may hold their edits, so nothing here shows it, writes to it or gives it
+      // again. `gift.usecase.ts` decides what becomes of it when the program ends.
+      const { directory } = yield* Effect.scoped(Effect.flatMap(read, (body) => gift.create(name, size, body)))
       return { path: `${directory}/${name}`, preview }
     }
 

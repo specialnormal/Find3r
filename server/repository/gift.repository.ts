@@ -106,7 +106,7 @@ export const GiftFrom = (directory: string) =>
             yield* disk.move(written, { directory: path, name, locked: true })
             // The next start tries again.
             yield* Effect.ignore(empty(draft))
-            return { id, directory: path, written: { size, modifiedEpoch } }
+            return { id, directory: path }
           })
           // Nobody was told of it, so nobody can have changed it.
           const undo = Effect.gen(function* () {
