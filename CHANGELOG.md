@@ -1,5 +1,11 @@
 # @homelab/find3r
 
+## 0.3.1
+
+### Patch Changes
+
+- 6cb6759: Find3r has a new icon.
+
 ## 0.3.0
 
 ### Minor Changes
