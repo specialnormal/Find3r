@@ -150,13 +150,21 @@ impl Client {
     pub fn describe(&self, object: &ObjectRef) -> Ask<Preview> {
         self.ask("PreviewDescribe", json!(object))
     }
-    /// Copies the object, or as much of it as `bound` allows, to a private file.
-    pub fn fetch(&self, object: &ObjectRef, bound: PreviewBound) -> Ask<PreviewFile> {
+    /// Copies the whole object to a private file.
+    pub fn fetch(&self, object: &ObjectRef) -> Ask<PreviewFile> {
+        self.ask("PreviewFetch", json!(object))
+    }
+    /// Copies as much of the object as `bound` allows. Fails with `ObjectChanged` when it is no longer the one that
+    /// `preview` describes: describe it again.
+    pub fn fetch_shown(
+        &self,
+        object: &ObjectRef,
+        preview: &Preview,
+        bound: PreviewBound,
+    ) -> Ask<PreviewFile> {
         let mut payload = json!(object);
-        // The contract's own default is the whole object.
-        if bound != PreviewBound::None {
-            payload["bound"] = json!(bound);
-        }
+        payload["bound"] = json!(bound);
+        payload["version"] = json!(preview.version);
         self.ask("PreviewFetch", payload)
     }
     pub fn folder_create(&self, location: &Location, name: &str) -> Ask<Created> {

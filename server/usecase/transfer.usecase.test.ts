@@ -22,6 +22,7 @@ import { ObjectRepository, type ObjectBody } from "../repository/object.reposito
 import { PathAbsentLayer } from "../repository/path.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
 import { RemoteRepository } from "../repository/remote.repository"
+import { DescribePreview } from "./bound.usecase"
 import { ByteBudget, ByteBudgetFrom } from "./budget.usecase"
 import { JobUsecase, JobUsecaseLayer } from "./job.usecase"
 import { ListingUsecaseLayer } from "./listing.usecase"
@@ -929,6 +930,13 @@ check("an upload that the provider forgot starts from its first part", (store) =
   })
 )
 
+/** What the client was told of an object before it asks for its bytes. */
+const shownOf = Effect.fnUntraced(function* (name: string) {
+  const address = { bucket, key: ObjectKey.make(name) }
+  const head = yield* (yield* ObjectRepository).head(yield* (yield* RemoteRepository).connect(remoteId), address)
+  return Option.isSome(head) ? DescribePreview({ remoteId, ...address }, head.value).version : ""
+})
+
 const open = (
   key: string,
   mode: ContentMode = ContentMode.ATTACHMENT,
@@ -937,7 +945,7 @@ const open = (
 ) =>
   Effect.gen(function* () {
     const transfer = yield* TransferUsecase
-    const query = { remote: remoteId, bucket, key: ObjectKey.make(key), mode, bound }
+    const query = { remote: remoteId, bucket, key: ObjectKey.make(key), mode, bound, version: yield* shownOf(key) }
     const content = yield* transfer.open(query, Option.fromUndefinedOr(range))
     const body = yield* Stream.mkString(Stream.decodeText(content.body))
     return { ...content, body }
@@ -986,6 +994,26 @@ within("a range comes from the version whose size was announced", () =>
     const memory = yield* S3Memory
     yield* memory.before("getObject", memory.seed(endpoint, bucket, [text("a", "abc")]))
     expect(yield* Effect.flip(open("a", ContentMode.ATTACHMENT, "bytes=2-4"))).toMatchObject({ _tag: "ObjectChanged" })
+  })
+)
+
+within("a bounded answer is only ever about the object that was shown", () =>
+  Effect.gen(function* () {
+    const transfer = yield* TransferUsecase
+    const memory = yield* S3Memory
+    yield* seed(text("a.bin", "hello", "text/plain"))
+    const version = yield* shownOf("a.bin")
+    const look = { remote: remoteId, bucket, key: ObjectKey.make("a.bin"), mode: ContentMode.INLINE }
+    const ask = (query: { readonly bound: PreviewBound; readonly version?: string }) =>
+      Effect.flip(Effect.scoped(transfer.open({ ...look, ...query }, Option.none())))
+    expect(yield* ask({ bound: PreviewBound.GALLERY })).toMatchObject({ _tag: "ObjectChanged" })
+    for (const next of ["a long video", "hello"]) {
+      yield* seed(text("a.bin", next, "video/mp4"))
+      expect(yield* ask({ bound: PreviewBound.LOOK, version })).toMatchObject({ _tag: "ObjectChanged" })
+    }
+    expect((yield* memory.call).filter(({ operation }) => operation === "getObject")).toEqual([])
+    // A download asks for whatever is there.
+    yield* Effect.scoped(transfer.open({ ...look, bound: PreviewBound.NONE }, Option.none()))
   })
 )
 

@@ -719,6 +719,8 @@ pub struct Preview {
     /// The gallery may load it without being asked.
     #[serde(default)]
     pub automatic: bool,
+    /// Names this description, to be sent back with a bounded fetch.
+    pub version: String,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct PreviewFile {

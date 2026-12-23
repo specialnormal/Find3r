@@ -546,7 +546,8 @@ const makeHandler = Effect.gen(function* () {
             contentType: text ? "text/plain" : "application/octet-stream",
             size,
             previewSize: text ? size : 0,
-            automatic: text && size <= PreviewLimit.AUTOMATIC_TEXT_BYTE
+            automatic: text && size <= PreviewLimit.AUTOMATIC_TEXT_BYTE,
+            version: `"00000000" ${size}`
           }
         })
       ),

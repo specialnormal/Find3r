@@ -622,6 +622,70 @@ it.effect("freezes exactly the rows shown, whatever loads or changes later", () 
   }).pipe(Effect.provide(layer))
 )
 
+// Turns of the event loop into the sorting of a reload. The last ones fall just before its rows become the shown ones.
+it.effect.each([5, 25, 36, 37, 38, 39])(
+  "answers for one revision with the same rows, rearranged at turn %i",
+  (moment) =>
+    Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      const more = many(20_000)
+      yield* seed(more)
+      const target = folder()
+      const { listingId } = yield* listing.open({ target, arrangement: byName })
+      const watched = yield* watch(listingId)
+      yield* watched.phase(ListingPhase.COMPLETE)
+      const other = yield* Effect.forEach([1, 2, 3], () => listing.open({ target, arrangement: byName }))
+      const view = [listingId, ...other.map((one) => one.listingId)]
+
+      /** The first row of every revision that anybody could see. */
+      const seen = new Map<string, ReadonlyArray<string>>()
+      const look = Effect.fnUntraced(
+        function* (id: ListingId) {
+          const range = { start: 0, end: 1 }
+          const asked = yield* Effect.flip(listing.freeze({ listingId: id, revision: Revision.make(1_000_000), range }))
+          if (asked._tag !== "RevisionStale") return yield* Effect.die(asked)
+          const revision = Revision.make(asked.current)
+          const note = (key: ReadonlyArray<string>) => {
+            const name = `${view.indexOf(id)} at ${revision}`
+            const known = seen.get(name) ?? key
+            seen.set(name, known)
+            expect(key, name).toEqual(known)
+          }
+          const { row } = yield* listing.window({ listingId: id, revision, offset: 0, limit: 1 })
+          note(row.map(({ key }) => key))
+          const { manifestId } = yield* listing.freeze({ listingId: id, revision, range })
+          note(yield* listing.expand({ _tag: "Manifest", manifestId, except: [] }))
+          const seek = { _tag: "Key", key: ObjectKey.make(row[0]?.key ?? "") } as const
+          expect((yield* listing.locate({ listingId: id, revision, seek })).offset).toBe(0)
+        },
+        Effect.catchTag(["RevisionStale"], () => Effect.void)
+      )
+
+      yield* seed([...more, "a"])
+      const last = 2 * (yield* pageCall) + 1
+      let busy = true
+      const done = watched.until(({ complete, rowCount }) => complete && rowCount === 20_001)
+      const reading = yield* Effect.forkChild(Effect.tap(done, () => Effect.sync(() => (busy = false))))
+      yield* Effect.forkChild(listing.refresh({ listingId }))
+      let sorting = 0
+      while (busy) {
+        // The last page is in and the orders are being worked out.
+        if ((yield* pageCall) === last && ++sorting === moment) {
+          for (const id of view.slice(1, 3)) {
+            const arrangement = { ...byName, group: GroupField.NAME, filter: id === view[1] ? "" : "f" }
+            yield* Effect.forkChild(listing.arrange({ listingId: id, arrangement }))
+          }
+        }
+        yield* Effect.forEach(view, look, { discard: true })
+        yield* Effect.yieldNow
+      }
+      yield* Fiber.join(reading)
+      expect(sorting).toBeGreaterThanOrEqual(moment)
+      // Every view was seen before and after.
+      expect(seen.size).toBeGreaterThanOrEqual(2 * view.length)
+    }).pipe(Effect.scoped, Effect.provide(layer))
+)
+
 it.effect("says when the provider holds more than was selected", () =>
   Effect.gen(function* () {
     const listing = yield* ListingUsecase

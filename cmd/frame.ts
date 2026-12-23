@@ -9,8 +9,9 @@ import {
   SampleRemoteId
 } from "@/client/adapter/finder.memory.adapter"
 import { LookDefault } from "@/shared/config/look.config"
-import { PreviewKind } from "@/shared/config/preview.config"
+import { PreviewBound, PreviewKind } from "@/shared/config/preview.config"
 import type { Desk } from "@/shared/dto/desk.dto"
+import { ObjectChanged } from "@/shared/dto/error.dto"
 import { HelperRpc, NativeRpc } from "@/shared/dto/finder.dto"
 import { JobId, PlanEvent, type Job } from "@/shared/dto/job.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
@@ -23,6 +24,8 @@ const jobId = "3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
 const waitingId = "3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22"
 const questionId = "00000005-0000-4000-8000-000000000001"
 const ref = { remoteId: SampleRemoteId, bucket: SampleBucket, key: "a.txt" }
+/** What `PreviewDescribe` says of it. */
+const shown = '"00000000" 12'
 const arrangement = { field: "name", order: "ascending", filter: "", group: "none" }
 const source = { remoteId: SampleRemoteId, bucket: SampleBucket, selection: { _tag: "Pick", key: ["a.txt"] } }
 
@@ -157,7 +160,15 @@ export const FrameCase: Readonly<Record<string, ReadonlyArray<Step>>> = {
   ],
   "preview-describe": [{ send: request("1", "PreviewDescribe", ref) }, { wait: 1 }],
   "preview-fetch": [{ send: request("1", "PreviewFetch", ref) }, { wait: 1 }],
-  "preview-fetch-gallery": [{ send: request("1", "PreviewFetch", { ...ref, bound: "gallery" }) }, { wait: 1 }],
+  "preview-fetch-gallery": [
+    { send: request("1", "PreviewFetch", { ...ref, bound: "gallery", version: shown }) },
+    { wait: 1 }
+  ],
+  /** The object is no longer the one that was described. */
+  "preview-fetch-changed": [
+    { send: request("1", "PreviewFetch", { ...ref, bound: "look", version: "old" }) },
+    { wait: 1 }
+  ],
   "desk-recall": [{ send: request("1", "DeskRecall") }, { wait: 1 }],
   "desk-save": [
     {
@@ -199,19 +210,22 @@ const NativeMemoryLayer = NativeRpc.toLayer(
             }
           })
         ),
-      PreviewFetch: ({ bucket, key, remoteId }) =>
-        Effect.succeed({
-          path: "/private/tmp/find3r/a.txt",
-          preview: {
-            ref: { remoteId, bucket, key },
-            name: "a.txt",
-            kind: PreviewKind.TEXT,
-            contentType: "text/plain",
-            size: 12,
-            previewSize: 12,
-            automatic: true
-          }
-        }),
+      PreviewFetch: ({ bound, bucket, key, remoteId, version }) =>
+        bound !== PreviewBound.NONE && version !== shown
+          ? Effect.fail(new ObjectChanged({ key }))
+          : Effect.succeed({
+              path: "/private/tmp/find3r/a.txt",
+              preview: {
+                ref: { remoteId, bucket, key },
+                name: "a.txt",
+                kind: PreviewKind.TEXT,
+                contentType: "text/plain",
+                size: 12,
+                previewSize: 12,
+                automatic: true,
+                version: shown
+              }
+            }),
       DeskRecall: () => Effect.sync(() => desk),
       DeskSave: (next) => Effect.sync(() => void (desk = next))
     })

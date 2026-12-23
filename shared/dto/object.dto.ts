@@ -83,6 +83,12 @@ export const ObjectDetail = Schema.TaggedUnion({
 })
 export type ObjectDetail = typeof ObjectDetail.Type
 
+/**
+ * `Preview.version` of the description that led to this request. A bound is judged by what the client was shown, so a
+ * bounded request without it, or with one that is no longer true, fails with `ObjectChanged`: describe again.
+ */
+export const PreviewVersion = Schema.optionalKey(Schema.String)
+
 /** Query of `GET /content/object`. */
 export const ObjectQuery = Schema.Struct({
   remote: RemoteId,
@@ -90,6 +96,7 @@ export const ObjectQuery = Schema.Struct({
   key: ObjectKey,
   mode: Schema.Enum(ContentMode),
   /** With a bound, the object is as if it ended there: sizes and ranges count up to it and not to the real end. */
-  bound: Schema.Enum(PreviewBound).pipe(Schema.withDecodingDefaultKey(Effect.succeed(PreviewBound.NONE)))
+  bound: Schema.Enum(PreviewBound).pipe(Schema.withDecodingDefaultKey(Effect.succeed(PreviewBound.NONE))),
+  version: PreviewVersion
 })
 export interface ObjectQuery extends Schema.Schema.Type<typeof ObjectQuery> {}

@@ -426,7 +426,9 @@ impl Finder {
                 if !matches!(preview.kind, PreviewKind::Image | PreviewKind::Text) {
                     return Ok(Scene::Plain);
                 }
-                let file = client.fetch(&object, PreviewBound::Look).await?;
+                let file = client
+                    .fetch_shown(&object, &preview, PreviewBound::Look)
+                    .await?;
                 let path = PathBuf::from(file.path);
                 if preview.kind == PreviewKind::Image {
                     let copy = path.clone();
@@ -476,7 +478,7 @@ impl Finder {
             row: Some(row),
             scene: Scene::Opening,
         });
-        let ask = self.client.fetch(&object, PreviewBound::None);
+        let ask = self.client.fetch(&object);
         self.look_task = Some(self.task(ask, cx, |this, reply, cx| match reply {
             // The helper chose this path, so its name is checked again before anything runs.
             Ok(file) if look::safe_to_open(&file.path) => {
