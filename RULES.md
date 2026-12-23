@@ -497,11 +497,11 @@ only call them and the scripts in `deploy/`.
   and [`release.yml`](.github/workflows/release.yml).
 - **An older version recovered late is not marked as the latest**, because the download link follows that mark.
 - **CI always runs lint, format and typecheck, and gates slow jobs behind one `Gate`.** [`PlanScope`](cmd/ci.ts)
-  derives `smoke`, `server` and `mac` dependencies from real imports (`BuildImportGraph`, retaining deleted roots) and
+  derives `smoke`, `server`, `mac` and `windows` dependencies from real imports (`BuildImportGraph`, retaining deleted roots) and
   skips provably unaffected slow jobs only when `.github/workflows/ci.yml` has a completed successful run for the
   event's base SHA (`actions: read`). Changesets, `.changeset/config.json` and `CHANGELOG.md` trigger a fast versioning
   and notes trial in `plan` (`NeedsVersionTrial`) without forcing a Mac build; when release inputs (`IsReleaseInput`)
-  change and a version bump is pending, `trial_version=true` tells the `server`, `mac` and `collect` jobs in
+  change and a version bump is pending, `trial_version=true` tells the `server`, `mac`, `windows` and `collect` jobs in
   [`build.yml`](.github/workflows/build.yml) to run `changeset version` before packing so real archives and notes are
   built and verified for the generated version. Unit tests take their file list from `vitest list --filesOnly`,
   balance across 3 shards by recorded duration, merge Vitest blob reports with `vitest run --merge-reports --coverage`
@@ -509,10 +509,30 @@ only call them and the scripts in `deploy/`.
   totals. `Gate` validates every plan output and allows a skipped `build` only when zero slow jobs were requested. Only
   `publish` and `version` in `release.yml` hold write permissions, and neither builds anything. Enforced by
   [`ci.test.ts`](cmd/ci.test.ts).
-- `package.json` holds the only version. `Info.plist` and `AppStatus` read it, and `deploy/mac.sh` compares them. The Rust
-  crate stays at 0.0.0 because nothing shows it.
+- `package.json` holds the only version. `Info.plist`, both Windows programs and `AppStatus` read it, and `deploy/mac.sh`
+  and [`windows.ts`](cmd/windows.ts) compare them. The Rust crate stays at 0.0.0 because nothing shows it.
+- **The Windows app is built by a program, not by a shell script**, because Windows need not have bash.
+  [`windows.ts`](cmd/windows.ts) holds what makes a package right and [`windows.bun.ts`](cmd/windows.bun.ts) builds, packs
+  and opens it. `Find3r.exe` gets its icon and version from a resource that is passed to the linker, so the crate needs no
+  build script. That resource must hold no manifest: GPUI links its own, and a second one ends the link. The C runtime is
+  linked in ([`.cargo/config.toml`](.cargo/config.toml)), because not every Windows has it. The check unpacks the zip into
+  a folder with a space and Thai letters, and wants exactly four files, the right version, no console, no import of the C
+  runtime, and an answer from the helper. Enforced by [`windows.test.ts`](cmd/windows.test.ts) and `pack:windows`.
+- **One picture of the unpacked Windows app is required.** `smoke:windows` starts it with the real helper, asks the window
+  to draw itself ([`window.ps1`](deploy/window.ps1)), refuses a blank picture, and closes it. The app must end with 0 and
+  take its helper with it. The helper's lock in the data folder proves that the window really started it, since a window
+  that shows an error is not blank either.
+- `deploy/icon.ico` is tracked, because Windows has no tool that draws an SVG. `windows.ts` holds the digest of the
+  drawing it was made from, and a test compares them.
+- **[`deploy/release.json`](deploy/release.json) is the one switch for the Windows archive.** While `windows` is false, a
+  release neither builds nor waits for Windows, a version pull request leaves its job out, and `collect` refuses the
+  archive. Every other pull request still runs the job behind `Gate`. The switch is a file, because `release.bun.ts` must
+  read it from the commit it releases: a version that is published late is judged by its own files. To turn it on, empty
+  `PENDING` in the `windows` job of [`build.yml`](.github/workflows/build.yml), set it to true, and move the Windows part
+  of the README's download section into its table. Enforced by [`release.test.ts`](cmd/release.test.ts) and
+  [`ci.test.ts`](cmd/ci.test.ts).
 - **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real
-  bundle and from the crates linked for the Mac, and the build fails for a package without a text or with a licence
+  bundle and from the crates linked for that system, and the build fails for a package without a text or with a licence
   that is not on its list. Only a licence file at the top of the package counts, since deeper ones and third-party
   notices speak for copied code, and only a complete text that names its holder first: `notice.ts` holds the SHA-256
   of the words of each wording that somebody read. When a new wording fails the build, read it against the standard

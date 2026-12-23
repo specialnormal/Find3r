@@ -12,11 +12,13 @@ import {
   IsReleaseInput,
   IsSemverAbove,
   NeedsVersionTrial,
+  PlanJob,
   PlanScope,
   ShardFile,
   VerifyCoverageMap,
   VerifyShardUnion
 } from "./ci"
+import { ReadSwitch, SwitchFile } from "./release"
 
 const readRepoFile = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined)
 
@@ -31,10 +33,16 @@ const walkFiles = (folder: string): ReadonlyArray<string> => {
   return out
 }
 
+/** The text of one job of a workflow. */
+const jobOf = (workflow: string, name: string) =>
+  new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [a-z]+:\\n|$)`).exec(
+    readFileSync(`.github/workflows/${workflow}.yml`, "utf8")
+  )?.[1] ?? ""
+
 const buildRepoGraph = () => BuildImportGraph(readRepoFile)
 
-const allSlow = { test: true, smoke: true, server: true, mac: true }
-const noSlow = { test: false, smoke: false, server: false, mac: false }
+const allSlow = { test: true, smoke: true, server: true, mac: true, windows: true }
+const noSlow = { test: false, smoke: false, server: false, mac: false, windows: false }
 
 it("skips slow jobs only for plain prose docs and changesets when main's Gate is verified", () => {
   const graph = buildRepoGraph()
@@ -96,23 +104,26 @@ it("derives cmd/fence.ts as affecting smoke via cmd/origin.bun.ts and deploy/not
     test: true,
     smoke: true,
     server: false,
-    mac: false
+    mac: false,
+    windows: false
   })
   expect(PlanScope({ changed: ["deploy/notice/crate/lyon.txt"], baseVerified: true, graph })).toEqual({
     test: true,
     smoke: true,
     server: false,
-    mac: true
+    mac: true,
+    windows: true
   })
   expect(PlanScope({ changed: ["deploy/notice/bun-1.5.0.txt"], baseVerified: true, graph })).toEqual({
     test: true,
     smoke: true,
     server: true,
-    mac: true
+    mac: true,
+    windows: true
   })
 })
 
-it("skips Mac for web/client/api/Docker changes and skips server/smoke for Rust-only changes", () => {
+it("skips both desktop jobs for web/client/api changes and skips server/smoke for Rust-only changes", () => {
   const graph = buildRepoGraph()
   expect(
     PlanScope({
@@ -120,15 +131,61 @@ it("skips Mac for web/client/api/Docker changes and skips server/smoke for Rust-
       baseVerified: true,
       graph
     })
-  ).toEqual({ test: true, smoke: true, server: true, mac: false })
+  ).toEqual({ test: true, smoke: true, server: true, mac: false, windows: false })
 
   expect(
     PlanScope({
-      changed: ["app/desktop/gpui/src/finder.rs", "app/desktop/gpui/Cargo.toml", "deploy/gpui.sh", "deploy/mac.sh"],
+      changed: ["app/desktop/gpui/src/finder.rs", "app/desktop/gpui/Cargo.toml", ".cargo/config.toml"],
       baseVerified: true,
       graph
     })
-  ).toEqual({ test: false, smoke: false, server: false, mac: true })
+  ).toEqual({ test: false, smoke: false, server: false, mac: true, windows: true })
+})
+
+it("runs a desktop job alone for the packaging of that system", () => {
+  const graph = buildRepoGraph()
+  for (const path of ["deploy/gpui.sh", "deploy/mac.sh"]) {
+    expect(PlanScope({ changed: [path], baseVerified: true, graph }), path).toEqual({ ...noSlow, mac: true })
+  }
+  expect(PlanScope({ changed: ["deploy/window.ps1"], baseVerified: true, graph })).toEqual({ ...noSlow, windows: true })
+  for (const path of ["cmd/windows.ts", "cmd/windows.bun.ts", "deploy/icon.ico"]) {
+    expect(PlanScope({ changed: [path], baseVerified: true, graph }), path).toMatchObject({ windows: true, mac: false })
+  }
+  // A test compares the drawing with the one that the Windows icon was made from.
+  expect(PlanScope({ changed: ["deploy/icon.svg"], baseVerified: true, graph })).toMatchObject({
+    test: true,
+    mac: true
+  })
+})
+
+it("runs the live suites on Windows too when they change", () => {
+  const graph = buildRepoGraph()
+  for (const path of [
+    "vitest.live.config.ts",
+    "cmd/gift.bun.test.ts",
+    "cmd/stop.bun.test.ts",
+    "server/adapter/disk.suite.adapter.ts"
+  ]) {
+    expect(PlanScope({ changed: [path], baseVerified: true, graph }), path).toEqual({
+      test: true,
+      smoke: true,
+      server: false,
+      mac: false,
+      windows: true
+    })
+  }
+})
+
+it("runs every job for release inputs, but no unreleased Windows app can hold up a version pull request", () => {
+  const graph = buildRepoGraph()
+  const plan = (changed: ReadonlyArray<string>, versionPull: boolean, windowsArchive: boolean) =>
+    PlanJob({ changed, baseVerified: true, graph, versionPull, windowsArchive })
+  const bump = ["package.json", "CHANGELOG.md", ".changeset/a.md"]
+  expect(plan(["README.md"], false, false)).toEqual({ ...noSlow, collect: false })
+  expect(plan(["deploy/window.ps1"], false, false)).toEqual({ ...allSlow, collect: true })
+  expect(plan(["cmd/ci.ts"], false, true)).toEqual({ ...allSlow, collect: true })
+  expect(plan(bump, true, false)).toEqual({ ...allSlow, windows: false, collect: true })
+  expect(plan(bump, true, true)).toEqual({ ...allSlow, collect: true })
 })
 
 it("has both apps judged when the parity check or what it plays changes", () => {
@@ -142,16 +199,44 @@ it("has both apps judged when the parity check or what it plays changes", () => 
       test: true,
       smoke: false,
       server: false,
-      mac: true
+      mac: true,
+      windows: true
     })
   }
 })
 
 it("judges each half of the parity check in the job that can play it", () => {
-  const build = readFileSync(".github/workflows/build.yml", "utf8")
-  const job = (name: string) => new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [a-z]+:\\n|$)`).exec(build)?.[1] ?? ""
+  const job = (name: string) => jobOf("build", name)
   expect(job("test")).toContain("run: bun run check:parity web")
   expect(job("mac")).toMatch(/- run: cargo test .*\n\s+- run: bun run check:parity mac\n/)
+  expect(job("windows")).toContain("bun run check:parity windows")
+})
+
+it("passes every planned job on to the build and to Gate", () => {
+  const [plan, build, gate] = [jobOf("ci", "plan"), jobOf("ci", "build"), jobOf("ci", "gate")]
+  for (const name of [...Object.keys(allSlow), "collect", "trial_version", "windows_archive"]) {
+    expect(plan, name).toContain(`${name}: \${{ steps.plan.outputs.${name} }}`)
+    expect(build, name).toContain(`${name}: \${{ needs.plan.outputs.${name} == 'true' }}`)
+  }
+  for (const name of [...Object.keys(allSlow), "collect"]) {
+    expect(build, name).toContain(`needs.plan.outputs.${name} == 'true' ${name === "collect" ? "" : "||"}`.trim())
+    expect(gate, name).toContain(`RUN_${name.toUpperCase()}: \${{ needs.plan.outputs.${name} }}`)
+    expect(gate, name).toMatch(new RegExp(`for name in .*RUN_${name.toUpperCase()}\\b`))
+  }
+  // It only says what a build is for. Counted as a job, it would make Gate wait for one that nobody asked for.
+  expect(gate).not.toContain("WINDOWS_ARCHIVE")
+})
+
+it("lets a Windows step fail only while it waits for another branch, and never in a release", () => {
+  const job = jobOf("build", "windows")
+  const waiting = /PENDING: "(.*)"/.exec(job)?.[1]?.split(" ").filter(Boolean)
+  const excused = [...job.matchAll(/continue-on-error: \$\{\{ contains\(env\.PENDING, '(\w+)'\) \}\}/g)].map(
+    ([, name]) => name
+  )
+  expect(waiting).toBeDefined()
+  expect(excused).toEqual(expect.arrayContaining(waiting ?? []))
+  expect(job.match(/continue-on-error:/g)?.length).toBe(excused.length)
+  if (Effect.runSync(ReadSwitch(readFileSync(SwitchFile, "utf8"))).windows) expect(waiting).toEqual([])
 })
 
 it("classifies every file imported or read by real tests and scripts as affecting that job", () => {
@@ -212,6 +297,25 @@ it("classifies every file imported or read by real tests and scripts as affectin
     expectAffects(path, "mac")
   }
 
+  // Every transitive import of the Windows package and of the live suites it runs, and what the package holds.
+  for (const path of graph.windows) expectAffects(path, "windows")
+  for (const path of [
+    "deploy/window.ps1",
+    "deploy/icon.ico",
+    ".cargo/config.toml",
+    "LICENSE",
+    "package.json",
+    "bun.lock",
+    "tsconfig.json",
+    "vitest.live.config.ts",
+    "app/desktop/gpui/Cargo.toml",
+    "app/desktop/gpui/Cargo.lock",
+    ...walkFiles("app/desktop/frame"),
+    ...walkFiles("deploy/notice")
+  ]) {
+    expectAffects(path, "windows")
+  }
+
   // Every file read by unit tests (cmd/notice.test.ts, cmd/frame.test.ts, lint/cli.test.ts) must trigger test.
   for (const path of [
     "oxlint.config.ts",
@@ -233,25 +337,29 @@ it("retains deleted entrypoint roots in the import graph so deleting them still 
     test: true,
     smoke: true,
     server: false,
-    mac: false
+    mac: false,
+    windows: false
   })
   expect(PlanScope({ changed: ["cmd/smoke.bun.ts"], baseVerified: true, graph: deletedGraph })).toEqual({
     test: true,
     smoke: true,
     server: false,
-    mac: false
+    mac: false,
+    windows: false
   })
   expect(PlanScope({ changed: ["cmd/build-web.bun.ts"], baseVerified: true, graph: deletedGraph })).toEqual({
     test: true,
     smoke: true,
     server: true,
-    mac: false
+    mac: false,
+    windows: false
   })
   expect(PlanScope({ changed: ["app/desktop/main.bun.ts"], baseVerified: true, graph: deletedGraph })).toEqual({
     test: true,
     smoke: false,
     server: false,
-    mac: true
+    mac: true,
+    windows: true
   })
 })
 
@@ -270,7 +378,8 @@ it("trials versioning for changesets, config and CHANGELOG.md without forcing a 
     test: true,
     smoke: true,
     server: true,
-    mac: false
+    mac: false,
+    windows: false
   })
 })
 
@@ -285,6 +394,11 @@ it("flags release inputs so PRs trial versioning and archive collection", () => 
     "deploy/server.sh",
     "deploy/gpui.sh",
     "deploy/mac.sh",
+    "deploy/release.json",
+    "deploy/window.ps1",
+    "cmd/windows.ts",
+    "cmd/windows.bun.ts",
+    ".cargo/config.toml",
     "deploy/notice/bun-1.5.0.txt",
     "package.json",
     "LICENSE"

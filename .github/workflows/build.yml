@@ -29,6 +29,14 @@ on:
         description: Run Rust checks, build and verify the macOS arm64 app archive
         type: boolean
         default: true
+      windows:
+        description: Run the live suites and Rust checks, build, verify and photograph the Windows x64 app
+        type: boolean
+        default: true
+      windows_archive:
+        description: Collect the Windows archive too, and refuse to collect without it (deploy/release.json decides)
+        type: boolean
+        default: false
       collect:
         description: Assemble SHA256SUMS, NOTES.md and the verified release artifact
         type: boolean
@@ -287,9 +295,110 @@ jobs:
           path: ~/.rustup/toolchains/${{ env.RUST }}-aarch64-apple-darwin
           key: ${{ steps.rust_cache.outputs.cache-primary-key }}
 
+  windows:
+    if: inputs.windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      # WAITING FOR OTHER BRANCHES: a step named here may fail without failing the job. Once feat/windows-core and
+      # feat/windows-window are in, this must be "". cmd/ci.test.ts refuses a Windows release before that.
+      #   live, pack, look   the helper cannot start or keep its files private yet (feat/windows-core)
+      #   test, parity       four tests press Command, and no `windows` parity exists yet (feat/windows-window)
+      PENDING: "live test parity pack look"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # The drive with room, and a short path, because Cargo nests its folders deeply.
+      CARGO_TARGET_DIR: D:\t
+    steps:
+      # .gitattributes says the same. This also covers commits from before that file.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      # First, because they take seconds and tell the most.
+      - name: Live suites of the helper (disk, files, key, gift, stop)
+        continue-on-error: ${{ contains(env.PENDING, 'live') }}
+        timeout-minutes: 10
+        run: bun run test:live
+      - name: Rust
+        run: |
+          if ! rustc --version 2>/dev/null | grep -q " $RUST "; then
+            rustup toolchain install "$RUST" --profile minimal --component clippy --component rustfmt --no-self-update
+            rustup default "$RUST"
+          fi
+      - id: cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            D:\t
+          key: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-
+      - run: cargo fmt --check --manifest-path app/desktop/gpui/Cargo.toml
+      - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
+      - name: Rust tests
+        continue-on-error: ${{ contains(env.PENDING, 'test') }}
+        run: cargo test --locked --no-fail-fast --manifest-path app/desktop/gpui/Cargo.toml
+      - name: Judge the Windows app's part of the parity check
+        continue-on-error: ${{ contains(env.PENDING, 'parity') }}
+        run: bun run check:parity windows
+      - if: inputs.trial_version
+        run: bun ./node_modules/.bin/changeset version
+      - run: bun run build:windows
+      - id: pack
+        name: Pack, and check what a person unpacks
+        continue-on-error: ${{ contains(env.PENDING, 'pack') }}
+        run: bun run pack:windows 2>&1 | tee "$RUNNER_TEMP/pack.log"
+      - if: contains(env.PENDING, 'pack')
+        name: Excuse nothing but the helper's answer
+        run: grep "The package holds its four files" "$RUNNER_TEMP/pack.log"
+      # The runner starts with 1024x768, which is smaller than the window.
+      - name: Enlarge the screen
+        shell: powershell
+        run: try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Not enlarged. $_" }
+      - name: Take a picture of the unpacked app
+        continue-on-error: ${{ contains(env.PENDING, 'look') }}
+        timeout-minutes: 5
+        run: bun run smoke:windows
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-picture
+          path: .eval/windows
+          include-hidden-files: true
+          overwrite: true
+      # Under another name until it is released, because `collect` takes every archive-*.
+      - if: inputs.collect && steps.pack.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.windows_archive && 'archive-windows' || 'windows-package' }}
+          path: .build/release/*.zip
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      # As on the Mac, saved on main only. Our own crate is built anew every time and would only fill the cache.
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        name: Prune workspace artifacts before caching
+        run: |
+          cargo clean --locked --package find3r-gpui --manifest-path app/desktop/gpui/Cargo.toml
+          cargo clean --locked --release --package find3r-gpui --manifest-path app/desktop/gpui/Cargo.toml
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            D:\t
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
   # Fails unless every check and every archive succeeded. Publishing takes what this job leaves and builds nothing itself.
   collect:
-    needs: [lint, coverage, smoke, server, mac]
+    needs: [lint, coverage, smoke, server, mac, windows]
     if: >-
       always() &&
       inputs.collect &&
@@ -297,7 +406,8 @@ jobs:
       needs.coverage.result == 'success' &&
       needs.smoke.result == 'success' &&
       needs.server.result == 'success' &&
-      needs.mac.result == 'success'
+      needs.mac.result == 'success' &&
+      (needs.windows.result == 'success' || !inputs.windows_archive)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

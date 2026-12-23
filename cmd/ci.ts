@@ -8,21 +8,28 @@ import vitestConfig from "@/vitest.config"
 
 export class CiError extends Schema.TaggedError<CiError>()("CiError", { message: Schema.String }) {}
 
-export interface SlowScope {
-  readonly test: boolean
-  readonly smoke: boolean
-  readonly server: boolean
-  readonly mac: boolean
-}
+export const SlowJob = {
+  TEST: "test",
+  SMOKE: "smoke",
+  SERVER: "server",
+  MAC: "mac",
+  WINDOWS: "windows"
+} as const
+export type SlowJob = ValueOf<typeof SlowJob>
+export type SlowScope = Readonly<Record<SlowJob, boolean>>
 
-export interface ImportGraph {
-  readonly smoke: ReadonlySet<string>
-  readonly server: ReadonlySet<string>
-  readonly mac: ReadonlySet<string>
-}
+export type ImportGraph = Readonly<Record<Exclude<SlowJob, "test">, ReadonlySet<string>>>
 
-const AllSlow: SlowScope = { test: true, smoke: true, server: true, mac: true }
-const NoSlow: SlowScope = { test: false, smoke: false, server: false, mac: false }
+const scopeOf = (chosen: (job: SlowJob) => boolean): SlowScope => ({
+  test: chosen("test"),
+  smoke: chosen("smoke"),
+  server: chosen("server"),
+  mac: chosen("mac"),
+  windows: chosen("windows")
+})
+const only = (...job: ReadonlyArray<SlowJob>) => scopeOf((one) => job.includes(one))
+const AllSlow = scopeOf(() => true)
+const NoSlow = only()
 
 const InertExact: ReadonlySet<string> = new Set([
   "README.md",
@@ -98,14 +105,25 @@ export const BuildImportGraph = (readFile: (path: string) => string | undefined)
     ["app/api/main.bun.ts", "app/web/main.ts", "cmd/build-web.bun.ts", "cmd/notice.bun.ts"],
     readFile
   ),
-  mac: TraceImport(["app/desktop/main.bun.ts", "cmd/notice.bun.ts"], readFile)
+  mac: TraceImport(["app/desktop/main.bun.ts", "cmd/notice.bun.ts"], readFile),
+  // It also runs the live suites. What cmd/stop.bun.test.ts imports is the web app's, which this job is not for.
+  windows: TraceImport(
+    [
+      "app/desktop/main.bun.ts",
+      "cmd/notice.bun.ts",
+      "cmd/windows.bun.ts",
+      "cmd/adapter.bun.test.ts",
+      "cmd/gift.bun.test.ts"
+    ],
+    readFile
+  )
 })
 
 const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
   if (InertExact.has(path)) return NoSlow
   // Each app is judged in a job of its own, against the same scenarios and by the same rules.
   if (path.startsWith("cmd/parity") || path.startsWith("app/parity/")) {
-    return { test: true, smoke: false, server: false, mac: true }
+    return only("test", "mac", "windows")
   }
   if (/^(?:docs|plan|\.agents|\.claude|\.changeset)\/.+\.(?:md|png|svg)$/.test(path)) return NoSlow
 
@@ -115,10 +133,10 @@ const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
     path === "vitest.config.ts" ||
     path.startsWith("lint/")
   ) {
-    return { test: true, smoke: false, server: false, mac: false }
+    return only("test")
   }
   if (path === "vitest.live.config.ts" || /^cmd\/.+\.bun\.test\.ts$/.test(path)) {
-    return { test: true, smoke: true, server: false, mac: false }
+    return only("test", "smoke", "windows")
   }
   if (
     path === ".dockerignore" ||
@@ -126,13 +144,15 @@ const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
     path === "deploy/smoke.sh" ||
     path === "deploy/remote.compose.yaml"
   ) {
-    return { test: false, smoke: true, server: false, mac: false }
+    return only("smoke")
   }
-  if (path === "deploy/server.sh") return { test: false, smoke: false, server: true, mac: false }
-  if (path === "deploy/gpui.sh" || path === "deploy/mac.sh" || path === "deploy/icon.svg") {
-    return { test: false, smoke: false, server: false, mac: true }
-  }
-  if (path.startsWith("deploy/notice/crate/")) return { test: true, smoke: true, server: false, mac: true }
+  if (path === "deploy/server.sh") return only("server")
+  if (path === "deploy/gpui.sh" || path === "deploy/mac.sh") return only("mac")
+  if (path === "deploy/icon.svg") return only("test", "mac")
+  if (path === "deploy/window.ps1") return only("windows")
+  if (path === "deploy/icon.ico") return only("test", "windows")
+  if (path === ".cargo/config.toml") return only("mac", "windows")
+  if (path.startsWith("deploy/notice/crate/")) return only("test", "smoke", "mac", "windows")
   if (/^deploy\/notice\/bun-[^/]+\.txt$/.test(path)) return AllSlow
 
   // Test modules and memory doubles are forbidden from production imports by lint/policy.ts.
@@ -141,62 +161,61 @@ const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
     !path.endsWith(".bun.test.ts") &&
     !path.startsWith("app/desktop/gpui/")
   ) {
-    return { test: true, smoke: false, server: false, mac: false }
+    return only("test")
   }
   if (/^(?:server|client)\/.+\.memory\.[^/]+\.ts$/.test(path)) {
-    return { test: true, smoke: false, server: false, mac: false }
+    return only("test")
   }
   if (/^(?:server|client)\/.+\.suite\.[^/]+\.ts$/.test(path)) {
-    return { test: true, smoke: true, server: false, mac: false }
+    return only("test", "smoke", "windows")
   }
 
-  // Browser and web-server code never enters the Mac app (enforced by lint/policy.ts and deploy/gpui.sh).
+  // Browser and web-server code never enters a desktop app (enforced by lint/policy.ts and deploy/gpui.sh).
   if (path.startsWith("client/") || path.startsWith("app/web/") || path.startsWith("app/api/")) {
-    return { test: true, smoke: true, server: true, mac: false }
+    return only("test", "smoke", "server")
   }
 
-  if (path.startsWith("app/desktop/gpui/")) return { test: false, smoke: false, server: false, mac: true }
+  if (path.startsWith("app/desktop/gpui/")) return only("mac", "windows")
   if (path === "app/desktop/main.bun.ts" || path.startsWith("app/desktop/frame/")) {
-    return { test: true, smoke: false, server: false, mac: true }
+    return only("test", "mac", "windows")
   }
 
   if (path.startsWith("cmd/")) {
     if (/^cmd\/(?:ci|git|release)(?:\.bun)?\.ts$/.test(path)) return AllSlow
-    return {
-      test: true,
-      smoke: graph.smoke.has(path),
-      server: graph.server.has(path),
-      mac: graph.mac.has(path)
-    }
+    return scopeOf((job) => job === "test" || graph[job].has(path))
   }
 
   // Core shared/server code, .gitignore, workflows, manifests, code under docs/plan and any unknown path run all.
   return AllSlow
 }
 
-/**
- * Computes which slow CI jobs (`test`, `smoke`, `server`, `mac`) must run. `lint`, `format` and `typecheck` always run
- * unconditionally. If the event base commit has no successful CI workflow run, or `changed` is empty, every slow job runs.
- */
-export const PlanScope = (input: {
+interface ScopeInput {
   readonly changed: ReadonlyArray<string>
   readonly baseVerified: boolean
   readonly graph: ImportGraph
-}): SlowScope => {
-  if (!input.baseVerified || input.changed.length === 0) return AllSlow
-  let test = false
-  let smoke = false
-  let server = false
-  let mac = false
-  for (const one of input.changed) {
-    const part = scopeOfPath(one, input.graph)
-    test = test || part.test
-    smoke = smoke || part.smoke
-    server = server || part.server
-    mac = mac || part.mac
-    if (test && smoke && server && mac) return AllSlow
-  }
-  return { test, smoke, server, mac }
+}
+
+/**
+ * Computes which slow CI jobs must run. `lint`, `format` and `typecheck` always run unconditionally. If the event base
+ * commit has no successful CI workflow run, or `changed` is empty, every slow job runs.
+ */
+export const PlanScope = ({ baseVerified, changed, graph }: ScopeInput): SlowScope => {
+  if (!baseVerified || changed.length === 0) return AllSlow
+  const part = changed.map((path) => scopeOfPath(path, graph))
+  return scopeOf((job) => part.some((one) => one[job]))
+}
+
+/**
+ * What a run of `ci.yml` does. Release inputs and version pull requests build every archive to try the collection. Until
+ * `windowsArchive` is on, a version pull request leaves Windows out, or a broken Windows job would hold up a release
+ * that has no Windows app in it.
+ */
+export const PlanJob = (
+  input: ScopeInput & { readonly versionPull: boolean; readonly windowsArchive: boolean }
+): SlowScope & { readonly collect: boolean } => {
+  const collect = IsReleaseInput(input.changed) || input.versionPull
+  if (!collect) return { ...PlanScope(input), collect }
+  return { ...AllSlow, windows: !input.versionPull || input.windowsArchive, collect }
 }
 
 /** Whether any changed path affects archive building, notices or release workflows (forces archive collection trial). */
@@ -205,10 +224,13 @@ export const IsReleaseInput = (changed: ReadonlyArray<string>): boolean =>
     (path) =>
       path.startsWith(".github/workflows/") ||
       path.startsWith(".github/actions/") ||
-      /^cmd\/(?:ci|git|notice|release)(?:\.bun)?\.ts$/.test(path) ||
+      /^cmd\/(?:ci|git|notice|release|windows)(?:\.bun)?\.ts$/.test(path) ||
       path === "deploy/server.sh" ||
       path === "deploy/gpui.sh" ||
       path === "deploy/mac.sh" ||
+      path === "deploy/window.ps1" ||
+      path === "deploy/release.json" ||
+      path === ".cargo/config.toml" ||
       path.startsWith("deploy/notice/") ||
       path === "package.json" ||
       path === "LICENSE"

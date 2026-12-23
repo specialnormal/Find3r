@@ -28,6 +28,8 @@ jobs:
       smoke: ${{ steps.plan.outputs.smoke }}
       server: ${{ steps.plan.outputs.server }}
       mac: ${{ steps.plan.outputs.mac }}
+      windows: ${{ steps.plan.outputs.windows }}
+      windows_archive: ${{ steps.plan.outputs.windows_archive }}
       collect: ${{ steps.plan.outputs.collect }}
       trial_version: ${{ steps.plan.outputs.trial_version }}
     steps:
@@ -52,6 +54,7 @@ jobs:
       needs.plan.outputs.smoke == 'true' ||
       needs.plan.outputs.server == 'true' ||
       needs.plan.outputs.mac == 'true' ||
+      needs.plan.outputs.windows == 'true' ||
       needs.plan.outputs.collect == 'true'
     uses: ./.github/workflows/build.yml
     with:
@@ -60,6 +63,8 @@ jobs:
       smoke: ${{ needs.plan.outputs.smoke == 'true' }}
       server: ${{ needs.plan.outputs.server == 'true' }}
       mac: ${{ needs.plan.outputs.mac == 'true' }}
+      windows: ${{ needs.plan.outputs.windows == 'true' }}
+      windows_archive: ${{ needs.plan.outputs.windows_archive == 'true' }}
       collect: ${{ needs.plan.outputs.collect == 'true' }}
       trial_version: ${{ needs.plan.outputs.trial_version == 'true' }}
       save_cache: false
@@ -79,6 +84,7 @@ jobs:
           RUN_SMOKE: ${{ needs.plan.outputs.smoke }}
           RUN_SERVER: ${{ needs.plan.outputs.server }}
           RUN_MAC: ${{ needs.plan.outputs.mac }}
+          RUN_WINDOWS: ${{ needs.plan.outputs.windows }}
           RUN_COLLECT: ${{ needs.plan.outputs.collect }}
           RUN_TRIAL_VERSION: ${{ needs.plan.outputs.trial_version }}
         run: |
@@ -87,7 +93,7 @@ jobs:
             exit 1
           fi
           requested=0
-          for name in RUN_TEST RUN_SMOKE RUN_SERVER RUN_MAC RUN_COLLECT RUN_TRIAL_VERSION; do
+          for name in RUN_TEST RUN_SMOKE RUN_SERVER RUN_MAC RUN_WINDOWS RUN_COLLECT RUN_TRIAL_VERSION; do
             value="${!name}"
             if [[ "$value" != "true" && "$value" != "false" ]]; then
               echo "Missing or malformed plan output: $name='$value'" >&2

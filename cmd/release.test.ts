@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Option, Ref } from "effect"
 
@@ -10,9 +12,11 @@ import {
   OpenVersion,
   Plan,
   Publish,
+  ReadSwitch,
   ReleaseAction,
   ReleaseError,
   SumOf,
+  SwitchFile,
   type Draft,
   type Introduced,
   type Tagged
@@ -371,10 +375,38 @@ it("accepts exactly the files of a release", () => {
     "find3r-server-0.1.0-linux-arm64.tar.gz",
     "find3r-server-0.1.0-linux-x64.tar.gz"
   ]
-  expect(ArchiveProblem("0.1.0", all)).toBeUndefined()
-  expect(ArchiveProblem("0.1.0", all.slice(1))).toBe("Missing: Find3r-0.1.0-macos-arm64.zip.")
-  expect(ArchiveProblem("0.1.0", [...all, "notes.txt"])).toBe("Unexpected: notes.txt.")
-  expect(ArchiveProblem("0.2.0", all)).toContain("Missing")
+  const problem = (version: string, name: ReadonlyArray<string>) => ArchiveProblem(version, name, { windows: false })
+  expect(problem("0.1.0", all)).toBeUndefined()
+  expect(problem("0.1.0", all.slice(1))).toBe("Missing: Find3r-0.1.0-macos-arm64.zip.")
+  expect(problem("0.1.0", [...all, "notes.txt"])).toBe("Unexpected: notes.txt.")
+  expect(problem("0.2.0", all)).toContain("Missing")
+
+  const windows = "Find3r-0.1.0-windows-x64.zip"
+  expect(problem("0.1.0", [...all, windows])).toBe(`Unexpected: ${windows}.`)
+  expect(ArchiveProblem("0.1.0", all, { windows: true })).toBe(`Missing: ${windows}.`)
+  expect(ArchiveProblem("0.1.0", [...all, windows], { windows: true })).toBeUndefined()
+})
+
+it.effect("reads the switch of the Windows archive, and refuses one it does not understand", () =>
+  Effect.gen(function* () {
+    expect(yield* ReadSwitch('{ "windows": true }')).toEqual({ windows: true })
+    for (const text of ["{}", '{ "windows": "yes" }', "windows"]) {
+      expect(yield* Effect.flip(ReadSwitch(text))).toBeInstanceOf(ReleaseError)
+    }
+  })
+)
+
+it("says in one place whether Windows is released, and the workflows and the README follow it", () => {
+  const { windows } = Effect.runSync(ReadSwitch(readFileSync(SwitchFile, "utf8")))
+  const release = readFileSync(".github/workflows/release.yml", "utf8")
+  expect(release).toContain("windows: ${{ needs.plan.outputs.windows == 'true' }}")
+  expect(release).toContain("windows_archive: ${{ needs.plan.outputs.windows == 'true' }}")
+  const build = readFileSync(".github/workflows/build.yml", "utf8")
+  expect(build).toContain("(needs.windows.result == 'success' || !inputs.windows_archive)")
+
+  const readme = readFileSync("README.md", "utf8")
+  expect(readme.includes("| `Find3r-<version>-windows-x64.zip` |")).toBe(windows)
+  expect(readme.includes("Not in a release yet")).toBe(!windows)
 })
 
 it("writes sums in the format sha256sum reads", () => {

@@ -36,6 +36,20 @@ because the servers need glibc.
 Or, in Terminal, remove the mark that the browser put on it: `xattr -dr com.apple.quarantine /Applications/Find3r.app`.
 A new version is a new app to macOS: it needs these steps again, and asks before it reads its key in the Keychain.
 
+**Open the Windows app.** Not in a release yet. Every pull request that can change it builds and checks
+`Find3r-<version>-windows-x64.zip`, for Windows 10 and 11 on x64. It has not been tried on a physical PC so far, only on
+GitHub's Windows Server.
+
+1. In PowerShell, compare `(Get-FileHash .\Find3r-*-windows-x64.zip).Hash` with the line in `SHA256SUMS`. Capital
+   letters make no difference.
+2. Unpack everything: right-click the zip and choose Extract All. `Find3r.exe` needs `find3r-service.exe` beside it, so
+   opening it inside the zip does not work.
+3. Open `Find3r.exe`. It is not signed, so Windows SmartScreen says "Windows protected your PC". Choose More info, then
+   Run anyway.
+
+If Smart App Control is on, Windows 11 may block the app without that choice. It cannot be allowed for one app, and we
+do not recommend turning it off for this one.
+
 **Start the server.** It answers on <http://127.0.0.1:8080>, and [these variables](#configure-the-server) change that.
 
 ```sh
@@ -116,6 +130,10 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
 | `bun run pack:mac` | Packs that app into `.build/release` and checks the unpacked copy. |
+| `bun run build:windows` | On Windows, builds `.build/windows/Find3r`. Needs Rust and the Visual Studio C++ tools with a Windows SDK. |
+| `bun run pack:windows` | Packs that folder into `.build/release` and checks the unpacked copy. |
+| `bun run smoke:windows` | On Windows, opens the unpacked app and takes its picture. Evidence goes to `.eval/windows`. |
+| `bun cmd/icon.bun.ts` | On a Mac, draws `deploy/icon.ico` again after a change to `deploy/icon.svg`. |
 | `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
 | `bun run build:docker` | Builds the image `find3r:local`. |
 | `bun run test:live` | Runs the shared suites against the real disk and Keychain, under Bun. |
