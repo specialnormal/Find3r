@@ -27,9 +27,24 @@ finish() {
 }
 trap finish EXIT
 
+# Adapter suites use only local temp storage and an ephemeral server, so they run alongside image build and seeding.
+bun run test:live >".eval/smoke/$id.live.log" 2>&1 &
+live=$!
+
 if [[ ! $SMOKE_IMAGE ]]; then
   SMOKE_IMAGE=find3r:local
-  bun run build:docker >".eval/smoke/$id.build.log" 2>&1 &
+  if [[ ${SMOKE_BUILD_CACHE_FROM:-} || ${SMOKE_BUILD_CACHE_TO:-} ]]; then
+    args=(buildx build --file deploy/Dockerfile --tag "$SMOKE_IMAGE" --load)
+    if [[ ${SMOKE_BUILD_CACHE_FROM:-} ]]; then
+      args+=(--cache-from "type=local,src=$SMOKE_BUILD_CACHE_FROM")
+    fi
+    if [[ ${SMOKE_BUILD_CACHE_TO:-} ]]; then
+      args+=(--cache-to "type=local,dest=$SMOKE_BUILD_CACHE_TO,mode=max")
+    fi
+    docker "${args[@]}" . >".eval/smoke/$id.build.log" 2>&1 &
+  else
+    bun run build:docker >".eval/smoke/$id.build.log" 2>&1 &
+  fi
   build=$!
 fi
 if [[ ! $(docker ps --quiet --filter name='^find3r-garage$') ]]; then
@@ -37,7 +52,7 @@ if [[ ! $(docker ps --quiet --filter name='^find3r-garage$') ]]; then
   "${remote[@]}" up --detach >/dev/null 2>&1
   "${remote[@]}" wait seed >/dev/null || { docker logs find3r-seed >&2; exit 1; }
 fi
-bun run test:live >".eval/smoke/$id.live.log" 2>&1 || { tail -n 40 ".eval/smoke/$id.live.log" >&2; exit 1; }
+wait "$live" || { tail -n 40 ".eval/smoke/$id.live.log" >&2; exit 1; }
 echo "ok   the .bun adapters pass the shared suites"
 if [[ ${build:-} ]]; then wait "$build" || { tail -n 40 ".eval/smoke/$id.build.log" >&2; exit 1; }; fi
 
