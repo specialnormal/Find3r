@@ -328,7 +328,7 @@ fn shift_selects_across_rows_never_held_here(cx: &mut TestAppContext) {
     stage.key("down");
     stage
         .finder
-        .update(stage.cx, |finder, cx| finder.step(29_999, true, cx));
+        .update(stage.cx, |finder, cx| finder.reach(29_999, true, cx));
     stage.until("a frozen range", |finder| {
         finder.selection.count() == 30_000
     });
@@ -899,4 +899,34 @@ fn a_late_refresh_never_shows_one_folder_as_another(cx: &mut TestAppContext) {
                 .current(0)
                 .is_some_and(|row| row.name() == "disk-0.zip")
     });
+}
+
+#[gpui::test]
+fn a_long_folder_scrolls_to_the_row_the_keyboard_reaches(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.go_huge();
+    for view in ["cmd-2", "cmd-1"] {
+        stage.key(view);
+        stage.key("end");
+        stage.until("the last row, drawn", |finder| {
+            finder.pane().listing.current(99_999).is_some() && finder.selection.count() == 1
+        });
+        let (top, offset, height) = stage.read(|finder| {
+            let (offset, height) = finder.pane().view();
+            (finder.layout(0).top(99_999), offset, height)
+        });
+        assert!(
+            top >= offset && top + 24. <= offset + height,
+            "{view}: {top} is not between {offset} and {height} further"
+        );
+        // Drawing the end again and again must not fetch the beginning.
+        stage.key("home");
+        stage.until("the first row", |finder| {
+            finder.selection.at(&finder.pane().listing) == Some(0)
+        });
+        assert_eq!(stage.read(|finder| finder.pane().view().0), 0.);
+        stage.key("pagedown");
+        let at = stage.read(|finder| finder.selection.at(&finder.pane().listing));
+        assert!(at > Some(8), "{view}: {at:?}");
+    }
 }

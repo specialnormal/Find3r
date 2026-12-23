@@ -23,6 +23,8 @@ pub struct Pane {
     pub scroll: UniformListScrollHandle,
     /// A row to keep in view across a change of view.
     pub keep: Option<usize>,
+    /// Rows in each group, in order. Empty while nothing is grouped.
+    pub span: Vec<usize>,
 }
 
 impl Pane {
@@ -39,7 +41,16 @@ impl Pane {
             across: 1,
             scroll: UniformListScrollHandle::new(),
             keep: None,
+            span: Vec::new(),
         }
+    }
+    /// Points scrolled down, and points in sight. Both are zero before the first draw.
+    pub fn view(&self) -> (f32, f32) {
+        let handle = &self.scroll.0.borrow().base_handle;
+        (
+            -f32::from(handle.offset().y),
+            handle.bounds().size.height.into(),
+        )
     }
     pub fn listing_id(&self) -> Option<&str> {
         Some(&self.meta.as_ref()?.listing_id)

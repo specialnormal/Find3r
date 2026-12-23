@@ -8,6 +8,7 @@ use crate::{
     state::{
         history::History,
         job::Board,
+        layout::{Layout, Metric, Step},
         listing::{self, PAGE, Row as _},
         place::Place,
         seek::Seek,
@@ -26,8 +27,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const LIST_LINE: f32 = 24.;
-pub const ICON_LINE: f32 = 124.;
+pub const LIST_METRIC: Metric = Metric {
+    line: 24.,
+    head: 24.,
+};
+pub const ICON_METRIC: Metric = Metric {
+    line: 124.,
+    head: 31.,
+};
 /// The most picked rows looked up again in a new revision. Past this, the user selects again.
 const PROVE_LIMIT: usize = 200;
 const CHANGED: &str = "The listing changed. Select the items again.";
@@ -728,23 +735,37 @@ impl Finder {
         true
     }
 
-    /// Height of one line of rows, as drawn.
-    pub fn line(&self) -> f32 {
-        match self.mode {
-            Mode::List => LIST_LINE,
-            Mode::Icon => ICON_LINE,
-        }
+    /// Where each row of a pane is drawn.
+    pub fn layout(&self, at: usize) -> Layout {
+        let pane = &self.pane[at];
+        let (across, metric) = match self.mode {
+            Mode::List => (1, LIST_METRIC),
+            Mode::Icon => (pane.across, ICON_METRIC),
+        };
+        Layout::new(pane.listing.count(), across, metric, &pane.span)
     }
     fn top(&self, at: usize) -> usize {
-        let pane = &self.pane[at];
-        let offset = f32::from(pane.scroll.0.borrow().base_handle.offset().y);
-        (-offset / self.line()).max(0.) as usize * pane.across
+        let (offset, _) = self.pane[at].view();
+        self.layout(at).row_at(offset).unwrap_or(0)
     }
 
+    /// Scrolls a pane so that a row is in sight.
     pub fn show(&self, at: usize, index: usize) {
-        let pane = &self.pane[at];
-        pane.scroll
-            .scroll_to_item(index / pane.across.max(1), ScrollStrategy::Center);
+        let layout = self.layout(at);
+        let (offset, height) = self.pane[at].view();
+        let mut scroll = self.pane[at].scroll.0.borrow_mut();
+        scroll.deferred_scroll_to_item = None;
+        if height > 0. {
+            let next = layout.reveal(index, offset, height);
+            scroll.base_handle.set_offset(point(px(0.), px(-next)));
+        } else {
+            // Not drawn yet, so only the list knows how much will be in sight.
+            let unit = (layout.top(index) / layout.unit_height()) as usize;
+            drop(scroll);
+            self.pane[at]
+                .scroll
+                .scroll_to_item(unit, ScrollStrategy::Center);
+        }
     }
 
     /// Fetches the rows about to be drawn, plus a screen either side.
@@ -1032,39 +1053,32 @@ impl Finder {
         });
     }
 
-    pub fn step(&mut self, step: isize, extend: bool, cx: &mut Context<Self>) {
+    pub fn step(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
         self.intend();
+        let pane = self.pane();
+        let from = self.selection.at(&pane.listing);
         // Between a new order and its rows, the cursor's position is not known.
         if let Some(key) = self.selection.cursor()
-            && self.selection.at(&self.pane().listing).is_none()
+            && from.is_none()
         {
             self.awaited = Some(Await::Key(key.into()));
             self.locate(cx);
             return;
         }
-        if let Some(index) = self.selection.target(&self.pane().listing, step) {
+        let height = pane.view().1;
+        if let Some(index) = self.layout(self.active).step(from, step, height) {
             self.arrive_at(index, extend, cx);
         }
     }
-    pub fn edge(&mut self, last: bool, cx: &mut Context<Self>) {
-        self.intend();
-        if let Some(end) = self.pane().listing.count().checked_sub(1) {
-            self.arrive_at(if last { end } else { 0 }, false, cx);
+    pub fn sideways(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
+        if self.mode == Mode::Icon {
+            self.step(step, extend, cx);
         }
     }
-    /// Rows in a screenful, less one line for orientation.
-    pub fn page(&self) -> isize {
-        let height = f32::from(
-            self.pane()
-                .scroll
-                .0
-                .borrow()
-                .base_handle
-                .bounds()
-                .size
-                .height,
-        );
-        ((height / self.line()) as isize - 1).max(1) * self.pane().across as isize
+    /// Moves the keyboard to a row, or selects up to it.
+    pub fn reach(&mut self, index: usize, extend: bool, cx: &mut Context<Self>) {
+        self.intend();
+        self.arrive_at(index, extend, cx);
     }
 
     /// Letters typed over the list. Returns false when the key was not a letter to seek.

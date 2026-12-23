@@ -12,6 +12,7 @@ pub mod widget;
 use crate::{
     action::{self, *},
     finder::{Finder, Mode},
+    state::layout::Step,
 };
 use gpui::{prelude::*, *};
 use tone::Tone;
@@ -127,18 +128,18 @@ impl Render for Finder {
             Paste => |this, window, cx| this.paste(false, cx),
             MoveHere => |this, window, cx| this.paste(true, cx),
             SelectAll => |this, window, cx| this.select_all(cx),
-            Up => |this, window, cx| this.step(-(this.pane().across as isize), false, cx),
-            Down => |this, window, cx| this.step(this.pane().across as isize, false, cx),
-            ExtendUp => |this, window, cx| this.step(-(this.pane().across as isize), true, cx),
-            ExtendDown => |this, window, cx| this.step(this.pane().across as isize, true, cx),
-            Left => |this, window, cx| if this.mode == Mode::Icon { this.step(-1, false, cx) },
-            Right => |this, window, cx| if this.mode == Mode::Icon { this.step(1, false, cx) },
-            ExtendLeft => |this, window, cx| if this.mode == Mode::Icon { this.step(-1, true, cx) },
-            ExtendRight => |this, window, cx| if this.mode == Mode::Icon { this.step(1, true, cx) },
-            First => |this, window, cx| this.edge(false, cx),
-            Last => |this, window, cx| this.edge(true, cx),
-            PageUp => |this, window, cx| this.step(-this.page(), false, cx),
-            PageDown => |this, window, cx| this.step(this.page(), false, cx),
+            Up => |this, window, cx| this.step(Step::Up, false, cx),
+            Down => |this, window, cx| this.step(Step::Down, false, cx),
+            ExtendUp => |this, window, cx| this.step(Step::Up, true, cx),
+            ExtendDown => |this, window, cx| this.step(Step::Down, true, cx),
+            Left => |this, window, cx| this.sideways(Step::Left, false, cx),
+            Right => |this, window, cx| this.sideways(Step::Right, false, cx),
+            ExtendLeft => |this, window, cx| this.sideways(Step::Left, true, cx),
+            ExtendRight => |this, window, cx| this.sideways(Step::Right, true, cx),
+            First => |this, window, cx| this.step(Step::First, false, cx),
+            Last => |this, window, cx| this.step(Step::Last, false, cx),
+            PageUp => |this, window, cx| this.step(Step::PageUp, false, cx),
+            PageDown => |this, window, cx| this.step(Step::PageDown, false, cx),
             JobPanel => |this, window, cx| { this.panel = !this.panel; cx.notify() },
         );
         root.child(self.view_sidebar(window, tone, cx))

@@ -7,17 +7,18 @@ use super::{
 use crate::{
     action,
     contract::{Row, SortField},
-    finder::{Finder, ICON_LINE, LIST_LINE, Mode},
-    state::listing::Row as _,
+    finder::{Finder, ICON_METRIC, LIST_METRIC, Mode},
+    state::{layout::Piece, listing::Row as _},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{input::Input, menu::ContextMenuExt, scroll::Scrollbar};
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 const CELL: f32 = 116.;
+type Column = (SortField, &'static str, Pixels);
 
 /// Columns that fit. The name keeps at least 180 points; Kind goes first, then Size.
-fn column(room: Pixels, bucket: bool) -> Vec<(SortField, &'static str, Pixels)> {
+fn column(room: Pixels, bucket: bool) -> Vec<Column> {
     let mut rest = vec![
         (SortField::Modified, "Date Modified", px(176.)),
         (SortField::Size, "Size", px(90.)),
@@ -26,8 +27,7 @@ fn column(room: Pixels, bucket: bool) -> Vec<(SortField, &'static str, Pixels)> 
     if bucket {
         rest.clear();
     }
-    let used =
-        |rest: &[(SortField, &str, Pixels)]| rest.iter().fold(px(0.), |sum, column| sum + column.2);
+    let used = |rest: &[Column]| rest.iter().fold(px(0.), |sum, column| sum + column.2);
     while !rest.is_empty() && room - used(&rest) < px(180.) {
         rest.pop();
     }
@@ -54,7 +54,7 @@ impl Finder {
         if let Some(index) = self.pane[at].keep.take() {
             self.show(at, index);
         }
-        let column = column(room, root);
+        let column: Rc<[Column]> = column(room, root).into();
         let message = |text: String| {
             col()
                 .size_full()
@@ -97,45 +97,15 @@ impl Finder {
             })
             .into_any_element()
         } else {
-            let list = match self.mode {
-                Mode::List => {
-                    let column = column.clone();
-                    uniform_list(
-                        "list",
-                        count,
-                        cx.processor(move |this, range: Range<usize>, window, cx| {
-                            this.need(at, range.clone(), cx);
-                            range
-                                .map(|index| this.view_line(index, &column, window, tone, cx))
-                                .collect()
-                        }),
-                    )
-                }
-                Mode::Icon => {
-                    let across = self.pane().across;
-                    uniform_list(
-                        "grid",
-                        count.div_ceil(across),
-                        cx.processor(move |this, range: Range<usize>, window, cx| {
-                            this.need(at, range.start * across..range.end * across, cx);
-                            range
-                                .map(|line| {
-                                    row()
-                                        .h(px(ICON_LINE))
-                                        .px(px(8.))
-                                        .items_start()
-                                        .children((0..across).filter_map(|column| {
-                                            let index = line * across + column;
-                                            (index < this.pane().listing.count())
-                                                .then(|| this.view_cell(index, window, tone, cx))
-                                        }))
-                                        .into_any_element()
-                                })
-                                .collect()
-                        }),
-                    )
-                }
-            };
+            let layout = self.layout(at);
+            let column = column.clone();
+            let list = uniform_list(
+                "list",
+                layout.unit(),
+                cx.processor(move |this, unit: Range<usize>, window, cx| {
+                    this.view_unit(at, unit, &column, window, tone, cx)
+                }),
+            );
             div()
                 .size_full()
                 .relative()
@@ -232,6 +202,67 @@ impl Finder {
             .child(area)
     }
 
+    /// Draws some units of a pane. A line taller than a unit hangs from the unit it starts at, or from the first
+    /// one in sight, so nothing has to be stored for each of 250,000 rows.
+    fn view_unit(
+        &mut self,
+        at: usize,
+        unit: Range<usize>,
+        column: &Rc<[Column]>,
+        window: &Window,
+        tone: Tone,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        let layout = self.layout(at);
+        let height = layout.unit_height();
+        let blank = || div().relative().w_full().h(px(height));
+        // The list measures its first unit on every draw. That is no reason to fetch the first rows.
+        if unit == (0..1) && layout.unit() > 1 {
+            return vec![blank()];
+        }
+        self.need(at, layout.within(unit.clone()), cx);
+        let mut piece = layout.piece(unit.clone()).into_iter().peekable();
+        unit.map(|unit| {
+            let mut slot = blank();
+            while let Some((start, piece)) = piece.next_if(|(start, _)| *start <= unit) {
+                let part = match piece {
+                    // Named by the listing once it knows groups.
+                    Piece::Head { .. } => blank().into_any_element(),
+                    Piece::Line { row } => self.view_part(row, column, window, tone, cx),
+                };
+                let above = (unit - start) as f32 * height;
+                slot = slot.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(-above))
+                        .w_full()
+                        .child(part),
+                );
+            }
+            slot
+        })
+        .collect()
+    }
+    fn view_part(
+        &self,
+        index: Range<usize>,
+        column: &Rc<[Column]>,
+        window: &Window,
+        tone: Tone,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.mode {
+            Mode::List => self.view_line(index.start, column, window, tone, cx),
+            Mode::Icon => row()
+                .h(px(ICON_METRIC.line))
+                .px(px(8.))
+                .items_start()
+                .children(index.map(|index| self.view_cell(index, window, tone, cx)))
+                .into_any_element(),
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let held = key.modifiers;
@@ -304,7 +335,7 @@ impl Finder {
     fn view_line(
         &self,
         index: usize,
-        column: &[(SortField, &'static str, Pixels)],
+        column: &[Column],
         window: &Window,
         tone: Tone,
         cx: &mut Context<Self>,
@@ -312,7 +343,7 @@ impl Finder {
         let stripe = index % 2 == 1;
         let base = row()
             .id(("row", index))
-            .h(px(LIST_LINE))
+            .h(px(LIST_METRIC.line))
             .w_full()
             .when(stripe, |d| d.bg(tone.stripe));
         let Some(item) = self.pane().listing.row(index) else {
@@ -399,7 +430,7 @@ impl Finder {
         let base = col()
             .id(("cell", index))
             .w(px(CELL))
-            .h(px(ICON_LINE))
+            .h(px(ICON_METRIC.line))
             .flex_none()
             .items_center()
             .pt(px(8.))
