@@ -244,7 +244,8 @@ fn said(finder: &Finder) -> Option<(u64, Vec<String>, u64)> {
 #[gpui::test]
 fn a_question_describes_what_it_holds_and_not_what_is_selected_by_now(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    let key = ["b1.txt", "b2.txt", "b3.txt", "b4.txt"];
+    // As they are listed: a key has 10 before 9.
+    let key = ["9.txt", "10.txt", "11.txt", "12.txt"];
     stage.steer("Put", json!(key));
     reload(&mut stage);
     stage.until("the rows", |finder| {
@@ -258,11 +259,11 @@ fn a_question_describes_what_it_holds_and_not_what_is_selected_by_now(cx: &mut T
     });
     stage.key("cmd-backspace");
     stage.until("the question", |finder| said(finder).is_some());
-    let first = ["b1.txt", "b2.txt", "b3.txt"].map(str::to_owned).to_vec();
+    let first = ["9.txt", "10.txt", "11.txt"].map(str::to_owned).to_vec();
     assert_eq!(stage.read(said), Some((4, first.clone(), 1)));
 
     // One of them goes, and then something else is chosen.
-    stage.steer("Drop", json!("b1.txt"));
+    stage.steer("Drop", json!("9.txt"));
     reload(&mut stage);
     stage.until("the rest of the choice", |finder| {
         finder.selection.count() == 3
@@ -345,4 +346,13 @@ fn an_order_nobody_answers_for_stops_no_action(cx: &mut TestAppContext) {
         .finder
         .update(stage.cx, |finder, cx| finder.sort(SortField::Size, cx));
     deletes(&mut stage, "sunset.jpg");
+}
+
+#[gpui::test]
+fn a_question_about_a_folder_names_the_folder_and_counts_what_is_in_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.steer("Put", json!(["box/only.txt"]));
+    reload(&mut stage);
+    stage.pick("box", "box");
+    deletes(&mut stage, "box");
 }

@@ -440,8 +440,16 @@ impl Demo {
                     Some(json!({"item":at,"name":decode(to),"sourceSize":size(key),"targetSize":found.0,"targetModified":moment(found.1)}))
                 })
                 .collect();
-            let label = match pair.as_slice() {
-                [(key, _)] => decode(key.rsplit('/').next().unwrap_or_default()),
+            // What was chosen, where a folder is one item.
+            let root = match tag.as_str() {
+                "Rename" => vec![text(&request["source"]["key"])],
+                _ => self.chosen(&request["source"]["selection"]),
+            };
+            let label = match root.as_slice() {
+                [key] => {
+                    let key = key.trim_end_matches('/');
+                    decode(key.rsplit('/').next().unwrap_or_default())
+                }
                 many => format!("{} items", many.len()),
             };
             (pair.len(), total, label, conflict)

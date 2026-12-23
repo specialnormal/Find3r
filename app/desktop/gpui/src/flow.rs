@@ -68,8 +68,14 @@ impl Finder {
         let feed = self.client.path_plan(&id, &request);
         self.prepare(id, kind, chosen, feed, cx);
     }
-    /// The names behind a source. A manifest has none of its own, so they are those of the rows it was made from.
+    /// The names behind a source, in the order they were listed in when it was chosen.
     fn chosen(&self, source: &JobSource) -> Chosen {
+        if self.source().as_ref() == Some(source) {
+            return self.selection_chosen();
+        }
+        if let Some(clip) = self.clip.as_ref().filter(|clip| clip.source == *source) {
+            return clip.chosen.clone();
+        }
         match &source.selection {
             Picked::Pick { key } => Chosen {
                 name: (key.iter().take(Chosen::FIRST))
@@ -77,13 +83,7 @@ impl Finder {
                     .collect(),
                 count: key.len() as u64,
             },
-            Picked::Manifest { .. } if self.source().as_ref() == Some(source) => {
-                self.selection_chosen()
-            }
-            Picked::Manifest { .. } => match &self.clip {
-                Some(clip) if clip.source == *source => clip.chosen.clone(),
-                _ => Chosen::default(),
-            },
+            Picked::Manifest { .. } => Chosen::default(),
         }
     }
     /// The selection in words.
