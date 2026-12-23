@@ -2,7 +2,7 @@
 //! `deploy/drive.sh` uses it, because sending keys from outside needs a permission only the user can grant.
 use crate::{
     action,
-    contract::{Job, JobState, PRESET, Remote},
+    contract::{Job, JobState, Listing, ListingPhase, PRESET},
     finder::Finder,
     mac,
     pane::Pane,
@@ -120,6 +120,15 @@ impl Stage<'_> {
         mac::capture(Path::new(path))
     }
 
+    fn go(&mut self, remote: &str, bucket: &str, prefix: &str) -> std::result::Result<(), String> {
+        self.act(|finder, _, cx| {
+            let known = finder.remote.iter().find(|one| one.name() == remote);
+            if let Some(id) = known.map(|one| one.id().to_owned()) {
+                finder.go(Place::bucket(&id, bucket).folder(prefix), cx);
+            }
+        })
+    }
+
     async fn step(&mut self, word: &[&str]) -> std::result::Result<(), String> {
         match word {
             ["ready"] => self.until(|finder| finder.status.is_some()).await,
@@ -165,14 +174,18 @@ impl Stage<'_> {
                 })
                 .await
             }
+            // A folder too large to be read whole stops at its pause.
+            ["open", remote, bucket] => {
+                self.go(remote, bucket, "")?;
+                self.until(|finder| {
+                    let paused = |meta: &Listing| meta.phase == ListingPhase::Paused;
+                    finder.pane().meta.as_ref().is_some_and(paused)
+                })
+                .await
+            }
             ["go", remote, bucket, prefix, count] => {
                 let count: usize = count.parse().map_err(|_| "a bad count")?;
-                self.act(|finder, _, cx| {
-                    let id = finder.remote.iter().find(|one| one.name() == *remote).map(Remote::id).map(str::to_owned);
-                    if let Some(id) = id {
-                        finder.go(Place::bucket(&id, bucket).folder(prefix), cx);
-                    }
-                })?;
+                self.go(remote, bucket, prefix)?;
                 self.until(|finder| {
                     finder.pane().listing.count() == count
                         && finder.pane().meta.as_ref().is_some_and(|meta| meta.complete)

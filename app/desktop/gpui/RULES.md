@@ -9,9 +9,35 @@ A call without a payload sends `null`; the server refuses `{}`.
 Helpers are started one at a time (`SPAWN` in `service.rs`). macOS opens a pipe and closes it to other children in two
 steps, so a helper started in between would hold the first one's output open, and its death would go unnoticed.
 
-**Listing.** Rows arrive in pages of 200 and at most 40 pages are kept, so 100,000 rows cost the same as 1,000. A page
-of an older revision is dropped. Rows of the previous revision may stay on screen until replaced, but nothing acts on
-them: `Listing::current` decides.
+**Pane.** Each folder on screen is a `Pane` with its own listing. List and icon view have one, the column view has one
+for every level from the remote down. The window has one selection, clipboard and set of late-answer guards, and they
+belong to the active pane. Entering another pane lets go of the selection and its manifest. New Folder, Paste and Upload
+use the active pane's folder; dropped files go to the column under the pointer. A late answer finds its pane by listing
+id, or by the pane's serial while it has none, and is dropped when no pane has it.
+
+At most eight folders are open (`column::LIVE`), and every open one is watched: the helper neither loads nor refreshes a
+listing nobody watches. The farthest from the active pane closes first, also when the helper has no more room for the
+active one. A closed pane keeps its place and scroll position and opens again when the keyboard comes near. The remote's
+buckets are held whole and count for nothing.
+
+Selecting a folder adds its column at once, so nothing jumps, but asks for it only after 150 ms of rest. A click, the
+right arrow or Command-Down asks at once. A filter belongs to the active column and ends when the keyboard leaves it. A
+sort applies to all.
+
+**Listing.** Rows arrive in pages of 200 and at most 40 pages are kept in the whole window, so 100,000 rows cost the
+same as 1,000. The active pane gets what the others leave; those keep at least two, and none drops a page of the range
+last asked for. A listing waits for at most six pages: a fling interrupts the requests it passed. A page of an older
+revision is dropped. Rows of the previous revision may stay on screen until replaced, but nothing acts on them:
+`Listing::current` decides.
+
+**Layout.** `state/layout.rs` alone turns a row into a place and back, for the list and the icon grid, with or without
+groups. Both are drawn by one `uniform_list` whose unit is as high as a group's header; a taller line hangs from the
+first of its units in sight. Measured at 250,000 rows, `list` first shows a scroll bar that is 98% wrong, or measures
+everything for 10 s, and `v_virtual_list` allocates up to 13 times as much for each frame. GPUI keeps positions as
+`f32`, so past about 6 million points a row can be half a point off.
+
+`uniform_list` measures its first item on every draw. That call must not fetch rows, or the end of a long folder would
+fetch the start again and again.
 
 **Selection.** Marks are keys, never offsets. Up to 1,000 picked rows are sent as keys; a larger range or Select All is
 frozen by the helper into a manifest. A new sort order drops a manifest and says so.
@@ -45,10 +71,14 @@ with their consonant and the extension stays visible.
 
 **Color.** The sidebar is translucent but at least 85% opaque, so its text stays readable over any desktop picture.
 
+**Rename.** Leaving the field gives the new name, as in Finder and on the web; only Escape does not. The object is noted
+when the field opens, because another folder may be shown by the time the name is given.
+
 **Keyboard.** A field that closes takes the focus along, so the window gives it back to the list on the next draw.
 Without that, every key and menu command goes nowhere.
 
-**Driving.** `src/drive.rs` plays a script in the real window and photographs it, for `deploy/drive.sh`. Sending keys or
-taking pictures from outside needs permissions only the user can grant. The `drive` feature is never in a release.
+**Driving.** `src/drive.rs` plays a script in the real window and photographs it, for `deploy/drive.sh`. Its commands
+can also set the window's size and its light or dark look. Sending keys or taking pictures from outside needs
+permissions only the user can grant. The `drive` feature is never in a release.
 
 **Unsafe code** is confined to `mac.rs`.

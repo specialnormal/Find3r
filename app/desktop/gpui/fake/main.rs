@@ -25,6 +25,8 @@ struct Helper {
     held: Vec<(String, Value)>,
     count: HashMap<String, (u64, u64)>,
     sent: u64,
+    /// Loading and jobs stand still.
+    frozen: bool,
     interrupted: u64,
     /// Calls whose replies are kept until `Flush`, as a slow helper would.
     stall: Vec<String>,
@@ -76,6 +78,10 @@ impl Helper {
                 self.advance(id);
             }
             "Sent" => succeed(id, json!(self.sent)),
+            "Freeze" => {
+                self.frozen = payload == true;
+                succeed(id, Value::Null)
+            }
             "Watched" => {
                 let watch = self.open.values();
                 let count = watch.filter(|open| matches!(open.flow, Flow::Watch(_)));
@@ -154,6 +160,9 @@ impl Helper {
         });
     }
     fn tick(&mut self) {
+        if self.frozen {
+            return;
+        }
         let watched: Vec<_> = self
             .open
             .values()
@@ -216,6 +225,7 @@ fn main() {
         held: Vec::new(),
         count: HashMap::new(),
         sent: 0,
+        frozen: false,
         interrupted: 0,
         stall: Vec::new(),
         late: Vec::new(),

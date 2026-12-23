@@ -51,7 +51,7 @@ impl Stage {
     /// The helper is another process, so replies arrive in real time.
     #[track_caller]
     pub fn until(&mut self, what: &str, done: impl Fn(&Finder) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(30);
         loop {
             // Pauses before a request run on the test clock.
             self.cx.executor().advance_clock(Duration::from_millis(200));

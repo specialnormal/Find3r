@@ -55,7 +55,9 @@ impl Finder {
         let summary = self.summary().cloned();
         let mut width: Vec<_> = (0..self.pane.len()).map(|at| self.width(at)).collect();
         width.extend(summary.iter().map(|_| SUMMARY));
-        if std::mem::take(&mut self.follow) {
+        // A narrower window must not hide the column with the keyboard.
+        let resized = std::mem::replace(&mut self.room, room) != room;
+        if std::mem::take(&mut self.follow) || resized {
             let now = -f32::from(self.side.offset().x);
             let next = column::sideways(&width, self.active(), now, room.into());
             self.side.set_offset(point(px(-next), px(0.)));
@@ -198,7 +200,7 @@ impl Finder {
             .gap(px(12.))
             .p(px(14.))
             .text_color(tone.dim)
-            .child(div().w_full().text_center().line_clamp(8).child(text))
+            .child(div().max_w_full().text_center().line_clamp(8).child(text))
             .when(again, |d| d.child(self.view_retry(at, tone, cx)))
     }
     fn view_retry(&self, at: usize, tone: Tone, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -257,7 +259,7 @@ impl Finder {
                 .bg(tone.bar)
                 .text_size(SMALL)
                 .text_color(tone.dim)
-                .child(div().w_full().text_center().line_clamp(4).child(text))
+                .child(div().max_w_full().text_center().line_clamp(4).child(text))
                 .children(more.or(again)),
         )
     }
@@ -330,8 +332,8 @@ impl Finder {
             Mark::Trail => (tone.trail, plain),
             Mark::None => (transparent_black(), plain),
         };
-        // Beside the name: padding, picture, gaps and the arrow.
-        let room = px(self.width(at) - 72.);
+        // Beside the name: the edges, the picture, and a folder's arrow.
+        let room = px(self.width(at) - if item.is_folder() { 68. } else { 52. });
         base.child(
             row()
                 .size_full()
@@ -343,10 +345,9 @@ impl Finder {
                 .child(match self.pane[at].location() {
                     Some(_) => picture(art(item), 18.).into_any_element(),
                     None => {
-                        let color = if mark == Mark::Chosen && lit {
-                            text
-                        } else {
-                            tone.accent
+                        let color = match mark {
+                            Mark::None => tone.accent,
+                            Mark::Chosen | Mark::Trail => text,
                         };
                         icon("bucket", 15., color).into_any_element()
                     }
@@ -418,7 +419,7 @@ impl Finder {
             )
             .children(fact.into_iter().map(|text| {
                 div()
-                    .w_full()
+                    .max_w_full()
                     .text_center()
                     .text_size(SMALL)
                     .text_color(tone.dim)

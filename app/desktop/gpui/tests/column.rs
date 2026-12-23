@@ -520,15 +520,16 @@ fn a_column_is_as_wide_as_its_edge_is_dragged(cx: &mut TestAppContext) {
 fn the_column_with_the_keyboard_is_always_in_sight(cx: &mut TestAppContext) {
     let mut stage = Stage::column(cx, &[&format!("{DEEP}end")], "1/");
     stage.cx.simulate_resize(size(px(900.), px(600.)));
-    let seen = |stage: &mut Stage| {
+    let seen_within = |stage: &mut Stage, right: f32| {
         stage.cx.run_until_parked();
         let at = stage.read(|finder| finder.active());
         let row = stage.cx.debug_bounds(format!("row-{at}-0").leak()).unwrap();
         assert!(
-            row.left() >= px(212.) && row.right() <= px(900.),
+            row.left() >= px(212.) && row.right() <= px(right),
             "{at}: {row:?}"
         );
     };
+    let seen = |stage: &mut Stage| seen_within(stage, 900.);
     stage.key("down");
     for level in 3..=10 {
         stage.key("right");
@@ -537,6 +538,11 @@ fn the_column_with_the_keyboard_is_always_in_sight(cx: &mut TestAppContext) {
         });
         seen(&mut stage);
     }
+    // The window grows and shrinks around the same column.
+    stage.cx.simulate_resize(size(px(2_600.), px(600.)));
+    seen_within(&mut stage, 2_600.);
+    stage.cx.simulate_resize(size(px(900.), px(600.)));
+    seen(&mut stage);
     for level in (1..10).rev() {
         stage.key("left");
         stage.until("the level above", |finder| {
@@ -563,4 +569,22 @@ fn types_ahead_and_deletes_in_the_active_column_only(cx: &mut TestAppContext) {
         finder.pane[2].listing.count() == 1 && trail(finder) == ["/", "photo/", "m/"]
     });
     assert_eq!(stage.read(|finder| finder.pane[1].listing.count()), 14);
+}
+
+#[gpui::test]
+fn a_restarted_helper_brings_every_column_back(cx: &mut TestAppContext) {
+    let mut stage = Stage::column(cx, &[], "2026/june/");
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.create_folder("crash".into(), cx)
+    });
+    stage.until("the banner", |finder| finder.dead);
+    assert_eq!(stage.read(|finder| finder.pane[2].listing.count()), 2);
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.restart(cx));
+    stage.until("each column", |finder| {
+        !finder.dead && finder.pane.iter().skip(1).all(ready)
+    });
+    assert_eq!(stage.trail(), ["/", "photo/", "2026/", "2026/june/"]);
+    assert_eq!(stage.steer("Watched", Value::Null), json!(3));
 }

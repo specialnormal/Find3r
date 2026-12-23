@@ -17,8 +17,9 @@ Without `FIND3R_SERVICE` the app looks for `../Resources/find3r-service` next to
 |---|---|
 | `src/wire.rs`, `src/service.rs` | NDJSON frames; the helper process and its call multiplexing |
 | `src/contract.rs`, `src/client.rs` | the contract's shapes; one typed function per call |
-| `src/state/` | pure rules, no GPUI: listing windows, selection, history, jobs, name truncation |
-| `src/finder.rs`, `src/flow.rs` | the controller: navigation and selection; plans, jobs, preview, forms |
+| `src/state/` | pure rules, no GPUI: listing windows, row layout, columns, selection, history, jobs, name truncation |
+| `src/finder.rs`, `src/column.rs`, `src/flow.rs` | the controller: navigation and selection; which folders are open side by side; plans, jobs, preview, forms |
+| `src/pane.rs` | one folder on screen |
 | `src/view/`, `src/window.rs`, `src/mac.rs` | drawing, window setup, native window dragging |
 | `fake/` | `find3r-fake`: sample data, fault cases and golden-frame replay |
 | `tests/` | the process client, the frames in `app/desktop/frame`, and the window |

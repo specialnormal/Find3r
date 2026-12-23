@@ -125,6 +125,8 @@ pub struct Finder {
     /// Scrolls the columns sideways, to the active one when `follow` is set.
     pub(crate) side: ScrollHandle,
     pub(crate) follow: bool,
+    /// The width the columns had when last drawn.
+    pub(crate) room: Pixels,
 
     pub mode: Mode,
     pub sidebar: bool,
@@ -194,6 +196,7 @@ impl Finder {
             wide: Vec::new(),
             side: ScrollHandle::new(),
             follow: false,
+            room: px(0.),
             mode: Mode::List,
             sidebar: true,
             focus: cx.focus_handle(),

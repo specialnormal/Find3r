@@ -99,12 +99,15 @@ fn sorts_filters_and_types_ahead(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_huge_folder_loads_in_windows_and_pauses(cx: &mut TestAppContext) {
     let mut stage = Stage::open(cx);
+    // Loading waits, or on a busy machine it could be over before the test looks.
+    stage.steer("Freeze", json!(true));
     stage.finder.update(stage.cx, |finder, cx| {
         finder.go(Place::bucket(NAS, "huge"), cx)
     });
     stage.until("the first rows, long before the last", |finder| {
         finder.pane().listing.row(0).is_some() && finder.pane().listing.count() < 100_000
     });
+    stage.steer("Freeze", json!(false));
     stage.until("the pause", |finder| {
         finder
             .pane()
