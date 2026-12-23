@@ -58,6 +58,10 @@ export const DataPath = {
   VAULT: "vault.json",
   /** What the Mac window last showed. */
   DESK: "desk.json",
+  /** Files that other apps were given, until the program ends. */
+  OPEN: "open",
+  /** Those of them that an app changed. They belong to the user, and nothing here touches them again. */
+  KEPT: "kept",
   MASTER_KEY: "master.key",
   LOCK: "find3r.lock"
 } as const

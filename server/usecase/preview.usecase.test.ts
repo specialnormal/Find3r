@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest"
 import { Deferred, Effect, Fiber, Latch, Layer, Redacted } from "effect"
+import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
@@ -9,7 +10,9 @@ import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
+import { FileMemoryLayer } from "../adapter/file.memory.adapter"
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
+import { GiftAbsentLayer, GiftFrom } from "../repository/gift.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { PathAbsentLayer, PathLayer, PathRepository } from "../repository/path.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
@@ -29,7 +32,9 @@ const setting = {
 }
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const base = Layer.mergeAll(RemoteMemoryFrom({ remote: [{ setting, credential }] }), ObjectMemoryLayer, DiskMemoryLayer)
-const layer = PreviewUsecaseLayer.pipe(Layer.provide(PathLayer), Layer.provideMerge(base))
+const giftLayer = GiftFrom("/data").pipe(Layer.provide([FileMemoryLayer, SecureRandom.layerWebCrypto]))
+const pathLayer = Layer.mergeAll(PathLayer, giftLayer)
+const layer = PreviewUsecaseLayer.pipe(Layer.provide(pathLayer), Layer.provideMerge(base))
 
 const seed = (key: string, size: number, contentType?: string, contentEncoding?: string) => {
   const header = {
@@ -221,7 +226,7 @@ it.effect("holds no more copies than it may, and never drops one that somebody m
     for (const key of name.slice(5)) yield* fetch(key, PreviewBound.GALLERY)
     expect(yield* left).toContain("0.png")
   }).pipe(
-    Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide(PathLayer), Layer.provideMerge(base)))
+    Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide(pathLayer), Layer.provideMerge(base)))
   )
 )
 
@@ -284,7 +289,7 @@ it.effect("never deletes a copy that was shown again while the disk was busy wit
       expect(yield* disk.path).toEqual(shown.toSorted())
       // Nobody waits for what is only deleted.
       expect(early).toEqual([true, true])
-    }).pipe(Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide(slow))))
+    }).pipe(Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide([slow, giftLayer]))))
   }).pipe(Effect.provide(base))
 )
 
@@ -303,6 +308,8 @@ it.effect("leaves a file alone once another app was given it", () =>
     const early = yield* fetch("a.txt", PreviewBound.GALLERY)
     const first = yield* fetch("a.txt")
     expect((yield* fetch("a.txt")).path).toBe(first.path)
+    // Nobody may write it, but some apps put another file in its place.
+    expect(yield* disk.locked).toEqual([first.path])
     yield* write(first.path, "edits")
     for (const bound of [PreviewBound.GALLERY, PreviewBound.LOOK]) {
       const shown = yield* fetch("a.txt", bound)
@@ -317,6 +324,22 @@ it.effect("leaves a file alone once another app was given it", () =>
     }
     expect([yield* text(first.path), yield* text(second.path)]).toEqual(["edits", "hello"])
   }).pipe(Effect.provide(layer))
+)
+
+it.effect("keeps an edited file when the program ends, and deletes every other copy", () =>
+  Effect.gen(function* () {
+    const disk = yield* DiskMemory
+    yield* Effect.gen(function* () {
+      for (const key of ["a.txt", "b.txt", "c.txt"]) yield* seed(key, 5)
+      yield* fetch("c.txt", PreviewBound.LOOK)
+      yield* fetch("b.txt")
+      const { path } = yield* fetch("a.txt")
+      yield* TestClock.adjust("1 second")
+      yield* disk.plant(path, new TextEncoder().encode("edits"))
+    }).pipe(Effect.provide(PreviewUsecaseLayer.pipe(Layer.provide(pathLayer))))
+    expect(yield* disk.path).toEqual(["/data/kept/a.txt"])
+    expect(yield* disk.byte("/data/kept/a.txt")).toEqual(new TextEncoder().encode("edits"))
+  }).pipe(Effect.provide(base))
 )
 
 it.effect("leaves nothing behind when a file for another app does not arrive", () =>
@@ -363,7 +386,7 @@ it.effect("an object that changes during the download is read again, and copies 
       const { path, preview } = yield* fetch("a.txt")
       expect(preview.size).toBe(7)
       expect(yield* disk.byte(path)).toHaveLength(7)
-    }).pipe(Effect.provide(PreviewUsecaseLayer.pipe(Layer.provide(PathLayer))))
+    }).pipe(Effect.provide(PreviewUsecaseLayer.pipe(Layer.provide(pathLayer))))
     expect(yield* disk.path).toEqual([])
   }).pipe(Effect.provide(base))
 )
@@ -372,5 +395,9 @@ it.effect("a server without a disk of its own says so", () =>
   Effect.gen(function* () {
     yield* seed("a.txt", 5)
     expect(yield* Effect.flip(fetch("a.txt"))).toMatchObject({ _tag: "StateError" })
-  }).pipe(Effect.provide(PreviewUsecaseLayer.pipe(Layer.provide(PathAbsentLayer), Layer.provideMerge(base))))
+  }).pipe(
+    Effect.provide(
+      PreviewUsecaseLayer.pipe(Layer.provide([PathAbsentLayer, GiftAbsentLayer]), Layer.provideMerge(base))
+    )
+  )
 )

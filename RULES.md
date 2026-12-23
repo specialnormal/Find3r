@@ -285,8 +285,10 @@ a copy that was shown again meanwhile.
 A copy is used again only while the whole described version is the same and its ETag is strong. A weak or empty one may
 stay when the bytes change, and then every request reads the object again.
 
-Open in App gets a file of its own. The user may edit it there, so no preview shows it, and nothing writes to it or drops
-it before the program ends. Opening the object again gives the same file only while neither has changed.
+Open in App gets a file of its own. The user may edit it there, so no preview shows it and nothing writes to it. Opening
+the object again gives the same file only while neither has changed.
+Such a file is read-only and lies in `DATA_DIR/open`. At the end, and at the next start after a crash, it is deleted only
+if its size, time and content are what we wrote; anything else, or anything uncertain, moves to `DATA_DIR/kept`.
 
 ## Parity
 

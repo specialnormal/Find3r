@@ -46,7 +46,12 @@ export interface DiskSaveInput {
    * this name fails with `exists`. Null replaces nothing.
    */
   readonly replace: DiskVersion | null
+  /** Nobody may write the file from the moment it has its name, so that an editor says so instead of saving. */
+  readonly locked?: boolean
 }
+
+/** Begins the name of every file that is not whole yet. */
+export const PartialPrefix = ".find3r-tmp-"
 
 /** The user's own files, on the Mac only. */
 export interface DiskAccess {
@@ -67,6 +72,18 @@ export interface DiskAccess {
     body: Stream.Stream<Uint8Array, E, R>
   ) => Effect.Effect<DiskFile, DiskError | E, R>
   readonly makeFolder: (directory: string, name: string) => Effect.Effect<void, DiskError>
+  /** The same text for the same content only. Fails with `changed` unless the file is as described. */
+  readonly digest: (file: DiskFile) => Effect.Effect<string, DiskError>
+  /**
+   * Gives a file or a folder another place, and its owner the right to change it. Never replaces anything: a taken name
+   * fails with `exists`.
+   */
+  readonly move: (file: DiskFile, directory: string, name: string) => Effect.Effect<void, DiskError>
+  /**
+   * Deletes a file that is still as described, and otherwise fails with `changed`. A folder must be empty, or it fails
+   * with `exists`. Succeeds for what is gone.
+   */
+  readonly remove: (file: DiskFile) => Effect.Effect<void, DiskError>
   /** A private folder that is deleted with the scope. */
   readonly temporary: Effect.Effect<string, DiskError, Scope.Scope>
 }

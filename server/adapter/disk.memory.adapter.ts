@@ -12,6 +12,10 @@ export interface DiskMemoryInterface {
   readonly byte: (path: string) => Effect.Effect<Uint8Array | undefined>
   /** Absolute paths of every file, sorted. */
   readonly path: Effect.Effect<ReadonlyArray<string>>
+  /** Absolute paths of the files that nobody may write, sorted. */
+  readonly locked: Effect.Effect<ReadonlyArray<string>>
+  /** Deletes a file whatever it is. */
+  readonly erase: (path: string) => Effect.Effect<void>
   /** Changes a file in the middle of the next read of it. */
   readonly touchDuringRead: (path: string) => Effect.Effect<void>
 }
@@ -21,6 +25,7 @@ export class DiskMemory extends Context.Service<DiskMemory, DiskMemoryInterface>
 interface Node {
   readonly byte: Uint8Array | null
   readonly modifiedEpoch: number
+  readonly locked?: boolean
 }
 
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"))
@@ -113,6 +118,7 @@ const make = Effect.sync(() => {
       if (found && !(found.byte && replace && agreed)) return yield* failure(DiskReason.EXISTS, path)
       const now = yield* Clock.currentTimeMillis
       addFile(path, byte, now)
+      if (input.locked) node.set(fold(path), { path, byte, modifiedEpoch: now, locked: true })
       return { path, name: input.name, folder: false, size: byte.length, modifiedEpoch: now }
     }),
     makeFolder: (directory, name) =>
@@ -120,6 +126,34 @@ const make = Effect.sync(() => {
         const path = yield* resolve(directory, name)
         if (get(path)?.byte) return yield* failure(DiskReason.EXISTS, path)
         addFolder(path, yield* Clock.currentTimeMillis)
+      }),
+    digest: (file) =>
+      Effect.map(Stream.runCollect(disk.read(file, { start: 0, end: file.size - 1 })), (chunk) =>
+        chunk.map((part) => part.join(" ")).join(" ")
+      ),
+    move: (file, directory, name) =>
+      Effect.gen(function* () {
+        const path = yield* resolve(directory, name)
+        const found = get(file.path)
+        if (!found) return yield* failure(DiskReason.NOT_FOUND, file.path)
+        if (get(path)) return yield* failure(DiskReason.EXISTS, path)
+        for (const one of Array.from(node.values())) {
+          if (!`${one.path}/`.startsWith(`${found.path}/`)) continue
+          node.delete(fold(one.path))
+          const next = `${path}${one.path.slice(found.path.length)}`
+          node.set(fold(next), { path: next, byte: one.byte, modifiedEpoch: one.modifiedEpoch })
+        }
+      }),
+    remove: (file) =>
+      Effect.suspend(() => {
+        const found = get(file.path)
+        if (!found) return Effect.void
+        const full = Array.from(node.values()).some(({ path }) => path.startsWith(`${found.path}/`))
+        if (full) return Effect.fail(failure(DiskReason.EXISTS, file.path))
+        const same = found.byte?.length === file.size && found.modifiedEpoch === file.modifiedEpoch
+        if (!file.folder && !same) return Effect.fail(failure(DiskReason.CHANGED, file.path))
+        node.delete(fold(file.path))
+        return Effect.void
       }),
     temporary: Effect.acquireRelease(
       Effect.map(Clock.currentTimeMillis, (now) => {
@@ -144,6 +178,12 @@ const make = Effect.sync(() => {
         .map(({ path }) => path)
         .sort()
     ),
+    locked: Effect.sync(() =>
+      Array.from(node.values())
+        .flatMap(({ locked, path }) => (locked ? [path] : []))
+        .sort()
+    ),
+    erase: (path) => Effect.sync(() => void node.delete(fold(path))),
     touchDuringRead: (path) => Effect.sync(() => void touched.add(fold(path)))
   })
   return Context.empty().pipe(Context.add(Disk, disk), Context.add(DiskMemory, memory))
