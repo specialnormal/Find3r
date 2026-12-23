@@ -51,7 +51,12 @@ const running = Effect.fnUntraced(function* (directory: string) {
     Effect.sync(() =>
       Bun.spawn(["bun", "--no-env-file", "app/api/main.bun.ts"], { env, stdout: "ignore", stderr: "ignore" })
     ),
-    (process) => Effect.sync(() => process.kill("SIGKILL"))
+    // Windows removes no folder that a living process still holds open.
+    (process) =>
+      Effect.promise(() => {
+        process.kill("SIGKILL")
+        return process.exited
+      })
   )
   const host = `127.0.0.1:${port}`
   yield* Effect.tryPromise(() => fetch(`http://${host}${HttpRoute.HEALTH}`)).pipe(
