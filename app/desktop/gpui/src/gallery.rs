@@ -126,8 +126,7 @@ impl Finder {
     fn put(&mut self, next: Option<Large>, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.large, next);
         if let Some(Stage::Image(image)) = old.map(|large| large.stage) {
-            // Later, because the window being updated now is not among those that would let go of it.
-            cx.defer(move |cx| cx.drop_image(image, None));
+            picture::release(image, cx);
         }
         cx.notify();
     }

@@ -402,7 +402,7 @@ impl Finder {
         }
         // A question whose answer can no longer be carried out.
         self.sheet = None;
-        self.look = None;
+        self.put_look(None, cx);
         cx.notify();
     }
 
@@ -663,7 +663,7 @@ impl Finder {
         self.intend();
         self.proving.clear();
         self.choose(cx, |selection, _| selection.clear());
-        self.look = None;
+        self.put_look(None, cx);
         cx.notify();
     }
     /// Closes every pane.
@@ -1584,8 +1584,8 @@ impl Finder {
             // Closed, which is all there is to do.
         } else if self.sheet.is_some() {
             self.cancel_sheet(cx);
-        } else if self.look.take().is_some() {
-            self.look_task = None;
+        } else if self.look.is_some() {
+            self.put_look(None, cx);
         } else if std::mem::take(&mut self.choosing) {
             // The view options, which cover part of the rows.
         } else if self.filtering {

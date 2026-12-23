@@ -55,9 +55,11 @@ description, and for the bytes only if the server calls the file `automatic`. Mo
 the call. The strip is drawn from names alone. It has its own arithmetic (`state/strip.rs`), because GPUI's list runs
 downwards only.
 
-One decoded image is alive. `Finder::put` is the only way the large part changes, and it also frees the texture;
-dropping the `Arc` alone would leave it in GPUI's atlas. `picture::read` asks the header first, refuses more than 50
-million pixels, and keeps at most 2,560 points a side. A file that is not read says why and offers what works: Quick
+Quick Look and the gallery each hold one decoded image. `Finder::put` and `Finder::put_look` are the only ways these
+change, and they also free the texture (`picture::release`); dropping the `Arc` alone would leave it in GPUI's atlas.
+Never give GPUI the path of an image: its loader decodes every frame of an animation and keeps the result for good.
+`picture::read` asks the header first, refuses more than 50 million pixels, decodes the first frame alone and keeps at
+most 2,560 points a side. Decoding takes four bytes a pixel for a moment, so 200 MB at worst. A file that is not read says why and offers what works: Quick
 Look, Open in App or a download.
 
 **Preview bound.** Quick Look asks for `look`, the gallery for `gallery`, Open in App for `none`. A bounded text may end

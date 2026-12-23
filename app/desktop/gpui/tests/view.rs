@@ -513,3 +513,45 @@ fn the_gallery_does_not_load_a_file_that_grew_meanwhile(cx: &mut TestAppContext)
     let text = stage.read(why).unwrap();
     assert!(text.contains("changed"), "{text}");
 }
+
+#[gpui::test]
+fn quick_look_holds_one_decoded_image_and_lets_go_of_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let none = Modifiers::default();
+    // Whatever ends the look: Escape, another file, another folder, or opening the file in its app.
+    for end in ["escape", "down", "go", "open"] {
+        stage.go(Place::bucket(NAS, "photo"));
+        click(&mut stage, "name-0-sunset.jpg");
+        stage
+            .finder
+            .update(stage.cx, |finder, cx| finder.toggle_look(cx));
+        stage.until(
+            "the image",
+            |finder| matches!(&finder.look, Some(look) if matches!(look.scene, Scene::Image(_))),
+        );
+        assert!(stage.has("look-image"));
+        let image = stage.read(|finder| match &finder.look.as_ref().unwrap().scene {
+            Scene::Image(image) => Arc::downgrade(image),
+            _ => unreachable!(),
+        });
+        assert_eq!(image.upgrade().unwrap().frame_count(), 1);
+        match end {
+            "go" => stage.go(Place::bucket(NAS, "backup")),
+            "open" => {
+                stage.finder.update(stage.cx, |finder, cx| {
+                    finder.outside.open = Box::new(|_, _| {});
+                    finder.open_row(cx)
+                });
+                stage.until("it is open", |finder| finder.look.is_none());
+            }
+            key => stage.key(key),
+        }
+        // Both frames that GPUI keeps have to be drawn without it.
+        stage.has("content");
+        assert_eq!(image.strong_count(), 0, "after {end}");
+        stage.key("escape");
+        stage
+            .cx
+            .simulate_mouse_move(point(px(1.), px(1.)), None, none);
+    }
+}

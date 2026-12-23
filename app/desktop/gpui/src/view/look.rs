@@ -8,7 +8,7 @@ use gpui::{prelude::*, *};
 use std::{
     fs::File,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,7 +24,7 @@ pub enum Scene {
     #[default]
     Loading,
     Opening,
-    Image(PathBuf),
+    Image(Arc<RenderImage>),
     Text {
         line: Arc<[SharedString]>,
         cut: bool,
@@ -130,21 +130,12 @@ impl Finder {
                     ..
                 } => format!("{label} · {} · {}", widget::size(*size), modified.label),
             }),
-            Scene::Image(path) => {
-                let dim = tone.dim;
+            Scene::Image(image) => {
                 let base = row().debug_selector(|| "look-image".into());
                 base.size_full().justify_center().p(px(12.)).child(
-                    img(path.clone())
+                    img(image.clone())
                         .size_full()
-                        .object_fit(ObjectFit::ScaleDown)
-                        .with_fallback(move || {
-                            row()
-                                .size_full()
-                                .justify_center()
-                                .text_color(dim)
-                                .child("This image cannot be shown here.")
-                                .into_any_element()
-                        }),
+                        .object_fit(ObjectFit::ScaleDown),
                 )
             }
             Scene::Text { line, cut } => {
