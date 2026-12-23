@@ -9,7 +9,7 @@ import {
   ArrangeListing,
   CloseListing,
   FreezeSelection,
-  LackRow,
+  CheckListing,
   LoadMore,
   LoadWindow,
   LocateRow,
@@ -97,6 +97,7 @@ import {
   ActivePlace,
   FinderMessage,
   IsSearching,
+  CheckState,
   IsSettled,
   LookOf,
   RefOf,
@@ -117,7 +118,7 @@ export type FinderService =
   | DescribeUpload
   | DismissJob
   | FreezeSelection
-  | LackRow
+  | CheckListing
   | LoadMore
   | LoadWindow
   | LocateRow
@@ -1071,19 +1072,18 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return [next, [Notify.make({ title: message.text, detail: message.detail })]]
     }
     case "CheckedRow": {
-      const { choice, rename: naming } = model
-      const asked = new Set(message.key)
-      // The rows moved on, or others were chosen. Then that was asked about by itself.
-      if (choice.frozen || !isCurrent(model, message) || !choice.row.every(({ key }) => asked.has(key))) {
-        return stay(model)
-      }
+      const { check, choice, rename: naming } = model
+      // Others were chosen in the meantime, or the rows moved on. Then that was asked about by itself.
+      if (check?.id !== message.check) return stay(model)
       const listing = openListing(model)
+      if (message.gone.length === 0) return stay({ ...model, check: null, choice: See(choice, listing) })
+      if (!message.finished) return stay({ ...model, check: { ...check, state: CheckState.GROWING } })
       const gone = new Set(message.gone)
       const row = choice.row.filter(({ key }) => !gone.has(key))
-      if (row.length === choice.row.length) return stay({ ...model, choice: See(choice, listing) })
       const [first] = row
       const next = {
         ...model,
+        check: null,
         choice: first ? See(named(row), listing) : NoChoice,
         rename: naming && gone.has(naming.row.key) ? null : naming
       }
@@ -1454,24 +1454,32 @@ const balance = (before: FinderModel, after: FinderModel): Next => {
   return [next, wake.flatMap((at) => openAt(next, at))]
 }
 
-/** Asks which of the selected rows are still there, once for every selection and every change of the rows. */
-const verify = (before: FinderModel, after: FinderModel): Order[] => {
-  const doubt = (model: FinderModel) => {
-    const listing = openListing(model)
-    return listing && !IsSeen(model.choice, listing) ? listing : undefined
-  }
-  const listing = doubt(after)
-  if (!listing) return []
-  const { listingId, revision, rowCount } = listing
-  const old = doubt(before)
-  if (old?.listingId === listingId && old.revision === revision && before.choice.row === after.choice.row) return []
-  const key = after.choice.row.map((row) => row.key)
+/**
+ * Asks which of the selected rows are listed, once for every selection and every change of the rows. While the folder is
+ * being read a row may only be missing for now, so that is asked again whenever more of it is here.
+ */
+const verify = (before: FinderModel, after: FinderModel): Next => {
+  const { check, choice } = after
+  const listing = openListing(after)
+  if (!listing || IsSeen(choice, listing)) return stay(check === null ? after : { ...after, check: null })
+  const { listingId, loadedCount, phase, revision } = listing
+  const key = choice.row.map((row) => row.key)
+  const same =
+    check !== null && before.choice.row === choice.row && check.listingId === listingId && check.revision === revision
+  const more = same && (check.loadedCount !== loadedCount || check.phase !== phase)
+  if (same && !(more && check.state === CheckState.GROWING)) return stay(after)
+  const serial = same ? after.serial : after.serial + 1
+  const id = same ? check.id : serial
   return [
-    Command.match(LackRow.make({ listingId, revision, rowCount, key }), {
-      onSuccess: (gone) => FinderMessage.CheckedRow({ listingId, revision, key, gone }),
-      // When the rows moved again or the listing is lost, the next one is asked.
-      onFailure: (failure) => (failure._tag === "SessionExpired" ? FinderMessage.Expired() : Component.noop)
-    })
+    { ...after, serial, check: { id, listingId, revision, state: CheckState.ASKING, loadedCount, phase } },
+    [
+      Command.match(CheckListing.make({ listingId, revision, key }), {
+        onSuccess: ({ finished, offset }) =>
+          FinderMessage.CheckedRow({ check: id, gone: key.filter((_, at) => offset[at] === null), finished }),
+        // When the rows moved again or the listing is lost, the next one is asked.
+        onFailure: (failure) => (failure._tag === "SessionExpired" ? FinderMessage.Expired() : Component.noop)
+      })
+    ]
   ]
 }
 
@@ -1496,7 +1504,7 @@ const tidy = (before: FinderModel, result: Next): Next => {
     }
     return next
   })
-  const model = load.length === 0 ? after : { ...after, pane }
+  const [model, ask] = verify(before, load.length === 0 ? after : { ...after, pane })
 
   const open = new Set(liveOf(model))
   // A new socket knows nothing of what the old one had open.
@@ -1514,7 +1522,7 @@ const tidy = (before: FinderModel, result: Next): Next => {
     ...(Equal.equals(LookOf(before), look) ? [] : [SaveLook.make({ look })]),
     ...(Equal.equals(ActivePlace(before) ?? null, place) ? [] : [SavePlace.make({ place })])
   ]
-  return [model, [...order, ...load, ...verify(before, model), ...close, ...release, ...save]]
+  return [model, [...order, ...load, ...ask, ...close, ...release, ...save]]
 }
 
 /** The whole behaviour of the window: what each message changes and which work it starts. */

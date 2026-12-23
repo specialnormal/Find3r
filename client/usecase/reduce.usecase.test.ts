@@ -21,9 +21,9 @@ import { PlaceRepositoryLayer } from "@/client/repository/place.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
-import { SortField } from "@/shared/config/listing.config"
-import { FolderPrefix } from "@/shared/dto/key.dto"
-import { ListingId, ManifestId, type Listing } from "@/shared/dto/listing.dto"
+import { ListingPhase, SortField } from "@/shared/config/listing.config"
+import { FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { ListingId, ManifestId, Revision, type Listing } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
 
 import { CanDo } from "./action.usecase"
@@ -457,6 +457,102 @@ test("answers that arrive late", (it) => {
     })
   )
 
+  /** A row that is selected while a refresh brings the rows one part after another. */
+  const makeRefresh = Effect.gen(function* () {
+    const race = yield* makeRace
+    yield* race.click(7)
+    const { listing } = ActivePane(race.model) ?? {}
+    if (!listing) throw new Error("not open")
+    const revision = Revision.make(listing.revision + 1)
+    let model = race.model
+    let order: ReadonlyArray<string> = []
+    const send = (message: FinderMessage) => {
+      const [next, work] = Reduce(model, message)
+      model = next
+      order = work.map(({ name }) => name)
+    }
+    return {
+      send,
+      /** The rows of the new revision that were read so far. */
+      grow: (loadedCount: number, phase: ListingPhase = ListingPhase.LOADING) =>
+        send(
+          M.ChangedListing({
+            listing: {
+              ...listing,
+              revision,
+              rowCount: loadedCount,
+              loadedCount,
+              phase,
+              complete: phase === ListingPhase.COMPLETE
+            }
+          })
+        ),
+      answer: (gone: ReadonlyArray<string>, finished: boolean, check = model.check?.id ?? -1) =>
+        send(M.CheckedRow({ check, gone: gone.map((key) => ObjectKey.make(key)), finished })),
+      row: (index: number) => {
+        const row = race.at(index)
+        if (!row) throw new Error("not there")
+        return row
+      },
+      asked: () => order.includes("find3r/CheckListing"),
+      chosen: () => nameOf(model.choice.row),
+      get model() {
+        return model
+      }
+    }
+  })
+
+  it.effect("keeps a selected row until the folder is read to its end, and asks again as it grows", () =>
+    Effect.gen(function* () {
+      const window = yield* makeRefresh
+      window.grow(5)
+      expect(window.asked()).toBe(true)
+      // One question at a time.
+      window.grow(6)
+      expect(window.asked()).toBe(false)
+      window.answer(["007.txt"], false)
+      expect([window.chosen(), CanDo(window.model, Action.DELETE), window.asked()]).toEqual([["007.txt"], false, true])
+      window.answer(["007.txt"], false)
+      expect(window.asked()).toBe(false)
+      window.grow(200)
+      expect(window.asked()).toBe(true)
+      window.answer([], false)
+      expect([window.chosen(), CanDo(window.model, Action.DELETE)]).toEqual([["007.txt"], true])
+      window.grow(210, ListingPhase.COMPLETE)
+      expect([window.asked(), CanDo(window.model, Action.DELETE)]).toEqual([false, true])
+    })
+  )
+
+  it.effect("drops a selected row that is not there at the end", () =>
+    Effect.gen(function* () {
+      const window = yield* makeRefresh
+      window.grow(5)
+      window.answer(["007.txt"], false)
+      window.grow(5, ListingPhase.COMPLETE)
+      expect(window.asked()).toBe(true)
+      window.answer(["007.txt"], true)
+      expect([window.chosen(), window.model.check]).toEqual([[], null])
+    })
+  )
+
+  it.effect("does not let an answer about an older selection touch a newer one", () =>
+    Effect.gen(function* () {
+      const window = yield* makeRefresh
+      window.send(M.ClickedRow({ ...window.row(9), extend: false, toggle: true }))
+      window.grow(5)
+      const old = window.model.check?.id
+      // Both rows were asked about. Then only one of them is chosen, in the same revision.
+      window.send(M.ClickedRow({ ...window.row(9), extend: false, toggle: false }))
+      expect(window.chosen()).toEqual(["009.txt"])
+      window.answer(["007.txt", "009.txt"], true, old)
+      expect(window.chosen()).toEqual(["009.txt"])
+      window.answer([], true, old)
+      expect(CanDo(window.model, Action.DELETE)).toBe(false)
+      window.answer([], true)
+      expect(CanDo(window.model, Action.DELETE)).toBe(true)
+    })
+  )
+
   it.effect("shows the order the toolbar names when it was changed and changed back at once", () =>
     Effect.gen(function* () {
       const race = yield* makeRace
@@ -501,6 +597,7 @@ test("answers that arrive late", (it) => {
       yield* race.act(Action.REFRESH)
       yield* race.settle
       expect(nameOf(race.model.choice.row)).toEqual(["005.txt", "004.txt"])
+      expect(race.order.filter((name) => name === "find3r/CheckListing")).toHaveLength(1)
       expect(Array.from((yield* deleted(race)) ?? [])).toEqual(["005.txt", "004.txt"])
     })
   )

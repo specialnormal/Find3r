@@ -4,9 +4,10 @@ import { UiSchema } from "effect/ui"
 import { PaneConfig, SearchScope } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
 import { JobAction } from "@/shared/config/job.config"
-import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { IconSize, LookDefault, ViewMode } from "@/shared/config/look.config"
 import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
+import type { ValueOf } from "@/shared/config/value.config"
 import { Look } from "@/shared/dto/desk.dto"
 import { Created, Job, JobId, JobPlan, JobRequest, PlanEvent } from "@/shared/dto/job.dto"
 import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
@@ -75,6 +76,26 @@ export const Sheet = Schema.TaggedUnion({
 })
 export type Sheet = typeof Sheet.Type
 
+export const CheckState = {
+  ASKING: "asking",
+  /** Some rows were not there, but the folder is still being read. It is asked again when there is more. */
+  GROWING: "growing"
+} as const
+export type CheckState = ValueOf<typeof CheckState>
+
+/** The question whether each selected row is listed in the rows as they are now. */
+const Check = Schema.Struct({
+  /** A new one for each selection and each revision, so that an answer for another one is known as such. */
+  id: Schema.Int,
+  listingId: ListingId,
+  revision: Revision,
+  state: Schema.Enum(CheckState),
+  /** How far the folder was read when this was asked. */
+  loadedCount: Schema.Int,
+  phase: Schema.Enum(ListingPhase)
+})
+export type Check = typeof Check.Type
+
 export const FinderModel = Schema.Struct({
   mode: Schema.Enum(ViewMode),
   iconSize: Schema.Enum(IconSize),
@@ -98,6 +119,8 @@ export const FinderModel = Schema.Struct({
    * What it looks for is kept, to ask again when the rows change places in the meantime.
    */
   quest: Schema.NullOr(Schema.Struct({ id: Schema.Int, seek: Schema.NullOr(Seek) })),
+  /** The question whether the selected rows are still listed. Null when nothing has to be asked. */
+  check: Schema.NullOr(Check),
   /** Letters typed so far to jump to a name. */
   typed: Schema.String,
   /** A row the keyboard went to before it was loaded. */
@@ -212,13 +235,8 @@ export const FinderMessage = UiSchema.TaggedEnum({
   FoundPick: { quest: Schema.Int, position: ListingPosition },
   FrozeSelection: { quest: Schema.Int, manifest: Manifest },
   MissedFreeze: { quest: Schema.Int, ...Trouble },
-  /** Which of the selected keys are gone from the rows of a revision. */
-  CheckedRow: {
-    listingId: ListingId,
-    revision: Revision,
-    key: Schema.Array(ObjectKey),
-    gone: Schema.Array(ObjectKey)
-  },
+  /** Which of the selected keys are not listed. Only when the folder was read to its end does that mean gone. */
+  CheckedRow: { check: Schema.Int, gone: Schema.Array(ObjectKey), finished: Schema.Boolean },
   /** Something could not be done. The words are for the user. */
   Failed: Trouble,
 
@@ -301,6 +319,7 @@ export const StartModel: FinderModel = {
   search: { text: "", scope: SearchScope.FILTER },
   choice: NoChoice,
   quest: null,
+  check: null,
   typed: "",
   awaited: null,
   wanted: null,
