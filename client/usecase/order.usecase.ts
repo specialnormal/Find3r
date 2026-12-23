@@ -2,11 +2,13 @@ import { Effect, Option, Schema } from "effect"
 import { Command } from "effect/ui"
 import { Toaster } from "effect/ui/kit"
 
-import { SearchMillis, TypeaheadMillis } from "@/client/config/finder.config"
-import { Desk, PlaceRepository } from "@/client/repository/place.repository"
-import { SessionRepository } from "@/client/repository/session.repository"
+import { RestMillis, SearchMillis, TypeaheadMillis } from "@/client/config/finder.config"
+import { LookRepository } from "@/client/repository/look.repository"
+import { PlaceRepository } from "@/client/repository/place.repository"
+import { ConnectionRepository, SessionRepository } from "@/client/repository/session.repository"
 import { PreviewBound } from "@/shared/config/preview.config"
 import { ConflictPolicy, ContentMode } from "@/shared/config/transfer.config"
+import { Look } from "@/shared/dto/desk.dto"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
 import { Location, ObjectRef } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
@@ -46,6 +48,11 @@ export const SettleSearch = Command.make("SettleSearch", { mode: "switch" }, () 
   Effect.as(Effect.sleep(SearchMillis), FinderMessage.SettledSearch())
 )
 
+/** The keyboard passes many folders. Only the one it stops at opens as the next column. */
+export const RestFolder = Command.make("RestFolder", { mode: "switch" }, () =>
+  Effect.as(Effect.sleep(RestMillis.FOLDER), FinderMessage.RestedFolder())
+)
+
 export class SaveObject extends Command.Service<SaveObject>()("find3r/SaveObject", {
   args: { ref: ObjectRef },
   success: FinderMessage
@@ -60,22 +67,50 @@ export class SaveObject extends Command.Service<SaveObject>()("find3r/SaveObject
 
 export class RecallDesk extends Command.Service<RecallDesk>()("find3r/RecallDesk", { success: FinderMessage }) {
   static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const look = yield* LookRepository
+      const place = yield* PlaceRepository
+      return () =>
+        Effect.map(Effect.all([look.recall, place.recall]), ([one, last]) =>
+          FinderMessage.Recalled({ look: one, place: Option.getOrNull(last) })
+        )
+    })
+  )
+}
+
+/** Apart from the place, so that going somewhere never brings back a look that another window has changed. */
+export class SaveLook extends Command.Service<SaveLook>()("find3r/SaveLook", { args: { look: Look }, mode: "switch" }) {
+  static readonly layer = this.toLayer(
     Effect.map(
-      PlaceRepository,
-      ({ recall }) =>
-        () =>
-          Effect.map(recall, (desk) => FinderMessage.Recalled({ desk: Option.getOrNull(desk) }))
+      LookRepository,
+      ({ remember }) =>
+        ({ look }) =>
+          remember(look)
     )
   )
 }
 
-export class SaveDesk extends Command.Service<SaveDesk>()("find3r/SaveDesk", { args: { desk: Desk }, mode: "switch" }) {
+export class SavePlace extends Command.Service<SavePlace>()("find3r/SavePlace", {
+  args: { place: Schema.NullOr(Location) },
+  mode: "switch"
+}) {
   static readonly layer = this.toLayer(
     Effect.map(
       PlaceRepository,
       ({ remember }) =>
-        ({ desk }) =>
-          remember(desk)
+        ({ place }) =>
+          remember(place)
+    )
+  )
+}
+
+export class Reconnect extends Command.Service<Reconnect>()("find3r/Reconnect", {}) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      ConnectionRepository,
+      ({ retry }) =>
+        () =>
+          retry
     )
   )
 }

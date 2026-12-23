@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Schedule, SubscriptionRef } from "effect"
+import { Context, Duration, Effect, Layer, Schedule, SubscriptionRef } from "effect"
 import { RpcClient, RpcSerialization, type RpcClientError } from "effect/rpc"
 import { Socket } from "effect/socket"
 
@@ -32,15 +32,24 @@ const hook = Layer.effect(
 export const FinderClientFrom = <E, R>(socket: Layer.Layer<Socket.Socket, E, R>) =>
   Layer.effect(FinderClient, RpcClient.make(WebRpc)).pipe(
     Layer.provide(
-      RpcClient.layerProtocolSocket({
-        pingInterval: SocketConfig.PING,
-        pingTimeout: SocketConfig.PING_TIMEOUT,
-        // A sleeping laptop should come back at once, and a dead server should not be hammered.
-        retryPolicy: Schedule.min([
-          Schedule.exponential(SocketConfig.RETRY_FIRST, 1.5),
-          Schedule.spaced(SocketConfig.RETRY_LAST)
-        ])
-      })
+      Layer.unwrap(
+        Effect.map(Connection, ({ hurry }) =>
+          RpcClient.layerProtocolSocket({
+            pingInterval: SocketConfig.PING,
+            pingTimeout: SocketConfig.PING_TIMEOUT,
+            // A sleeping laptop should come back at once, and a dead server should not be hammered.
+            retryPolicy: Schedule.min([
+              Schedule.exponential(SocketConfig.RETRY_FIRST, 1.5),
+              Schedule.spaced(SocketConfig.RETRY_LAST)
+            ]).pipe(
+              // The pause is spent here, where the user can end it.
+              Schedule.modifyDelay(({ duration }) =>
+                Effect.as(Effect.race(Effect.sleep(duration), hurry), Duration.zero)
+              )
+            )
+          })
+        )
+      )
     ),
     Layer.provide([socket, RpcSerialization.layerNdjson, guard, hook])
   )

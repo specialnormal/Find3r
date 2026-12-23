@@ -2,6 +2,7 @@ import { Schema } from "effect"
 
 import { PaneConfig } from "@/client/config/finder.config"
 import { ListingPhase } from "@/shared/config/listing.config"
+import type { ValueOf } from "@/shared/config/value.config"
 import { EncodeKey, KeyPrefix } from "@/shared/dto/key.dto"
 import { Listing, ListingId, ListingTarget, Revision, type ListingWindow } from "@/shared/dto/listing.dto"
 import { type Location, Row } from "@/shared/dto/object.dto"
@@ -16,12 +17,25 @@ const Page = Schema.Struct({
 })
 type Page = typeof Page.Type
 
+/** Whether a pane has a listing on the server. Only so many may, so columns far from the active one go to sleep. */
+export const PaneState = {
+  /** Nothing is open. Rows that were loaded stay on screen, and the place in them is kept. */
+  ASLEEP: "asleep",
+  /** The listing was asked for. */
+  OPENING: "opening",
+  LIVE: "live",
+  /** It could not be opened, and waits to be told to try again. */
+  FAILED: "failed"
+} as const
+export type PaneState = ValueOf<typeof PaneState>
+
 /** One folder or search on screen: a single one in list and icon view, one per column in column view. */
 export const Pane = Schema.Struct({
   /** Tells an answer for this pane from one for the pane that was here before. */
   serial: Schema.Int,
   target: ListingTarget,
-  /** Null until the first page has arrived. */
+  state: Schema.Enum(PaneState),
+  /** Null until the first page has arrived. The server knows it only while the pane is live. */
   listing: Schema.NullOr(Listing),
   /** Why it could not be opened. */
   problem: Schema.NullOr(Schema.String),
@@ -47,6 +61,7 @@ const firstLook = 60
 export const MakePane = (serial: number, target: ListingTarget): Pane => ({
   serial,
   target,
+  state: PaneState.ASLEEP,
   listing: null,
   problem: null,
   page: [],
@@ -54,6 +69,12 @@ export const MakePane = (serial: number, target: ListingTarget): Pane => ({
   first: 0,
   last: firstLook
 })
+
+/** Lets go of the listing. Whoever closes it on the server must do so before the pane forgets which one it was. */
+export const Sleep = (pane: Pane): Pane => ({ ...pane, state: PaneState.ASLEEP, problem: null, asked: [] })
+
+/** The listing, while questions about it can be answered. */
+export const LiveListing = ({ listing, state }: Pane): Listing | null => (state === PaneState.LIVE ? listing : null)
 
 export const FolderTarget = (location: Location) => ListingTarget.cases.Folder.make({ location })
 
@@ -144,7 +165,8 @@ export const DropNeed = (pane: Pane, need: Pick<Need, "listingId" | "offset" | "
 
 /** Windows to ask for now so that the visible rows, and a little around them, are there and current. */
 export const Ask = (pane: Pane): readonly [Pane, ReadonlyArray<Need>] => {
-  const { asked, first, last, listing } = pane
+  const { asked, first, last } = pane
+  const listing = LiveListing(pane)
   if (!listing || listing.rowCount === 0) return [pane, []]
   const { listingId, revision, rowCount } = listing
   const end = rowCount - 1

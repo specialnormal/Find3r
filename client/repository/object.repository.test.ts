@@ -1,30 +1,27 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
-import { KeyValueStore } from "effect/persistence"
 import { Query } from "effect/ui"
 import { afterEach, beforeEach, vi } from "vitest"
 
 import { ContentMemoryLayer } from "@/client/adapter/content.memory.adapter"
-import { SampleBucket, SampleLocation, SampleRemoteId } from "@/client/adapter/finder.memory.adapter"
-import { ViewMode } from "@/client/config/finder.config"
-import { SortField, SortOrder } from "@/shared/config/listing.config"
-import { PreviewKind } from "@/shared/config/preview.config"
+import { SampleBucket, SampleRemoteId } from "@/client/adapter/finder.memory.adapter"
+import { PreviewBound, PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { ObjectKey } from "@/shared/dto/key.dto"
 import type { Preview } from "@/shared/dto/preview.dto"
 
-import { PreviewBodyQuery } from "./object.repository"
-import { PlaceRepository, PlaceRepositoryLayer } from "./place.repository"
+import { PreviewBodyQuery, TextSize } from "./object.repository"
 
 const text = "hello"
-const seen: Array<{ url: string; range: string | undefined }> = []
+let content: string | Uint8Array<ArrayBuffer> = text
+const seen: Array<{ url: string }> = []
 const http = (status: number) =>
   Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request) =>
       Effect.sync(() => {
-        seen.push({ url: request.url, range: request.headers["range"] })
-        return HttpClientResponse.fromWeb(request, new Response(text, { status }))
+        seen.push({ url: request.url })
+        return HttpClientResponse.fromWeb(request, new Response(content, { status }))
       })
     )
   )
@@ -39,28 +36,39 @@ const preview = (kind: PreviewKind, previewSize = 5, size = 5): Preview => ({
   previewSize,
   automatic: false
 })
-const first = (one: Preview, status?: number) =>
+const first = (one: Preview, bound: PreviewBound = PreviewBound.LOOK, status?: number) =>
   Effect.gen(function* () {
     const query = yield* PreviewBodyQuery
-    return yield* query({ preview: one })
+    return yield* query({ preview: one, bound })
   }).pipe(Effect.provide(layer(status)))
 
 // Addresses are relative to the page, which Node does not have.
 beforeEach(() => vi.stubGlobal("location", new URL("http://find3r.test/")))
 afterEach(() => {
   seen.length = 0
+  content = text
   vi.unstubAllGlobals()
 })
 
-it.effect("fetches only the part of a long text that is shown", () =>
+it.effect("asks for no more of a text than the bound allows", () =>
   Effect.gen(function* () {
-    expect(yield* first(preview(PreviewKind.TEXT, 5, 900))).toMatchObject({ _tag: "Text", text })
-    expect(seen[0]?.range).toBe("bytes=0-4")
-    yield* first(preview(PreviewKind.TEXT))
-    expect(seen[1]?.range).toBeUndefined()
-    // An empty object has no range to ask for.
+    expect(yield* first(preview(PreviewKind.TEXT))).toMatchObject({ _tag: "Text", text })
+    yield* first(preview(PreviewKind.TEXT), PreviewBound.GALLERY)
+    expect(seen.map(({ url }) => new URL(url, "http://x").searchParams.get("bound"))).toEqual(["look", "gallery"])
+    // There is nothing to read of an empty object.
     expect(yield* first(preview(PreviewKind.TEXT, 0, 0))).toMatchObject({ text: "" })
     expect(seen).toHaveLength(2)
+    const long = preview(PreviewKind.TEXT, PreviewLimit.TEXT_BYTE, 9_000_000)
+    expect([TextSize(long, PreviewBound.LOOK), TextSize(long, PreviewBound.GALLERY)]).toEqual([524_288, 65_536])
+  })
+)
+
+it.effect("drops a character that the bound cut in two, but shows a broken one", () =>
+  Effect.gen(function* () {
+    const cut = new TextEncoder().encode("ก ข").slice(0, 5)
+    content = cut
+    expect(yield* first(preview(PreviewKind.TEXT, 5, 900))).toMatchObject({ text: "ก " })
+    expect(yield* first(preview(PreviewKind.TEXT, 5, 5))).toMatchObject({ text: "ก \ufffd" })
   })
 )
 
@@ -76,24 +84,8 @@ it.effect.each([PreviewKind.IMAGE, PreviewKind.VIDEO, PreviewKind.AUDIO, Preview
 
 it.effect("reports a refused read instead of showing the error page", () =>
   Effect.gen(function* () {
-    expect(yield* Effect.flip(first(preview(PreviewKind.TEXT), 404))).toMatchObject({ _tag: "PreviewUnreadable" })
+    expect(yield* Effect.flip(first(preview(PreviewKind.TEXT), PreviewBound.LOOK, 404))).toMatchObject({
+      _tag: "PreviewUnreadable"
+    })
   })
-)
-
-it.effect("brings the last folder back, and nothing when storage holds something else", () =>
-  Effect.gen(function* () {
-    const place = yield* PlaceRepository
-    const store = yield* KeyValueStore.KeyValueStore
-    expect((yield* place.recall)._tag).toBe("None")
-    const desk = {
-      place: SampleLocation,
-      mode: ViewMode.ICON,
-      field: SortField.NAME,
-      order: SortOrder.ASCENDING
-    }
-    yield* place.remember(desk)
-    expect(yield* place.recall).toMatchObject({ value: desk })
-    yield* store.set("find3r.desk", "{}")
-    expect((yield* place.recall)._tag).toBe("None")
-  }).pipe(Effect.provide(PlaceRepositoryLayer.pipe(Layer.provideMerge(KeyValueStore.layerMemory))))
 )

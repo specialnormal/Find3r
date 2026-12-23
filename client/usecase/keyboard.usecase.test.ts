@@ -1,9 +1,10 @@
 import { expect, it } from "@effect/vitest"
 
-import { ViewMode } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
+import { ViewMode } from "@/shared/config/look.config"
 
-import { GridOf, ResolveKey, ResolveShortcut, StepFrom, type KeyPress } from "./keyboard.usecase"
+import { ResolveKey, ResolveShortcut, StepFrom, type KeyPress } from "./keyboard.usecase"
+import { SectionOf } from "./section.usecase"
 
 const press = (code: string, held: Partial<KeyPress> = {}): KeyPress => ({
   key: code.replace(/^(Key|Digit)/, "").toLowerCase(),
@@ -39,7 +40,11 @@ it.each([
   [press("ArrowLeft", option), Action.BACK],
   [press("ArrowRight", option), Action.FORWARD],
   [press("KeyM", option), Action.MOVE],
-  [press("KeyR", option), Action.REFRESH]
+  [press("KeyR", option), Action.REFRESH],
+  [press("Digit4", command), Action.VIEW_GALLERY],
+  [press("Digit4", option), Action.VIEW_GALLERY],
+  [press("KeyJ", command), Action.VIEW_OPTION],
+  [press("KeyJ", option), Action.VIEW_OPTION]
 ])("$0.code asks for $1", (key, action) => {
   expect(ResolveShortcut(key)).toEqual({ _tag: "Act", action })
 })
@@ -64,8 +69,15 @@ it("reads plain keys as actions, steps or letters of a name", () => {
   expect(ResolveKey(press("KeyD", { key: "ก" }), false)).toEqual({ _tag: "Type", text: "ก" })
 })
 
-const list = { mode: ViewMode.LIST, count: 50, lane: 1, line: 10 }
-const icon = { mode: ViewMode.ICON, count: 10, lane: 4, line: 2 }
+const group = [
+  { label: "Folders", count: 5 },
+  { label: "Images", count: 5 }
+]
+const list = { mode: ViewMode.LIST, section: SectionOf({ lane: 1, rowCount: 50, group: [] }), page: 10 }
+const icon = { mode: ViewMode.ICON, section: SectionOf({ lane: 4, rowCount: 10, group: [] }), page: 2 }
+const grouped = { mode: ViewMode.ICON, section: SectionOf({ lane: 4, rowCount: 10, group }), page: 2 }
+const strip = { mode: ViewMode.GALLERY, section: SectionOf({ lane: null, rowCount: 10, group }), page: 3 }
+const none = { ...list, section: SectionOf({ lane: 1, rowCount: 0, group: [] }) }
 
 it.each([
   { name: "enters at the top", from: null, step: Step.DOWN, grid: list, to: 0 },
@@ -83,12 +95,13 @@ it.each([
   { name: "keeps the column on a page up", from: 6, step: Step.PAGE_UP, grid: icon, to: 2 },
   { name: "wraps to the next line", from: 3, step: Step.RIGHT, grid: icon, to: 4 },
   { name: "ends at the last icon", from: 9, step: Step.RIGHT, grid: icon, to: 9 },
-  { name: "goes nowhere in an empty folder", from: null, step: Step.DOWN, grid: { ...list, count: 0 }, to: undefined }
+  { name: "goes nowhere in an empty folder", from: null, step: Step.DOWN, grid: none, to: undefined },
+  { name: "crosses a header between icons", from: 4, step: Step.DOWN, grid: grouped, to: 5 },
+  { name: "goes sideways into the next group", from: 4, step: Step.RIGHT, grid: grouped, to: 5 },
+  { name: "goes along the strip", from: 4, step: Step.RIGHT, grid: strip, to: 5 },
+  { name: "takes up and down along the strip too", from: 4, step: Step.UP, grid: strip, to: 3 },
+  { name: "moves the strip by what is in sight", from: 8, step: Step.PAGE_DOWN, grid: strip, to: 9 },
+  { name: "stops at the start of the strip", from: 0, step: Step.LEFT, grid: strip, to: 0 }
 ])("$name", ({ from, grid, step, to }) => {
   expect(StepFrom(from, step, grid)).toBe(to)
-})
-
-it("counts whole icons per line, and at least one", () => {
-  expect(GridOf({ width: 500, height: 300 }, 116, 100)).toEqual({ lane: 4, line: 3 })
-  expect(GridOf({ width: 20, height: 0 }, 116, 100)).toEqual({ lane: 1, line: 1 })
 })

@@ -1,6 +1,6 @@
-import { ViewMode } from "@/client/config/finder.config"
 import { Action, ActionHint } from "@/client/config/keyboard.config"
 import { RowKind } from "@/shared/config/listing.config"
+import { ViewMode } from "@/shared/config/look.config"
 
 import { CanGo } from "./place.usecase"
 import { ChoiceCount, HasUnsafe, OnlyRow } from "./selection.usecase"
@@ -27,7 +27,8 @@ export const CanDo = (model: FinderModel, action: Action): boolean => {
     case Action.LOOK:
       return only !== undefined && only.addressable
     case Action.INFO:
-      return (only !== undefined && only.addressable) || (count === 0 && place !== undefined && place.prefix !== "")
+      // Open, it can always be closed. Several items and a whole bucket have facts too.
+      return model.info || (place !== undefined && (only?.addressable ?? true))
     case Action.DELETE:
     case Action.COPY:
       return safe
@@ -42,11 +43,14 @@ export const CanDo = (model: FinderModel, action: Action): boolean => {
       return mode !== ViewMode.LIST
     case Action.VIEW_COLUMN:
       return mode !== ViewMode.COLUMN
+    case Action.VIEW_GALLERY:
+      return mode !== ViewMode.GALLERY
     case Action.NEW_FOLDER:
     case Action.UPLOAD:
     case Action.REFRESH:
     case Action.SELECT_ALL:
     case Action.SEARCH:
+    case Action.VIEW_OPTION:
       return place !== undefined
     case Action.CLEAR:
       return true
@@ -78,7 +82,8 @@ const text = {
   [Action.NEW_FOLDER]: "New Folder",
   [Action.UPLOAD]: "Upload Files…",
   [Action.REFRESH]: "Refresh",
-  [Action.SELECT_ALL]: "Select All"
+  [Action.SELECT_ALL]: "Select All",
+  [Action.VIEW_OPTION]: "Show View Options"
 } as const satisfies Partial<Record<Action, string>>
 
 export interface MenuItem {
@@ -87,7 +92,10 @@ export interface MenuItem {
   readonly disabled: boolean
 }
 
-/** The right-click menu, in groups. It offers what fits the selection, or the folder when nothing is selected. */
+/**
+ * The right-click menu, in groups. It offers what fits the selection, or the folder when nothing is selected. The view
+ * puts Group By and Sort By before the last group of the folder's menu.
+ */
 export const MenuOf = (model: FinderModel): ReadonlyArray<ReadonlyArray<MenuItem>> => {
   const group: ReadonlyArray<ReadonlyArray<keyof typeof text>> =
     ChoiceCount(model.choice) > 0
@@ -98,8 +106,9 @@ export const MenuOf = (model: FinderModel): ReadonlyArray<ReadonlyArray<MenuItem
         ]
       : [
           [Action.NEW_FOLDER, Action.UPLOAD],
-          [Action.PASTE, Action.MOVE, Action.SELECT_ALL],
-          [Action.INFO, Action.REFRESH]
+          model.clipboard === null ? [Action.SELECT_ALL] : [Action.PASTE, Action.MOVE, Action.SELECT_ALL],
+          [Action.INFO, Action.REFRESH],
+          [Action.VIEW_OPTION]
         ]
   return group.map((action) => action.map((value) => ({ value, label: text[value], disabled: !CanDo(model, value) })))
 }

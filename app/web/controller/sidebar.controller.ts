@@ -119,7 +119,7 @@ const RemoteGroup = Html.component(BucketListLogic, {
                 .dropTarget({ accepts: [DragType] })
                 .on("dragenter", Local.Hovered({ bucket: bucketName }))
                 .on("dragleave", Local.Hovered({ bucket: null }))
-                .on("drop", FinderMessage.DroppedRow({ target: location, copy: false }))
+                .on("drop", FinderMessage.DroppedRow({ target: location }))
                 .children(GlyphIcon(h, Glyph.BUCKET), h.span.class("cut").children(bucketName))
             )
           })

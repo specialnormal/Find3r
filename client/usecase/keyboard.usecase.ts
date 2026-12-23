@@ -1,7 +1,9 @@
 import { Schema } from "effect"
 
-import { ViewMode } from "@/client/config/finder.config"
 import { Action, CommandKey, OptionKey, PlainKey, Step, StepKey } from "@/client/config/keyboard.config"
+import { ViewMode } from "@/shared/config/look.config"
+
+import { RowBeside, type Section } from "./section.usecase"
 
 export interface KeyPress {
   readonly key: string
@@ -61,41 +63,39 @@ export const ResolveKey = (press: KeyPress, typing: boolean): Intent | undefined
 
 export interface Grid {
   readonly mode: ViewMode
-  readonly count: number
-  /** Icons per line. 1 in the other views. */
-  readonly lane: number
-  /** Lines that fit on screen. */
-  readonly line: number
+  readonly section: Section
+  /** Lines on a screen, or items of the gallery's strip. */
+  readonly page: number
 }
 
 /** The offset a step leads to, or undefined when it leads nowhere. Without a cursor, any step enters the list. */
-export const StepFrom = (cursor: number | null, step: Step, grid: Grid): number | undefined => {
-  const last = grid.count - 1
+export const StepFrom = (cursor: number | null, step: Step, { mode, page, section }: Grid): number | undefined => {
+  const last = section.rowCount - 1
   if (last < 0) return
   const sideways = step === Step.LEFT || step === Step.RIGHT
-  if (sideways && grid.mode !== ViewMode.ICON) return
+  if (sideways && (mode === ViewMode.LIST || mode === ViewMode.COLUMN)) return
   const back = step === Step.UP || step === Step.PAGE_UP || step === Step.LAST
   if (cursor === null) return back ? last : 0
-  const by = {
-    [Step.UP]: -grid.lane,
-    [Step.DOWN]: grid.lane,
-    [Step.LEFT]: -1,
-    [Step.RIGHT]: 1,
-    [Step.FIRST]: -cursor,
-    [Step.LAST]: last - cursor,
-    [Step.PAGE_UP]: -grid.lane * grid.line,
-    [Step.PAGE_DOWN]: grid.lane * grid.line
-  }[step]
-  const next = cursor + by
-  // One line up from the top line stays put; a page lands on the edge.
-  if (next < 0) return step === Step.PAGE_UP ? cursor % grid.lane : cursor
-  if (next <= last) return next
-  const lower = Math.floor(last / grid.lane) > Math.floor(cursor / grid.lane)
-  return step !== Step.RIGHT && lower ? last : cursor
+  const from = Math.min(cursor, last)
+  const along = (by: number) => Math.min(Math.max(from + by, 0), last)
+  // The strip has one line, so what is a line elsewhere is an item there.
+  const across = (by: number) => (section.lane === null ? along(by) : RowBeside(section, from, by))
+  switch (step) {
+    case Step.UP:
+      return across(-1)
+    case Step.DOWN:
+      return across(1)
+    case Step.LEFT:
+      return along(-1)
+    case Step.RIGHT:
+      return along(1)
+    case Step.FIRST:
+      return 0
+    case Step.LAST:
+      return last
+    case Step.PAGE_UP:
+      return across(-page)
+    case Step.PAGE_DOWN:
+      return across(page)
+  }
 }
-
-/** Icons per line and lines per screen for a view of this size, matching how the icon view lays them out. */
-export const GridOf = (view: { readonly width: number; readonly height: number }, cell: number, line: number) => ({
-  lane: Math.max(Math.floor(view.width / cell), 1),
-  line: Math.max(Math.floor(view.height / line), 1)
-})

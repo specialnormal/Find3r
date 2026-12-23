@@ -4,7 +4,7 @@ import { Html } from "effect/ui/html"
 import { SearchScope } from "@/client/config/finder.config"
 import { Action } from "@/client/config/keyboard.config"
 import { Finder } from "@/client/usecase/finder.usecase"
-import { PartialOf, StatusText } from "@/client/usecase/format.usecase"
+import { LaterText, PartialOf, StatusText } from "@/client/usecase/format.usecase"
 import { PlaceName, Trail } from "@/client/usecase/place.usecase"
 import { ActivePane, ActivePlace, FinderMessage } from "@/client/usecase/state.usecase"
 import { NoticeOf } from "@/client/usecase/status.usecase"
@@ -59,7 +59,7 @@ export const Footer = Html.component({
                     })
                     .on("click", FinderMessage.ChosePlace({ location: step }))
                     .dropTarget({ accepts: [DragType] })
-                    .on("drop", FinderMessage.DroppedRow({ target: step, copy: false }))
+                    .on("drop", FinderMessage.DroppedRow({ target: step }))
                     .children(
                       at === 0 ? GlyphIcon(h, Glyph.BUCKET) : KindIcon(h, "folder"),
                       h.span.class("cut").children(PlaceName(step))
@@ -71,7 +71,10 @@ export const Footer = Html.component({
         h.span
           .class("status-side")
           .children(
-            !online && h.span.class("offline").attrs({ role: "status" }).children(h.span.class("dot"), "Reconnecting…")
+            !online && [
+              h.span.class("offline").attrs({ role: "status" }).children(h.span.class("dot"), "Reconnecting…"),
+              link("Try Now", FinderMessage.AskedReconnect())
+            ]
           ),
         h.span
           .class("status-main")
@@ -79,6 +82,7 @@ export const Footer = Html.component({
           .children(
             h.span.class("cut").children(pane ? StatusText(pane, choice) : ""),
             part?.partial && h.span.class("tag").children("Partial"),
+            part?.later && h.span.class("cut", "later").attrs({ title: LaterText }).children(LaterText),
             part?.more && link("Load More", FinderMessage.AskedMore()),
             part?.retry && link("Try Again", FinderMessage.Acted({ action: Action.REFRESH })),
             part?.search &&

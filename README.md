@@ -3,7 +3,7 @@
 <img src="deploy/icon.svg" width="128" alt="The icon of Find3r: a 3 made of three folders">
 
 A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native macOS app.
-The [specification](plan/spec/finder/spec.md) defines the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
+The [specification](plan/spec/finder/spec.md) and its [views](plan/spec/finder/view.md) define the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
 [RULES.md](RULES.md) gives the reasons.
 
 ![A bucket in column view, with a folder, its files and the details of the selected one](docs/screenshot/column.png)
@@ -110,6 +110,8 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | Script | Does |
 |---|---|
 | `bun run frame` | Rewrites the golden RPC frames after an intended contract change. Review the diff. |
+| `bun run parity` | Records the parity scenarios again after an intended change. Review the diff. |
+| `bun run check:parity` | Plays every feature in the web app and in the Mac app, and compares what is seen. Needs macOS and Rust. |
 | `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
@@ -159,12 +161,24 @@ Find3r then answers on <http://127.0.0.1:8080>. `FIND3R_BIND=0.0.0.0:8080` opens
 and `FIND3R_ORIGIN` for anything but a trusted one. The proxy must keep the `Host` header when no origin is set.
 All state is in the volume at `/data`, which must belong to uid 1000 when it is a bind mount.
 
-## Use the web app
+## Use Find3r
 
-The keys are Finder's. On Windows and Linux, Control stands in for ⌘. A browser keeps some shortcuts for itself, so
-each one also works with ⌥ (Alt) in place of ⌘.
+Both apps show a folder as icons, list, columns or gallery, grouped by name, kind, date modified or size, and sorted by
+the same fields in either direction. The three menus are in the toolbar, and in the menu of an empty spot. View Options
+(⌘J) has the rest. Info follows the selection. The Mac app and the browser remember this look for all folders.
 
-| Keys | Or | Does |
+Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
+your provider. The other views read a file only when you ask.
+
+Drag rows onto a folder, a column, a bucket or a step of the path. Within a bucket this moves them, to another bucket it
+copies them, and ⌥ always copies. Find3r says which before you let go, and asks before it starts.
+
+The two apps do the same things apart from [a short list](shared/config/feature.config.ts), with a reason for each.
+
+The keys are Finder's, and the same in both apps. In a browser on Windows and Linux, Control stands in for ⌘. A browser
+keeps some shortcuts for itself, so there each one also works with ⌥ (Alt) in place of ⌘.
+
+| Keys | Or, in a browser | Does |
 |---|---|---|
 | Arrows, Home, End, Page Up, Page Down | | Move the selection; with ⇧ extend it |
 | Letters | | Jump to a name |
@@ -173,7 +187,9 @@ each one also works with ⌥ (Alt) in place of ⌘.
 | ⌘↓, ⌘O | ⌥↓, ⌥O | Open |
 | ⌘↑ | ⌥↑ | Enclosing folder |
 | ⌘[ and ⌘] | ⌥← and ⌥→ | Back and forward |
-| ⌘1, ⌘2, ⌘3 | ⌥1, ⌥2, ⌥3 | Icons, list, columns |
+| ⌘1, ⌘2, ⌘3, ⌘4 | ⌥1, ⌥2, ⌥3, ⌥4 | Icons, list, columns, gallery |
+| ← and → | | In columns, between folders |
+| ⌘J | ⌥J | View Options |
 | ⌘I | ⌥I | Get Info |
 | ⇧⌘N | ⌥N | New folder |
 | ⌘C, ⌘V | ⌥C, ⌥V | Copy, paste |
@@ -182,7 +198,7 @@ each one also works with ⌥ (Alt) in place of ⌘.
 | ⌘A, ⌘F, ⌘R | ⌥A, ⌥F, ⌥R | Select all, search, refresh |
 | Escape | | Clear the selection or close |
 
-Drop files on the window or on a folder to upload them. A dropped folder is not expanded; browsers hand over files only.
+Drop files on the window or on a folder to upload them. The Mac app also takes folders; browsers hand over files only.
 
 ## Configure the server
 

@@ -11,7 +11,7 @@
     "test": "vitest run",
     "test:live": "bunx --bun vitest run --config vitest.live.config.ts",
     "frame": "bun cmd/frame.bun.ts",
-    "parity": "bun cmd/parity.bun.ts && oxfmt app/parity",
+    "parity": "bun cmd/parity.bun.ts",
     "build:web": "bun cmd/build-web.bun.ts",
     "build:gpui": "bash deploy/gpui.sh",
     "pack:mac": "bash deploy/mac.sh",

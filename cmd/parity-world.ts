@@ -1,4 +1,4 @@
-import { DateTime, Effect, Layer, Option, Redacted } from "effect"
+import { DateTime, Effect, Layer, Option, Redacted, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
@@ -11,7 +11,7 @@ import { ListingUsecase, ListingUsecaseLayer } from "@/server/usecase/listing.us
 import { GroupField, ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider, RemoteState } from "@/shared/config/remote.config"
 import { BucketName, DisplayKey, EncodeKey, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
-import { ListingTarget } from "@/shared/dto/listing.dto"
+import { ListingTarget, type Arrangement, type Listing } from "@/shared/dto/listing.dto"
 import type { Location, Row } from "@/shared/dto/object.dto"
 import { RemoteId, type Remote } from "@/shared/dto/remote.dto"
 
@@ -112,7 +112,11 @@ const slow = ["B.txt", "a10.txt", "a2.txt", "c.jpg", "d/one.txt", "e.pdf"].map((
 )
 const everyPhoto = [...photo, ...trip, ...look, ...many, ...slow, item("void/", 0, day)]
 const archive = [item("keep.txt", 7, day), item("old/box.txt", 8, day)]
-const paper = [item("plan.txt", 9, day)]
+/** One more than a selection may name, so that Select All has to freeze it. */
+const bulk = Array.from({ length: ListingLimit.SELECTION + 1 }, (_, index) =>
+  item(`bulk/${String(index + 1).padStart(4, "0")}.txt`, 1, day)
+)
+const paper = [item("plan.txt", 9, day), ...bulk]
 
 const locationOf = (remoteId: RemoteId, bucket: BucketName, prefix = ""): Location => ({
   remoteId,
@@ -120,6 +124,7 @@ const locationOf = (remoteId: RemoteId, bucket: BucketName, prefix = ""): Locati
   prefix: FolderPrefix.make(prefix)
 })
 export const PhotoFolder = (prefix = "") => locationOf(Home, Bucket.PHOTO, prefix)
+export const BulkFolder = locationOf(Office, Bucket.PAPER, "bulk/")
 const folder = (location: Location) => ListingTarget.cases.Folder.make({ location })
 
 interface Place {
@@ -130,6 +135,8 @@ interface Stage {
   readonly phase: ListingPhase
   /** What the bucket holds as far as it was read. */
   readonly item: ReadonlyArray<Item>
+  /** Recorded by name and without groups only, because every order of so many rows would fill the file. */
+  readonly plain?: true
 }
 const whole = (item: ReadonlyArray<Item>): readonly [Stage] => [{ phase: ListingPhase.COMPLETE, item }]
 const photoAt = (prefix: string): Place => ({ target: folder(PhotoFolder(prefix)), stage: whole(everyPhoto) })
@@ -157,13 +164,14 @@ const place: ReadonlyArray<Place> = [
   },
   { target: folder(locationOf(Home, Bucket.ARCHIVE)), stage: whole(archive) },
   { target: folder(locationOf(Home, Bucket.ARCHIVE, "old/")), stage: whole(archive) },
-  { target: folder(locationOf(Office, Bucket.PAPER)), stage: whole(paper) }
+  { target: folder(locationOf(Office, Bucket.PAPER)), stage: whole(paper) },
+  { target: folder(BulkFolder), stage: [{ phase: ListingPhase.COMPLETE, item: paper, plain: true }] }
 ]
 
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const epochOf = ({ modified }: Item) => Date.parse(`${modified.replace(" ", "T")}:00+07:00`)
 
-/** Reads every listing to its end, or stops for good after the first page. */
+/** Reads every listing to its end, or gives everything in one page and never says that it was the last. */
 const listingLayer = (endless: boolean) =>
   ListingUsecaseLayer.pipe(
     Layer.provide(
@@ -175,7 +183,19 @@ const listingLayer = (endless: boolean) =>
                 ...real,
                 page: (connection, input) =>
                   input.cursor === undefined
-                    ? Effect.map(real.page(connection, input), (page) => ({ ...page, cursor: Option.some("more") }))
+                    ? Stream.paginate(Option.none<string>(), (cursor) =>
+                        Effect.map(
+                          real.page(connection, Option.isSome(cursor) ? { ...input, cursor: cursor.value } : input),
+                          (page) => [[page], Option.map(page.cursor, Option.some)] as const
+                        )
+                      ).pipe(
+                        Stream.runCollect,
+                        Effect.map((page) => ({
+                          folder: page.flatMap((one) => one.folder),
+                          object: page.flatMap((one) => one.object),
+                          cursor: Option.some("more")
+                        }))
+                      )
                     : Effect.never
               })
             )
@@ -202,7 +222,7 @@ const every = Object.values(SortField).flatMap((field) =>
     Object.values(GroupField).map((group) => ({ field, order, group, filter: "" }))
   )
 )
-const [first] = every
+const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, group: GroupField.NONE, filter: "" }
 
 /** Bun and Node.js write a date in different ways, and a recording must not depend on who made it. */
 const plain = (row: Row): Row => {
@@ -212,34 +232,46 @@ const plain = (row: Row): Row => {
   return { ...row, modified: { epoch, label } }
 }
 
-const window = Effect.fnUntraced(function* (arrangement: (typeof every)[number], target: ListingTarget) {
+const readRow = Effect.fnUntraced(function* (opened: Listing) {
   const listing = yield* ListingUsecase
-  const opened = yield* listing.open({ target, arrangement })
-  const { row } = yield* listing.window({ ...opened, offset: 0, limit: ListingLimit.WINDOW })
-  return { opened, row: row.map(plain) }
+  const { listingId, revision, rowCount } = opened
+  const start = Array.from({ length: Math.ceil(rowCount / ListingLimit.WINDOW) }, (_, at) => at * ListingLimit.WINDOW)
+  const window = yield* Effect.forEach(start, (offset) =>
+    listing.window({ listingId, revision, offset, limit: ListingLimit.WINDOW })
+  )
+  return window.flatMap(({ row }) => row.map(plain))
+})
+
+/** Opens a listing and waits until all of it is there. */
+const openWhole = Effect.fnUntraced(function* (arrangement: Arrangement, target: ListingTarget) {
+  const listing = yield* ListingUsecase
+  const { listingId } = yield* listing.open({ target, arrangement })
+  return yield* listing.watch({ listingId }).pipe(
+    Stream.takeUntil(({ complete }) => complete),
+    Stream.runLast,
+    Effect.flatMap(Effect.fromOption)
+  )
 })
 
 /** What the real `ListingUsecase` shows of one stage, in the provider's order and in every arrangement. */
-const recordStage = Effect.fnUntraced(function* (target: ListingTarget, { item, phase }: Stage) {
+const recordStage = Effect.fnUntraced(function* (target: ListingTarget, { item, phase, plain: short }: Stage) {
   const unsorted = Effect.gen(function* () {
     yield* seed(target, item)
-    if (!first) return []
-    const { row } = yield* window(first, target)
-    return row
+    return yield* readRow(yield* (yield* ListingUsecase).open({ target, arrangement: byName }))
   })
   const row = yield* Effect.provide(Effect.scoped(unsorted), listingLayer(true))
   if (phase === ListingPhase.LOADING) return { phase, row, arrangement: [] }
   const offsetOf = new Map(row.map(({ key }, offset) => [key, offset]))
   const sorted = Effect.gen(function* () {
     yield* seed(target, item)
-    return yield* Effect.forEach(every, (arrangement) =>
-      Effect.map(window(arrangement, target), ({ opened, row: ordered }) => ({
-        field: arrangement.field,
-        order: arrangement.order,
-        group: arrangement.group,
-        offset: ordered.flatMap(({ key }) => offsetOf.get(key) ?? []),
-        span: opened.group
-      }))
+    return yield* Effect.forEach(
+      short ? [byName] : every,
+      Effect.fnUntraced(function* (arrangement) {
+        const opened = yield* openWhole(arrangement, target)
+        const { field, group, order } = arrangement
+        const offset = (yield* readRow(opened)).flatMap(({ key }) => offsetOf.get(key) ?? [])
+        return { field, order, group, offset, span: opened.group }
+      })
     )
   })
   return { phase, row, arrangement: yield* Effect.provide(Effect.scoped(sorted), listingLayer(false)) }
@@ -287,7 +319,8 @@ export const RecordWorld = Effect.gen(function* () {
     object: [
       ...everyPhoto.filter(({ key }) => !key.endsWith("/")).map((one) => previewOf(PhotoFolder(), one)),
       ...archive.map((one) => previewOf(locationOf(Home, Bucket.ARCHIVE), one)),
-      ...paper.map((one) => previewOf(locationOf(Office, Bucket.PAPER), one))
+      // Nobody looks into the long folder.
+      ...paper.filter((one) => !bulk.includes(one)).map((one) => previewOf(locationOf(Office, Bucket.PAPER), one))
     ],
     report: [{ job: "old-trip", item: ["old-trip/lost.txt", "old-trip/locked.txt"] }]
   }

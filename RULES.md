@@ -234,6 +234,45 @@ A freeze takes exactly the rows it was asked for, at that revision, and answers 
 end of what is loaded, so the range may be shorter than the request, and a client must highlight the answer.
 See [Listing](plan/spec/finder/spec.md#listing).
 
+A listing is sorted whenever loading rests: complete, paused, full, crowded or failed. While it loads it is in the
+provider's order and has no groups. One predicate says so for every caller, because two of them once disagreed.
+
+The server makes the groups, since a client holds windows of rows and cannot count. Offsets count rows and never
+headers, so ranges, freezes and jobs do not know that groups exist. Groups travel with the revision, but labels such as
+"Today" may change at midnight under the same one: a new revision would drop the user's selection. So no client may
+remember groups by revision alone. [`media.usecase.ts`](server/usecase/media.usecase.ts) alone knows kinds and their
+groups.
+
+## Views
+
+Settled in [view.md](plan/spec/finder/view.md); the Mac's own reasons are in its [RULES.md](app/desktop/gpui/RULES.md).
+
+- Each folder on screen is a pane with its own listing. The window has one selection, owned by the active pane, so an
+  action can never reach rows of two folders. Entering another pane clears it and releases its manifest.
+- At most eight listings are open, and all are watched: one that nobody watches neither loads nor hears of changes. The
+  farthest from the active pane closes first and opens again when it is entered.
+- A child folder opens after 150 ms of rest, or at once on a click. Without the rest, holding an arrow key would list
+  every folder on the way.
+- One pure function in each app maps rows and headers to lines. Both are tested against
+  [`section.json`](app/parity/section.json), and neither walks over all rows.
+- A look holds for all folders. Every part of it is decoded by itself, and a bad one gives its default: a remembered
+  look must never stop the app from starting. It holds no filter, no selection and no secret.
+
+## Previews
+
+The server decides how much of an object is read, after a HEAD and before the read, on RPC and HTTP alike. Only the
+gallery reads without being asked, so it has the smallest limits. A cut copy has a slot of its own, so another app is
+never given one. The gallery's strip shows icons by kind and reads nothing.
+
+## Parity
+
+Two apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person
+does and what is then seen, both real interfaces play it, and `bun run check:parity` alone judges. Orders and groups in it
+are recorded from the real `ListingUsecase`. In both apps every command must name its feature or the code does not
+compile, and a feature without a scenario fails. A difference is declared in
+[`feature.config.ts`](shared/config/feature.config.ts) with a reason, and must fail in exactly the declared way: a gap
+that has been closed fails too. The check needs a Mac, so a person runs it. Vitest plays the web half every time.
+
 ## Secrets
 
 Credentials are redacted in memory, sealed on disk and bound to the remote's id and endpoint. No response schema has

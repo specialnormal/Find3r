@@ -58,6 +58,7 @@ export const Feature = {
   UPLOAD_RESELECT: "upload-reselect",
   DOWNLOAD: "download",
   DOWNLOAD_FOLDER: "download-folder",
+  /** Downloading a frozen selection: more rows than `ListingLimit.SELECTION`, which only the server can name. */
   DOWNLOAD_ALL: "download-all",
 
   // Looking at something
@@ -102,7 +103,10 @@ export const FeatureGap = {
     [Feature.BUCKET_RELOAD]: { miss: "reload-bucket", reason: "Reloading the page reads the buckets again." },
     [Feature.UPLOAD_FOLDER]: { miss: "upload-folder", reason: "Browsers hand over files, not folders." },
     [Feature.DOWNLOAD_FOLDER]: { miss: "download", reason: "A browser saves one file at a time." },
-    [Feature.DOWNLOAD_ALL]: { miss: "download", reason: "A browser saves one file at a time." },
+    [Feature.DOWNLOAD_ALL]: {
+      miss: "download",
+      reason: "A browser saves one file at a time, and only the server can name the files of a frozen selection."
+    },
     [Feature.IMAGE_GUARD]: { miss: "preview", reason: "A browser decodes an image before it tells its dimensions." },
     [Feature.WINDOW]: { miss: "quit", reason: "The window belongs to the browser." }
   },
