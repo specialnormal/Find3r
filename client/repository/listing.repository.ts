@@ -1,4 +1,4 @@
-import { Context, Effect, Exit, Fiber, Layer, Option, type Stream } from "effect"
+import { Context, Effect, Fiber, Layer, type Stream } from "effect"
 import { Command, UiRpc } from "effect/ui"
 
 import { FinderClient } from "@/client/adapter/finder.adapter"
@@ -52,7 +52,8 @@ const freeze = UiRpc.schemas({ group: WebRpc, tag: "SelectionFreeze" })
 
 /**
  * Only the answer names what the server keeps, so a freeze that nobody wants any more is waited for a little longer and
- * then freed. The next one starts after that: there is never more than one.
+ * then freed. The next one starts after that: there is never more than one. The limit covers the release as well, since
+ * the server lets go of what nobody uses by itself.
  */
 export class FreezeSelection extends Command.Service<FreezeSelection>()("find3r/FreezeSelection", {
   args: freeze.args,
@@ -64,15 +65,13 @@ export class FreezeSelection extends Command.Service<FreezeSelection>()("find3r/
     Effect.map(FinderClient, (client) => {
       const drop = (asked: Fiber.Fiber<Manifest, unknown>) =>
         Effect.raceFirst(
-          Effect.interruptible(Effect.asSome(Effect.exit(Fiber.join(asked)))),
-          Effect.interruptible(Effect.as(Effect.sleep(LateMillis), Option.none()))
-        ).pipe(
-          Effect.flatMap((late) =>
-            Option.isSome(late) && Exit.isSuccess(late.value)
-              ? Effect.ignore(client.SelectionRelease({ manifestId: late.value.value.manifestId }))
-              : Fiber.interrupt(asked)
-          )
-        )
+          Effect.interruptible(
+            Effect.ignore(
+              Effect.flatMap(Fiber.join(asked), ({ manifestId }) => client.SelectionRelease({ manifestId }))
+            )
+          ),
+          Effect.interruptible(Effect.sleep(LateMillis))
+        ).pipe(Effect.andThen(Fiber.interrupt(asked)))
       return (args) =>
         Effect.uninterruptibleMask((restore) =>
           Effect.flatMap(Effect.forkChild(restore(UiRpc.wrap(client.SelectionFreeze(args)))), (asked) =>

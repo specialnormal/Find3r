@@ -40,7 +40,7 @@ export const CheckConfig = {
 } as const
 /** How long the server may take to say which rows a key or Select All chooses. */
 export const PickMillis = 10_000
-/** How long a frozen selection that nobody wants any more is waited for, to free what the server keeps for it. */
+/** How long a frozen selection that nobody wants any more may take, with the release of what the server keeps for it. */
 export const LateMillis = 2_000
 
 export const StoreName = {
