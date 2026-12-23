@@ -8,7 +8,7 @@ import { Effect, Layer, Logger, Option, Stream } from "effect"
 import { Disk } from "@/server/adapter/disk.adapter"
 import { DiskBunLayer } from "@/server/adapter/disk.bun.adapter"
 import { DiskSuite } from "@/server/adapter/disk.suite.adapter"
-import { File } from "@/server/adapter/file.adapter"
+import { File, FileReason } from "@/server/adapter/file.adapter"
 import { FileBunFrom, FileFrom } from "@/server/adapter/file.bun.adapter"
 import { FileSuite } from "@/server/adapter/file.suite.adapter"
 import { HostBun } from "@/server/adapter/host.bun.adapter"
@@ -132,6 +132,21 @@ it.effect("closes a data directory that was open to others", () =>
     // The user chose the folder itself, and this file is not ours.
     yield* expectOpen(directory, ".", "755")
     yield* expectOpen(directory, "note.txt", "644")
+  }).pipe(Effect.scoped)
+)
+
+// SQLite would open such a file for reading only, and then its exclusive lock keeps nobody out.
+it.effect("does not start over a lock file that it may not write", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const path = join(directory, DataPath.LOCK)
+    yield* Effect.promise(() => fs.writeFile(path, "", { mode: 0o400 }))
+    if (process.getuid?.() === 0) return
+    const lock = Effect.flatMap(File, (file) => file.lock).pipe(Effect.scoped, Effect.provide(FileBunFrom(directory)))
+    expect(yield* Effect.flip(lock)).toMatchObject({ reason: FileReason.WRITE, name: DataPath.LOCK })
+    // It starts once the file is writable, so the failure has left nothing behind.
+    yield* Effect.promise(() => fs.chmod(path, 0o600))
+    yield* lock
   }).pipe(Effect.scoped)
 )
 

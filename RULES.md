@@ -375,7 +375,8 @@ The desktop app keeps it in `~/Library/Application Support/Find3r` or in `%LOCAL
 without the key, and the lock would not hold there.
 
 The lock is one the kernel drops when its process dies, taken through
-[SQLite](server/adapter/file.bun.adapter.ts). A file with a process id cannot be judged stale in a container, where
+[SQLite](server/adapter/file.bun.adapter.ts), which must be able to write the file: on one it may only read, its
+exclusive lock keeps nobody out. A file with a process id cannot be judged stale in a container, where
 every id is 1. Everything in the directory is private from its first byte, whatever the umask or the folder above says.
 Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
 `master.key` that another user owns cannot be closed. Find3r starts all the same, because refusing would lock people out
@@ -443,7 +444,9 @@ systems are tested on any machine.
   would get a name, and looks for collisions last, since two names may become one. The user is told with
   `JobNotice.NAME_FITTED` before the start.
 - **NTFS folds other names than APFS**: letter by letter, no Unicode forms, and `ß`, the final sigma and the dotless i
-  are letters of their own. The suite asks the real disk about each pair.
+  are letters of their own. The suite asks the real disk about each pair. On a disk
+  that tells `A` from `a`, as on Linux and some Macs, the rule groups more than it must. That costs a question, while a
+  pair it missed would cost a file.
 - **Windows moves nothing over a file that is open or read-only.** A virus scanner opens every new file for a moment, so
   a refused move is tried again for about a second, and the file is compared with what the user saw before each try. A
   file that stays open is `denied`. The wait uses the real clock, because the live suites run on a test clock, on which
