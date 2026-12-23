@@ -525,6 +525,8 @@ fn every_conflict_means_those_of_the_job_it_was_ticked_for(cx: &mut TestAppConte
 #[gpui::test]
 fn a_download_asks_again_when_the_local_file_changed(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
+    // On a busy Mac the download would otherwise end before it is asked anything.
+    stage.steer("Freeze", json!(true));
     // The file has the same size and time again, so only the id says that it was replaced.
     let question = |id: &str| {
         json!({"questionId":id,"item":0,"name":"sunset.jpg","sourceSize":812,"targetSize":10,
@@ -545,6 +547,7 @@ fn a_download_asks_again_when_the_local_file_changed(cx: &mut TestAppContext) {
     stage.until("the download", |finder| finder.board.active() == 1);
     let id = stage.read(|finder| finder.board.job()[0].job_id.clone());
     stage.steer("Question", json!({"jobId":id,"conflict":question("first")}));
+    stage.steer("Freeze", json!(false));
     stage.asking(&id);
     stage.steer("Stall", json!("JobResolve"));
     stage.press("every-0");
