@@ -1,0 +1,139 @@
+# TEMPORARY: proves on a real Windows what the Windows port rests on, before it is written. Nothing here is released.
+# It goes away with cmd/windows-trial*. Every proof is a step of its own and reports for itself, so one run tells all.
+name: Windows trial
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  RUST: 1.100.1
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  proof:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feat/windows-trial'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      # Git for Windows would turn the recorded frames into CRLF files.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: prepare
+        continue-on-error: true
+        uses: ./.github/actions/prepare
+      - if: steps.prepare.outcome == 'failure'
+        name: Install the packages without their scripts
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force .eval/windows-trial | Out-Null
+          Add-Content .eval/windows-trial/result.txt "FAIL P0-prepare: bun install --frozen-lockfile failed, see the step"
+          bun install --frozen-lockfile --ignore-scripts
+      - name: Rust
+        continue-on-error: true
+        run: |
+          rustup toolchain install $env:RUST --profile minimal --no-self-update
+          rustup default $env:RUST
+      - name: P1 toolchain
+        continue-on-error: true
+        run: bun cmd/windows-trial-run.bun.ts toolchain
+      - name: P5 Credential Manager, access lists, disk
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bun cmd/windows-trial-run.bun.ts system
+      - name: P5b the same lists through Get-Acl
+        continue-on-error: true
+        timeout-minutes: 5
+        run: bun cmd/windows-trial-run.bun.ts access
+      - name: P4 compiled helper
+        continue-on-error: true
+        timeout-minutes: 15
+        run: bun cmd/windows-trial-run.bun.ts helper
+      - name: P2 release build
+        continue-on-error: true
+        timeout-minutes: 50
+        run: bun cmd/windows-trial-run.bun.ts build
+      - name: P6 real window
+        continue-on-error: true
+        timeout-minutes: 12
+        run: bun cmd/windows-trial-run.bun.ts windows
+      - name: P7 sizes and time
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bun cmd/windows-trial-run.bun.ts size
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-trial
+          path: .eval/windows-trial
+          include-hidden-files: true
+          overwrite: true
+      - if: always()
+        name: Judge the required proofs
+        run: bun cmd/windows-trial-run.bun.ts judge
+
+  # What no decision waits for, on a machine of its own so that the proofs come sooner.
+  extra:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feat/windows-trial'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: prepare
+        continue-on-error: true
+        uses: ./.github/actions/prepare
+      - if: steps.prepare.outcome == 'failure'
+        continue-on-error: true
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Rust
+        continue-on-error: true
+        run: |
+          rustup toolchain install $env:RUST --profile minimal --no-self-update
+          rustup default $env:RUST
+      - name: P1 toolchain
+        continue-on-error: true
+        run: bun cmd/windows-trial-run.bun.ts toolchain
+      - name: P3 cargo test
+        continue-on-error: true
+        timeout-minutes: 50
+        run: bun cmd/windows-trial-run.bun.ts test
+      - name: P2 static C runtime, and its window
+        continue-on-error: true
+        timeout-minutes: 50
+        run: bun cmd/windows-trial-run.bun.ts build-static
+      - name: TypeScript suites
+        continue-on-error: true
+        timeout-minutes: 25
+        run: bun cmd/windows-trial-run.bun.ts suite
+      - name: P7 sizes and time
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bun cmd/windows-trial-run.bun.ts size
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-trial-extra
+          path: .eval/windows-trial
+          include-hidden-files: true
+          overwrite: true
+      - if: always()
+        name: Every result
+        run: Get-Content .eval/windows-trial/result.txt
