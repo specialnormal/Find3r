@@ -10,8 +10,8 @@ import { ActivePane, ActivePlace, FinderMessage } from "@/client/usecase/state.u
 import { NoticeOf } from "@/client/usecase/status.usecase"
 import { RemoteState } from "@/shared/config/remote.config"
 
-import { DragType } from "../config/view.config"
 import { Glyph, GlyphIcon, KindIcon } from "./icon.controller"
+import { LetGo, TakenBy } from "./row.controller"
 
 /** Path bar and status bar. */
 export const Footer = Html.component({
@@ -58,8 +58,8 @@ export const Footer = Html.component({
                       "aria-current": at === trail.length - 1 ? "location" : "false"
                     })
                     .on("click", FinderMessage.ChosePlace({ location: step }))
-                    .dropTarget({ accepts: [DragType] })
-                    .on("drop", FinderMessage.DroppedRow({ target: step }))
+                    .dropTarget({ accepts: TakenBy(finder.carry, step) })
+                    .on("drop", ({ data }) => LetGo(step, data))
                     .children(
                       at === 0 ? GlyphIcon(h, Glyph.BUCKET) : KindIcon(h, "folder"),
                       h.span.class("cut").children(PlaceName(step))

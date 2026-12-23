@@ -43,6 +43,8 @@ const fill = (field: Field, text: string) => cases.Fill.make({ field, text })
 const go = (spot: Spot, name: string) => cases.ClickPlace.make({ spot, name })
 const drag = (row: string, spot: Spot, name: string, ...hold: ReadonlyArray<Hold>) =>
   cases.Drag.make({ row: [row], onto: { spot, name }, ...(hold.length > 0 ? { hold } : {}) })
+/** Ticks an item and does not wait for the rows. */
+const flick = (menu: Choice, item: string) => cases.Choose.make({ menu, item, quick: true })
 const submit = cases.Submit.make({})
 const agree = cases.Agree.make({})
 /** Longer than any pause before a folder opens, a preview is fetched or a filter is sent. */
@@ -156,11 +158,58 @@ const dragScene = (): ReadonlyArray<Scenario> => {
     ),
     scene(
       Feature.DRAG_ROW,
+      "drags the row under the mouse and not the selected one when Option was down before",
+      startIn("trip/"),
+      then(
+        [
+          click("sun.jpg"),
+          cases.Drag.make({
+            row: ["log.txt"],
+            onto: { spot: Spot.ROW, name: "day" },
+            hold: [Hold.OPTION],
+            early: true
+          }),
+          agree
+        ],
+        one(Act.COPY, "photo/trip/log.txt", "photo/trip/day/")
+      )
+    ),
+    scene(
+      Feature.DRAG_ROW,
       "moves what is dragged onto another column",
       startIn("", { view: ViewMode.COLUMN }),
       then([click("trip"), rest, drag("sun.jpg", Spot.COLUMN, "photo"), agree], one(Act.MOVE, sun, "photo/"))
     )
   ]
+}
+
+/** With nothing selected, an arrow begins at the end it comes from. */
+const arrowScene = (world: World): ReadonlyArray<Scenario> => {
+  const name = nameOf(FolderLine(world, ""))
+  const [first = "", last = ""] = [name[0], name.at(-1)]
+  const nothing = key(Key.ESCAPE)
+  return Object.values(ViewMode).map((view) => {
+    const step = (at: Key, ...row: ReadonlyArray<string>): readonly [Step, Step] => [
+      then([nothing], { selection: [] }),
+      then([key(at)], { selection: row })
+    ]
+    const side = {
+      [ViewMode.ICON]: [...step(Key.RIGHT, first), ...step(Key.LEFT, last)],
+      // A list has nothing beside a row.
+      [ViewMode.LIST]: [...step(Key.RIGHT), ...step(Key.LEFT)],
+      // Left goes to the column before, which on the Mac is the list of buckets.
+      [ViewMode.COLUMN]: step(Key.RIGHT, first),
+      [ViewMode.GALLERY]: [...step(Key.RIGHT, first), ...step(Key.LEFT, last)]
+    }[view]
+    return scene(
+      Feature.SELECT,
+      `begins at the first or the last item when nothing is selected, view ${view}`,
+      startIn("", { view }),
+      ...step(Key.DOWN, first),
+      ...step(Key.UP, last),
+      ...side
+    )
+  })
 }
 
 /** `world` gives every order and span, so that none of them is written here. */
@@ -399,6 +448,19 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
         pane: [line("", { field: SortField.KIND, order: SortOrder.DESCENDING })]
       })
     ),
+    scene(
+      Feature.SORT,
+      "ends as the toolbar says when the sort is changed twice in a moment",
+      startIn(""),
+      then([flick(Choice.SORT, SortField.SIZE), pick(Choice.SORT, SortField.KIND)], {
+        sort: { field: SortField.KIND, order: DefaultOrder[SortField.KIND] },
+        pane: [line("", { field: SortField.KIND })]
+      }),
+      then([flick(Choice.SORT, SortField.MODIFIED), pick(Choice.SORT, SortField.SIZE)], {
+        sort: { field: SortField.SIZE, order: DefaultOrder[SortField.SIZE] },
+        pane: [line("", { field: SortField.SIZE, order: DefaultOrder[SortField.SIZE] })]
+      })
+    ),
     scene(Feature.GROUP, "groups by every field", startIn(""), ...groupStep(world)),
     scene(
       Feature.GROUP,
@@ -487,6 +549,7 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
       then([click("sun.jpg"), cases.ClickEmpty.make({})], { selection: [] }),
       then([click("sun.jpg"), key(Key.ESCAPE)], { selection: [] })
     ),
+    ...arrowScene(world),
     scene(
       Feature.TYPE_AHEAD,
       "goes to the name that is typed",
@@ -573,6 +636,16 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
       then([click("sun.jpg"), press(Command.DELETE, { by: Route.TOOLBAR })], { dialog: Dialog.PLAN, done: [] }),
       then([key(Key.ESCAPE)], { dialog: null, done: [] }),
       then([press(Command.DELETE, { by: Route.KEY }), agree], one(Act.DELETE, sun))
+    ),
+    scene(
+      Feature.DELETE,
+      "cannot delete a selected file that the filter hides",
+      startIn("trip/"),
+      then([click("sun.jpg"), press(Command.SEARCH), fill(Field.FILTER, "log"), rest], {
+        pane: [line("trip/", { filter: "log" })],
+        selection: []
+      }),
+      then([press(Command.DELETE, { by: Route.TOOLBAR, attempt: true }), agree], { dialog: null, done: [] })
     ),
     scene(
       Feature.COPY,

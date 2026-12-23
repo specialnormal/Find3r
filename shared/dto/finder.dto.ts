@@ -269,9 +269,14 @@ export const NativeRpc = RpcGroup.make(
   /**
    * Downloads an object to a private temporary file for Quick Look, the gallery or another app. Reuses an unchanged
    * copy. A bounded copy never takes the place of a whole one. Fails with `too-large` when the bound allows no
-   * preview. Interrupting it deletes the partial file.
+   * preview, and with `ObjectChanged` when the object is no longer the one that was described. Interrupting it
+   * deletes the partial file.
    */
-  Rpc.make("PreviewFetch", { payload: PreviewRequest, success: PreviewFile, error: ObjectFailure }),
+  Rpc.make("PreviewFetch", {
+    payload: PreviewRequest,
+    success: PreviewFile,
+    error: Schema.Union([...ObjectFailure.members, ObjectChanged])
+  }),
   /** Where the window was and how it looked. Never fails: what cannot be read is left at its default. */
   Rpc.make("DeskRecall", { success: Desk }),
   /** Remembers the window durably before replying. The last call wins. */

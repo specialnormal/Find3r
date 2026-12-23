@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Context, Effect, Layer, Ref, Stream, SubscriptionRef, type Duration } from "effect"
+import { Context, Effect, Layer, Ref, Schema, Stream, SubscriptionRef, type Duration } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { RpcTest } from "effect/rpc"
@@ -106,10 +106,13 @@ const failed: Job = {
   detail: "One item could not be copied."
 }
 
-const http = Layer.succeed(
-  HttpClient.HttpClient,
-  HttpClient.make((request) => Effect.sync(() => HttpClientResponse.fromWeb(request, new Response("hello world"))))
-)
+const httpLayer = (read: (version: string | null) => Response = () => new Response("hello world")) =>
+  Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request, url) =>
+      Effect.sync(() => HttpClientResponse.fromWeb(request, read(url.searchParams.get("version"))))
+    )
+  )
 
 type Client = typeof FinderClient.Service
 
@@ -117,6 +120,8 @@ interface Setup {
   /** Answers over HTTP that differ from the memory server's. */
   readonly answer?: Partial<typeof Content.Service>
   readonly password?: string
+  /** The bytes of a preview, for the version the page asks for. */
+  readonly read?: (version: string | null) => Response
   /** Calls that answer differently from the memory server. */
   readonly change?: (memory: Client) => Layer.Layer<never>
   readonly row?: ReadonlyArray<Row>
@@ -133,7 +138,7 @@ const storeOf = (look: Setup["look"]) =>
   })
 
 /** The server and the browser as twins in memory. */
-const serverLayer = ({ change = () => Layer.empty, password, answer }: Setup, ended: Ref.Ref<boolean>) => {
+const serverLayer = ({ change = () => Layer.empty, password, answer, read }: Setup, ended: Ref.Ref<boolean>) => {
   const content = Layer.effect(
     Content,
     Effect.map(Content, (memory) => ({ ...memory, ...answer }))
@@ -152,7 +157,7 @@ const serverLayer = ({ change = () => Layer.empty, password, answer }: Setup, en
       )
     })
   ).pipe(Layer.provideMerge(FinderMemoryLayer))
-  return Layer.mergeAll(finder, content, ConnectionLayer, http)
+  return Layer.mergeAll(finder, content, ConnectionLayer, httpLayer(read))
 }
 
 const open = (setup: Setup = {}) =>
@@ -186,6 +191,25 @@ type Play = Effect.Success<ReturnType<typeof open>>["play"]
 /** Picks an item in one of the toolbar's menus. */
 const choose = (play: Play, menu: string, item: string) =>
   Effect.andThen(play.click(role("button", { name: menu })), play.click(role("menuitemradio", { name: item })))
+
+/** A double click, with every event the browser sends for it. */
+const twice = Effect.fnUntraced(function* (play: Play, on: Locator.Locator) {
+  yield* play.click(on)
+  yield* play.click(on)
+  yield* play.fire(on, "dblclick", pointer)
+})
+
+const DragData = Schema.Struct({ data: Schema.Record(Schema.String, Schema.String) })
+const pointer = { button: 0, x: 0, y: 0, shift: false, ctrl: false, alt: false, meta: false }
+/** Picks a row up with the mouse, and tells what the browser then puts on the drag. */
+const lift = Effect.fnUntraced(function* (play: Play, source: Locator.Locator, held: { alt?: boolean } = {}) {
+  yield* play.fire(source, "mousedown", { ...pointer, ...held })
+  const node = play.root.query(source)
+  if (node?._tag !== "Element") throw new Error("nothing to drag")
+  const { data } = yield* Effect.orDie(Schema.decodeUnknownEffect(DragData)(node.eventOptions["dragstart"]))
+  yield* play.fire(source, "dragstart", {})
+  return data
+})
 
 const startIn = (client: Client, request: UploadRequest) =>
   Effect.catchTag(client.UploadStart(request), ["SessionExpired", "RpcClientError"], (error) => Effect.die(error))
@@ -259,7 +283,7 @@ test("the web window", (it) => {
   it.effect("walks folders in every view", () =>
     Effect.gen(function* () {
       const { play } = yield* openBucket()
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.expect(title).toHaveText("trip")
       yield* play.expect(row("sun.jpg")).toExist()
       yield* play.click(role("button", { name: "Back" }))
@@ -393,7 +417,7 @@ test("the web window", (it) => {
       yield* TestHost.settle
       yield* play.expect(Locator.text("Reconnecting…")).toBeAbsent()
       yield* memory.breakProvider
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.expect(role("alert")).toHaveText(/cannot be opened/)
       yield* play.click(role("button", { name: "Try Again" }))
       yield* play.expect(row("sun.jpg")).toExist()
@@ -641,7 +665,7 @@ test("the web window", (it) => {
       yield* play.fire(row("a.txt"), "mousedown", { button: 2 })
       yield* play.fire(row("a.txt"), "contextmenu", { x: 10, y: 10 })
       yield* play.click(role("menuitem", { name: /^Copy/ }))
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.focus(files)
       yield* play.press("v", { code: "KeyV", meta: true })
       yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/a\.txt/)
@@ -658,7 +682,7 @@ test("the web window", (it) => {
       yield* play.click(role("button", { name: "Sidebar" }))
       yield* play.expect(sidebar).toExist()
       // Choosing a bucket is why it was opened, so it makes room for the files again.
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.expect(sidebar).toBeAbsent()
       yield* play.click(role("button", { name: "Sidebar" }))
       yield* play.click(Locator.inside(sidebar, role("button", { name: SampleBucket })))
@@ -731,7 +755,7 @@ test("the web window", (it) => {
     Effect.gen(function* () {
       const { endSession, play } = yield* openBucket()
       yield* endSession
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.expect(HtmlLocator.label("Password")).toExist()
       yield* play.expect(role("alert")).toHaveText(/session has ended/)
     })
@@ -770,20 +794,19 @@ test("the web window", (it) => {
     Effect.gen(function* () {
       const { memory, play } = yield* openBucket()
       const plans = Effect.map(memory.call, (call) => call.filter((tag) => tag === "JobPlan").length)
-      const data = { [DragType]: "a.txt" }
-      yield* play.click(row("a.txt"))
+      const data = yield* lift(play, row("a.txt"))
       yield* play.fire(row("trip"), "dragenter")
       yield* play.expect(row("trip")).toHaveAttribute("class", /over/)
       yield* play.drop(row("trip"), { data })
       yield* play.expect(row("trip")).toHaveAttribute("class", /^(?!.*over)/)
       expect(yield* plans).toBe(1)
 
-      yield* play.fire(row("trip"), "dblclick")
-      yield* play.click(row("sun.jpg"))
+      yield* twice(play, row("trip"))
+      const other = yield* lift(play, row("sun.jpg"))
       const bucket = Locator.inside(role("navigation", { name: "Remotes" }), role("button", { name: SampleBucket }))
       yield* play.fire(bucket, "dragenter")
       yield* play.fire(bucket, "dragleave")
-      yield* play.drop(bucket, { data })
+      yield* play.drop(bucket, { data: other })
       expect(yield* plans).toBe(2)
       yield* play.drop(row("sun.jpg"), { files: [new File(["x"], "e.txt")] })
       yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/e\.txt/)
@@ -1130,14 +1153,95 @@ test("the web window", (it) => {
     })
   )
 
-  it.effect("copies instead of moving while Option is down", () =>
+  it.effect("copies the row under the pointer while Option is down, and not an older selection", () =>
     Effect.gen(function* () {
       const { play } = yield* openBucket()
-      const data = { [DragType]: "a.txt" }
       yield* play.click(row("a.txt"))
+      const data = yield* lift(play, row("b.txt"), { alt: true })
       yield* play.mounted(WatchCopy, true)
       yield* play.drop(row("trip"), { data })
-      yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/Cop(y|ied)/)
+      yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/Cop(y|ied).*b\.txt/)
+      yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/^(?!.*a\.txt)/)
+    })
+  )
+
+  it.effect("ignores a release, a double click and a drag that land on another row than the one pressed", () =>
+    Effect.gen(function* () {
+      const { memory, play } = yield* openBucket()
+      const a = play.root.query(row("a.txt"))
+      yield* play.click(row("a.txt"))
+      yield* play.fire(row("a.txt"), "mousedown", pointer)
+      // A row comes in above, and each one below it moves down under the pointer.
+      yield* memory.fill([...sample, ObjectRow("a.jpg", 1)])
+      yield* play.press("r", { code: "KeyR", meta: true })
+      yield* play.expect(row("a.jpg")).toExist()
+      expect(play.root.query(row("a.txt"))).toBe(a)
+      yield* play.fire(row("a.jpg"), "click", pointer)
+      yield* play.expect(chosen).toHaveText(/a\.txt/)
+      yield* play.fire(row("a.jpg"), "dblclick", pointer)
+      yield* play.expect(role("dialog")).toBeAbsent()
+      // Released between two rows, the click goes to what is around both.
+      yield* play.fire(row("a.txt"), "mousedown", pointer)
+      yield* play.fire(Locator.className("viewport"), "click", pointer)
+      yield* play.expect(chosen).toHaveText(/a\.txt/)
+      yield* play.fire(row("a.txt"), "mousedown", pointer)
+      yield* play.fire(row("a.jpg"), "dragstart", {})
+      yield* play.expect(chosen).toHaveText(/a\.txt/)
+      const node = play.root.query(row("trip"))
+      expect(node?._tag === "Element" && node.eventOptions["drop"]).toMatchObject({ accepts: ["Files"] })
+      yield* twice(play, row("a.txt"))
+      yield* play.expect(role("dialog", { name: "Quick Look: a.txt" })).toExist()
+    })
+  )
+
+  it.effect("leaves plain keys to a button in the file area, and takes them when the files have the focus", () =>
+    Effect.gen(function* () {
+      const { play } = yield* openBucket()
+      const settled = Effect.gen(function* () {
+        yield* play.expect(HtmlLocator.label("New name for a.txt")).toBeAbsent()
+        yield* play.expect(role("dialog")).toBeAbsent()
+        yield* play.expect(chosen).toHaveText(/a\.txt/)
+      })
+      const everyButton = Effect.fnUntraced(function* (least: number) {
+        const button = Locator.inside(files, Locator.tag("button"))
+        const { length } = play.root.all(button)
+        expect(length).toBeGreaterThanOrEqual(least)
+        for (let at = 0; at < length; at++) {
+          yield* play.focus(Locator.make("one button", (root) => Locator.all(root, button).slice(at, at + 1)))
+          for (const key of ["Enter", " ", "ArrowDown", "b"]) {
+            yield* play.press(key)
+            yield* play.expectIgnored()
+          }
+        }
+        yield* settled
+      })
+      yield* play.click(row("a.txt"))
+      yield* everyButton(4)
+      yield* choose(play, "View", "as Columns")
+      yield* everyButton(1)
+      yield* choose(play, "View", "as Gallery")
+      yield* play.expect(role("group", { name: "Preview" })).toExist()
+      yield* play.focus(files)
+      yield* play.press("Enter")
+      yield* play.expect(HtmlLocator.label("New name for a.txt")).toExist()
+    })
+  )
+
+  it.effect("takes rows only where they may go, and only from a drag of this window", () =>
+    Effect.gen(function* () {
+      const { play } = yield* openBucket()
+      const accepts = (locator: Locator.Locator) => {
+        const node = play.root.query(locator)
+        return node?._tag === "Element" ? node.eventOptions["drop"] : undefined
+      }
+      const path = Locator.inside(role("navigation", { name: "Path" }), role("button", { name: SampleBucket }))
+      expect([accepts(row("trip")), accepts(path)]).toMatchObject([{ accepts: ["Files"] }, { accepts: [] }])
+      yield* lift(play, row("a.txt"))
+      expect([accepts(row("trip")), accepts(path)]).toMatchObject([{ accepts: [DragType, "Files"] }, { accepts: [] }])
+      yield* play.fire(row("a.txt"), "dragend", { dropped: false })
+      expect(accepts(row("trip"))).toMatchObject({ accepts: ["Files"] })
+      yield* lift(play, row("trip"))
+      expect(accepts(row("trip"))).toMatchObject({ accepts: ["Files"] })
     })
   )
 
@@ -1183,6 +1287,125 @@ test("the web window", (it) => {
       yield* play.click(row("b.txt"))
       expect(yield* memory.call).toContain("JobPlan")
       yield* play.expect(HtmlLocator.label("New name for a.txt")).toBeAbsent()
+    })
+  )
+})
+
+test("a file that changes while it is shown", (it) => {
+  const look = role("dialog", { name: /^Quick Look/ })
+  /** Another program writes the file `write` times: each time after it was described and before it is read. */
+  const openChanging = Effect.fnUntraced(function* (
+    write: number,
+    setup: Pick<Setup, "look"> & { readonly kind?: PreviewKind } = {}
+  ) {
+    let now = 1
+    let left = write
+    const asked: Array<string | null> = []
+    const described: string[] = []
+    const change = () => {
+      if (left === 0) return
+      left--
+      now++
+    }
+    const window = yield* openBucket({
+      ...setup,
+      read: (version) => {
+        asked.push(version)
+        change()
+        return version === `v${now}` ? new Response(`text ${now}`) : new Response(null, { status: 409 })
+      },
+      change: (client) =>
+        FinderRpc.toLayerHandler("PreviewDescribe", (request) =>
+          Effect.map(Effect.orDie(client.PreviewDescribe(request)), (one) => {
+            described.push(`v${now}`)
+            return { ...one, kind: setup.kind ?? one.kind, version: `v${now}` }
+          })
+        )
+    })
+    yield* window.play.click(role(setup.look ? "option" : "row", { name: /^a\.txt/ }))
+    if (!setup.look) {
+      yield* window.play.focus(files)
+      yield* window.play.press(" ")
+    }
+    yield* window.later("1 second")
+    return { ...window, asked, change, described }
+  })
+
+  it.effect("is described again and shown as it is now", () =>
+    Effect.gen(function* () {
+      const { asked, play } = yield* openChanging(1)
+      yield* play.expect(look).toHaveText(/text 2/)
+      expect(asked).toEqual(["v1", "v2"])
+    })
+  )
+
+  it.effect("is loaded twice at most, then the panel says that it changed, and a new look tries again", () =>
+    Effect.gen(function* () {
+      const { asked, later, play } = yield* openChanging(2)
+      yield* play.expect(look).toHaveText(/changed while it was opened/)
+      yield* later("1 minute")
+      expect(asked).toEqual(["v1", "v2"])
+      yield* play.press(" ")
+      yield* play.expect(look).toBeAbsent()
+      yield* play.press(" ")
+      yield* later("1 second")
+      yield* play.expect(look).toHaveText(/text 3/)
+    })
+  )
+
+  it.effect("is followed in the gallery too", () =>
+    Effect.gen(function* () {
+      const large = role("group", { name: "Preview" })
+      const one = yield* openChanging(1, { look: { view: ViewMode.GALLERY } })
+      yield* one.play.expect(large).toHaveText(/text 2/)
+      const two = yield* openChanging(2, { look: { view: ViewMode.GALLERY } })
+      yield* two.play.expect(large).toHaveText(/changed while it was opened/)
+    })
+  )
+
+  it.effect.each([
+    [PreviewKind.IMAGE, "img"],
+    [PreviewKind.VIDEO, "video"],
+    [PreviewKind.AUDIO, "audio"]
+  ] as const)("is noticed when the page itself loads the %s", ([kind, tag]) =>
+    Effect.gen(function* () {
+      const { change, described, later, play } = yield* openChanging(2, { kind })
+      const part = Locator.tag(tag)
+      yield* play.expect(part).toHaveAttribute("src", /version=v1/)
+      change()
+      yield* play.fire(part, "error")
+      yield* later("1 second")
+      yield* play.expect(part).toHaveAttribute("src", /version=v2/)
+      change()
+      yield* play.fire(part, "error")
+      yield* later("1 second")
+      yield* play.expect(part).toBeAbsent()
+      yield* play.expect(look).toHaveText(/changed while it was opened/)
+      expect(described[0]).toBe("v1")
+    })
+  )
+
+  it.effect("is not blamed for an image that cannot be drawn", () =>
+    Effect.gen(function* () {
+      const { later, play } = yield* openChanging(0, { kind: PreviewKind.IMAGE })
+      yield* play.fire(Locator.tag("img"), "error")
+      yield* later("1 second")
+      yield* play.expect(look).toHaveText(/could not be loaded/)
+    })
+  )
+
+  it.effect("is looked for after a PDF was loaded, because its frame does not tell", () =>
+    Effect.gen(function* () {
+      const { change, described, later, play } = yield* openChanging(1, { kind: PreviewKind.PDF })
+      const part = Locator.tag("iframe")
+      yield* play.fire(part, "load")
+      yield* later("1 second")
+      yield* play.expect(part).toHaveAttribute("src", /version=v1/)
+      expect(described).toEqual(["v1", "v1"])
+      change()
+      yield* play.fire(part, "load")
+      yield* later("1 second")
+      yield* play.expect(part).toHaveAttribute("src", /version=v2/)
     })
   )
 })

@@ -753,7 +753,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(head)) return yield* new ObjectNotFound({ key })
     const { header } = head.value
     // With a bound the object is as if it ended there, and everything below counts up to that end.
-    const size = yield* BoundSize(query.bound, DescribePreview({ remoteId, bucket, key }, head.value))
+    const size = yield* BoundSize(query, DescribePreview({ remoteId, bucket, key }, head.value))
     const cut = size < head.value.size
     const wanted = ParseRange(range, size)
     if (!wanted) {

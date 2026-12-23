@@ -892,6 +892,79 @@
       ]
     },
     {
+      "name": "ends as the toolbar says when the sort is changed twice in a moment",
+      "feature": "sort",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {
+          "do": [{"_tag":"Choose","menu":"sort","item":"size","quick":true},{"_tag":"Choose","menu":"sort","item":"kind"}],
+          "see": {
+            "sort": {"field":"kind","order":"ascending"},
+            "pane": [
+              [
+                {"row":"album"},
+                {"row":"look"},
+                {"row":"many"},
+                {"row":"slow"},
+                {"row":"trip"},
+                {"row":"void"},
+                {"row":"empty"},
+                {"row":"beach.jpg"},
+                {"row":"data.json"},
+                {"row":"song.mp3"},
+                {"row":"clip.mp4"},
+                {"row":"guide.pdf"},
+                {"row":"รายงาน.pdf"},
+                {"row":"sunset.png"},
+                {"row":"9 nine.txt"},
+                {"row":"10 ten.txt"},
+                {"row":"Éclair.txt"},
+                {"row":"notes.txt"},
+                {"row":"เอกสาร.docx"},
+                {"row":"backup.zip"}
+              ]
+            ]
+          }
+        },
+        {
+          "do": [{"_tag":"Choose","menu":"sort","item":"modified","quick":true},{"_tag":"Choose","menu":"sort","item":"size"}],
+          "see": {
+            "sort": {"field":"size","order":"descending"},
+            "pane": [
+              [
+                {"row":"album"},
+                {"row":"look"},
+                {"row":"many"},
+                {"row":"slow"},
+                {"row":"trip"},
+                {"row":"void"},
+                {"row":"clip.mp4"},
+                {"row":"backup.zip"},
+                {"row":"รายงาน.pdf"},
+                {"row":"sunset.png"},
+                {"row":"song.mp3"},
+                {"row":"beach.jpg"},
+                {"row":"guide.pdf"},
+                {"row":"9 nine.txt"},
+                {"row":"10 ten.txt"},
+                {"row":"เอกสาร.docx"},
+                {"row":"data.json"},
+                {"row":"notes.txt"},
+                {"row":"Éclair.txt"},
+                {"row":"empty"}
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "groups by every field",
       "feature": "group",
       "start": {
@@ -1368,6 +1441,88 @@
       "act": [{"do":[{"_tag":"Click","row":"sun.jpg"},{"_tag":"ClickEmpty"}],"see":{"selection":[]}},{"do":[{"_tag":"Click","row":"sun.jpg"},{"_tag":"Key","key":"escape"}],"see":{"selection":[]}}]
     },
     {
+      "name": "begins at the first or the last item when nothing is selected, view icon",
+      "feature": "select",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"icon","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"down"}],"see":{"selection":["album"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"up"}],"see":{"selection":["เอกสาร.docx"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"right"}],"see":{"selection":["album"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"left"}],"see":{"selection":["เอกสาร.docx"]}}
+      ]
+    },
+    {
+      "name": "begins at the first or the last item when nothing is selected, view list",
+      "feature": "select",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"down"}],"see":{"selection":["album"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"up"}],"see":{"selection":["เอกสาร.docx"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"right"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"left"}],"see":{"selection":[]}}
+      ]
+    },
+    {
+      "name": "begins at the first or the last item when nothing is selected, view column",
+      "feature": "select",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"column","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"down"}],"see":{"selection":["album"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"up"}],"see":{"selection":["เอกสาร.docx"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"right"}],"see":{"selection":["album"]}}
+      ]
+    },
+    {
+      "name": "begins at the first or the last item when nothing is selected, view gallery",
+      "feature": "select",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"gallery","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"down"}],"see":{"selection":["album"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"up"}],"see":{"selection":["เอกสาร.docx"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"right"}],"see":{"selection":["album"]}},
+        {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
+        {"do":[{"_tag":"Key","key":"left"}],"see":{"selection":["เอกสาร.docx"]}}
+      ]
+    },
+    {
       "name": "goes to the name that is typed",
       "feature": "type-ahead",
       "start": {
@@ -1542,6 +1697,24 @@
       ]
     },
     {
+      "name": "cannot delete a selected file that the filter hides",
+      "feature": "delete",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":"trip/"}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {
+          "do": [{"_tag":"Click","row":"sun.jpg"},{"_tag":"Press","command":"search"},{"_tag":"Fill","field":"filter","text":"log"},{"_tag":"Rest","millis":1000}],
+          "see": {"pane":[[{"row":"log.txt"}]],"selection":[]}
+        },
+        {"do":[{"_tag":"Press","command":"delete","by":"toolbar","attempt":true},{"_tag":"Agree"}],"see":{"dialog":null,"done":[]}}
+      ]
+    },
+    {
       "name": "copies into another bucket",
       "feature": "copy",
       "start": {
@@ -1625,6 +1798,23 @@
         {
           "do": [{"_tag":"Drag","row":["sun.jpg"],"onto":{"spot":"row","name":"day"},"hold":["option"]},{"_tag":"Agree"}],
           "see": {"done":[{"act":"copy","item":["photo/trip/sun.jpg"],"target":"photo/trip/day/"}]}
+        }
+      ]
+    },
+    {
+      "name": "drags the row under the mouse and not the selected one when Option was down before",
+      "feature": "drag-row",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":"trip/"}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {
+          "do": [{"_tag":"Click","row":"sun.jpg"},{"_tag":"Drag","row":["log.txt"],"onto":{"spot":"row","name":"day"},"hold":["option"],"early":true},{"_tag":"Agree"}],
+          "see": {"done":[{"act":"copy","item":["photo/trip/log.txt"],"target":"photo/trip/day/"}]}
         }
       ]
     },

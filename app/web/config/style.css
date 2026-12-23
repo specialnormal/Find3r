@@ -1481,7 +1481,7 @@ button.path-item:hover {
   position: fixed;
   z-index: 25;
   top: 70px;
-  right: 24px;
+  right: clamp(12px, calc(100vw - 332px), 24px);
   width: min(320px, calc(100vw - 24px));
   max-height: calc(100vh - 140px);
   overflow-y: auto;
@@ -1739,7 +1739,8 @@ button.path-item:hover {
 /* View Options */
 .option-panel {
   top: 92px;
-  right: 46px;
+  /* In a narrow window it moves to the edge before it gets smaller. */
+  right: clamp(12px, calc(100vw - 292px), 46px);
   width: min(280px, calc(100vw - 24px));
 }
 .option-body {

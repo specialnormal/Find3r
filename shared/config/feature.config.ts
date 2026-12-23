@@ -1,3 +1,4 @@
+import { PreviewKind } from "./preview.config"
 import type { ValueOf } from "./value.config"
 
 export const Platform = { WEB: "web", MAC: "mac" } as const
@@ -88,10 +89,12 @@ export type Feature = ValueOf<typeof Feature>
 
 interface Gap {
   /**
-   * What the app is expected to lack: a `Gesture` nobody can make there, or a part of the screen that shows something
+   * What the app is expected to lack: a command nobody can give there, or a part of the screen that shows something
    * else. A scenario that fails for any other cause, or passes, fails the check.
    */
   readonly miss: string
+  /** For a part of the screen, what differs in it. The rest of it must be as in the other app. */
+  readonly instead?: Readonly<Record<string, unknown>>
   readonly reason: string
 }
 
@@ -107,13 +110,29 @@ export const FeatureGap = {
       miss: "download",
       reason: "A browser saves one file at a time, and only the server can name the files of a frozen selection."
     },
-    [Feature.IMAGE_GUARD]: { miss: "preview", reason: "A browser decodes an image before it tells its dimensions." },
+    [Feature.IMAGE_GUARD]: {
+      miss: "preview",
+      instead: { kind: PreviewKind.IMAGE },
+      reason: "A browser decodes an image before it tells its dimensions."
+    },
     [Feature.WINDOW]: { miss: "quit", reason: "The window belongs to the browser." }
   },
   [Platform.MAC]: {
-    [Feature.LOOK_PDF]: { miss: "preview", reason: "The window kit cannot draw a PDF." },
-    [Feature.LOOK_AUDIO]: { miss: "preview", reason: "The window kit cannot play sound." },
-    [Feature.LOOK_VIDEO]: { miss: "preview", reason: "The window kit cannot play a video." },
+    [Feature.LOOK_PDF]: {
+      miss: "preview",
+      instead: { kind: PreviewKind.NONE },
+      reason: "The window kit cannot draw a PDF."
+    },
+    [Feature.LOOK_AUDIO]: {
+      miss: "preview",
+      instead: { kind: PreviewKind.NONE },
+      reason: "The window kit cannot play sound."
+    },
+    [Feature.LOOK_VIDEO]: {
+      miss: "preview",
+      instead: { kind: PreviewKind.NONE },
+      reason: "The window kit cannot play a video."
+    },
     [Feature.UPLOAD_RESELECT]: { miss: "reselect", reason: "The Mac app reads the file again by itself." },
     [Feature.SIGN_IN]: { miss: "sign-in", reason: "Only the person at this Mac can reach its helper." }
   }

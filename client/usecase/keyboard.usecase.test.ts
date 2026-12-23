@@ -79,6 +79,20 @@ const grouped = { mode: ViewMode.ICON, section: SectionOf({ lane: 4, rowCount: 1
 const strip = { mode: ViewMode.GALLERY, section: SectionOf({ lane: null, rowCount: 10, group }), page: 3 }
 const none = { ...list, section: SectionOf({ lane: 1, rowCount: 0, group: [] }) }
 
+it("enters every view at the first item, or at the last one when it goes back", () => {
+  const column = { ...list, mode: ViewMode.COLUMN }
+  for (const grid of [list, column, icon, grouped, strip]) {
+    const last = grid.section.rowCount - 1
+    for (const step of [Step.DOWN, Step.FIRST, Step.PAGE_DOWN]) expect(StepFrom(null, step, grid)).toBe(0)
+    for (const step of [Step.UP, Step.LAST, Step.PAGE_UP]) expect(StepFrom(null, step, grid)).toBe(last)
+  }
+  for (const grid of [icon, grouped, strip]) {
+    expect(StepFrom(null, Step.RIGHT, grid)).toBe(0)
+    expect(StepFrom(null, Step.LEFT, grid)).toBe(grid.section.rowCount - 1)
+  }
+  for (const step of [Step.LEFT, Step.RIGHT]) expect(StepFrom(null, step, list)).toBeUndefined()
+})
+
 it.each([
   { name: "enters at the top", from: null, step: Step.DOWN, grid: list, to: 0 },
   { name: "enters at the bottom", from: null, step: Step.UP, grid: list, to: 49 },

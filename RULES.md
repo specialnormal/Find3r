@@ -264,6 +264,15 @@ The server decides how much of an object is read, after a HEAD and before the re
 gallery reads without being asked, so it has the smallest limits. A cut copy has a slot of its own, so another app is
 never given one. The gallery's strip shows icons by kind and reads nothing.
 
+An object may be replaced between its description and its fetch, and a short text may become a long video. So a
+description has a `version`, and a bounded request must send it back. When it is no longer true the server answers
+`ObjectChanged` before it reads, and the client describes again. The ETag alone would not do: the same bytes stored with
+another type keep it.
+
+Copies for previews are temporary and hold at most `PreviewLimit.COPY_BYTE` together; the least recently shown go first.
+The helper cannot know when the app has finished reading, so the last few stay whatever they weigh. A copy that another
+app was given stays until the program ends.
+
 ## Parity
 
 Two apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person

@@ -3,6 +3,7 @@ import { Clock, Config, Data, Effect, Fiber, Layer, Schedule, Schema, Stream, ty
 import { Socket } from "effect/socket"
 
 import { ConnectionLayer } from "@/client/adapter/connection.adapter"
+import { ObjectUrl } from "@/client/adapter/content.adapter"
 import { FinderClient, FinderClientFrom } from "@/client/adapter/finder.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobAction, JobNotice, JobPhase, JobState } from "@/shared/config/job.config"
@@ -307,11 +308,10 @@ const Smoke = Effect.gen(function* () {
         request(`${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode })}`, {
           headers: { cookie, ...headers }
         }),
-      preview: (remote: RemoteId, key: ObjectKey, bound: PreviewBound, headers = {}) =>
-        request(
-          `${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket: photo, key, mode: ContentMode.INLINE, bound })}`,
-          { headers: { cookie, ...headers } }
-        ),
+      preview: (remote: RemoteId, key: ObjectKey, bound: PreviewBound, version: string, headers = {}) =>
+        request(ObjectUrl({ remote, bucket: photo, key, mode: ContentMode.INLINE, bound, version }), {
+          headers: { cookie, ...headers }
+        }),
       part: (id: JobId, number: number, body: Uint8Array<ArrayBuffer>) =>
         request(`${HttpRoute.UPLOAD}/${id}/${number}`, { method: "PUT", headers: { ...own, cookie }, body })
     }
@@ -418,13 +418,17 @@ const Smoke = Effect.gen(function* () {
         const key = keyOf(`smoke-${run}/bound/long.txt`)
         const long = new Uint8Array(new TextEncoder().encode("0123456789abcdef".repeat(40_000)))
         yield* same("put", (yield* origin.put("photo", key, long, { "content-type": "text/plain" })).status, 200)
+        const ref = { remoteId, bucket: photo, key }
+        const large = { ...ref, key: keyOf(Sample.LARGE.key) }
+        const told = yield* app.rpc.PreviewDescribe(ref)
+        const { version } = yield* app.rpc.PreviewDescribe(large)
         const [gallery, look, whole, end, refused] = yield* Effect.all(
           [
-            app.preview(remoteId, key, PreviewBound.GALLERY),
-            app.preview(remoteId, key, PreviewBound.LOOK),
-            app.preview(remoteId, key, PreviewBound.NONE),
-            app.preview(remoteId, key, PreviewBound.GALLERY, { range: "bytes=65530-" }),
-            app.preview(remoteId, keyOf(Sample.LARGE.key), PreviewBound.GALLERY)
+            app.preview(remoteId, key, PreviewBound.GALLERY, told.version),
+            app.preview(remoteId, key, PreviewBound.LOOK, told.version),
+            app.preview(remoteId, key, PreviewBound.NONE, ""),
+            app.preview(remoteId, key, PreviewBound.GALLERY, told.version, { range: "bytes=65530-" }),
+            app.preview(remoteId, large.key, PreviewBound.GALLERY, version)
           ],
           { concurrency: 5 }
         )
@@ -433,8 +437,8 @@ const Smoke = Effect.gen(function* () {
         yield* sameByte("whole", whole.body, long)
         yield* same("a range ends at the bound", end.header.get("content-range"), "bytes 65530-65535/65536")
         yield* same("nothing to show", refused.status, 413)
-        const ref = { remoteId, bucket: photo, key }
-        const told = yield* app.rpc.PreviewDescribe(ref)
+        yield* same("put again", (yield* origin.put("photo", key, long, { "content-type": "video/mp4" })).status, 200)
+        yield* same("changed", (yield* app.preview(remoteId, key, PreviewBound.LOOK, told.version)).status, 409)
         yield* same("described", [told.automatic, told.previewSize], [true, PreviewLimit.TEXT_BYTE])
       })
     )

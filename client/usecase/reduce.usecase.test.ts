@@ -22,9 +22,10 @@ import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { SortField } from "@/shared/config/listing.config"
-import { ManifestId } from "@/shared/dto/listing.dto"
+import { ListingId, ManifestId, type Listing } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
 
+import { CanDo } from "./action.usecase"
 import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "./order.usecase"
 import { RowAt, RowCount } from "./pane.usecase"
 import { Reduce, type FinderService } from "./reduce.usecase"
@@ -89,13 +90,21 @@ const makeRace = Effect.gen(function* () {
   /** What the server put into each manifest. */
   const frozen = new Map<string, ReadonlyArray<string>>()
   const freed = new Set<string>()
+  /** Every key the server listed in each revision. */
+  const listed = new Map<string, ReadonlySet<string>>()
+  const nameOfList = ({ listingId, revision }: Pick<Listing, "listingId" | "revision">) => `${listingId}/${revision}`
 
+  const readAll = ({ listingId, revision }: Pick<Listing, "listingId" | "revision">) =>
+    Effect.orDie(LoadWindow.make({ listingId, revision, offset: 0, limit: 500 }).effect)
   const remember = Effect.fnUntraced(function* (message: FinderMessage) {
+    if (message._tag === "OpenedListing" || message._tag === "ChangedListing") {
+      const { row } = yield* readAll(message.listing)
+      listed.set(nameOfList(message.listing), new Set(row.map(({ key }) => key)))
+    }
     if (message._tag !== "FrozeSelection") return
     const listing = ActivePane(model)?.listing
     if (!listing) throw new Error("not open")
-    const { listingId, revision } = listing
-    const { row } = yield* Effect.orDie(LoadWindow.make({ listingId, revision, offset: 0, limit: 500 }).effect)
+    const { row } = yield* readAll(listing)
     frozen.set(
       message.manifest.manifestId,
       row.slice(message.manifest.start, message.manifest.end).map(({ key }) => key)
@@ -169,6 +178,11 @@ const makeRace = Effect.gen(function* () {
     fill: memory.fill,
     freed,
     frozen,
+    /** The keys that the listing on screen has. */
+    here: (): ReadonlySet<string> => {
+      const listing = ActivePane(model)?.listing
+      return (listing && listed.get(nameOfList(listing))) ?? new Set()
+    },
     order,
     /** Another page: more rows at the end, and the same revision, because no offset has changed. */
     page: Effect.suspend(() => {
@@ -195,6 +209,16 @@ const makeRace = Effect.gen(function* () {
 type Race = Effect.Success<typeof makeRace>
 
 const nameOf = (row: ReadonlyArray<Row>) => row.map(({ name }) => name)
+
+/** What the server was just asked to delete, or undefined when nothing was asked. */
+const deleted = Effect.fnUntraced(function* (race: Race) {
+  const from = race.waiting.length
+  yield* race.act(Action.DELETE)
+  const [asked] = race.waiting.slice(from)
+  return asked?._tag === "PreparedJob" && asked.request._tag === "Delete"
+    ? race.touched(asked.request.source.selection)
+    : undefined
+})
 
 /** The promise of this file: what is highlighted is what an action touches, no more and no less. */
 const expectTruth = (race: Race) => {
@@ -341,7 +365,7 @@ test("answers that arrive late", (it) => {
       yield* race.settle
       yield* race.send(M.ClickedRow({ ...old, extend: false, toggle: true }))
       expect(ChoiceCount(race.model.choice)).toBe(count)
-      yield* race.send(M.PointedRow(old))
+      yield* race.send(M.PointedRow({ ...old, pick: true }))
       expect(nameOf(race.model.choice.row)).toEqual(["007.txt"])
     })
   )
@@ -361,10 +385,119 @@ test("answers that arrive late", (it) => {
     })
   )
 
+  it.effect("lets go of a row that was clicked while the filter was on its way, and touches only what is left", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.send(M.ChangedSearch({ text: "005" }))
+      yield* race.click(3)
+      yield* race.only("ChangedListing")
+      // The new rows are not here yet, and the old one is highlighted no more than it is listed.
+      expect(yield* deleted(race)).toBeUndefined()
+      yield* race.settle
+      expect(nameOf(race.shown().map(({ row }) => row))).toEqual(["005.txt"])
+      expect(ChoiceCount(race.model.choice)).toBe(0)
+      expect(yield* deleted(race)).toBeUndefined()
+    })
+  )
+
+  it.effect("shows the order the toolbar names when it was changed and changed back at once", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.click(7)
+      yield* race.send(M.PickedSort({ field: SortField.KIND }))
+      // The rows are about to move, so nothing acts on them yet.
+      expect(CanDo(race.model, Action.DELETE)).toBe(false)
+      yield* race.send(M.PickedSort({ field: SortField.NAME }))
+      yield* race.settle
+      expect(race.model.arrangement.field).toBe(SortField.NAME)
+      expect(ActivePane(race.model)?.listing?.arrangement).toEqual(race.model.arrangement)
+      expect(CanDo(race.model, Action.DELETE)).toBe(true)
+    })
+  )
+
+  it.effect("goes back to the order of the rows when another one was refused", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      const { listing } = ActivePane(race.model) ?? {}
+      if (!listing) throw new Error("not open")
+      const { listingId } = listing
+      yield* race.click(7)
+      const [asked] = Reduce(race.model, M.PickedSort({ field: SortField.SIZE }))
+      const [next] = Reduce(asked, M.MissedArrangement({ listingId, text: "No.", detail: null }))
+      expect(next.arrangement).toEqual(listing.arrangement)
+      expect(CanDo(next, Action.DELETE)).toBe(true)
+      const [, again] = Reduce(next, M.PickedSort({ field: SortField.SIZE }))
+      expect(again.map(({ name }) => name)).toContain("find3r/ArrangeListing")
+      // A listing that is gone by now changes nothing.
+      const gone = ListingId.make("00000001-0000-4000-8000-999999999999")
+      expect(Reduce(asked, M.MissedArrangement({ listingId: gone, text: "No.", detail: null }))[0]).toBe(asked)
+    })
+  )
+
+  it.effect("keeps what is still listed of several rows, wherever it is now", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.click(3)
+      yield* race.click(5, { toggle: true })
+      yield* race.click(4, { toggle: true })
+      yield* race.fill(changed ?? [])
+      yield* race.act(Action.REFRESH)
+      yield* race.settle
+      expect(nameOf(race.model.choice.row)).toEqual(["005.txt", "004.txt"])
+      expect(Array.from((yield* deleted(race)) ?? [])).toEqual(["005.txt", "004.txt"])
+    })
+  )
+
+  it.effect("deletes nothing while Select All is being answered, and then exactly that", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.click(7)
+      yield* race.act(Action.SELECT_ALL)
+      for (const action of [Action.DELETE, Action.COPY, Action.RENAME, Action.OPEN, Action.DOWNLOAD]) {
+        expect(CanDo(race.model, action)).toBe(false)
+      }
+      expect(yield* deleted(race)).toBeUndefined()
+      yield* race.only("FrozeSelection")
+      expect((yield* deleted(race))?.size).toBe(count)
+    })
+  )
+
+  it.effect("lets actions go on after a selection could not be frozen", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.click(7)
+      const old = race.model
+      yield* race.act(Action.REFRESH)
+      // Asked about rows that the server has already replaced.
+      const [asking, work] = Reduce(old, M.Acted({ action: Action.SELECT_ALL }))
+      expect([CanDo(asking, Action.DELETE), work.map(({ name }) => name)]).toEqual([false, ["find3r/FreezeSelection"]])
+      yield* race.act(Action.SELECT_ALL)
+      yield* race.settle
+      expect(race.model.quest).toBeNull()
+      expect(CanDo(race.model, Action.DELETE)).toBe(true)
+      expect(yield* deleted(race)).toEqual(new Set(["007.txt"]))
+    })
+  )
+
+  it.effect("selects a new folder as soon as it is listed, and nothing before", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.click(7)
+      yield* race.act(Action.NEW_FOLDER)
+      yield* race.send(M.SubmittedFolder({ name: "zoo" }))
+      yield* race.settle
+      expect(ChoiceCount(race.model.choice)).toBe(0)
+      yield* race.act(Action.REFRESH)
+      yield* race.settle
+      expect(nameOf(race.model.choice.row)).toEqual(["zoo"])
+    })
+  )
+
   const Move = {
     SORT: "sort",
     REFRESH: "refresh",
     CHANGE: "change",
+    FILTER: "filter",
     SELECT_ALL: "select-all",
     EXTEND: "extend",
     CLICK: "click",
@@ -391,6 +524,8 @@ test("answers that arrive late", (it) => {
         return race.act(Action.REFRESH)
       case Move.CHANGE:
         return Effect.andThen(race.fill((at % 2 === 0 ? here : changed) ?? []), race.act(Action.REFRESH))
+      case Move.FILTER:
+        return race.send(M.ChangedSearch({ text: at % 3 === 0 ? "" : numbered(at).slice(1) }))
       case Move.SELECT_ALL:
         return race.act(Action.SELECT_ALL)
       case Move.EXTEND:
@@ -405,14 +540,15 @@ test("answers that arrive late", (it) => {
         return Effect.andThen(race.send(M.ForgotTyping()), race.send(M.Typed({ text: numbered(at) })))
       case Move.DELETE:
         return Effect.gen(function* () {
+          const { awaited, quest } = race.model
+          const touched = yield* deleted(race)
+          // While the server is still working something out, nothing is deleted.
+          if (!touched) return
+          expect([awaited, quest?.seek ?? quest]).toEqual([null, null])
           const lit = race.shown().filter(({ chosen }) => chosen)
-          const from = race.waiting.length
-          yield* race.act(Action.DELETE)
-          const [asked] = race.waiting.slice(from)
-          if (asked?._tag !== "PreparedJob" || asked.request._tag !== "Delete") return expect(lit).toEqual([])
-          const touched = race.touched(asked.request.source.selection)
           expect(lit.every(({ row }) => touched.has(row.key))).toBe(true)
           expect(touched.size).toBe(ChoiceCount(race.model.choice))
+          expect(Array.from(touched).filter((key) => !race.here().has(key))).toEqual([])
         })
       case Move.CLOSE:
         return race.send(M.ClosedSheet())
@@ -440,6 +576,11 @@ test("answers that arrive late", (it) => {
         yield* race.settle
         yield* race.send(M.ClosedSheet())
         expectTruth(race)
+        expect(ActivePane(race.model)?.listing?.arrangement).toEqual(race.model.arrangement)
+        // Once every answer is in, whatever is highlighted can be deleted.
+        expect((yield* deleted(race))?.size ?? 0).toBe(ChoiceCount(race.model.choice))
+        yield* race.settle
+        yield* race.send(M.ClosedSheet())
         // Nothing the server froze is forgotten there, and nothing still in use is thrown away.
         const held = race.model.choice.frozen?.manifest.manifestId
         expect(Array.from(race.frozen.keys()).filter((id) => !race.freed.has(id))).toEqual(held ? [held] : [])

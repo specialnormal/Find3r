@@ -2,7 +2,20 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { expect, it } from "@effect/vitest"
-import { Cause, Context, Data, Effect, Exit, Layer, Option, Schema, Scope, Stream, SubscriptionRef } from "effect"
+import {
+  Cause,
+  Context,
+  Data,
+  Effect,
+  Exit,
+  Latch,
+  Layer,
+  Option,
+  Schema,
+  Scope,
+  Stream,
+  SubscriptionRef
+} from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { RpcTest } from "effect/rpc"
@@ -20,7 +33,6 @@ import { Locator, TestHost } from "effect/ui/testing"
 import { afterAll, vi } from "vitest"
 
 import section from "@/app/parity/section.json"
-import { DragType } from "@/app/web/config/view.config"
 import { WatchCopy } from "@/app/web/controller/workspace.controller"
 import { Assemble } from "@/app/web/main"
 import { Connection } from "@/client/adapter/connection.adapter"
@@ -280,6 +292,8 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
   const frozen = new Map<string, ReadonlyArray<ObjectKey>>()
   const planned = new Map<string, JobRequest>()
   const begun = new Set<string>()
+  /** Closed while a person ticks one item after the other faster than the server answers. */
+  const arranging = yield* Latch.make(true)
   let away = false
 
   const note = (act: Act, item: string | ReadonlyArray<string>, target: string | null = null) => {
@@ -329,6 +343,9 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
         Effect.tap(Effect.orDie(memory.ListingOpen(request)), ({ listingId, target }) =>
           Effect.sync(() => opened.set(listingId, pathOf(target.location)))
         )
+      ),
+      FinderRpc.toLayerHandler("ListingArrange", (request) =>
+        Effect.andThen(arranging.await, Effect.orDie(memory.ListingArrange(request)))
       ),
       FinderRpc.toLayerHandler("ListingRefresh", (request) => {
         // An app that looks again after it changed something was not asked to.
@@ -431,8 +448,14 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
     HttpClient.HttpClient,
     HttpClient.make((request, url) =>
       Effect.sync(() => {
-        const text = world.object.find(({ key }) => key === url.searchParams.get("key"))?.text
-        const answer = text === undefined ? new Response(null, { status: 404 }) : new Response(text)
+        const found = world.object.find(({ key }) => key === url.searchParams.get("key"))
+        const shown = found?.preview.version === url.searchParams.get("version")
+        const answer =
+          found?.text === undefined
+            ? new Response(null, { status: 404 })
+            : shown
+              ? new Response(found.text)
+              : new Response(null, { status: 409 })
         return HttpClientResponse.fromWeb(request, answer)
       })
     )
@@ -455,6 +478,7 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
   return {
     outside: Layer.succeedContext(context),
     arrive: memory.arrive,
+    arranging,
     note,
     /** What came in since the last time. */
     take: Effect.sync(() => told.splice(0)),
@@ -629,6 +653,8 @@ const tall = Virtualizer.Message.MovedViewport({
   anchor: null,
   scrolled: null
 })
+const DragData = Schema.Struct({ data: Schema.Record(Schema.String, Schema.String) })
+const DropTarget = Schema.Struct({ accepts: Schema.Array(Schema.String) })
 const Care = Schema.Struct({ token: Schema.String })
 const Seek = Schema.Struct({ seek: Schema.Int })
 
@@ -808,7 +834,12 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
   const drop = Effect.fnUntraced(function* (onto: Locator.Locator, payload: Parameters<typeof app.play.drop>[1]) {
     const node = yield* use(onto)
     let taker = node._tag === "Element" ? node : undefined
-    while (taker && !Object.hasOwn(taker.handlers, "drop")) taker = taker.parent
+    const kind = Object.keys(payload?.data ?? { Files: "" })
+    const takes = (one: typeof taker) =>
+      Option.exists(Schema.decodeUnknownOption(DropTarget)(one?.eventOptions["drop"]), ({ accepts }) =>
+        kind.some((type) => accepts.includes(type))
+      )
+    while (taker && !takes(taker)) taker = taker.parent
     if (!taker) return yield* new Missing({ what: `a place to drop on ${onto.description}` })
     if (Object.hasOwn(taker.handlers, "dragenter")) yield* fire(onto, "dragenter")
     yield* app.play.drop(onto, payload)
@@ -818,7 +849,7 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
   const act = Effect.fnUntraced(function* (gesture: Gesture) {
     switch (gesture._tag) {
       case "Press": {
-        yield* wayOf(gesture)
+        yield* gesture.attempt ? Effect.catchTag(wayOf(gesture), "Missing", () => Effect.void) : wayOf(gesture)
         if (gesture.file) yield* TestFiles.choose(fileOf(gesture.file))
         return
       }
@@ -867,14 +898,22 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
         return yield* click(inside(ask, button(PolicyText[gesture.choice])))
       }
       case "Drag": {
-        for (const [at, name] of gesture.row.entries()) {
-          const row = rowNamed(name)
-          const node = yield* use(row)
-          if (node._tag !== "Element" || node.attrs["draggable"] !== "true") return yield* new Missing({ what: name })
-          yield* at === 0 ? fire(row, "mousedown") : clickRow(name, [Hold.COMMAND])
+        // Several rows are selected first. A single one is just picked up, whatever is selected.
+        if (gesture.row.length > 1) {
+          for (const [at, name] of gesture.row.entries()) yield* clickRow(name, at === 0 ? [] : [Hold.COMMAND])
         }
-        yield* app.play.mounted(WatchCopy, gesture.hold?.includes(Hold.OPTION) ?? false)
-        return yield* drop(spotOf(gesture.onto), { data: { [DragType]: gesture.row.join() } })
+        const last = gesture.row.at(-1) ?? ""
+        const row = rowNamed(last)
+        const held = heldOf(gesture.hold)
+        yield* fire(row, "mousedown", gesture.early ? held : heldOf([]))
+        const node = yield* use(row)
+        if (node._tag !== "Element" || node.attrs["draggable"] !== "true") return yield* new Missing({ what: last })
+        const { data } = yield* Effect.orDie(Schema.decodeUnknownEffect(DragData)(node.eventOptions["dragstart"]))
+        yield* fire(row, "dragstart")
+        yield* app.play.mounted(WatchCopy, held.alt)
+        yield* drop(spotOf(gesture.onto), { data })
+        // The browser tells the row that was picked up, if it is still there.
+        return app.play.root.query(row) ? yield* fire(row, "dragend", { dropped: true }) : undefined
       }
       case "DropFile":
         return yield* drop(gesture.onto ? spotOf(gesture.onto) : space, { files: fileOf(gesture.file) })
@@ -909,7 +948,11 @@ const makeWindow = Effect.fnUntraced(function* (world: World, scenario: Scenario
     const done = yield* server.take
     return { ...seeIn(app.play.root.container), done }
   })
-  return { play: (gesture: Gesture) => Effect.andThen(act(gesture), Effect.andThen(settle, noteDownload)), see, settle }
+  const play = (gesture: Gesture) =>
+    gesture._tag === "Choose" && gesture.quick
+      ? Effect.andThen(server.arranging.close, act(gesture))
+      : Effect.andThen(act(gesture), Effect.andThen(server.arranging.open, Effect.andThen(settle, noteDownload)))
+  return { play, see, settle }
 })
 
 // ---- The scenarios

@@ -8,7 +8,14 @@ import { FailureText } from "@/client/usecase/failure.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { ItemText, SizeText } from "@/client/usecase/format.usecase"
 import { SubjectOf } from "@/client/usecase/info.usecase"
-import { GalleryLogic, IconOf, ReasonOf } from "@/client/usecase/preview.usecase"
+import {
+  EndText,
+  GalleryLogic,
+  IconOf,
+  IsPreviewMessage,
+  IsUnsettled,
+  ReasonOf
+} from "@/client/usecase/preview.usecase"
 import { OnlyRow } from "@/client/usecase/selection.usecase"
 import { ActivePlace, FinderMessage, RefOf } from "@/client/usecase/state.usecase"
 import { RowKind } from "@/shared/config/listing.config"
@@ -17,11 +24,12 @@ import { DisplayName } from "@/shared/dto/key.dto"
 
 import { KindIcon } from "./icon.controller"
 import { PreviewIn } from "./preview.controller"
+import { Unheard } from "./row.controller"
 
 /** The picture or text of one file, or a large icon and the reason why there is none. */
 const GalleryBody = Html.component(GalleryLogic, { message: Finder.receives }).make({
-  update: ($, message) => (message._tag === "Rested" ? $.model : $.send(Finder, message)),
-  view: (h) => {
+  update: ($, message) => (IsPreviewMessage(message) ? $.model : $.send(Finder, message)),
+  view: (h, trial) => {
     const { body, preview } = h.queries
     const name = DisplayName(h.props.ref.key)
     const icon = KindIcon(h, IconOf({ kind: RowKind.OBJECT, name }))
@@ -50,11 +58,13 @@ const GalleryBody = Html.component(GalleryLogic, { message: Finder.receives }).m
     if (!AsyncResult.isSuccess(preview)) return h.div.class("look-none").children(icon)
     const reason = ReasonOf(preview.value)
     if (reason) return say(reason.text, reason.look)
-    if (AsyncResult.isFailure(body)) return say("The preview could not be loaded.")
+    if (trial.end !== null) return say(EndText[trial.end])
+    if (IsUnsettled(trial, body)) return h.div.class("look-none").children(icon)
+    if (AsyncResult.isFailure(body)) return say(EndText.unreadable)
     if (!AsyncResult.isSuccess(body)) return h.div.class("look-none").children(icon)
     return (
       PreviewIn(h, { name, preview: preview.value, body: body.value, bound: PreviewBound.GALLERY }) ??
-      say("The preview could not be loaded.")
+      say(EndText.unreadable)
     )
   }
 })
@@ -72,7 +82,7 @@ export const Gallery = Html.component({
     const { finder } = h.reads
     const row = OnlyRow(finder.choice)
     const place = ActivePlace(finder)
-    const panel = h.div.class("gallery").attrs({ role: "group", "aria-label": "Preview" })
+    const panel = h.div.class("gallery").on("keydown", Unheard).attrs({ role: "group", "aria-label": "Preview" })
     if (!row || !place) {
       const subject = SubjectOf(finder)
       return panel.children(

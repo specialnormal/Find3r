@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Redacted } from "effect"
+import { Deferred, Effect, Fiber, Layer, Redacted } from "effect"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { PreviewBound, PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
@@ -12,7 +12,7 @@ import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { PathAbsentLayer, PathLayer } from "../repository/path.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
-import { PreviewUsecase, PreviewUsecaseLayer } from "./preview.usecase"
+import { PreviewUsecase, PreviewUsecaseFrom, PreviewUsecaseLayer } from "./preview.usecase"
 
 const endpoint = "https://one.test"
 const remoteId = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
@@ -41,8 +41,12 @@ const seed = (key: string, size: number, contentType?: string, contentEncoding?:
 }
 const ref = (key: string) => ({ remoteId, bucket, key: ObjectKey.make(key) })
 const describe = (key: string) => Effect.flatMap(PreviewUsecase, (preview) => preview.describe(ref(key)))
-const fetch = (key: string, bound: PreviewBound = PreviewBound.NONE) =>
-  Effect.flatMap(PreviewUsecase, (preview) => preview.fetch({ ...ref(key), bound }))
+const fetch = Effect.fnUntraced(function* (key: string, bound: PreviewBound = PreviewBound.NONE) {
+  const preview = yield* PreviewUsecase
+  if (bound === PreviewBound.NONE) return yield* preview.fetch({ ...ref(key), bound })
+  const { version } = yield* preview.describe(ref(key))
+  return yield* preview.fetch({ ...ref(key), bound, version })
+})
 const reads = Effect.flatMap(S3Memory, (memory) =>
   Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "getObject").length)
 )
@@ -121,6 +125,37 @@ it.effect("reads no byte more than the bound, also from a server that ignores ra
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("copies nothing of an object that is not the one that was shown", () =>
+  Effect.gen(function* () {
+    const preview = yield* PreviewUsecase
+    yield* seed("a.bin", 12, "text/plain")
+    const { version } = yield* describe("a.bin")
+    const look = { ...ref("a.bin"), bound: PreviewBound.LOOK }
+    expect(yield* Effect.flip(preview.fetch(look))).toMatchObject({ _tag: "ObjectChanged" })
+    // A long video in its place, and then the same bytes with another type, which keep their ETag.
+    for (const size of [5_000_000, 12]) {
+      yield* seed("a.bin", size, "video/mp4")
+      expect(yield* Effect.flip(preview.fetch({ ...look, version }))).toMatchObject({ _tag: "ObjectChanged" })
+    }
+    expect(yield* reads).toBe(0)
+    yield* fetch("a.bin", PreviewBound.LOOK)
+    expect(yield* reads).toBe(1)
+    // Replaced after it was looked at and before it was read.
+    const memory = yield* S3Memory
+    yield* seed("b.bin", 12, "text/plain")
+    const other = yield* describe("b.bin")
+    yield* memory.before(
+      "getObject",
+      memory.seed(endpoint, bucket, [
+        { key: ObjectKey.make("b.bin"), size: 5_000_000, header: { metadata: {}, contentType: "video/mp4" } }
+      ])
+    )
+    expect(
+      yield* Effect.flip(preview.fetch({ ...ref("b.bin"), bound: PreviewBound.LOOK, version: other.version }))
+    ).toMatchObject({ _tag: "ObjectChanged" })
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("never gives another app a cut copy, whatever was looked at before", () =>
   Effect.gen(function* () {
     const disk = yield* DiskMemory
@@ -142,6 +177,47 @@ it.effect("never gives another app a cut copy, whatever was looked at before", (
     expect(new Set(short.map((copy) => copy.path)).size).toBe(1)
     expect(yield* reads).toBe(4)
   }).pipe(Effect.provide(layer))
+)
+
+it.effect("holds no more copies than it may, and never drops one that somebody may be reading", () =>
+  Effect.gen(function* () {
+    const [disk, memory] = [yield* DiskMemory, yield* S3Memory]
+    const name = Array.from({ length: 9 }, (_, index) => `${index}.png`)
+    const left = Effect.map(disk.path, (path) => path.map((one) => one.slice(-5)).sort())
+    for (const key of [...name, "given.png", "huge.png", "slow.png"]) yield* seed(key, 10)
+    yield* seed("huge.png", 1_000)
+
+    yield* fetch("given.png")
+    // While this one is on its way, all others come and go.
+    const [arrived, wait] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* memory.before("getObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(wait)))
+    const slow = yield* Effect.forkChild(fetch("slow.png", PreviewBound.GALLERY))
+    yield* Deferred.await(arrived)
+    for (const key of name.slice(0, 5)) yield* fetch(key, PreviewBound.GALLERY)
+    expect(yield* left).toEqual(["0.png", "1.png", "2.png", "3.png", "4.png", "n.png"])
+    yield* Deferred.succeed(wait, undefined)
+    const { path } = yield* Fiber.join(slow)
+    expect(yield* disk.byte(path)).toHaveLength(10)
+    // The oldest went, and the one shown again is not the oldest any more.
+    const before = yield* reads
+    yield* fetch("1.png", PreviewBound.LOOK)
+    expect(yield* reads).toBe(before)
+    yield* fetch("5.png", PreviewBound.GALLERY)
+    expect(yield* left).toEqual(["1.png", "3.png", "4.png", "5.png", "n.png", "w.png"])
+    // One that is larger than everything it may hold still stays with the last few.
+    const huge = yield* fetch("huge.png", PreviewBound.LOOK)
+    expect(yield* left).toEqual(["5.png", "e.png", "n.png"])
+    expect(yield* disk.byte(huge.path)).toHaveLength(1_000)
+    // A dropped one is read again.
+    yield* fetch("0.png", PreviewBound.GALLERY)
+    expect(yield* left).toEqual(["0.png", "e.png", "n.png"])
+    // What another app was given stays, also when a preview had made it.
+    yield* fetch("0.png")
+    for (const key of name.slice(5)) yield* fetch(key, PreviewBound.GALLERY)
+    expect(yield* left).toContain("0.png")
+  }).pipe(
+    Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide(PathLayer), Layer.provideMerge(base)))
+  )
 )
 
 it.effect("downloads once and again only after a change, under a safe name", () =>
