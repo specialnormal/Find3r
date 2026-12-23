@@ -353,26 +353,30 @@ Versions are exact because the RPC, UI and crypto modules of Effect are marked u
 ## Releases
 
 [`release.ts`](cmd/release.ts) decides release actions against a repository in memory, [`ci.ts`](cmd/ci.ts) decides
-import-derived slow-job scopes, shard balance, version-PR shape and Istanbul coverage verification, and
+import-derived slow-job scopes, shard balance, versioning trials and Istanbul coverage verification, and
 [`release.bun.ts`](cmd/release.bun.ts) and [`ci.bun.ts`](cmd/ci.bun.ts) speak to Git, GitHub and Vitest. The workflows
 only call them and the scripts in `deploy/`.
 
 - **Version commits reach `main` through a version pull request.** `main` enforces the merge queue (`GH013` refuses
   direct pushes), and we keep that rule without any bypass. Pending changesets on `main` push `release/version` with
-  `--force-with-lease` and open or update this repository's pull request (`owner:release/version`, never matching a
-  fork), and obsolete open version pull requests are closed when no changesets remain (`OpenVersion` and
-  `CloseObsolete` in [`release.ts`](cmd/release.ts)). On `pull_request`, [`ci.bun.ts`](cmd/ci.bun.ts) bypasses
-  `changeset status` only when a scratch `bunx changeset version` run on `origin/<base>` produces the exact Git tree
-  hash (`HEAD^{tree}`) of the pull request. Enforced by [`release.test.ts`](cmd/release.test.ts) and
+  `--force-with-lease` and look up this repository's pull request via the REST endpoint
+  `pulls?state=open&base=main&head=owner:release/version` (never matching a fork), closing obsolete open version pull
+  requests when no changesets remain (`OpenVersion` and `CloseObsolete` in [`release.ts`](cmd/release.ts)).
+- **One exact definition of a pure version commit.** A commit introducing a new version is pure if and only if running
+  `bunx changeset version` on its first parent produces the exact Git tree hash of that commit. [`ci.bun.ts`](cmd/ci.bun.ts)
+  enforces this on `pull_request` (before bypassing `changeset status`) and on `merge_group` (so the queue drops
+  `[feature, version]` or tampered `package.json` batches), and [`release.bun.ts`](cmd/release.bun.ts) enforces it again
+  on `main` because `Gate` is optional today. Enforced by [`release.test.ts`](cmd/release.test.ts) and
   [`ci.test.ts`](cmd/ci.test.ts).
-- **Nothing is public before every check and archive passes, from the exact introducing commit.** A tag cannot be taken
-  back once someone has fetched it. For an unpublished version on `main`, `FindIntroducing` walks `main`'s first-parent
-  history to find the exact commit `A` that introduced it, checks that `A^1..A` is a pure version bump (refusing any
-  tree whose changelog does not describe it), and builds, tests, collects and tags `A` directly on `main` via
-  [`build.yml`](.github/workflows/build.yml) before opening any follow-up version PR from current `main`. We do not
-  reuse `pull_request` or `merge_group` artifacts for releases, keeping `main`'s caches warm and the publishing boundary
-  simple. Cargo, Rustup and Docker caches are saved on `refs/heads/main` only. If `A` itself is broken, dispatching
-  `release.yml` with `skip_unpublished=true` (with a pending changeset) opens the next version PR over it. Enforced by
+- **Nothing is public before every check and archive passes, from an introducing commit on `origin/main`.** Every job in
+  [`release.yml`](.github/workflows/release.yml) runs only on `refs/heads/main`, and both `Plan` (before building) and
+  `Publish` (before tagging) verify that the target commit lies on `origin/main`'s first-parent history. For an
+  unpublished version on `main`, `FindIntroducing` walks `main`'s first-parent history until the version changes to find
+  commit `A`. If `A` is pure, `release.yml` builds, tests, collects and tags `A` directly on `main` via
+  [`build.yml`](.github/workflows/build.yml) before opening any follow-up version PR from current `main`. If `A` is
+  impure, it is never published; when pending changesets wait on `main`, `release.yml` automatically advances to open
+  the next version PR. `skip_unpublished=true` on `workflow_dispatch` is reserved for a pure commit `A` whose build is
+  broken. Cargo, Rustup and Docker caches are saved on `refs/heads/main` only. Enforced by
   [`release.test.ts`](cmd/release.test.ts) and [`build.yml`](.github/workflows/build.yml).
 - **A second try looks before each step.** A tag was pushed by an earlier try when it points to the introducing commit
   `A` on `main` and its `package.json` holds the planned version. Any other tag with that name is an error. Enforced by
@@ -384,15 +388,16 @@ only call them and the scripts in `deploy/`.
   and [`release.yml`](.github/workflows/release.yml).
 - **An older version recovered late is not marked as the latest**, because the download link follows that mark.
 - **CI always runs lint, format and typecheck, and gates slow jobs behind one `Gate`.** [`PlanScope`](cmd/ci.ts)
-  derives `smoke`, `server` and `mac` dependencies from real imports (`BuildImportGraph`) and skips provably unaffected
-  slow jobs only when `main`'s base commit has a verified `Gate` check run; any unknown path, missing base `Gate`, or
-  release input change runs everything (including a trial of `changeset version` and archive collection on PRs). Unit
-  tests take their file list from `vitest list --filesOnly`, balance across 3 shards by recorded duration, merge
-  Vitest blob reports with `vitest run --merge-reports --coverage` using [`vitest.config.ts`](vitest.config.ts)
-  thresholds, and verify exact shard union and non-empty Istanbul coverage totals (`VerifyShardUnion` and
-  `VerifyCoverageMap`). `Gate` validates every plan output and allows a skipped `build` only when zero slow jobs were
-  requested. Only `publish` and `version` in `release.yml` hold write permissions, and neither builds anything. Enforced
-  by [`ci.test.ts`](cmd/ci.test.ts).
+  derives `smoke`, `server` and `mac` dependencies from real imports (`BuildImportGraph`, retaining deleted roots) and
+  skips provably unaffected slow jobs only when `.github/workflows/ci.yml` has a completed successful run for the
+  event's base SHA (`actions: read`). Changesets, `.changeset/config.json` and `CHANGELOG.md` trigger a fast versioning,
+  notes and archive-name trial in `plan` (`NeedsVersionTrial`) without forcing a Mac build; release inputs
+  (`IsReleaseInput`) also trigger archive collection. Unit tests take their file list from `vitest list --filesOnly`,
+  balance across 3 shards by recorded duration, merge Vitest blob reports with `vitest run --merge-reports --coverage`
+  using [`vitest.config.ts`](vitest.config.ts) thresholds, and verify exact shard union and non-empty Istanbul coverage
+  totals. `Gate` validates every plan output and allows a skipped `build` only when zero slow jobs were requested. Only
+  `publish` and `version` in `release.yml` hold write permissions, and neither builds anything. Enforced by
+  [`ci.test.ts`](cmd/ci.test.ts).
 - `package.json` holds the only version. `Info.plist` and `AppStatus` read it, and `deploy/mac.sh` compares them. The Rust
   crate stays at 0.0.0 because nothing shows it.
 - **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real

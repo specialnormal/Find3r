@@ -9,7 +9,8 @@ import {
   BuildImportGraph,
   CiError,
   IsReleaseInput,
-  IsVersionPullShape,
+  IsSemverAbove,
+  NeedsVersionTrial,
   PlanScope,
   ShardFile,
   VerifyCoverageMap,
@@ -202,6 +203,53 @@ it("classifies every file imported or read by real tests and scripts as affectin
   }
 })
 
+it("retains deleted entrypoint roots in the import graph so deleting them still triggers their jobs", () => {
+  const deletedGraph = BuildImportGraph(() => undefined)
+  expect(PlanScope({ changed: ["cmd/seed.bun.ts"], baseVerified: true, graph: deletedGraph })).toEqual({
+    test: true,
+    smoke: true,
+    server: false,
+    mac: false
+  })
+  expect(PlanScope({ changed: ["cmd/smoke.bun.ts"], baseVerified: true, graph: deletedGraph })).toEqual({
+    test: true,
+    smoke: true,
+    server: false,
+    mac: false
+  })
+  expect(PlanScope({ changed: ["cmd/build-web.bun.ts"], baseVerified: true, graph: deletedGraph })).toEqual({
+    test: true,
+    smoke: true,
+    server: true,
+    mac: false
+  })
+  expect(PlanScope({ changed: ["app/desktop/main.bun.ts"], baseVerified: true, graph: deletedGraph })).toEqual({
+    test: true,
+    smoke: false,
+    server: false,
+    mac: true
+  })
+})
+
+it("trials versioning for changesets, config and CHANGELOG.md without forcing a Mac build", () => {
+  const graph = buildRepoGraph()
+  for (const path of [".changeset/my-fix.md", ".changeset/config.json", "CHANGELOG.md", "package.json"]) {
+    expect(NeedsVersionTrial([path]), path).toBe(true)
+  }
+  expect(NeedsVersionTrial(["README.md", "client/usecase/finder.usecase.ts"])).toBe(false)
+
+  // Ordinary PR with code in client/ and a changeset trials versioning in plan, skips Mac and collect.
+  const ordinary = ["client/usecase/finder.usecase.ts", ".changeset/my-fix.md"]
+  expect(NeedsVersionTrial(ordinary)).toBe(true)
+  expect(IsReleaseInput(ordinary)).toBe(false)
+  expect(PlanScope({ changed: ordinary, baseVerified: true, graph })).toEqual({
+    test: true,
+    smoke: true,
+    server: true,
+    mac: false
+  })
+})
+
 it("flags release inputs so PRs trial versioning and archive collection", () => {
   for (const path of [
     ".github/workflows/release.yml",
@@ -256,30 +304,12 @@ it("balances slowest test files across shards and verifies exact shard union", (
   expect(extra.message).toContain("unexpected")
 })
 
-it("recognises only a pure version pull request shape", () => {
-  const valid = {
-    file: [
-      { status: "M", path: "package.json" },
-      { status: "M", path: "CHANGELOG.md" },
-      { status: "D", path: ".changeset/feat-one.md" }
-    ],
-    baseVersion: "0.1.1",
-    headVersion: "0.2.0"
-  }
-  expect(IsVersionPullShape(valid)).toBe(true)
-  expect(IsVersionPullShape({ ...valid, file: [] })).toBe(false)
-  expect(IsVersionPullShape({ ...valid, file: [...valid.file, { status: "M", path: "server/a.ts" }] })).toBe(false)
-  expect(IsVersionPullShape({ ...valid, headVersion: "0.1.1" })).toBe(false)
-  expect(
-    IsVersionPullShape({
-      ...valid,
-      file: [
-        { status: "M", path: "package.json" },
-        { status: "M", path: "CHANGELOG.md" },
-        { status: "A", path: ".changeset/new.md" }
-      ]
-    })
-  ).toBe(false)
+it("compares semantic versions numerically", () => {
+  expect(IsSemverAbove("0.2.0", "0.1.1")).toBe(true)
+  expect(IsSemverAbove("0.10.0", "0.2.0")).toBe(true)
+  expect(IsSemverAbove("0.1.1", "0.1.1")).toBe(false)
+  expect(IsSemverAbove("0.1.0", "0.1.1")).toBe(false)
+  expect(IsSemverAbove("not-semver", "0.1.1")).toBe(false)
 })
 
 const makeStatements = (total: number, covered: number) => {

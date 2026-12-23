@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { relative, resolve } from "node:path"
 
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Config, Console, Effect, FileSystem, Path, Schema, Stream } from "effect"
+import { Config, Console, Effect, FileSystem, Option, Path, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 
 import {
@@ -10,30 +10,32 @@ import {
   CiError,
   CoverageSummaryFile,
   IsReleaseInput,
-  IsVersionPullShape,
+  IsSemverAbove,
+  NeedsVersionTrial,
   PlanScope,
   ShardFile,
   VerifyCoverageSummary,
   VerifyShardUnion
 } from "./ci"
-import { NoteOf } from "./release"
+import { ArchiveProblem, ExpectedArchive, NoteOf } from "./release"
 
 /**
  * CI helpers called by `.github/workflows/ci.yml` and `build.yml`.
  *
- *   plan      verifies changeset rules (including exact `changeset version` equality for version PRs), trials
- *             versioning when release inputs change, checks base Gate status, and computes slow job scopes
+ *   plan      verifies changeset rules (and exact `changeset version` tree equality for version PRs / merge groups),
+ *             trials versioning + notes + archive names on changeset/release changes, checks base CI run, computes scopes
  *   shard     lists tests from Vitest, runs one balanced shard with blob + V8 coverage output
- *   coverage  verifies all shard blobs, merges via `vitest run --merge-reports --coverage`, and confirms union + non-empty Istanbul summary
+ *   coverage  verifies all shard blobs, merges via `vitest run --merge-reports --coverage`, confirms union + Istanbul totals
  */
 
 const Package = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
-const CheckRuns = Schema.fromJsonString(
+const WorkflowRuns = Schema.fromJsonString(
   Schema.Struct({
-    check_runs: Schema.Array(
+    workflow_runs: Schema.Array(
       Schema.Struct({
-        name: Schema.String,
-        status: Schema.String,
+        path: Schema.String,
+        head_sha: Schema.String,
+        status: Schema.NullOr(Schema.String),
         conclusion: Schema.NullOr(Schema.String)
       })
     )
@@ -94,34 +96,30 @@ const runInherit = Effect.fnUntraced(
 )
 
 const git = (...argument: ReadonlyArray<string>) => run("git", ...argument)
-
 const readRepoFile = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined)
 
-const buildGraph = () => BuildImportGraph(readRepoFile)
-
-const parseNameStatus = (output: string) =>
-  output
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .flatMap((line) => {
-      const part = line.split("\t")
-      const status = part[0]?.[0] ?? ""
-      const path = part.at(-1) ?? ""
-      return status && path ? [{ status, path }] : []
-    })
-
-/** Returns true only if `sha` on GitHub has a completed, successful `Gate` check run. Never fails open. */
-const isBaseGateGreen = (sha: string) =>
+/** Returns true only when `.github/workflows/ci.yml` has a completed successful run for `sha`. Never fails open. */
+const isBaseCiGreen = (sha: string) =>
   Effect.gen(function* () {
     if (sha === "") return false
-    const text = yield* run("gh", "api", `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=Gate&per_page=100`)
-    const { check_runs } = yield* Schema.decodeEffect(CheckRuns)(text)
-    return check_runs.some((one) => one.name === "Gate" && one.status === "completed" && one.conclusion === "success")
+    const text = yield* run(
+      "gh",
+      "api",
+      `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&status=completed&per_page=100`
+    )
+    const { workflow_runs } = yield* Schema.decodeEffect(WorkflowRuns)(text)
+    return workflow_runs.some(
+      (one) =>
+        one.path === ".github/workflows/ci.yml" &&
+        one.head_sha === sha &&
+        one.status === "completed" &&
+        one.conclusion === "success"
+    )
   }).pipe(Effect.orElseSucceed(() => false))
 
 /**
- * Creates a detached temporary git worktree at `ref`, runs `bunx changeset version`, and returns its resulting Git
- * tree SHA plus version and changelog verification. Always cleans up the worktree.
+ * Runs `bunx changeset version` in a scratch detached git worktree at `ref`, verifies generated changelog notes and
+ * expected archive names when the version bumped, and returns the resulting Git tree SHA.
  */
 const simulateChangesetVersion = (ref: string) =>
   Effect.acquireUseRelease(
@@ -149,6 +147,8 @@ const simulateChangesetVersion = (ref: string) =>
         if (after !== before) {
           const changelog = yield* file.readFileString(path.join(work, "CHANGELOG.md"))
           yield* NoteOf(changelog, after).pipe(Effect.mapError(({ message }) => new CiError({ message })))
+          const problem = ArchiveProblem(after, ExpectedArchive(after))
+          if (problem !== undefined) return yield* new CiError({ message: problem })
         }
         yield* runIn(work, "git", "add", "--all")
         const tree = yield* runIn(work, "git", "write-tree")
@@ -163,63 +163,101 @@ const simulateChangesetVersion = (ref: string) =>
       )
   )
 
+/**
+ * In a merge group that raises `package.json`'s version, finds the first-parent commit that introduced that version
+ * and requires it to equal `changeset version` run on its first parent. Rejects `[feature, version]` and tampered bumps.
+ */
+const verifyGroupVersionPurity = (baseSha: string, headVersion: string) =>
+  Effect.gen(function* () {
+    const revText = yield* git("rev-list", "--first-parent", `${baseSha}..HEAD`)
+    const commits = revText.split("\n").filter((line) => line.length > 0)
+    let introducing: string | undefined
+    for (const commit of commits) {
+      const version = yield* git("show", `${commit}:package.json`).pipe(
+        Effect.flatMap((text) => Schema.decodeEffect(Package)(text)),
+        Effect.map((pkg) => pkg.version),
+        Effect.option
+      )
+      if (Option.isNone(version) || version.value !== headVersion) break
+      introducing = commit
+    }
+    if (!introducing) {
+      return yield* new CiError({ message: `Could not locate introducing commit for v${headVersion} in merge group.` })
+    }
+    const parent = yield* git("rev-parse", "--verify", `${introducing}^1`)
+    const actualTree = yield* git("rev-parse", `${introducing}^{tree}`)
+    const expected = yield* simulateChangesetVersion(parent)
+    if (expected.tree !== actualTree || expected.after !== headVersion) {
+      return yield* new CiError({
+        message:
+          `Commit ${introducing} introduces v${headVersion} in this merge group but does not match ` +
+          `\`changeset version\` run on its first parent (e.g. another PR was queued ahead of the version PR, ` +
+          `or package.json was edited). Re-queue after the version PR updates.`
+      })
+    }
+    yield* Console.log(`Verified exact merge_group version commit ${introducing.slice(0, 12)} for v${headVersion}.`)
+  })
+
 const plan = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
   const event = yield* Config.String("GITHUB_EVENT_NAME").pipe(Config.withDefault("pull_request"))
   const output = yield* Config.String("GITHUB_OUTPUT")
+  const eventBaseSha = yield* Config.String("BASE_SHA").pipe(Config.withDefault(""))
   const headVersion = (yield* Schema.decodeEffect(Package)(yield* file.readFileString("package.json"))).version
 
   let changed: ReadonlyArray<string> = []
-  let baseSha = ""
+  let baseSha = eventBaseSha
   let versionPull = false
 
   if (event === "pull_request") {
     const baseRef = yield* Config.String("GITHUB_BASE_REF")
-    const diffRange = `origin/${baseRef}...HEAD`
-    baseSha = yield* git("rev-parse", `origin/${baseRef}`)
-    const statusText = yield* git("diff", "--no-renames", "--name-status", diffRange)
-    const entry = parseNameStatus(statusText)
-    changed = entry.map(({ path }) => path)
+    const diffBase = baseSha !== "" ? baseSha : `origin/${baseRef}`
+    const diffText = yield* git("diff", "--no-renames", "--name-only", `${diffBase}...HEAD`)
+    changed = diffText.split("\n").filter((line) => line.length > 0)
 
-    const basePackage = yield* git("show", `origin/${baseRef}:package.json`)
+    const basePackage = yield* git("show", `${diffBase}:package.json`)
     const baseVersion = (yield* Schema.decodeEffect(Package)(basePackage)).version
 
-    if (IsVersionPullShape({ file: entry, baseVersion, headVersion })) {
+    if (IsSemverAbove(headVersion, baseVersion)) {
       const headTree = yield* git("rev-parse", "HEAD^{tree}")
-      const expected = yield* simulateChangesetVersion(`origin/${baseRef}`)
+      const expected = yield* simulateChangesetVersion(diffBase)
       if (expected.tree === headTree && expected.after === headVersion) {
         versionPull = true
         yield* Console.log(`Verified exact changeset version pull request for v${headVersion}.`)
       } else {
         yield* Console.log(
-          "Diff looks like a version PR but does not match `changeset version` from base; requiring changeset."
+          "package.json version rose, but tree does not match `changeset version` from base; requiring changeset."
         )
       }
     }
     if (!versionPull) {
-      yield* runInherit("bunx", "changeset", "status", `--since=origin/${baseRef}`)
+      yield* runInherit("bunx", "changeset", "status", `--since=${diffBase}`)
     }
   } else if (event === "merge_group") {
-    baseSha =
-      (yield* Config.String("MERGE_BASE_SHA").pipe(Config.withDefault(""))) || (yield* git("rev-parse", "HEAD^1"))
+    if (baseSha === "") baseSha = yield* git("rev-parse", "HEAD^1")
     const diffText = yield* git("diff", "--no-renames", "--name-only", `${baseSha}..HEAD`)
     changed = diffText.split("\n").filter((line) => line.length > 0)
+
+    const baseVersion = (yield* Schema.decodeEffect(Package)(yield* git("show", `${baseSha}:package.json`))).version
+    if (IsSemverAbove(headVersion, baseVersion)) {
+      yield* verifyGroupVersionPurity(baseSha, headVersion)
+      versionPull = true
+    }
   }
 
-  const releaseInput = IsReleaseInput(changed)
-  // When release inputs change, trial `changeset version` on a scratch worktree of HEAD.
-  if (releaseInput && !versionPull) {
+  // Trial versioning, generated changelog notes and expected archive names without forcing a Mac build.
+  if (NeedsVersionTrial(changed) && !versionPull) {
     const trial = yield* simulateChangesetVersion("HEAD")
-    yield* Console.log(`Release versioning trial passed (${trial.before} -> ${trial.after}).`)
+    yield* Console.log(`Versioning trial passed (${trial.before} -> ${trial.after}).`)
   }
 
-  const baseVerified = yield* isBaseGateGreen(baseSha)
+  const baseVerified = yield* isBaseCiGreen(baseSha)
   if (!baseVerified) {
-    yield* Console.log(`Base commit ${baseSha || "(unknown)"} has no verified Gate; running all checks.`)
+    yield* Console.log(`Base commit ${baseSha || "(unknown)"} has no successful ci.yml run; running all slow jobs.`)
   }
-  const graph = buildGraph()
+  const graph = BuildImportGraph(readRepoFile)
   const baseScope = PlanScope({ changed, baseVerified, graph })
-  const collect = releaseInput || versionPull
+  const collect = IsReleaseInput(changed) || versionPull
   const scope = collect ? { test: true, smoke: true, server: true, mac: true } : baseScope
 
   yield* file.writeFileString(

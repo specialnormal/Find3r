@@ -2,7 +2,6 @@ import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Config, Console, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
-import { IsVersionPullShape } from "./ci"
 import {
   ArchiveProblem,
   CloseObsolete,
@@ -25,7 +24,7 @@ import {
  *   version   turns pending changesets into a commit on `release/version` and opens/updates this repo's PR to main
  *   close     closes an obsolete open `release/version` PR owned by this repo when no changesets remain
  *   collect   checks that every archive exists, and adds their sums and the notes
- *   publish   verifies sums and notes, pushes ONLY the release tag on HEAD, then publishes the GitHub release
+ *   publish   verifies origin/main ancestry, sums and notes, pushes ONLY the release tag on HEAD, then publishes
  */
 
 const ReleasePath = {
@@ -61,33 +60,84 @@ const run = Effect.fnUntraced(
   Effect.scoped,
   Effect.catchTag("PlatformError", (cause) => Effect.fail(new ReleaseError({ message: cause.message })))
 )
+
+const runIn = Effect.fnUntraced(
+  function* (cwd: string, command: string, ...argument: ReadonlyArray<string>) {
+    const child = yield* ChildProcess.make(command, argument, { cwd, stdin: "ignore", stderr: "inherit" })
+    const [output, code] = yield* Effect.all([Stream.mkString(Stream.decodeText(child.stdout)), child.exitCode], {
+      concurrency: 2
+    })
+    if (code !== 0) {
+      return yield* new ReleaseError({ message: `${command} ${argument.join(" ")} ended with ${code}.` })
+    }
+    return output.trim()
+  },
+  Effect.scoped,
+  Effect.catchTag("PlatformError", (cause) => Effect.fail(new ReleaseError({ message: cause.message })))
+)
+
 const git = (...argument: ReadonlyArray<string>) => run("git", ...argument)
 
 const Package = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
 const Listed = Schema.fromJsonString(
   Schema.Array(Schema.Array(Schema.Struct({ id: Schema.Int, tag_name: Schema.String, draft: Schema.Boolean })))
 )
-const PullList = Schema.fromJsonString(
+const RestPullList = Schema.fromJsonString(
   Schema.Array(
-    Schema.Struct({
-      number: Schema.Int,
-      isCrossRepository: Schema.Boolean,
-      headRefName: Schema.String,
-      headRepositoryOwner: Schema.Struct({ login: Schema.String })
-    })
+    Schema.Array(
+      Schema.Struct({
+        number: Schema.Int,
+        head: Schema.Struct({
+          ref: Schema.String,
+          repo: Schema.NullOr(Schema.Struct({ full_name: Schema.String }))
+        })
+      })
+    )
   )
 )
 
-const parseNameStatus = (output: string) =>
-  output
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .flatMap((line) => {
-      const part = line.split("\t")
-      const status = part[0]?.[0] ?? ""
-      const path = part.at(-1) ?? ""
-      return status && path ? [{ status, path }] : []
+const requireMainRef = Effect.gen(function* () {
+  const ref = yield* Config.String("GITHUB_REF").pipe(Config.withDefault(""))
+  if (ref !== "" && ref !== "refs/heads/main") {
+    return yield* new ReleaseError({
+      message: `Release commands may run only on refs/heads/main (got ${ref}).`
     })
+  }
+})
+
+/** Runs `bunx changeset version` in a scratch worktree at `ref` and returns its resulting tree SHA and version. */
+const simulateChangesetVersion = (ref: string) =>
+  Effect.acquireUseRelease(
+    Effect.gen(function* () {
+      const file = yield* FileSystem.FileSystem
+      yield* file.makeDirectory(".eval", { recursive: true })
+      const work = yield* file.makeTempDirectory({ directory: ".eval", prefix: "release-check-" })
+      yield* git("worktree", "add", "--detach", "--quiet", work, ref)
+      return work
+    }),
+    (work) =>
+      Effect.gen(function* () {
+        const file = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const changesetDir = path.join(work, ".changeset")
+        const waiting = (yield* file.readDirectory(changesetDir)).some(
+          (name) => name.endsWith(".md") && name !== "README.md"
+        )
+        if (waiting) yield* runIn(work, "bunx", "changeset", "version")
+        const after = (yield* Schema.decodeEffect(Package)(yield* file.readFileString(path.join(work, "package.json"))))
+          .version
+        yield* runIn(work, "git", "add", "--all")
+        const tree = yield* runIn(work, "git", "write-tree")
+        return { after, tree }
+      }),
+    (work) =>
+      git("worktree", "remove", "--force", work).pipe(
+        Effect.andThen(
+          Effect.flatMap(FileSystem.FileSystem, (file) => file.remove(work, { recursive: true, force: true }))
+        ),
+        Effect.ignore
+      )
+  )
 
 const ForgeLayer = Layer.effect(
   Forge,
@@ -100,34 +150,36 @@ const ForgeLayer = Layer.effect(
     const remote = (name: string) =>
       Effect.map(git(...Credential, "ls-remote", "origin", name), (line) => line.split("\t")[0] ?? "")
 
-    /** Finds open PRs from THIS repository's `branch` to `main` (never a fork's branch of the same name). */
+    /** Finds open PRs from THIS repository's `branch` to `main` via the REST endpoint with pagination. */
     const findOwnPull = (branch: string) =>
       own(
         Effect.gen(function* () {
-          if (owner === "")
+          if (owner === "" || !repo.includes("/")) {
             return yield* new ReleaseError({ message: "GH_REPO is required to identify this repository's PR." })
+          }
+          const headQuery = encodeURIComponent(`${owner}:${branch}`)
           const listText = yield* run(
             "gh",
-            "pr",
-            "list",
-            "--head",
-            `${owner}:${branch}`,
-            "--base",
-            "main",
-            "--state",
-            "open",
-            "--json",
-            "number,isCrossRepository,headRefName,headRepositoryOwner"
+            "api",
+            "--paginate",
+            "--slurp",
+            `repos/{owner}/{repo}/pulls?state=open&base=main&head=${headQuery}&per_page=100`
           )
-          const open = yield* Schema.decodeEffect(PullList)(listText)
-          return open.filter(
-            (one) => !one.isCrossRepository && one.headRefName === branch && one.headRepositoryOwner.login === owner
-          )
+          const pages = yield* Schema.decodeEffect(RestPullList)(listText)
+          return pages.flat().filter((one) => one.head.ref === branch && one.head.repo?.full_name === repo)
         }).pipe(Effect.catchTag("SchemaError", (cause) => Effect.fail(new ReleaseError({ message: cause.message }))))
       )
 
     const forge: ForgeInterface = {
       main: own(remote("refs/heads/main")),
+      onMainFirstParent: (commit) =>
+        own(
+          Effect.gen(function* () {
+            yield* git(...Credential, "fetch", "--quiet", "--no-tags", "origin", "refs/heads/main")
+            const list = yield* git("rev-list", "--first-parent", "FETCH_HEAD")
+            return list.split("\n").includes(commit)
+          })
+        ),
       tag: (name) =>
         own(
           Effect.gen(function* () {
@@ -175,7 +227,7 @@ const ForgeLayer = Layer.effect(
                 "pr",
                 "create",
                 "--head",
-                `${owner}:${branch}`,
+                branch,
                 "--base",
                 "main",
                 "--title",
@@ -269,41 +321,35 @@ const hasChangelogNoteAt = (commit: string, version: string) =>
     Effect.orElseSucceed(() => false)
   )
 
-/** Walks main's first-parent commits to locate the exact commit that introduced `current` and whether it was pure. */
+/**
+ * Walks main's first-parent commits until `package.json`'s version changes (no fixed cap), locates the introducing
+ * commit `A`, and decides purity by requiring `changeset version` on `A^1` to produce the exact Git tree of `A`.
+ */
 const inspectIntroducing = (current: string) =>
   Effect.gen(function* () {
-    const revText = yield* git("rev-list", "--first-parent", "--max-count=200", "HEAD")
+    const revText = yield* git("rev-list", "--first-parent", "HEAD")
     const commits = revText.split("\n").filter((line) => line.length > 0)
     const history: HistoryEntry[] = []
     for (const commit of commits) {
       const pkgText = yield* git("show", `${commit}:package.json`).pipe(Effect.option)
       if (Option.isNone(pkgText)) break
       const decoded = yield* Schema.decodeEffect(Package)(pkgText.value).pipe(Effect.option)
-      if (Option.isNone(decoded)) break
-      const version = decoded.value.version
-      if (version !== current) break
-      const parent = yield* git("rev-parse", "--verify", `${commit}^1`).pipe(Effect.option)
-      let pure = false
-      if (Option.isSome(parent)) {
-        const parentPkg = yield* git("show", `${parent.value}:package.json`).pipe(
-          Effect.flatMap((text) => Schema.decodeEffect(Package)(text)),
-          Effect.option
-        )
-        if (Option.isSome(parentPkg)) {
-          const diff = yield* git("diff", "--no-renames", "--name-status", parent.value, commit)
-          pure = IsVersionPullShape({
-            file: parseNameStatus(diff),
-            baseVersion: parentPkg.value.version,
-            headVersion: version
-          })
-        }
-      }
-      history.push({ commit, version, pure })
+      if (Option.isNone(decoded) || decoded.value.version !== current) break
+      history.push({ commit, version: current, pure: false })
     }
-    return FindIntroducing(history, current)
+    const found = FindIntroducing(history, current)
+    if (Option.isNone(found)) return Option.none()
+    const introducing = found.value.commit
+    const parent = yield* git("rev-parse", "--verify", `${introducing}^1`).pipe(Effect.option)
+    if (Option.isNone(parent)) return Option.some({ commit: introducing, pure: false })
+    const actualTree = yield* git("rev-parse", `${introducing}^{tree}`)
+    const expected = yield* simulateChangesetVersion(parent.value)
+    const pure = expected.tree === actualTree && expected.after === current
+    return Option.some({ commit: introducing, pure })
   })
 
 const plan = Effect.gen(function* () {
+  yield* requireMainRef
   const file = yield* FileSystem.FileSystem
   const output = yield* Config.String("GITHUB_OUTPUT")
   const skipUnpublished = yield* Config.Boolean("SKIP_UNPUBLISHED").pipe(Config.withDefault(false))
@@ -334,12 +380,19 @@ const plan = Effect.gen(function* () {
     `action=${decision.action}\nversion=${decision.version}\ntarget_commit=${targetCommit}\nfollow_up=${decision.followUp}\nclose_obsolete=${decision.closeObsolete}\n`,
     { flag: "a" }
   )
-  yield* Console.log(
-    `${decision.action} ${decision.version}${targetCommit ? ` at ${targetCommit.slice(0, 12)}` : ""}${decision.followUp ? " + follow-up version PR" : ""}${decision.closeObsolete ? " (check obsolete version PR)" : ""}`
-  )
+  if (Option.isSome(decision.skippedImpure)) {
+    yield* Console.log(
+      `Skipping impure unpublished v${current} at ${decision.skippedImpure.value.slice(0, 12)}; opening next version PR v${decision.version}.`
+    )
+  } else {
+    yield* Console.log(
+      `${decision.action} ${decision.version}${targetCommit ? ` at ${targetCommit.slice(0, 12)}` : ""}${decision.followUp ? " + follow-up version PR" : ""}${decision.closeObsolete ? " (check obsolete version PR)" : ""}`
+    )
+  }
 })
 
 const versionStep = Effect.gen(function* () {
+  yield* requireMainRef
   const file = yield* FileSystem.FileSystem
   if ((yield* git("status", "--porcelain")) !== "") {
     return yield* new ReleaseError({ message: "This checkout has changes. Prepare a version PR in a clean clone." })
@@ -373,6 +426,7 @@ const versionStep = Effect.gen(function* () {
 })
 
 const closeStep = Effect.gen(function* () {
+  yield* requireMainRef
   const base = yield* git("rev-parse", "HEAD")
   const closed = yield* CloseObsolete({ base, branch: ReleasePath.BRANCH }).pipe(Effect.provide(ForgeLayer))
   yield* Console.log(
@@ -410,6 +464,7 @@ const collect = Effect.gen(function* () {
 })
 
 const publish = Effect.gen(function* () {
+  yield* requireMainRef
   const file = yield* FileSystem.FileSystem
   const { name, sum, version } = yield* readArchive
   if ((yield* file.readFileString(`${ReleasePath.FOLDER}/${ReleasePath.SUM}`)) !== sum) {

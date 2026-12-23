@@ -8,7 +8,7 @@ on:
 
 permissions:
   contents: read
-  checks: read
+  actions: read
 
 # A newer push to a pull request cancels its earlier run; merge queue groups are never cancelled.
 concurrency:
@@ -41,7 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: bun cmd/ci.bun.ts plan
 
   build:

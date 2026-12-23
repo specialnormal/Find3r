@@ -52,7 +52,10 @@ const resolveModule = (from: string, specifier: string, readFile: (path: string)
   }
 }
 
-/** Walks static local imports from `root` files and returns every reachable repository-relative file path. */
+/**
+ * Walks static local imports from `root` files and returns every reachable repository-relative path. Roots are always
+ * included even when deleted on disk so deleting an entrypoint still triggers its job.
+ */
 export const TraceImport = (
   root: ReadonlyArray<string>,
   readFile: (path: string) => string | undefined
@@ -62,9 +65,9 @@ export const TraceImport = (
   while (queue.length > 0) {
     const current = queue.pop()
     if (!current || seen.has(current)) continue
+    seen.add(current)
     const source = readFile(current)
     if (source === undefined) continue
-    seen.add(current)
     for (const match of source.matchAll(ImportPattern)) {
       const specifier = match[1]
       if (!specifier) continue
@@ -168,7 +171,7 @@ const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
 
 /**
  * Computes which slow CI jobs (`test`, `smoke`, `server`, `mac`) must run. `lint`, `format` and `typecheck` always run
- * unconditionally. If `main`'s base commit has no verified `Gate`, or `changed` is empty, every slow job runs.
+ * unconditionally. If the event base commit has no successful CI workflow run, or `changed` is empty, every slow job runs.
  */
 export const PlanScope = (input: {
   readonly changed: ReadonlyArray<string>
@@ -191,7 +194,7 @@ export const PlanScope = (input: {
   return { test, smoke, server, mac }
 }
 
-/** Whether any changed path affects versioning, archive building, notices or release workflows. */
+/** Whether any changed path affects archive building, notices or release workflows (forces archive collection trial). */
 export const IsReleaseInput = (changed: ReadonlyArray<string>): boolean =>
   changed.some(
     (path) =>
@@ -205,6 +208,13 @@ export const IsReleaseInput = (changed: ReadonlyArray<string>): boolean =>
       path === "package.json" ||
       path === "LICENSE"
   )
+
+/**
+ * Whether any changed path affects `changeset version`, release notes, or archive names. Runs fast inside `plan` on
+ * Linux without forcing a Mac build for ordinary PR changesets.
+ */
+export const NeedsVersionTrial = (changed: ReadonlyArray<string>): boolean =>
+  IsReleaseInput(changed) || changed.some((path) => path.startsWith(".changeset/") || path === "CHANGELOG.md")
 
 /** Recorded relative durations (ms) of the slowest unit test files so shards stay balanced. */
 const SlowTestWeight: Readonly<Record<string, number>> = {
@@ -280,37 +290,6 @@ const Semver = /^\d+\.\d+\.\d+$/
 export const IsSemverAbove = (candidate: string, base: string): boolean => {
   if (!Semver.test(candidate) || !Semver.test(base)) return false
   return candidate.localeCompare(base, "en", { numeric: true }) > 0
-}
-
-/**
- * Cheap pre-check for a pure version bump diff. `ci.bun.ts` additionally verifies exact Git tree equality against
- * `bunx changeset version` run on the PR base before bypassing `changeset status`.
- */
-export const IsVersionPullShape = (input: {
-  readonly file: ReadonlyArray<{ readonly status: string; readonly path: string }>
-  readonly baseVersion: string
-  readonly headVersion: string
-}): boolean => {
-  if (input.file.length === 0) return false
-  if (!IsSemverAbove(input.headVersion, input.baseVersion)) return false
-  let packageChanged = false
-  let changelogChanged = false
-  let changesetDeleted = false
-  for (const { path, status } of input.file) {
-    if (path === "package.json") {
-      if (status !== "M") return false
-      packageChanged = true
-    } else if (path === "CHANGELOG.md") {
-      if (status !== "A" && status !== "M") return false
-      changelogChanged = true
-    } else if (/^\.changeset\/[^/]+\.md$/.test(path) && path !== ".changeset/README.md") {
-      if (status !== "D") return false
-      changesetDeleted = true
-    } else {
-      return false
-    }
-  }
-  return packageChanged && changelogChanged && changesetDeleted
 }
 
 const MetricKey = ["statements", "branches", "functions", "lines"] as const

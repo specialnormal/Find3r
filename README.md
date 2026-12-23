@@ -155,18 +155,19 @@ hand.
   Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
   link to open the pull request).
 - **Enforcing CI in the merge queue** is optional and controlled by the repository ruleset: under **Settings → Rules →
-  Rulesets → `main` → Require status checks to pass**, add the check **`Gate`** (from workflow `CI`). Because events
-  made with `GITHUB_TOKEN` do not start `pull_request` workflows, when `Gate` is required a version pull request made by
-  `GITHUB_TOKEN` will wait for `Gate` until a maintainer triggers its workflows (or adds it to the merge queue, where
-  `merge_group` runs `Gate` as the maintainer) or uses a GitHub App / PAT token. Without `Gate` required on `main`,
-  `ci.yml` still runs and reports `Gate`, and conservatively runs every slow check whenever `main`'s base commit has no
-  verified `Gate`.
+  Rulesets → `main` → Require status checks to pass**, add the check **`Gate`** (from workflow `CI`). Bot-made pull
+  requests get workflow runs that wait for approval; the maintainer presses **"Approve workflows to run"**, waits for
+  the checks to pass, and then adds the pull request to the merge queue. Without `Gate` required on `main`, `ci.yml`
+  still runs and reports `Gate`, and conservatively runs every slow check whenever the event's base commit has no
+  successful `ci.yml` run.
 - **Recovering a failed release.** Open the failed run under Actions and choose "Re-run failed jobs" (safe at any point,
   including after the tag exists). If a fix PR merges on top of an unpublished release commit `A`, the next run builds
-  and publishes `A` first and then opens the next version pull request from current `main`. If `A` itself is broken and
-  cannot pass the build (or contains non-version changes), merge a fix with a changeset and manually dispatch
-  [release.yml](.github/workflows/release.yml) with **`skip_unpublished = true`** (or merge a `changeset version` pull
-  request for the next version) to move forward to a clean next version.
+  and publishes `A` first and then opens the next version pull request from current `main`. If an unpublished version
+  commit does not match `changeset version` on its first parent (for example, a feature PR merged ahead of a version PR
+  when `Gate` was not enforced), it is never published; when pending changesets exist, `release.yml` moves on
+  automatically and opens the next version pull request. If a pure release commit `A` itself is broken and cannot pass
+  the build, merge a fix with a changeset and manually dispatch [release.yml](.github/workflows/release.yml) on `main`
+  with **`skip_unpublished = true`** (or merge a `changeset version` pull request for the next version).
 
 ## Run in Docker
 

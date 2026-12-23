@@ -20,12 +20,13 @@ import {
 
 interface Remote {
   readonly main: string
+  readonly mainFirstParent: ReadonlyArray<string>
   readonly tag: Readonly<Record<string, Tagged>>
   readonly release: ReadonlyArray<Draft>
   readonly log: ReadonlyArray<string>
 }
 
-const empty: Remote = { main: "base", tag: {}, release: [], log: [] }
+const empty: Remote = { main: "base", mainFirstParent: ["base", "A", "B", "M"], tag: {}, release: [], log: [] }
 
 /** A repository host in memory. `broken` names the one call that fails. */
 const make = (start: Partial<Remote>, broken?: string) => {
@@ -38,6 +39,8 @@ const make = (start: Partial<Remote>, broken?: string) => {
     Forge,
     Forge.of({
       main: Effect.map(Ref.get(state), ({ main }) => main),
+      onMainFirstParent: (commit) =>
+        Effect.map(Ref.get(state), ({ mainFirstParent }) => mainFirstParent.includes(commit)),
       tag: (name) => Effect.map(Ref.get(state), ({ tag }) => Option.fromNullishOr(tag[name])),
       release: Effect.map(Ref.get(state), ({ release }) => release),
       openVersionPull: ({ branch, version }) => act(`open:${branch}:${version}`, () => ({})),
@@ -113,7 +116,8 @@ it.effect(
         version: "0.1.1",
         targetCommit: Option.none(),
         followUp: false,
-        closeObsolete: true
+        closeObsolete: true,
+        skippedImpure: Option.none()
       })
     })
 )
@@ -125,7 +129,8 @@ it.effect("does nothing without closing when main has already moved", () =>
       version: "0.1.1",
       targetCommit: Option.none(),
       followUp: false,
-      closeObsolete: false
+      closeObsolete: false,
+      skippedImpure: Option.none()
     })
   })
 )
@@ -137,7 +142,8 @@ it.effect("plans a version PR when pending changesets bump the version and main 
       version: "0.1.2",
       targetCommit: Option.none(),
       followUp: false,
-      closeObsolete: false
+      closeObsolete: false,
+      skippedImpure: Option.none()
     })
     // Yields cleanly if main moved before opening.
     expect(yield* plan({ main: "later", release: published011 }, { current: "0.1.1", next: "0.1.2" })).toEqual({
@@ -145,7 +151,8 @@ it.effect("plans a version PR when pending changesets bump the version and main 
       version: "0.1.1",
       targetCommit: Option.none(),
       followUp: false,
-      closeObsolete: false
+      closeObsolete: false,
+      skippedImpure: Option.none()
     })
   })
 )
@@ -164,25 +171,62 @@ it.effect("publishes exactly commit A when 0.1.2 landed at A, failed, and a fix 
       version: "0.1.2",
       targetCommit: Option.some("A"),
       followUp: true,
-      closeObsolete: false
+      closeObsolete: false,
+      skippedImpure: Option.none()
     })
   })
 )
 
-it.effect("refuses to publish an impure commit whose changelog does not describe its tree", () =>
+it.effect(
+  "never publishes an impure commit: opens next version PR automatically when changesets wait, and errors when none wait",
+  () =>
+    Effect.gen(function* () {
+      // Impure unpublished version with pending changesets (e.g. [feature, version]) moves forward automatically.
+      expect(
+        yield* plan(
+          { main: "M", release: published011 },
+          { base: "M", current: "0.1.2", introduced: { commit: "M", pure: false }, next: "0.1.3" }
+        )
+      ).toEqual({
+        action: ReleaseAction.VERSION,
+        version: "0.1.3",
+        targetCommit: Option.none(),
+        followUp: false,
+        closeObsolete: false,
+        skippedImpure: Option.some("M")
+      })
+
+      // Impure unpublished version with NO pending changesets refuses to publish.
+      const error = yield* Effect.flip(
+        plan(
+          { main: "M", release: published011 },
+          { base: "M", current: "0.1.2", introduced: { commit: "M", pure: false }, next: undefined }
+        )
+      )
+      expect(error.message).toContain("does not match")
+    })
+)
+
+it.effect("refuses to plan or publish a commit that is not on origin/main first-parent history", () =>
   Effect.gen(function* () {
-    const error = yield* Effect.flip(
+    const planErr = yield* Effect.flip(
       plan(
-        { main: "M", release: published011 },
-        { base: "M", current: "0.1.2", introduced: { commit: "M", pure: false }, next: "0.1.3" }
+        { main: "base", mainFirstParent: ["base"], release: published011 },
+        { base: "unmerged", current: "0.1.2", introduced: pureIntro("unmerged") }
       )
     )
-    expect(error.message).toContain("non-version changes")
-    expect(error.message).toContain("skip_unpublished")
+    expect(planErr.message).toContain("origin/main")
+
+    const { layer, state } = make({ main: "base", mainFirstParent: ["base"] })
+    const pubErr = yield* Effect.flip(
+      Publish({ commit: "unmerged", version: "0.1.2", note: "note.md", file: ["a.zip"] }).pipe(Effect.provide(layer))
+    )
+    expect(pubErr.message).toContain("origin/main")
+    expect((yield* state).log).toEqual([])
   })
 )
 
-it.effect("provides a way forward over a broken or impure unpublished version via skipUnpublished", () =>
+it.effect("provides a way forward over a broken pure unpublished version via skipUnpublished", () =>
   Effect.gen(function* () {
     expect(
       yield* plan(
@@ -194,7 +238,8 @@ it.effect("provides a way forward over a broken or impure unpublished version vi
       version: "0.1.3",
       targetCommit: Option.none(),
       followUp: false,
-      closeObsolete: false
+      closeObsolete: false,
+      skippedImpure: Option.none()
     })
 
     // Without a pending changeset to advance to, skipUnpublished fails clearly instead of doing nothing silently.

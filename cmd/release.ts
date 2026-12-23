@@ -28,7 +28,7 @@ export interface Draft {
 export interface Introduced {
   /** First-parent commit on main where `package.json` first held this version. */
   readonly commit: string
-  /** True only when `commit^1..commit` changed strictly `package.json`, `CHANGELOG.md` and deleted changesets. */
+  /** True only when `changeset version` run on `commit^1` produces the exact Git tree of `commit`. */
   readonly pure: boolean
 }
 
@@ -47,11 +47,15 @@ export interface PlanResult {
   readonly followUp: boolean
   /** True when `action === NOTHING` at current `main` and any open version PR should be closed as obsolete. */
   readonly closeObsolete: boolean
+  /** Set when an impure unpublished version commit was skipped automatically to open a clean next version PR. */
+  readonly skippedImpure: Option.Option<string>
 }
 
 export interface ForgeInterface {
   /** Where the remote's main is now. */
   readonly main: Effect.Effect<string, ReleaseError>
+  /** True only when `commit` lies on `origin/main`'s first-parent history. */
+  readonly onMainFirstParent: (commit: string) => Effect.Effect<boolean, ReleaseError>
   readonly tag: (name: string) => Effect.Effect<Option.Option<Tagged>, ReleaseError>
   /** Every release. Drafts are visible only to a token that may write. */
   readonly release: Effect.Effect<ReadonlyArray<Draft>, ReleaseError>
@@ -101,11 +105,12 @@ export const FindIntroducing = (history: ReadonlyArray<HistoryEntry>, version: s
 
 /**
  * Decides what a release run on `main` at `base` must do:
- * 1. Unless `skipUnpublished` is set, if `current` has changelog notes and no published release yet, verify the exact
- *    first-parent commit that introduced `current` is a pure version bump and publish that commit (never absorbing
- *    later commits on `main`).
- * 2. Otherwise, if pending changesets bump the version and `main` has not moved, open or update the version PR so the
- *    version commit reaches `main` through the merge queue.
+ * 1. Unless `skipUnpublished` is set, if `current` has changelog notes and no published release yet:
+ *    - If its introducing commit `A` is pure (exact `changeset version` tree on `A^1`) and on `origin/main`
+ *      first-parent history, build, tag and publish `A` (never absorbing later commits).
+ *    - If `A` is impure, never publish it; if pending changesets wait on `main`, automatically proceed to open the
+ *      next version PR so the pipeline does not dead-end.
+ * 2. Otherwise, if pending changesets bump the version and `main` has not moved, open or update the version PR.
  * 3. When nothing is pending and `main` is still at `base`, signal closing any obsolete open version PR.
  */
 export const Plan = Effect.fn("Release.plan")(function* (from: {
@@ -117,6 +122,7 @@ export const Plan = Effect.fn("Release.plan")(function* (from: {
   readonly skipUnpublished: boolean
 }) {
   const forge = yield* Forge
+  let skippedImpure = Option.none<string>()
 
   if (!from.skipUnpublished && from.hasNote) {
     const currentTag = tagOf(from.current)
@@ -129,23 +135,32 @@ export const Plan = Effect.fn("Release.plan")(function* (from: {
       }
       const { commit, pure } = from.introduced.value
       if (!pure) {
-        return yield* new ReleaseError({
-          message:
-            `Commit ${commit} introduced v${from.current} alongside non-version changes, so CHANGELOG.md does not ` +
-            `describe its tree. Dispatch Release with skip_unpublished=true (with a pending changeset) or merge a ` +
-            `next version pull request to move forward.`
-        })
-      }
-      const found = yield* forge.tag(currentTag)
-      if (Option.isSome(found) && (found.value.commit !== commit || found.value.version !== from.current)) {
-        return yield* new ReleaseError({ message: `${currentTag} already exists and was made from other work.` })
-      }
-      return {
-        action: ReleaseAction.PUBLISH,
-        version: from.current,
-        targetCommit: Option.some(commit),
-        followUp: Option.isSome(from.next),
-        closeObsolete: false
+        if (Option.isNone(from.next)) {
+          return yield* new ReleaseError({
+            message:
+              `Commit ${commit} introduced v${from.current} but does not match \`changeset version\` on its first ` +
+              `parent, so it will not be published. Add a changeset to cut a clean next version.`
+          })
+        }
+        skippedImpure = Option.some(commit)
+      } else {
+        if (!(yield* forge.onMainFirstParent(commit))) {
+          return yield* new ReleaseError({
+            message: `Commit ${commit} is not on origin/main first-parent history; refusing to release an unmerged commit.`
+          })
+        }
+        const found = yield* forge.tag(currentTag)
+        if (Option.isSome(found) && (found.value.commit !== commit || found.value.version !== from.current)) {
+          return yield* new ReleaseError({ message: `${currentTag} already exists and was made from other work.` })
+        }
+        return {
+          action: ReleaseAction.PUBLISH,
+          version: from.current,
+          targetCommit: Option.some(commit),
+          followUp: Option.isSome(from.next),
+          closeObsolete: false,
+          skippedImpure: Option.none()
+        }
       }
     }
   }
@@ -162,7 +177,8 @@ export const Plan = Effect.fn("Release.plan")(function* (from: {
       version: from.current,
       targetCommit: Option.none(),
       followUp: false,
-      closeObsolete: atHead
+      closeObsolete: atHead,
+      skippedImpure: Option.none()
     }
   }
 
@@ -172,7 +188,8 @@ export const Plan = Effect.fn("Release.plan")(function* (from: {
       version: from.current,
       targetCommit: Option.none(),
       followUp: false,
-      closeObsolete: false
+      closeObsolete: false,
+      skippedImpure: Option.none()
     }
   }
   const nextTag = tagOf(from.next.value)
@@ -184,7 +201,8 @@ export const Plan = Effect.fn("Release.plan")(function* (from: {
     version: from.next.value,
     targetCommit: Option.none(),
     followUp: false,
-    closeObsolete: false
+    closeObsolete: false,
+    skippedImpure
   }
 })
 
@@ -227,6 +245,11 @@ export const Publish = Effect.fn("Release.publish")(function* (release: {
   readonly file: ReadonlyArray<string>
 }) {
   const forge = yield* Forge
+  if (!(yield* forge.onMainFirstParent(release.commit))) {
+    return yield* new ReleaseError({
+      message: `Commit ${release.commit} is not on origin/main first-parent history; refusing to tag or publish.`
+    })
+  }
   const tag = tagOf(release.version)
   const found = yield* forge.tag(tag)
   if (Option.isNone(found)) yield* forge.pushTag({ commit: release.commit, tag })
@@ -242,12 +265,14 @@ export const Publish = Effect.fn("Release.publish")(function* (release: {
   yield* forge.publish({ tag, note: release.note, file: release.file, latest })
 })
 
+export const ExpectedArchive = (version: string): ReadonlyArray<string> => [
+  `Find3r-${version}-macos-arm64.zip`,
+  `find3r-server-${version}-linux-arm64.tar.gz`,
+  `find3r-server-${version}-linux-x64.tar.gz`
+]
+
 export const ArchiveProblem = (version: string, name: ReadonlyArray<string>): string | undefined => {
-  const expected = [
-    `Find3r-${version}-macos-arm64.zip`,
-    `find3r-server-${version}-linux-arm64.tar.gz`,
-    `find3r-server-${version}-linux-x64.tar.gz`
-  ]
+  const expected = ExpectedArchive(version)
   const missing = expected.filter((one) => !name.includes(one))
   if (missing.length > 0) return `Missing: ${missing.join(", ")}.`
   const extra = name.filter((one) => !expected.includes(one))
