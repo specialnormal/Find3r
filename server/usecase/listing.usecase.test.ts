@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest"
 import { DateTime, Deferred, Effect, Fiber, Layer, Queue, Redacted, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
+import { vi } from "vitest"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { GroupField, ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
@@ -684,6 +685,26 @@ it.effect.each([5, 25, 36, 37, 38, 39])(
       // Every view was seen before and after.
       expect(seen.size).toBeGreaterThanOrEqual(2 * view.length)
     }).pipe(Effect.scoped, Effect.provide(layer))
+)
+
+it.effect("never sorts so much at once that other requests wait", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    // Every kind has a name of its own.
+    yield* seed(Array.from({ length: 20_000 }, (_, index) => `f.x${index}`))
+    const { listingId } = yield* listing.open({ target: folder(), arrangement: byName })
+    yield* (yield* watch(listingId)).phase(ListingPhase.COMPLETE)
+    const sort = vi.spyOn(Array.prototype, "sort")
+    yield* Effect.addFinalizer(() => Effect.sync(() => sort.mockRestore()))
+    const longest = Effect.fnUntraced(function* (arrangement: Arrangement) {
+      sort.mockClear()
+      const { group } = yield* listing.arrange({ listingId, arrangement })
+      return { group, size: Math.max(...sort.mock.contexts.map((list) => (Array.isArray(list) ? list.length : 0))) }
+    })
+    expect((yield* longest({ ...byName, field: SortField.KIND })).size).toBeLessThanOrEqual(1_024)
+    const grouped = yield* longest({ ...byName, group: GroupField.KIND })
+    expect(grouped.size).toBeLessThanOrEqual(1_024)
+  }).pipe(Effect.scoped, Effect.provide(layer))
 )
 
 it.effect("says when the provider holds more than was selected", () =>

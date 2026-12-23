@@ -180,6 +180,16 @@ const sweep = Effect.fnUntraced(function* (size: number, visit: (index: number) 
   }
 })
 
+/** The numbers below `size` by a text of theirs. */
+const byText = (size: number, read: (index: number) => string) =>
+  SortIndex(
+    Uint32Array.from({ length: size }, (_, index) => index),
+    (left, right) => {
+      const [first, second] = [read(left), read(right)]
+      return first < second ? -1 : first > second ? 1 : 0
+    }
+  )
+
 /** Row numbers of the first `size` entries that pass the filter, in the order asked for. */
 const arranged = Effect.fnUntraced(function* (load: Load, size: number, { field, filter, order }: Arrangement) {
   const { entry } = load
@@ -190,16 +200,7 @@ const arranged = Effect.fnUntraced(function* (load: Load, size: number, { field,
     }
   }
   const name = by((item) => item.order, "")
-  const base =
-    load.byName?.length === size
-      ? load.byName
-      : yield* SortIndex(
-          Uint32Array.from({ length: size }, (_, index) => index),
-          (left, right) => {
-            const [first, second] = [name(left), name(right)]
-            return first < second ? -1 : first > second ? 1 : 0
-          }
-        )
+  const base = load.byName?.length === size ? load.byName : yield* byText(size, name)
   load.byName = base
 
   const matches = matcher(filter)
@@ -217,16 +218,22 @@ const arranged = Effect.fnUntraced(function* (load: Load, size: number, { field,
   // Rows start in name order and the sort is stable, so equal rows stay by name.
   const value = new Float64Array(size)
   if (field === SortField.KIND) {
-    const label = new Map<string, number>()
-    const kind: string[] = []
+    // Almost always a few kinds, but every row may have one of its own.
+    const label: string[] = []
+    const numberOf = new Map<string, number>()
     yield* sweep(size, (index) => {
-      kind.push(KindLabel(entry[index]?.name ?? ""))
-      label.set(kind[index] ?? "", 0)
+      const text = KindLabel(entry[index]?.name ?? "")
+      const known = numberOf.get(text) ?? label.length
+      if (known === label.length) {
+        numberOf.set(text, known)
+        label.push(text)
+      }
+      value[index] = known
     })
-    Array.from(label.keys())
-      .sort()
-      .forEach((text, rank) => label.set(text, rank))
-    yield* sweep(size, (index) => void (value[index] = label.get(kind[index] ?? "") ?? 0))
+    const sorted = yield* byText(label.length, (index) => label[index] ?? "")
+    const rank = new Uint32Array(label.length)
+    yield* sweep(label.length, (at) => void (rank[sorted[at] ?? 0] = at))
+    yield* sweep(size, (index) => void (value[index] = rank[value[index] ?? 0] ?? 0))
   } else {
     const read = by((item) => (field === SortField.SIZE ? item.size : item.epoch), 0)
     yield* sweep(size, (index) => void (value[index] = read(index)))
