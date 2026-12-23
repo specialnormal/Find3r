@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import { TestClock } from "effect/testing"
 
 import { DataPath } from "@/shared/config/app.config"
+import { EncodeKey } from "@/shared/dto/key.dto"
 
 import { Environment, Folder } from "./stage.bun"
 
@@ -23,15 +24,21 @@ const look = {
   itemInfo: true,
   detail: false
 }
-const location = { remoteId: "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11", bucket: "photo", prefix: 'ทริป/"a\\b"/😀/' }
+const remoteId = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
+const location = { remoteId, bucket: "photo", prefix: EncodeKey('ทริป/"a\b"/😀/') }
+const folder = { place: { _tag: "Folder", location }, look }
+const remote = { place: { _tag: "Remote", remoteId }, look }
 
 /** Every kind of place, refusals of either half, and a frame that no single read holds. */
 const question = [
   ["DeskRecall", null],
   ["AppStatus", null],
   ["DeskSave", { place: null, look }],
-  ["DeskSave", { place: { _tag: "Folder", location }, look }],
+  ["DeskSave", remote],
   ["DeskRecall", null],
+  ["DeskSave", folder],
+  ["DeskRecall", null],
+  ["DeskSave", { place: { _tag: "Remote", remoteId: "00000000-0000-0000-0000-000000000001" }, look }],
   ["DeskSave", { place: { _tag: "Remote", remoteId: "no-id" }, look }],
   ["DeskSave", { place: null, look: { ...look, view: "cube" } }],
   ["DeskSave", { place: { _tag: "Folder", location: { ...location, prefix: "no-slash" } }, look }],
@@ -101,6 +108,8 @@ it.effect.skipIf(!resource)(
     Effect.gen(function* () {
       const [alone, edge] = yield* Effect.all([interview(backend), interview(service)], { concurrency: 2 })
       expect(edge).toEqual(alone)
+      const said = JSON.stringify(edge.answer)
+      for (const desk of [remote, folder]) expect(said).toContain(JSON.stringify({ _tag: "Success", value: desk }))
     }).pipe(TestClock.withLive),
   60_000
 )
@@ -116,6 +125,31 @@ it.effect.skipIf(!resource)(
         const seen: string[] = []
         for (const _ of asked) seen.push(JSON.parse(await line()).requestId)
         expect(seen.map(Number).sort((left, right) => left - right)).toEqual(asked)
+      })
+    }).pipe(TestClock.withLive),
+  60_000
+)
+
+it.effect.skipIf(!resource)(
+  "keeps saves in order while the backend starts",
+  () =>
+    Effect.gen(function* () {
+      const { line, write } = yield* start(service, { ...master, FIND3R_DATA_DIR: yield* Folder })
+      yield* Effect.promise(async () => {
+        const bucket = (id: number) => ({
+          ...folder,
+          place: { _tag: "Folder", location: { ...location, bucket: `b-${id}` } }
+        })
+        const count = 40
+        for (let id = 0; id < count; id++) {
+          await write(id, "DeskSave", bucket(id))
+          await Bun.sleep(3)
+        }
+        await write(count, "DeskRecall", null)
+        const seen: unknown[] = []
+        for (let id = 0; id <= count; id++) seen.push(JSON.parse(await line()))
+        expect(seen).toMatchObject(Array.from({ length: count + 1 }, (_, id) => ({ requestId: String(id) })))
+        expect(seen.at(-1)).toMatchObject({ exit: { _tag: "Success", value: bucket(count - 1) } })
       })
     }).pipe(TestClock.withLive),
   60_000

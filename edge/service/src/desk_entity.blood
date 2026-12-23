@@ -33,6 +33,9 @@ pub struct Desk {
     pub look: Look = Look {},
 }
 
+const NIL_ID: str = "00000000-0000-0000-0000-000000000000"
+const MAX_ID: str = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+
 fn known(all: [str], text: str) -> bool {
     for one in all {
         if one == text { return true }
@@ -48,13 +51,18 @@ fn is_plain(byte: u8) -> bool {
     (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z')
 }
 
+/// As `Schema.isUUID` has it: a version, a variant, or one of the two ids that have neither.
 pub fn is_uuid(text: str) -> bool {
     if text.len() != 36 { return false }
     for i in 0..text.len() {
         let dash = i == 8 || i == 13 || i == 18 || i == 23
         if dash != (text.byte(i) == '-') || (!dash && !is_hex(text.byte(i), false)) { return false }
     }
-    true
+    if text == NIL_ID || std.text.ascii_lower_str(text) == MAX_ID { return true }
+    let version = text.byte(14)
+    let variant = text.byte(19)
+    version >= '1' && version <= '8'
+        && (variant == '8' || variant == '9' || variant == 'a' || variant == 'b' || variant == 'A' || variant == 'B')
 }
 
 pub fn is_bucket(text: str) -> bool {

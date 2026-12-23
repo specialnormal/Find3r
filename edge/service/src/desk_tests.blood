@@ -48,6 +48,10 @@ test "a prefix has one spelling" {
 test "names are checked as in the contract" {
     assert is_uuid(HOME_ID)
     assert !is_uuid("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d1g")
+    assert !is_uuid("0b9f2c5e-6d0a-0c57-9a53-0f3c3c1a7d11")
+    assert !is_uuid("0b9f2c5e-6d0a-4c57-7a53-0f3c3c1a7d11")
+    assert is_uuid("00000000-0000-0000-0000-000000000000")
+    assert is_uuid("FFFFFFFF-FFFF-FFFF-FFFF-ffffffffffff")
     assert is_bucket("217-cluster.postgres")
     assert !is_bucket("a")
     assert !is_bucket("-ab")

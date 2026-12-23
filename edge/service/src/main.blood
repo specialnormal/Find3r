@@ -60,12 +60,16 @@ fn read_backend(output: std.os.Fd, gate: view std.sync.Mutex<Gate>, out: view st
                 send(out, line)?
                 continue
             }
-            let waiting = gate.with { mut now =>
-                now.open = true
-                std.mem.take(mut now.waiting)
-            }
-            for early in waiting {
-                if answer(early) is .Some(reply) { send(out, reply)? }
+            // Open only when none is left: a later save must not overtake an earlier one.
+            while true {
+                let waiting = gate.with { mut now =>
+                    now.open = now.waiting.is_empty()
+                    std.mem.take(mut now.waiting)
+                }
+                if waiting.is_empty() { break }
+                for early in waiting {
+                    if answer(early) is .Some(reply) { send(out, reply)? }
+                }
             }
         }
     }
