@@ -304,7 +304,11 @@ if (IsWindows) {
       yield* disk.save({ directory, name: "a", size: 1, replace: null, private: true }, text("1"))
       for (const path of [directory, join(directory, "a")]) {
         const seen = yield* Effect.promise(() => Bun.$`icacls ${path}`.quiet().text())
-        const user = (yield* Effect.promise(() => Bun.$`whoami`.quiet().text())).trim().toLowerCase()
+        const user = (yield* Effect.promise(() =>
+          Bun.$`${process.env["SystemRoot"]}\\System32\\whoami.exe`.quiet().text()
+        ))
+          .trim()
+          .toLowerCase()
         const who = Array.from(
           seen
             .toLowerCase()

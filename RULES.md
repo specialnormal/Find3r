@@ -486,6 +486,10 @@ A memory layer and the real implementation pass the same `.suite` file; otherwis
 stand-in only. Bun files cannot load in Vitest, so coverage leaves them out and `deploy/smoke.sh` must exercise
 them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/finder/spec.md#tests).
 
+`bun run test:live` runs unchanged on macOS and Windows. What differs is in [`stage.bun.ts`](cmd/stage.bun.ts), and a
+test asks the privacy judge rather than mode bits. [`helper.bun.test.ts`](cmd/helper.bun.test.ts) compiles the desktop
+helper and downloads names with it that Windows cannot hold, because a compiled program loads its libraries differently.
+
 Two checks are too slow or need an account, so a person runs them:
 
 - [`large.sh`](deploy/large.sh) crosses the 5 GB limit of a single copy for real. The part count in the new ETag proves

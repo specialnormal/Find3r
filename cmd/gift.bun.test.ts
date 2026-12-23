@@ -5,87 +5,27 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Schedule, Schema } from "effect"
 import { TestClock } from "effect/testing"
 
-import { Addressing, Provider } from "@/shared/config/remote.config"
+import { Folder, Helper, IsPrivate, IsWindows, IsWritable, ObjectText, Provider, SettingOf } from "./stage.bun"
 
-import { Environment, Folder, IsPrivate, IsWindows, IsWritable } from "./stage.bun"
-
-const text = "hello"
 const remoteId = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
-const Reply = Schema.fromJsonString(
-  Schema.Struct({
-    requestId: Schema.String,
-    exit: Schema.TaggedStruct("Success", {
-      value: Schema.optionalKey(
-        Schema.NullOr(
-          Schema.Struct({ path: Schema.optionalKey(Schema.String), version: Schema.optionalKey(Schema.String) })
-        )
-      )
-    })
-  })
+const Answer = Schema.NullOr(
+  Schema.Struct({ path: Schema.optionalKey(Schema.String), version: Schema.optionalKey(Schema.String) })
 )
 
-/** An S3 server on which every key holds the same text. */
-const provider = Effect.acquireRelease(
-  Effect.sync(() =>
-    Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch: ({ method }) =>
-        new Response(method === "HEAD" ? null : text, {
-          headers: {
-            etag: '"1"',
-            "last-modified": "Fri, 14 Aug 2026 01:00:00 GMT",
-            "content-type": "text/plain",
-            "content-length": String(text.length)
-          }
-        })
-    })
-  ),
-  (server) => Effect.promise(() => server.stop(true))
-)
-
-/** The real helper of the desktop app over this data directory, asked the way the app asks it. */
+/** The real helper of the desktop app over this directory, asked for files as the app asks it. */
 const helper = Effect.fnUntraced(function* (directory: string) {
-  const child = yield* Effect.acquireRelease(
-    Effect.sync(() =>
-      Bun.spawn(["bun", "--no-env-file", "app/desktop/main.bun.ts"], {
-        env: Environment({ FIND3R_DATA_DIR: directory, FIND3R_MASTER_KEY: "0".repeat(64) }),
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "ignore"
-      })
-    ),
-    (process) => Effect.sync(() => process.kill("SIGKILL"))
-  )
-  const reader = child.stdout.getReader()
-  const decoder = new TextDecoder()
-  let rest = ""
-  let serial = 0
-  const ask = (tag: string, payload: unknown) =>
-    Effect.promise(async () => {
-      child.stdin.write(`${JSON.stringify({ _tag: "Request", id: String(++serial), tag, payload, headers: [] })}\n`)
-      await child.stdin.flush()
-      while (!rest.includes("\n")) {
-        const { done, value } = await reader.read()
-        if (done) throw new Error("The helper ended.")
-        rest += decoder.decode(value, { stream: true })
-      }
-      const end = rest.indexOf("\n")
-      const line = rest.slice(0, end)
-      rest = rest.slice(end + 1)
-      return line
-    }).pipe(
-      Effect.flatMap(Schema.decodeEffect(Reply)),
-      Effect.map(({ exit }) => exit.value)
-    )
+  const { ask, child } = yield* Helper(["bun", "--no-env-file", "app/desktop/main.bun.ts"], directory)
+  const read = Effect.fnUntraced(function* (tag: string, payload: unknown) {
+    return yield* Schema.decodeEffect(Answer)((yield* ask(tag, payload)).value ?? null)
+  })
   const fetch = (key: string, more = {}) =>
-    Effect.map(ask("PreviewFetch", { remoteId, bucket: "photo", key, ...more }), (value) => value?.path ?? "")
+    Effect.map(read("PreviewFetch", { remoteId, bucket: "photo", key, ...more }), (value) => value?.path ?? "")
   return {
     child,
     ask,
     give: (key: string) => fetch(key),
     look: Effect.fnUntraced(function* (key: string) {
-      const { version } = (yield* ask("PreviewDescribe", { remoteId, bucket: "photo", key })) ?? {}
+      const { version } = (yield* read("PreviewDescribe", { remoteId, bucket: "photo", key })) ?? {}
       return yield* fetch(key, { bound: "look", version })
     })
   }
@@ -115,15 +55,7 @@ it.effect(
       // As a person's own folder usually is.
       const directory = yield* Folder
       const [open, kept] = [join(directory, "open"), join(directory, "kept")]
-      const setting = {
-        id: remoteId,
-        name: "Local",
-        provider: Provider.CUSTOM,
-        endpoint: `http://127.0.0.1:${(yield* provider).port}`,
-        region: "us-east-1",
-        addressing: Addressing.PATH,
-        bucket: []
-      }
+      const setting = SettingOf(remoteId, (yield* Provider).port)
 
       const before = process.umask(0o022)
       yield* Effect.addFinalizer(() => Effect.sync(() => process.umask(before)))
@@ -144,7 +76,7 @@ it.effect(
       const linked = yield* first.give("linked.txt")
       const mine = join(directory, "mine.txt")
       yield* Effect.promise(async () => {
-        await fs.writeFile(mine, text)
+        await fs.writeFile(mine, ObjectText)
         await fs.mkdir(join(dirname(side), "secret"), { mode: 0 })
         await fs.symlink(mine, join(dirname(side), "beside.txt"))
         await fs.rm(linked, { force: true })
