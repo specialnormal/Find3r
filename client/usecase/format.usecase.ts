@@ -71,7 +71,10 @@ export const PartialOf = ({ listing }: Pane) => ({
   later: listing !== null && !listing.sorted && listing.arrangement.group !== GroupField.NONE
 })
 
-export const LostText = "The selection could not be checked."
+export const LostText = {
+  short: "Selection not checked",
+  full: "The server did not say whether the selected items are still there, so nothing can be done with them yet."
+} as const
 export const LaterText = "Groups appear when loading pauses or ends."
 
 const tailLength = 9

@@ -85,7 +85,7 @@ export const Footer = Html.component({
             part?.later && h.span.class("cut", "later").attrs({ title: LaterText }).children(LaterText),
             part?.more && link("Load More", FinderMessage.AskedMore()),
             finder.check?.state === CheckState.LOST && [
-              h.span.class("cut", "later").attrs({ title: LostText }).children(LostText),
+              h.span.class("lost").attrs({ title: LostText.full }).children(LostText.short),
               // Reading the folder again checks the selection as well.
               !part?.retry && link("Try Again", FinderMessage.AskedCheck())
             ],

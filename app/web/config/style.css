@@ -1091,6 +1091,9 @@ button.path-item:hover {
   gap: 8px;
   min-width: 0;
 }
+.status-main > .lost {
+  flex: none;
+}
 .status-side.end {
   justify-content: flex-end;
 }

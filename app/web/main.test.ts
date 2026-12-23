@@ -934,7 +934,7 @@ test("the web window", (it) => {
       yield* later("8 seconds")
       yield* later("4 seconds")
       expect(asked).toBe(4)
-      yield* play.expect(status).toHaveText(/selected.*could not be checked/)
+      yield* play.expect(status).toHaveText(/selected.*not checked/)
       heard = true
       yield* play.click(Locator.inside(status, role("button", { name: "Try Again" })))
       yield* later("1 second")
