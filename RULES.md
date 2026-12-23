@@ -471,7 +471,10 @@ only call them and the scripts in `deploy/`.
   own frozen dependencies and CLI — produces the exact Git tree hash of that commit. Any `package.json` version edit in
   a pull request or merge group (including a version decrease) that is not an exact generated increase fails `plan` in
   [`ci.bun.ts`](cmd/ci.bun.ts), and [`release.bun.ts`](cmd/release.bun.ts) enforces purity again on unpublished versions
-  on `main` (skipping replay for already-published versions) because `Gate` is optional today. Enforced by
+  on `main` (skipping replay for already-published versions) because `Gate` is optional today. `changeset version`
+  lists notes of one kind in the order it read their files, which differs between machines, and that made the plan
+  refuse v0.2.0 at random. So every step runs it through `Version` in [`git.bun.ts`](cmd/git.bun.ts), which sorts the
+  notes of the new version (`SortNote`); older versions keep their published order. Enforced by
   [`release.test.ts`](cmd/release.test.ts) and [`ci.test.ts`](cmd/ci.test.ts).
 - **Skipped versions never lose their notes.** Both the GitHub release notes (`NOTES.md`) and the version pull request's
   body (`NoteOf` in [`release.ts`](cmd/release.ts)) include every `CHANGELOG.md` section above the newest published

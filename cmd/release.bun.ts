@@ -2,7 +2,7 @@ import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Config, Console, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 
-import { HasPendingChangeset, PackageSchema, ReadVersion, Run, SimulateChangesetVersion } from "./git.bun"
+import { HasPendingChangeset, PackageSchema, ReadVersion, Run, SimulateChangesetVersion, Version } from "./git.bun"
 import {
   ArchiveProblem,
   CloseObsolete,
@@ -52,6 +52,8 @@ const shell = (command: string, ...argument: ReadonlyArray<string>) =>
   Run(command, ...argument).pipe(Effect.mapError(({ message }) => new ReleaseError({ message })))
 
 const git = (...argument: ReadonlyArray<string>) => shell("git", ...argument)
+
+const bump = Version().pipe(Effect.mapError(({ message }) => new ReleaseError({ message })))
 
 const Listed = Schema.fromJsonString(
   Schema.Array(Schema.Array(Schema.Struct({ id: Schema.Int, tag_name: Schema.String, draft: Schema.Boolean })))
@@ -308,7 +310,7 @@ const plan = Effect.gen(function* () {
 
   let next = Option.none<string>()
   if (yield* HasPendingChangeset()) {
-    yield* shell("bun", "./node_modules/.bin/changeset", "version")
+    yield* bump
     const bumped = yield* ReadVersion()
     if (bumped !== current) next = Option.some(bumped)
     // Leave the checkout clean after inspecting pending changesets.
@@ -345,7 +347,7 @@ const versionStep = Effect.gen(function* () {
     yield* Console.log("No pending changesets; nothing to open.")
     return
   }
-  yield* shell("bun", "./node_modules/.bin/changeset", "version")
+  yield* bump
   const version = yield* ReadVersion()
   if (version === before) {
     yield* Console.log("Only empty changesets found; nothing to release.")
