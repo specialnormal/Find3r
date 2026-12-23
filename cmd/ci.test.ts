@@ -19,7 +19,6 @@ import {
   VerifyShardUnion,
   TraceImport
 } from "./ci"
-import { ReadSwitch, SwitchFile } from "./release"
 
 const readRepoFile = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined)
 
@@ -228,16 +227,39 @@ it("passes every planned job on to the build and to Gate", () => {
   expect(gate).not.toContain("WINDOWS_ARCHIVE")
 })
 
-it("lets a Windows step fail only while it waits for another branch, and never in a release", () => {
+it("plays every Windows check whatever failed before it, and excuses none", () => {
   const job = jobOf("build", "windows")
-  const waiting = /PENDING: "(.*)"/.exec(job)?.[1]?.split(" ").filter(Boolean)
-  const excused = [...job.matchAll(/continue-on-error: \$\{\{ contains\(env\.PENDING, '(\w+)'\) \}\}/g)].map(
-    ([, name]) => name
-  )
-  expect(waiting).toBeDefined()
-  expect(excused).toEqual(expect.arrayContaining(waiting ?? []))
-  expect(job.match(/continue-on-error:/g)?.length).toBe(excused.length)
-  if (Effect.runSync(ReadSwitch(readFileSync(SwitchFile, "utf8"))).windows) expect(waiting).toEqual([])
+  // GitHub fails a job for any failed step, unless the step is excused.
+  expect(job).not.toContain("continue-on-error")
+  // Named like this, bash runs with pipefail. Without it `tee` would hide a failure.
+  expect(readFileSync(".github/workflows/build.yml", "utf8")).toContain("defaults:\n  run:\n    shell: bash\n")
+  const step = job.split(/\n {6}- /).slice(1)
+  const stepOf = (text: string) => step.find((one) => one.includes(text)) ?? ""
+  /** Each check, and the step without which it could only fail for a reason that is not its own. */
+  const need = {
+    "bun run test:live": "prepare",
+    "cargo fmt --check": "rust",
+    "cargo clippy": "rust",
+    "cargo test": "rust",
+    "bun run check:parity windows": "rust",
+    "bun run build:windows": "rust",
+    "bun run pack:windows": "build",
+    "bun run smoke:windows": "build",
+    "bun run scene:windows": "build"
+  } as const
+  for (const [command, id] of Object.entries(need)) {
+    expect(job).toContain(`id: ${id}\n`)
+    expect(stepOf(command), command).toContain(`if: \${{ !cancelled() && steps.${id}.outcome == 'success' }}`)
+    expect(stepOf(command), command).toMatch(/timeout-minutes: \d+/)
+    // The id puts its result into step.json, which lies beside its log.
+    const log = /^ {8}id: (\w+)$/m.exec(stepOf(command))?.[1]
+    expect(stepOf(command).split("\n"), command).toContainEqual(
+      expect.stringMatching(new RegExp(`^ {8}run: ${command}.* 2>&1 \\| tee \\.eval/windows/log/${log}\\.log$`))
+    )
+  }
+  expect(stepOf("name: windows-picture")).toMatch(/^if: always\(\)/)
+  // What goes into a release still needs every step before it.
+  expect(stepOf("archive-windows")).not.toMatch(/always\(\)|cancelled\(\)|failure\(\)/)
 })
 
 it("fills the Windows cache without running anything else, and only from main", () => {

@@ -602,6 +602,11 @@ only call them and the scripts in `deploy/`.
   [`column.rs`](app/desktop/gpui/tests/column.rs) and [`host.rs`](app/desktop/gpui/tests/host.rs) check our side.
 - `deploy/icon.ico` is tracked, because Windows has no tool that draws an SVG. [`icon.ts`](cmd/icon.ts) holds the digest of
   the drawing it was made from, and a test compares them.
+- **One run of the Windows job tells everything.** Few of us have a Windows machine, so a job that stops at its first
+  failure costs a round for each fault. In [`build.yml`](.github/workflows/build.yml) every check runs whatever failed before
+  it, unless it needs what a failed step makes: `pack:windows` needs the build. No step is excused, so the job still fails.
+  `windows-picture` always holds the pictures, a log of each check, and `step.json` with how each one ended. Enforced by
+  [`ci.test.ts`](cmd/ci.test.ts).
 - **[`cache.yml`](.github/workflows/cache.yml) fills the Cargo cache of the Windows job.** Branches read only what `main`
   saved, and `main` runs that job in a release alone, which leaves Windows out for now. So it runs there when `Cargo.lock`
   or `.cargo/config.toml` changes, and by hand after a new Rust version. Nothing waits for it. Enforced by
@@ -610,8 +615,7 @@ only call them and the scripts in `deploy/`.
   release neither builds nor waits for Windows, a version pull request leaves its job out, and `collect` refuses the
   archive. Every other pull request still runs the job behind `Gate`. The switch is a file, because `release.bun.ts` must
   read it from the commit it releases: a version that is published late is judged by its own files. To turn it on, set it
-  to true and move the Windows part of the README's download section into its table. `PENDING` in the `windows` job of
-  [`build.yml`](.github/workflows/build.yml) must be empty then. Enforced by [`release.test.ts`](cmd/release.test.ts) and
+  to true and move the Windows part of the README's download section into its table. Enforced by [`release.test.ts`](cmd/release.test.ts) and
   [`ci.test.ts`](cmd/ci.test.ts).
 - **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real
   bundle and from the crates linked for that system, and the build fails for a package without a text or with a licence
