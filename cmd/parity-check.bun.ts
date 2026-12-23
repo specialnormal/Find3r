@@ -13,9 +13,12 @@ const root = join(import.meta.dirname, "..")
 const folder = join(root, ".eval/parity")
 const limit = Duration.minutes(20)
 const home = process.env["HOME"] ?? root
-/** Where deploy/gpui.sh builds too. Cargo waits by itself while another build holds that directory. */
+/**
+ * A target directory of this checkout's own. In a shared one, another checkout's build takes the place of this one
+ * between building and running, and the check would then judge the wrong app.
+ */
 const toolchain = {
-  CARGO_TARGET_DIR: process.env["CARGO_TARGET_DIR"] ?? join(home, ".cache/find3r-gpui-target"),
+  CARGO_TARGET_DIR: join(root, ".build/gpui-target"),
   PATH: `${process.env["PATH"] ?? ""}:${join(home, ".cargo/bin")}`
 }
 

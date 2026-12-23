@@ -7,6 +7,7 @@ import { FinderClient, FinderClientFrom } from "@/client/adapter/finder.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobAction, JobNotice, JobPhase, JobState } from "@/shared/config/job.config"
 import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { PreviewBound, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, GuardState, Provider } from "@/shared/config/remote.config"
 import {
   ConflictChoice,
@@ -306,6 +307,11 @@ const Smoke = Effect.gen(function* () {
         request(`${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode })}`, {
           headers: { cookie, ...headers }
         }),
+      preview: (remote: RemoteId, key: ObjectKey, bound: PreviewBound, headers = {}) =>
+        request(
+          `${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket: photo, key, mode: ContentMode.INLINE, bound })}`,
+          { headers: { cookie, ...headers } }
+        ),
       part: (id: JobId, number: number, body: Uint8Array<ArrayBuffer>) =>
         request(`${HttpRoute.UPLOAD}/${id}/${number}`, { method: "PUT", headers: { ...own, cookie }, body })
     }
@@ -384,6 +390,52 @@ const Smoke = Effect.gen(function* () {
           Effect.flatMap(Effect.fromOption)
         )
         yield* same("5,000 objects", [last.phase, last.rowCount], [ListingPhase.COMPLETE, 5_000])
+      })
+    )
+
+    const group = check(
+      `${name}: groups 5,000 objects and moves no offset of a window`,
+      Effect.gen(function* () {
+        const { listingId } = yield* app.open({ remoteId, bucket: many, prefix: prefixOf("folder/") })
+        yield* app.rpc.ListingWatch({ listingId }).pipe(
+          Stream.takeUntil(({ phase }) => phase === ListingPhase.COMPLETE || phase === ListingPhase.FAILED),
+          Stream.runDrain
+        )
+        const by = { ...arrangement, group: GroupField.MODIFIED }
+        const grouped = yield* app.rpc.ListingArrange({ listingId, arrangement: by })
+        const count = grouped.group.reduce((total, one) => total + one.count, 0)
+        yield* same("counts", [count, grouped.rowCount], [5_000, 5_000])
+        yield* holds("a group has a name", grouped.group.length > 0 && grouped.group.every(({ label }) => label !== ""))
+        const { revision } = grouped
+        const { row } = yield* app.rpc.ListingWindow({ listingId, revision, offset: 4_999, limit: 10 })
+        yield* same("the last offset", row.length, 1)
+      })
+    )
+
+    const bound = check(
+      `${name}: reads no more of an object than a preview may show`,
+      Effect.gen(function* () {
+        const key = keyOf(`smoke-${run}/bound/long.txt`)
+        const long = new Uint8Array(new TextEncoder().encode("0123456789abcdef".repeat(40_000)))
+        yield* same("put", (yield* origin.put("photo", key, long, { "content-type": "text/plain" })).status, 200)
+        const [gallery, look, whole, end, refused] = yield* Effect.all(
+          [
+            app.preview(remoteId, key, PreviewBound.GALLERY),
+            app.preview(remoteId, key, PreviewBound.LOOK),
+            app.preview(remoteId, key, PreviewBound.NONE),
+            app.preview(remoteId, key, PreviewBound.GALLERY, { range: "bytes=65530-" }),
+            app.preview(remoteId, keyOf(Sample.LARGE.key), PreviewBound.GALLERY)
+          ],
+          { concurrency: 5 }
+        )
+        yield* sameByte("gallery", gallery.body, long.slice(0, PreviewLimit.AUTOMATIC_TEXT_BYTE))
+        yield* sameByte("quick look", look.body, long.slice(0, PreviewLimit.TEXT_BYTE))
+        yield* sameByte("whole", whole.body, long)
+        yield* same("a range ends at the bound", end.header.get("content-range"), "bytes 65530-65535/65536")
+        yield* same("nothing to show", refused.status, 413)
+        const ref = { remoteId, bucket: photo, key }
+        const told = yield* app.rpc.PreviewDescribe(ref)
+        yield* same("described", [told.automatic, told.previewSize], [true, PreviewLimit.TEXT_BYTE])
       })
     )
 
@@ -512,7 +564,7 @@ const Smoke = Effect.gen(function* () {
         yield* same("source", (yield* origin.get("many", "folder/item-05000.txt")).status, 200)
       })
     )
-    return [listing, download, change, stop]
+    return [listing, group, bound, download, change, stop]
   }
 
   const garageOrigin = MakeOrigin(garage)
