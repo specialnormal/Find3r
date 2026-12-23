@@ -539,7 +539,7 @@ pub struct Manifest {
 
 // Jobs
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobSource {
     pub remote_id: String,

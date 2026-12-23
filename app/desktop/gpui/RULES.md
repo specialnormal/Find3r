@@ -91,6 +91,13 @@ What is highlighted is exactly what a delete or move takes. Four rules keep it s
 - Select All names the rows listed here. The helper may have read more pages meanwhile, which changes no revision. The
   reply, not the request, says which rows are highlighted.
 
+**Press.** Rows arrive and go while a button is held. So an element's id names what it stands for (key, place, remote,
+job or question), never its position: GPUI gives a click to whatever has the id that was pressed. A handler gets a
+`Spot`, a place and a key, and looks up where that is now. The window remembers the pressed spot too, because GPUI only
+knows the element: a press on a row that moved away would otherwise be a click on the empty part around it. A second
+click opens only what the first one was on. A drop counts only over the place that was last named, and for rows that are
+still selected. Files go to the folder that was open when the panel was asked for.
+
 **Change.** Every change is planned first. The plan starts by itself unless it moves or deletes, has a conflict or a
 notice, or renames several items; those wait for the user.
 

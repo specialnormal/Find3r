@@ -6,6 +6,7 @@ use crate::{
     contract::*,
     gallery::Large,
     pane::Pane,
+    press::{Press, Spot},
     search::Search,
     service::Service,
     state::{
@@ -52,7 +53,7 @@ const TARDY: Duration = Duration::from_millis(400);
 const SETTLED: Duration = Duration::from_millis(400);
 /// How long quitting may wait for the last save.
 const LAST: Duration = Duration::from_millis(300);
-const CHANGED: &str = "The listing changed. Select the items again.";
+pub(crate) const CHANGED: &str = "The listing changed. Select the items again.";
 
 pub enum Catalog {
     Loading,
@@ -212,6 +213,7 @@ pub struct Finder {
     /// What an open job report says, by job.
     pub report: HashMap<String, Report>,
     pub outside: Outside,
+    pub(crate) press: Press,
     /// The right button went down on a row, so the menu is about the selection.
     pub(crate) pointed: bool,
     _watch: Vec<Subscription>,
@@ -285,6 +287,7 @@ impl Finder {
             carry: None,
             report: HashMap::new(),
             outside: Outside::default(),
+            press: Press::default(),
             pointed: false,
             _watch: vec![
                 watch,
@@ -1268,7 +1271,11 @@ impl Finder {
         }
     }
 
-    pub fn click(&mut self, at: usize, index: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+    pub(crate) fn click(&mut self, spot: &Spot, event: &ClickEvent, cx: &mut Context<Self>) {
+        let again = self.press.finish(spot);
+        let Some((again, (at, Some(index)))) = again.zip(self.find_spot(spot)) else {
+            return;
+        };
         // A selection never spans two columns, so there is none to add to in a new one.
         let modifier = if at == self.active {
             event.modifiers()
@@ -1287,13 +1294,16 @@ impl Finder {
         } else {
             self.select(cx, |selection, listing| selection.set(listing, index));
             self.hasten(cx);
-            if event.click_count() == 2 {
+            if event.click_count() == 2 && again {
                 self.open_row(cx);
             }
         }
     }
-    /// A right click acts on the selection, or first moves it to the row under it.
-    pub fn point(&mut self, at: usize, index: usize, cx: &mut Context<Self>) {
+    /// A right click acts on the selection, or first moves it to the row under it. `false` if that row is gone.
+    pub(crate) fn point(&mut self, spot: &Spot, cx: &mut Context<Self>) -> bool {
+        let Some((at, Some(index))) = self.find_spot(spot) else {
+            return false;
+        };
         self.enter(at, cx);
         self.intend();
         let listing = &self.pane().listing;
@@ -1304,12 +1314,13 @@ impl Finder {
             self.select(cx, |selection, listing| selection.set(listing, index));
             self.hasten(cx);
         }
+        true
     }
 
     /// The right button went down somewhere in a pane. Beside the rows, the menu is about the folder.
-    pub(crate) fn point_blank(&mut self, at: usize, cx: &mut Context<Self>) {
+    pub(crate) fn point_blank(&mut self, spot: &Spot, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.pointed) {
-            self.click_blank(at, cx);
+            self.empty(spot, cx);
         }
     }
 

@@ -6,9 +6,11 @@ use super::{
 use crate::{
     carry::Load,
     finder::Finder,
+    press::Spot,
     state::{carry::Verb, place::Place},
 };
 use gpui::{prelude::*, *};
+use std::rc::Rc;
 
 /// Follows the pointer and says what letting go here does.
 pub struct Ghost {
@@ -66,15 +68,10 @@ impl Render for Ghost {
 }
 
 /// A row that can be dragged.
-pub fn source(
-    element: Stateful<Div>,
-    at: usize,
-    index: usize,
-    cx: &mut Context<Finder>,
-) -> Stateful<Div> {
+pub fn source(element: Stateful<Div>, spot: Rc<Spot>, cx: &mut Context<Finder>) -> Stateful<Div> {
     let finder = cx.entity();
     element.on_drag(Load, move |_, grip, _, cx| {
-        finder.update(cx, |this, cx| this.lift(at, index, cx));
+        finder.update(cx, |this, cx| this.lift(&spot, cx));
         let finder = finder.clone();
         cx.new(|_| Ghost { finder, grip })
     })

@@ -3,7 +3,6 @@ use crate::{
     client::{self, Feed},
     contract::*,
     finder::{Finder, Report},
-    pane::Pane,
     picture,
     state::{job, text},
     view::{
@@ -289,9 +288,10 @@ impl Finder {
     // Files on this Mac
 
     pub fn choose_upload(&mut self, cx: &mut Context<Self>) {
-        if self.location().is_none() {
+        // Another folder may be open by the time the files are chosen.
+        let Some(target) = self.location() else {
             return;
-        }
+        };
         let option = PathPromptOptions {
             files: true,
             directories: true,
@@ -301,18 +301,23 @@ impl Finder {
         let path = (self.outside.choose)(option, cx);
         cx.spawn(async move |this, cx| {
             if let Some(path) = path.await {
-                let _ = this.update(cx, |this, cx| this.upload(path, cx));
+                let _ = this.update(cx, |this, cx| this.upload_into(Some(target), path, cx));
             }
         })
         .detach();
     }
     pub fn upload(&mut self, path: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.upload_into(self.active(), path, cx)
+        self.upload_into(self.location(), path, cx)
     }
-    /// Uploads into the folder of one pane, which files dropped on it are meant for.
-    pub fn upload_into(&mut self, at: usize, path: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// Uploads into the folder that files were chosen for or dropped on.
+    pub fn upload_into(
+        &mut self,
+        target: Option<Location>,
+        path: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
-        let Some(target) = self.pane.get(at).and_then(Pane::location) else {
+        let Some(target) = target else {
             self.note = Some("Open a bucket to upload into.".into());
             return;
         };

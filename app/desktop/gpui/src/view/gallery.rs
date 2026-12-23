@@ -8,6 +8,7 @@ use crate::{
     contract::Row,
     finder::Finder,
     gallery::{Large, Stage},
+    press::named_row,
     state::strip::CELL,
 };
 use gpui::{prelude::*, *};
@@ -130,7 +131,7 @@ impl Finder {
     ) -> AnyElement {
         let at = self.active();
         let base = col()
-            .id(("small", index))
+            .id(named_row("small", index, self.pane().listing.row(index)))
             .debug_selector(|| format!("row-{at}-{index}"))
             .absolute()
             .top(px(HEAD))
@@ -146,7 +147,7 @@ impl Finder {
                 .into_any_element();
         };
         let (on, back, text, _) = self.paint(index, item, window, tone);
-        let base = self.gear(base, at, index, item, window, tone, cx);
+        let base = self.gear(base, at, item, window, tone, cx);
         base.child(
             div()
                 .p(px(3.))

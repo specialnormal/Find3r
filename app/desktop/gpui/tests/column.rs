@@ -469,7 +469,8 @@ fn files_from_finder_go_to_the_column_under_the_pointer(cx: &mut TestAppContext)
     assert!(over(&mut stage, 0).is_some(), "a remote takes no files");
     assert_eq!(over(&mut stage, 2), None);
     stage.finder.update(stage.cx, |finder, cx| {
-        finder.upload_into(2, vec!["/Users/me/new.jpg".into()], cx)
+        let target = finder.pane[2].location();
+        finder.upload_into(target, vec!["/Users/me/new.jpg".into()], cx)
     });
     stage.until("the file in the middle column", |finder| {
         finder.pane[2].listing.count() == 2
