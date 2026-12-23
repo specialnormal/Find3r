@@ -148,10 +148,18 @@ export const Gesture = Schema.TaggedUnion({
     /** What the file chooser answers, for commands that open one. */
     file: Schema.optionalKey(Schema.Array(File)),
     /** What is typed into the form that the command sends. */
-    text: Schema.optionalKey(Schema.String)
+    text: Schema.optionalKey(Schema.String),
+    /** A person tries it and may find it disabled. Never missing: what is seen then tells that nothing happened. */
+    attempt: Schema.optionalKey(Schema.Boolean)
   },
   /** Ticks an item: a `SortField`, a `SortOrder`, a `GroupField`, an `IconSize`, or "on" and "off". */
-  Choose: { menu: Schema.Enum(Choice), item: Schema.String, by: Schema.optionalKey(Schema.Enum(Route)) },
+  Choose: {
+    menu: Schema.Enum(Choice),
+    item: Schema.String,
+    by: Schema.optionalKey(Schema.Enum(Route)),
+    /** The next gesture comes at once, before the server has answered this one. */
+    quick: Schema.optionalKey(Schema.Boolean)
+  },
   /** One click on a row by its name. In columns the row may be in any of them. */
   Click: { row: Schema.String, hold: held },
   DoubleClick: { row: Schema.String },
@@ -170,7 +178,13 @@ export const Gesture = Schema.TaggedUnion({
   Agree: {},
   /** Answers the question about a taken name. */
   Answer: { choice: Schema.Enum(ConflictChoice), everyItem: Schema.Boolean },
-  Drag: { row: Schema.Array(Schema.String), onto: Target, hold: held },
+  Drag: {
+    row: Schema.Array(Schema.String),
+    onto: Target,
+    hold: held,
+    /** The keys are down before the mouse is. Without it they are pressed on the way. */
+    early: Schema.optionalKey(Schema.Boolean)
+  },
   /** Files from the computer. Without `onto` they fall on the empty space of the open folder. */
   DropFile: { file: Schema.Array(File), onto: Schema.optionalKey(Target) },
   /** Nobody touches anything for so long. */

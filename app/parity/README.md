@@ -51,15 +51,15 @@ first, as in the ordinary tests, a player plays and writes nothing.
 
 | Gesture | Meaning |
 |---|---|
-| `Press` | A command. `by` names the way when it matters: `key`, `toolbar` or `context` menu. `on` names the row, job, remote or bucket it is for. `file` is what the file chooser answers; a name such as `pack/note.txt` means that the folder `pack` is chosen. `text` goes into the form that the command sends. |
-| `Choose` | Ticks an item in a menu or in the view options. |
+| `Press` | A command. `by` names the way when it matters: `key`, `toolbar` or `context` menu. `on` names the row, job, remote or bucket it is for. `file` is what the file chooser answers; a name such as `pack/note.txt` means that the folder `pack` is chosen. `text` goes into the form that the command sends. With `attempt` it may be disabled: try it and go on either way, never `missing`. |
+| `Choose` | Ticks an item in a menu or in the view options. With `quick` the next gesture follows at once: do not let anything settle in between. |
 | `Click`, `DoubleClick` | On a row, by its name, in whichever column it is. |
 | `ClickEmpty`, `ClickPlace` | On the space after the rows, on a step of the path bar or on a bucket. |
 | `Key`, `Type` | For whatever has the keyboard. |
 | `Fill`, `Submit` | Replaces the text of a field; sends the open form with its main button. `name` is also the field that renames a row. |
 | `Agree` | Agrees to whatever this app asks before it begins the work. Does nothing when it asks nothing, so it is never missing. |
 | `Answer` | Answers the question about a taken name, wherever this app asks it. |
-| `Drag`, `DropFile` | Rows, or files from the computer, onto a `row`, a `column` named by its folder, a `bucket` or a `step`. |
+| `Drag`, `DropFile` | Rows, or files from the computer, onto a `row`, a `column` named by its folder, a `bucket` or a `step`. The keys in `hold` are pressed after the mouse has gone down and moved; with `early` they are down before it goes down. |
 | `Rest` | Nobody does anything for so long. Move the test clock. |
 | `Arrive` | The open listing goes from `loading` to its next stage. |
 | `Lose`, `Regain` | The server or helper goes away; it would answer again, but nobody tells the app. |
