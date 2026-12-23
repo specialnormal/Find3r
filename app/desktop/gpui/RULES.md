@@ -85,7 +85,7 @@ context, menu bar) are built from the same entries.
 frozen by the helper into a manifest. A new sort order drops a manifest and says so.
 
 An action takes exactly what is highlighted when it is chosen, and a confirmation names what it holds: the plan's count
-and size, and the first names of what was chosen (`Chosen`), kept from the moment the plan was asked for. An open
+and size, and the first names the plan holds (`JobPlan.root`), never names from the screen. An open
 question keeps its plan, even if the highlight changes or ends meanwhile. These rules keep it so:
 - `Finder::renew` is the only way an open listing gets a new revision. It drops a manifest and has the helper check all
   picked keys again, in one call (`proof.rs`).

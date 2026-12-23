@@ -8,12 +8,18 @@ export interface DiskMemoryInterface {
   readonly plant: (path: string, byte: Uint8Array) => Effect.Effect<void>
   /** Makes a symlink. A save through it fails when it leaves the chosen folder. */
   readonly link: (path: string, target: string) => Effect.Effect<void>
+  /** Where each symlink leads, by its path. */
+  readonly linked: Effect.Effect<Readonly<Record<string, string>>>
   /** Bytes at an absolute path. Undefined when absent. */
   readonly byte: (path: string) => Effect.Effect<Uint8Array | undefined>
   /** Absolute paths of every file, sorted. */
   readonly path: Effect.Effect<ReadonlyArray<string>>
   /** Absolute paths of the files that nobody may write, sorted. */
   readonly locked: Effect.Effect<ReadonlyArray<string>>
+  /** How much is free from now on. Nothing that is written changes it. */
+  readonly limit: (byte: number) => Effect.Effect<void>
+  /** Nobody may look into this folder any more. */
+  readonly deny: (path: string) => Effect.Effect<void>
   /** Deletes a file whatever it is. */
   readonly erase: (path: string) => Effect.Effect<void>
   /** Changes a file in the middle of the next read of it. */
@@ -36,7 +42,9 @@ const make = Effect.sync(() => {
   const node = new Map<string, Node & { readonly path: string }>()
   const link = new Map<string, string>()
   const touched = new Set<string>()
+  const denied = new Set<string>()
   let serial = 0
+  let room = Number.POSITIVE_INFINITY
 
   const failure = (reason: DiskReason, path: string) => new DiskError({ reason, path, detail: `${reason}: ${path}` })
   const get = (path: string) => node.get(fold(path))
@@ -74,6 +82,9 @@ const make = Effect.sync(() => {
       Stream.suspend(() => {
         const root = get(path)
         if (!root) return Stream.fail(failure(DiskReason.NOT_FOUND, path))
+        for (const one of denied) {
+          if (`${one}/`.startsWith(`${fold(path)}/`)) return Stream.fail(failure(DiskReason.DENIED, one))
+        }
         const base = parentOf(root.path).length + 1
         return Stream.fromIterable(
           Array.from(node.values())
@@ -81,6 +92,26 @@ const make = Effect.sync(() => {
             .sort((left, right) => (left.path < right.path ? -1 : 1))
             .map((item) => describe(item.path, item, item.path.slice(base)))
         )
+      }),
+    child: (path) =>
+      Effect.suspend(() => {
+        if (denied.has(fold(path))) return Effect.fail(failure(DiskReason.DENIED, path))
+        const found = get(path)
+        if (!found) return Effect.fail(failure(DiskReason.NOT_FOUND, path))
+        if (found.byte) return Effect.fail(failure(DiskReason.UNSAFE, path))
+        const file = Array.from(node.values())
+          .filter((one) => parentOf(one.path) === found.path)
+          .map((one) => describe(one.path, one, one.path.slice(found.path.length + 1)))
+        const other = Array.from(link.keys())
+          .filter((one) => parentOf(one) === fold(found.path))
+          .map((one) => ({
+            path: one,
+            name: one.slice(one.lastIndexOf("/") + 1),
+            folder: false,
+            size: 0,
+            modifiedEpoch: 0
+          }))
+        return Effect.succeed([...file, ...other].sort((left, right) => (left.name < right.name ? -1 : 1)))
       }),
     read: (file, { end, start }) => {
       const check = Effect.suspend(() => {
@@ -118,7 +149,6 @@ const make = Effect.sync(() => {
       if (found && !(found.byte && replace && agreed)) return yield* failure(DiskReason.EXISTS, path)
       const now = yield* Clock.currentTimeMillis
       addFile(path, byte, now)
-      if (input.locked) node.set(fold(path), { path, byte, modifiedEpoch: now, locked: true })
       return { path, name: input.name, folder: false, size: byte.length, modifiedEpoch: now }
     }),
     makeFolder: (directory, name) =>
@@ -131,17 +161,22 @@ const make = Effect.sync(() => {
       Effect.map(Stream.runCollect(disk.read(file, { start: 0, end: file.size - 1 })), (chunk) =>
         chunk.map((part) => part.join(" ")).join(" ")
       ),
-    move: (file, directory, name) =>
+    move: (file, { directory, locked = false, name }) =>
       Effect.gen(function* () {
         const path = yield* resolve(directory, name)
-        const found = get(file.path)
+        const [found, aim] = [get(file.path), link.get(fold(file.path))]
+        if (aim !== undefined) {
+          link.delete(fold(file.path))
+          return void link.set(fold(path), aim)
+        }
         if (!found) return yield* failure(DiskReason.NOT_FOUND, file.path)
         if (get(path)) return yield* failure(DiskReason.EXISTS, path)
+        addFolder(parentOf(path), found.modifiedEpoch)
         for (const one of Array.from(node.values())) {
           if (!`${one.path}/`.startsWith(`${found.path}/`)) continue
           node.delete(fold(one.path))
           const next = `${path}${one.path.slice(found.path.length)}`
-          node.set(fold(next), { path: next, byte: one.byte, modifiedEpoch: one.modifiedEpoch })
+          node.set(fold(next), { path: next, byte: one.byte, modifiedEpoch: one.modifiedEpoch, locked })
         }
       }),
     remove: (file) =>
@@ -155,6 +190,7 @@ const make = Effect.sync(() => {
         node.delete(fold(file.path))
         return Effect.void
       }),
+    free: () => Effect.sync(() => room),
     temporary: Effect.acquireRelease(
       Effect.map(Clock.currentTimeMillis, (now) => {
         const path = `/private/tmp/find3r-${++serial}`
@@ -171,6 +207,7 @@ const make = Effect.sync(() => {
   const memory = DiskMemory.of({
     plant: (path, byte) => Effect.map(Clock.currentTimeMillis, (now) => addFile(path, byte, now)),
     link: (path, target) => Effect.sync(() => void link.set(fold(path), target)),
+    linked: Effect.sync(() => Object.fromEntries(link)),
     byte: (path) => Effect.sync(() => get(path)?.byte ?? undefined),
     path: Effect.sync(() =>
       Array.from(node.values())
@@ -184,6 +221,8 @@ const make = Effect.sync(() => {
         .sort()
     ),
     erase: (path) => Effect.sync(() => void node.delete(fold(path))),
+    limit: (byte) => Effect.sync(() => void (room = byte)),
+    deny: (path) => Effect.sync(() => void denied.add(fold(path))),
     touchDuringRead: (path) => Effect.sync(() => void touched.add(fold(path)))
   })
   return Context.empty().pipe(Context.add(Disk, disk), Context.add(DiskMemory, memory))

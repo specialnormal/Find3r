@@ -21,11 +21,7 @@ use crate::{
         strip::Strip,
         text,
     },
-    view::{
-        form::Form,
-        look::Look,
-        sheet::{Chosen, Sheet},
-    },
+    view::{form::Form, look::Look, sheet::Sheet},
     wire::Failure,
 };
 use gpui::{prelude::*, *};
@@ -77,7 +73,8 @@ fn settle<T>(mut ask: Ask<T>, limit: Duration) {
 #[derive(Clone)]
 pub struct Clip {
     pub source: JobSource,
-    pub chosen: Chosen,
+    /// How many items it stands for. A folder is one.
+    pub count: u64,
 }
 
 /// The details of one job, asked for by the user.
@@ -1410,10 +1407,12 @@ impl Finder {
         if !self.ready(cx) {
             return;
         }
-        let Some(source) = self.source() else { return };
+        let Some(source) = self.source().map(|source| self.listed(source)) else {
+            return;
+        };
         let old = self.clip.replace(Clip {
             source,
-            chosen: self.selection_chosen(),
+            count: self.selection.count(),
         });
         if let Some(Clip {
             source:

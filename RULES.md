@@ -97,6 +97,11 @@ between the two must leave the source. The [journal](server/entity/job.entity.ts
 changing request is sent, so an unknown outcome can be checked instead of guessed. Jobs live in the application's scope and
 outlast their client. After a restart they wait for the user.
 
+A frozen selection nobody uses for `JobLimit.PLAN_MILLIS` is let go
+([`manifest.usecase.ts`](server/usecase/manifest.usecase.ts)). One whose caller left before the answer is released at
+once, because nobody else knows its name. One whose answer was lost with the connection cannot be told from one that a
+reconnecting window still holds, so it waits for that time.
+
 A plan, a run and a resume each look up a remote once and use that connection throughout. The plan records the address
 of the very connection it read with, and a run is refused when its own leads elsewhere. A second lookup in between could
 plan on one server and delete on another. A journal without addresses is refused too.
@@ -259,7 +264,8 @@ Settled in [view.md](plan/spec/finder/view.md); the Mac's own reasons are in its
 - A child folder opens after 150 ms of rest, or at once on a click. Without the rest, holding an arrow key would list
   every folder on the way.
 - An action takes exactly what is highlighted when it is chosen, and a confirmation names what it holds: count, size and
-  first names, never the present selection. An open one is not cancelled by a refresh, or nobody could delete anything in
+  first names, never the present selection. The names come with the plan (`JobPlan.root`), because what was chosen may be
+  gone from the bucket by then. An open one is not cancelled by a refresh, or nobody could delete anything in
   a busy folder.
 - Named rows are checked against every revision with one `ListingCheck`. A row is let go only when it is missing from a
   finished listing; a failure says nothing about any row. No action uses the selection before that answer. The wait is
@@ -292,10 +298,22 @@ a copy that was shown again meanwhile.
 A copy is used again only while the whole described version is the same and its ETag is strong. A weak or empty one may
 stay when the bytes change, and then every request reads the object again.
 
+A provider that follows RFC 9110 13.1.1 matches no weak ETag in `If-Match`. So reads that only show something leave the
+condition out for a weak one. Nothing is lost, because every answer is compared with the version that was asked for.
+Jobs send it as before, and there such an object fails as changed.
+
 Open in App gets a file of its own. The user may edit it there, so no preview shows it and nothing writes to it. Opening
-the object again gives the same file only while neither has changed.
-Such a file is read-only and lies in `DATA_DIR/open`. At the end, and at the next start after a crash, it is deleted only
-if its size, time and content are what we wrote; anything else, or anything uncertain, moves to `DATA_DIR/kept`.
+the object again gives a new file: size and time cannot prove that the last one has not been edited. Such a file is
+read-only and lies in `DATA_DIR/open`. It arrives in `DATA_DIR/partial` and gets its place only when it is whole and its
+note in `DATA_DIR/gift` is durable. So no name ever says what may be deleted: an object can have any name, also that of
+our own temporary files. Each file is judged by itself, from a list of what is directly in its folder. No symlink is
+followed: one is kept as a link, and the file it leads to keeps its mode. At the end, and at the next start after a
+crash, it is deleted only if its size, time and content are what we wrote; anything else, or anything uncertain, moves
+to `DATA_DIR/kept`.
+
+Every such file stays until the program ends, so before each one the disk must have room for it and for what is still
+arriving, and `PreviewLimit.RESERVE_BYTE` more. Otherwise it is refused. Older ones never go to make room, because an
+app may have them open.
 
 ## Parity
 
@@ -328,7 +346,9 @@ See [Remotes and secrets](plan/spec/finder/spec.md#remotes-and-secrets).
 
 The lock is one the kernel drops when its process dies, taken through
 [SQLite](server/adapter/file.bun.adapter.ts). A file with a process id cannot be judged stale in a container, where
-every id is 1. On macOS `fsync` leaves data in the drive's cache, so
+every id is 1. Everything in the directory is private, folders 0700 and files 0600 from their first byte, whatever the
+umask says. Whoever holds the lock closes what is already there and open to others, such as a restored backup. The
+directory itself stays as the user made it and shows only our own fixed names. On macOS `fsync` leaves data in the drive's cache, so
 [`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts) asks for `F_FULLFSYNC`. It costs about 3 ms per write.
 
 ## HTTP

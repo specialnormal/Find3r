@@ -978,6 +978,20 @@ within("a download is an attachment, and only harmless types are shown", () =>
   })
 )
 
+within("a weak ETag stops no download, also from a server that never matches such a one", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* memory.configure(endpoint, { strongMatch: true })
+    const weak = (value: string, second: number) =>
+      memory.seed(endpoint, bucket, [{ ...text("a", value), etag: 'W/"same"', modifiedEpoch: second * 1_000 }])
+    yield* weak("0123456789", 1)
+    expect((yield* open("a")).body).toBe("0123456789")
+    expect((yield* open("a", ContentMode.ATTACHMENT, "bytes=2-4")).body).toBe("234")
+    yield* memory.before("getObject", weak("9876543210", 2))
+    expect(yield* Effect.flip(open("a"))).toMatchObject({ _tag: "ObjectChanged" })
+  })
+)
+
 within("a range comes from the version whose size was announced", () =>
   Effect.gen(function* () {
     yield* seed(text("a", "0123456789"))

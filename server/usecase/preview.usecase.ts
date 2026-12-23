@@ -8,15 +8,13 @@ import type { ObjectRef } from "@/shared/dto/object.dto"
 import type { PreviewRequest } from "@/shared/dto/preview.dto"
 
 import type { Call } from "../entity/call.entity"
-import type { DiskError } from "../entity/disk.entity"
-import type { Gift } from "../entity/gift.entity"
+import { DiskReason, type DiskError } from "../entity/disk.entity"
 import { IsStrongEtag } from "../entity/object.entity"
-import { GiftRepository } from "../repository/gift.repository"
 import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { BoundSize, DescribePreview } from "./bound.usecase"
-import { CareForGift } from "./gift.usecase"
+import { MakeGiver } from "./gift.usecase"
 import { SafeName } from "./media.usecase"
 import { MakeMutex } from "./signal.usecase"
 
@@ -30,7 +28,8 @@ export class PreviewUsecase extends Context.Service<PreviewUsecase, PreviewUseca
   "find3r/PreviewUsecase"
 ) {}
 
-const toStateError = ({ detail }: DiskError) => new StateError({ reason: StateReason.WRITE, detail })
+const toStateError = ({ detail, reason }: DiskError) =>
+  new StateError({ reason: reason === DiskReason.FULL ? StateReason.FULL : StateReason.WRITE, detail })
 
 /** One temporary copy for previews. It has a folder of its own, so that it keeps its name. */
 interface Copy {
@@ -44,14 +43,6 @@ interface Copy {
   user: number
 }
 
-/**
- * A file that another app was given. It belongs to the user from then on and may hold their edits, so nothing here
- * shows it or writes to it. `gift.usecase.ts` decides what becomes of it when the program ends.
- */
-interface Given extends Gift {
-  readonly version: string
-}
-
 export interface PreviewCache {
   /** Bytes that copies for previews may hold together. */
   readonly byte: number
@@ -63,17 +54,14 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
   const remote = yield* RemoteRepository
   const object = yield* ObjectRepository
   const path = yield* PathRepository
-  const gift = yield* GiftRepository
   const scope = yield* Scope.Scope
-  yield* CareForGift
+  const give = yield* MakeGiver
   const mutex = MakeMutex<string>()
   /**
    * Copies by object address, and a cut one by its length too: whoever asks for the whole object never gets the start
    * of it. The least recently used comes first.
    */
   const copy = new Map<string, Copy>()
-  /** The last file given for each object address. */
-  const given = new Map<string, Given>()
 
   /** Makes a copy the most recent one. */
   const touch = (address: string, own: Copy) => {
@@ -157,23 +145,16 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     /** Whether a copy of `known` still has the bytes of the object. */
     const isCurrent = (known: string | undefined) => known === version && IsStrongEtag(head.etag)
     const range = cut ? { range: { start: 0, end: size - 1 } } : {}
-    const read = Effect.map(object.read(connection, { bucket, key, version: head, ...range }), ({ body }) => body)
+    const read = Effect.map(
+      object.read(connection, { bucket, key, version: head, show: true, ...range }),
+      ({ body }) => body
+    )
     const fileIn = (directory: string) => Effect.map(path.exist(directory, [name]), ([found]) => found)
 
     if (request.bound === PreviewBound.NONE) {
-      const give = Effect.gen(function* () {
-        const known = given.get(place)
-        // Opening an object twice shows the file that is open already, unless the user has changed that one.
-        if (known && isCurrent(known.version)) {
-          const { size, modifiedEpoch } = known.written
-          const found = yield* fileIn(known.directory)
-          if (found?.size === size && found.modifiedEpoch === modifiedEpoch) return known.directory
-        }
-        const fresh = yield* gift.create(name, size, yield* read)
-        given.set(place, { ...fresh, version })
-        return fresh.directory
-      }).pipe(Effect.scoped)
-      const directory = yield* mutex.run(`${place}\ngift`, give)
+      // It belongs to the user from then on and may hold their edits, so nothing here shows it, writes to it or gives it
+      // again. `gift.usecase.ts` decides what becomes of it when the program ends.
+      const { directory } = yield* give(name, size, read)
       return { path: `${directory}/${name}`, preview }
     }
 
@@ -188,7 +169,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
           if (!isCurrent(own.version) || found?.size !== size) {
             own.version = undefined
             // It writes exactly `size` bytes or fails.
-            yield* path.save({ directory, name, size, replace: found ?? null }, yield* read)
+            yield* path.save({ directory, name, size, replace: found ?? null, private: true }, yield* read)
             own.version = version
             own.size = size
           }

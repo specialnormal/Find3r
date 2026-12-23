@@ -138,7 +138,10 @@ export const FinderRpc = RpcGroup.make(
     success: ListingWindow,
     error: Schema.Union([ListingExpired, RevisionStale])
   }),
-  /** Sorts or filters loaded rows on the server and returns the new revision. Contacts no provider. */
+  /**
+   * Sorts or filters loaded rows on the server and returns the new revision. The arrangement that a listing already has
+   * gives it no new one. Contacts no provider.
+   */
   Rpc.make("ListingArrange", {
     payload: { listingId: ListingId, arrangement: Arrangement },
     success: Listing,

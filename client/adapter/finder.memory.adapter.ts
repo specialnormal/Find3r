@@ -3,7 +3,7 @@ import { RpcTest } from "effect/rpc"
 
 import { AppHost, AppWarning, KeySourceName } from "@/shared/config/app.config"
 import { JobReason, ProviderReason } from "@/shared/config/error.config"
-import { ItemOutcome, JobAction, JobKind, JobPhase, JobState } from "@/shared/config/job.config"
+import { ItemOutcome, JobAction, JobKind, JobLimit, JobPhase, JobState } from "@/shared/config/job.config"
 import { FinishedPhase, GroupField, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
 import { DefaultOrder } from "@/shared/config/look.config"
 import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
@@ -29,6 +29,7 @@ import {
   ManifestId,
   Revision,
   ListingTarget,
+  SameArrangement,
   type Arrangement,
   type Listing
 } from "@/shared/dto/listing.dto"
@@ -459,7 +460,11 @@ const makeHandler = Effect.gen(function* () {
     ListingArrange: ({ arrangement, listingId }) =>
       Effect.andThen(
         note("ListingArrange"),
-        Effect.flatMap(find(listingId), (found) => show(found, arrangement))
+        Effect.gen(function* () {
+          const found = yield* find(listingId)
+          const now = yield* SubscriptionRef.get(found.state)
+          return SameArrangement(now.arrangement, arrangement) ? now : yield* show(found, arrangement)
+        })
       ),
     ListingLocate: ({ listingId, revision, seek }) =>
       Effect.andThen(
@@ -587,6 +592,8 @@ const makeHandler = Effect.gen(function* () {
             count,
             size,
             label: count === 1 ? first.name : `${count} items`,
+            rootCount: count,
+            root: row.slice(0, JobLimit.ROOT).map(({ name }) => name),
             conflictCount: 0,
             conflict: [],
             notice: [],

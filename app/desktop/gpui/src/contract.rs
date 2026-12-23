@@ -602,6 +602,10 @@ pub struct JobPlan {
     pub count: u64,
     pub size: u64,
     pub label: String,
+    /// What the user chose and the plan holds. A folder is one, whatever is in it.
+    pub root_count: u64,
+    /// The first names of those.
+    pub root: Vec<String>,
     pub conflict_count: u64,
     pub conflict: Vec<JobConflict>,
     pub notice: Vec<JobNotice>,

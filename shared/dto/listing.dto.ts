@@ -24,6 +24,8 @@ export const Arrangement = Schema.Struct({
   group: Schema.Enum(GroupField).pipe(Schema.withDecodingDefaultKey(Effect.succeed(GroupField.NONE)))
 })
 export interface Arrangement extends Schema.Schema.Type<typeof Arrangement> {}
+/** Whether two arrangements put rows in the same order. */
+export const SameArrangement = Schema.toEquivalence(Arrangement)
 
 export const ListingTarget = Schema.TaggedUnion({
   /** The folder's direct children. */

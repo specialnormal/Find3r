@@ -170,8 +170,9 @@ the same fields in either direction. The three menus are in the toolbar, and in 
 Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
 your provider. The other views read a file only when you ask.
 
-On the Mac, Open in App gives the other app a read-only copy, so save your changes elsewhere and upload them. If an app
-changes the copy all the same, Find3r keeps it in `~/Library/Application Support/Find3r/kept` when it quits.
+On the Mac, Open in App gives the other app a fresh read-only copy each time, so save your changes elsewhere and upload
+them. If an app changes the copy all the same, Find3r keeps it in `~/Library/Application Support/Find3r/kept` when it
+quits. It refuses a copy that would leave less than 1 GB free on your disk.
 
 Drag rows onto a folder, a column, a bucket or a step of the path. Within a bucket this moves them, to another bucket it
 copies them, and ⌥ always copies. Find3r says which before you let go, and asks first when a name is already taken or

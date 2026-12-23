@@ -17,6 +17,7 @@ import {
   ListingId,
   ManifestId,
   Revision,
+  SameArrangement,
   type Arrangement,
   type Listing,
   type ListingGroup,
@@ -29,6 +30,7 @@ import { ToMoment } from "../entity/moment.entity"
 import { ObjectRepository, type ObjectPage } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { GroupIndex } from "./group.usecase"
+import { MakeManifest } from "./manifest.usecase"
 import { KindLabel } from "./media.usecase"
 import { NaturalKey, SortIndex } from "./order.usecase"
 import { Follow, MakeSignal, type Signal } from "./signal.usecase"
@@ -277,7 +279,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
   const scope = yield* Effect.scope
   const held = new Map<string, Source>()
   const opened = new Map<ListingId, View>()
-  const manifest = new Map<string, { readonly key: ReadonlyArray<ObjectKey>; used: number }>()
+  const manifest = yield* MakeManifest
 
   // One per source on top of its rows, so that empty folders are not free.
   const weight = ({ load, next }: Source) => 1 + load.entry.length + (next?.entry.length ?? 0)
@@ -726,11 +728,18 @@ const make = Effect.fnUntraced(function* (cache: number) {
 
     arrange: Effect.fn("Listing.arrange")(function* ({ arrangement, listingId }) {
       const view = yield* find(listingId)
+      if (SameArrangement(view.arrangement, arrangement)) {
+        // It may be in the middle of being sorted that way. The rows it has then are the answer to this one too.
+        yield* view.gate.withPermit(Effect.void)
+        yield* redate(view)
+        return snapshot(view)
+      }
       view.arrangement = arrangement
       yield* arrange(view)
       yield* view.source.signal.bump
       return snapshot(view)
-    }),
+      // A caller who goes must not leave the old order under the name of the new one.
+    }, Effect.uninterruptible),
 
     locate: Effect.fn("Listing.locate")(function* ({ listingId, revision, seek }) {
       // Both taken at once, so a change while this yields cannot mix two orders.
@@ -788,10 +797,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
     }),
 
     freeze: Effect.fn("Listing.freeze")(function* ({ listingId, range, revision }) {
-      const now = yield* Clock.currentTimeMillis
-      for (const [name, { used }] of manifest) if (now - used > JobLimit.PLAN_MILLIS) manifest.delete(name)
       const manifestId = ManifestId.make(yield* random.uuidV4())
-      return yield* readExact(listingId, revision, (view) => {
+      const { key, ...frozen } = yield* readExact(listingId, revision, (view) => {
         const key: ObjectKey[] = []
         let [folderCount, size] = [0, 0]
         const count = rowCount(view)
@@ -804,8 +811,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
           size += item.size
           if (item.folder) folderCount++
         }
-        manifest.set(manifestId, { key, used: now })
         return {
+          key,
           manifestId,
           listingId,
           revision,
@@ -817,19 +824,19 @@ const make = Effect.fnUntraced(function* (cache: number) {
           moreExist: !isComplete(view.source, view.source.load)
         }
       })
+      yield* manifest.keep(manifestId, key)
+      return frozen
     }),
 
-    release: ({ manifestId }) => Effect.sync(() => void manifest.delete(manifestId)),
+    release: ({ manifestId }) => manifest.drop(manifestId),
 
     expand: Effect.fn("Listing.expand")(function* (selection) {
       if (selection._tag === "Pick") return selection.key
       const { manifestId } = selection
-      const found = manifest.get(manifestId)
-      const now = yield* Clock.currentTimeMillis
-      if (!found || now - found.used > JobLimit.PLAN_MILLIS) return yield* new ManifestExpired({ manifestId })
-      found.used = now
+      const found = yield* manifest.take(manifestId)
+      if (Option.isNone(found)) return yield* new ManifestExpired({ manifestId })
       const except = new Set(selection.except)
-      return found.key.filter((key) => !except.has(key))
+      return found.value.filter((key) => !except.has(key))
     }),
 
     invalidate: ({ bucket, remoteId, ...location }) =>

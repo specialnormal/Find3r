@@ -59,6 +59,8 @@ export interface S3MemorySetting {
   readonly rangeIgnored: boolean
   /** `getObject` honours If-Match. */
   readonly readIfMatch: boolean
+  /** As RFC 9110 13.1.1 wants it: a weak ETag matches nothing in If-Match, not even itself. */
+  readonly strongMatch: boolean
   readonly copyLimit: number
   readonly partMinimum: number
   /** A range is copied only from a source larger than this. */
@@ -176,6 +178,7 @@ const strict: S3MemorySetting = {
   shortBody: false,
   rangeIgnored: false,
   readIfMatch: true,
+  strongMatch: false,
   copyLimit: TransferLimit.COPY_SINGLE,
   partMinimum: TransferLimit.PART_MINIMUM,
   rangeMinimum: TransferLimit.PART_MINIMUM,
@@ -416,7 +419,8 @@ const make = Effect.sync(() => {
       request("getObject", connection, key, (server, _, fail) => {
         const found = objectOf(server, bucket, key)
         if (!found) return fail(ProviderReason.NO_SUCH_KEY)
-        const stale = ifMatch !== undefined && ifMatch !== found.etag
+        const weak = server.setting.strongMatch && ifMatch?.startsWith("W/")
+        const stale = ifMatch !== undefined && (weak || ifMatch !== found.etag)
         if (stale && server.setting.readIfMatch) return fail(ProviderReason.PRECONDITION_FAILED)
         if (range && (range.start >= found.size || range.end < range.start)) return fail(ProviderReason.INVALID_RANGE)
         // The start can be cut from the whole object. Anything else would first have to be skipped.

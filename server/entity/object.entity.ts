@@ -37,6 +37,13 @@ export const VersionText = ({ etag, modifiedEpoch, size }: ObjectEntry) => `${et
  */
 export const IsStrongEtag = (etag: string) => /^".+"$/.test(etag)
 
+/**
+ * What a read asks of the object. No version lacks an ETag, so an empty one matches nothing. A weak one never matches,
+ * not even itself, where a provider follows RFC 9110 13.1.1. So a read that only shows something goes without it.
+ */
+export const ReadCondition = ({ etag }: Version, show: boolean): { readonly ifMatch?: string } =>
+  show && etag?.startsWith("W/") ? {} : { ifMatch: etag ?? "" }
+
 /** What a listing says about an object. */
 export interface ObjectEntry {
   readonly key: ObjectKey

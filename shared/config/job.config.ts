@@ -79,6 +79,8 @@ export type ItemOutcome = ValueOf<typeof ItemOutcome>
 export const JobLimit = {
   /** Conflicts and report rows returned at once. */
   SAMPLE: 100,
+  /** Names a plan tells. */
+  ROOT: 3,
   PROGRESS_MILLIS: 250,
   PLAN_MILLIS: 15 * 60 * 1_000,
   CONCURRENCY: 4

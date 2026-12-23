@@ -241,6 +241,46 @@ check(
 )
 
 check(
+  "names what the plan holds, and not what has gone since it was chosen",
+  Effect.gen(function* () {
+    const name = Array.from({ length: 1_000 }, (_, index) => `a/${String(index).padStart(4, "0")}`)
+    yield* seed(one, name)
+    const listing = yield* ListingUsecase
+    const { listingId, revision } = yield* openFolder
+    const { count, manifestId } = yield* listing.freeze({ listingId, revision, range: null })
+    expect(count).toBe(1_000)
+    const object = yield* ObjectRepository
+    const connection = yield* Effect.flatMap(RemoteRepository, (repository) => repository.connect(one))
+    for (const text of name.slice(0, 3)) {
+      const key = ObjectKey.make(text)
+      const version = yield* Effect.flatMap(object.head(connection, { bucket, key }), Effect.fromOption)
+      yield* object.remove(connection, { bucket, key, version })
+    }
+    const selection: Selection = { _tag: "Manifest", manifestId, except: [ObjectKey.make("a/0004")] }
+    const ready = yield* plan(remove(selection))
+    expect(ready).toMatchObject({ count: 996, label: "996 items", rootCount: 996, root: ["0003", "0005", "0006"] })
+    // The same id is the same plan, read again from its record.
+    expect(yield* plan(remove(selection))).toEqual(ready)
+  })
+)
+
+check(
+  "names a folder as one, in the order things were chosen",
+  Effect.gen(function* () {
+    yield* seed(one, ["b%20c/1", "b%20c/2", "a", "x/2"])
+    expect(yield* plan(remove(pick("b%20c/", "b%20c/1", "a")))).toMatchObject({
+      count: 3,
+      rootCount: 2,
+      root: ["b c", "a"]
+    })
+    yield* Effect.flatMap(JobUsecase, (job) => job.dismiss({ jobId }))
+    expect(yield* plan(rename("b%20c/", "d"))).toMatchObject({ count: 2, rootCount: 1, root: ["b c"] })
+    yield* Effect.flatMap(JobUsecase, (job) => job.dismiss({ jobId }))
+    expect(yield* planPath(download(pick("a")))).toMatchObject({ rootCount: 1, root: ["a"] })
+  })
+)
+
+check(
   "shows conflicts, and an existing folder is none",
   Effect.gen(function* () {
     yield* seed(one, ["a/", "a/1", "a/2", "to/a/", "to/a/2"])
@@ -347,6 +387,8 @@ check(
       kind: JobKind.UPLOAD_PATH,
       label: "2 items",
       size: 8,
+      rootCount: 2,
+      root: ["web", "note.txt"],
       conflictCount: 1
     })
     expect(manifest()).toEqual([

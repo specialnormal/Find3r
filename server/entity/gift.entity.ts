@@ -7,8 +7,6 @@ export interface Gift {
   readonly id: string
   /** Its own folder, so that it keeps its name. */
   readonly directory: string
-  /** How it was when it was given. */
-  readonly written: DiskVersion
 }
 
 /** What was written, to be compared with what is there later. */
