@@ -36,8 +36,18 @@ export const DescribePreview = (ref: ObjectRef, head: ObjectHead): Preview => {
   return { ref, name, size: head.size, ...shape, version }
 }
 
+/** Says only how the bytes were sent. Every other encoding, known or not, changes what they mean. */
+const transport: ReadonlySet<string> = new Set(["", "identity", "aws-chunked"])
+const encodingOf = (encoding = "") =>
+  encoding
+    .toLowerCase()
+    .split(",")
+    .map((one) => one.trim())
+    .filter((one) => !transport.has(one))
+    .join()
+
 const meaningOf = ({ header, key }: ObjectHead) =>
-  `${InlineTypeOf(DisplayName(key), header.contentType)} ${CompressionOf(header.contentEncoding)?.toLowerCase()}`
+  `${InlineTypeOf(DisplayName(key), header.contentType)} ${encodingOf(header.contentEncoding)}`
 
 /**
  * Fails when a body is not what the HEAD before it said, before any of it is read. Both may be the same version all the

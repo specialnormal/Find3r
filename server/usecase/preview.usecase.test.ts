@@ -292,7 +292,9 @@ it.effect("shows nothing whose type or encoding is another one than the look bef
     for (const other of [
       { contentType: "image/png" },
       { contentType: "application/zip" },
-      { ...text, contentEncoding: "gzip" }
+      { ...text, contentEncoding: "gzip" },
+      { ...text, contentEncoding: "gzip, br" },
+      { ...text, contentEncoding: "aws-chunked,x-secret" }
     ]) {
       for (const bound of [PreviewBound.LOOK, PreviewBound.GALLERY]) {
         yield* put(text)
@@ -307,7 +309,10 @@ it.effect("shows nothing whose type or encoding is another one than the look bef
     }
     // Only what it means counts, not how it is written.
     yield* put(text)
-    yield* memory.before("getObject", put({ contentType: "Text/Plain; charset=utf-8", contentEncoding: "aws-chunked" }))
+    yield* memory.before(
+      "getObject",
+      put({ contentType: "Text/Plain; charset=utf-8", contentEncoding: "AWS-chunked, identity" })
+    )
     expect((yield* fetch("a.txt", PreviewBound.LOOK)).preview.kind).toBe(PreviewKind.TEXT)
   }).pipe(Effect.provide(layer))
 )
