@@ -91,7 +91,8 @@ always one press.
 `FeatureGap` names what an app is expected to lack in `miss`:
 
 - a command: its gesture, and no other, must be `missing`, and everything seen before must be right;
-- a part of an observation: only this part may differ, at least once, and everything else must be right.
+- a part of an observation: `instead` says what differs in it. The part must be seen, about the same object, with
+  exactly this difference, and everything else must be right. A part that the player left out is a failure.
 
 Anything else fails: a crash, a timeout, a scenario that was not played, a report from another run, a missing gesture
 that is not declared, and a scenario that passes although a gap is declared. A feature without a scenario fails too.

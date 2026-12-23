@@ -98,6 +98,24 @@ it("allows a declared gap only for its own part of the screen", () => {
   expect(check(Platform.MAC, pdf, saw(pdf))[0]).toMatch(/It passes, although/)
 })
 
+it("wants the declared thing in the place of a gap, about the right file, and nothing less", () => {
+  const [first = {}] = saw(pdf).seen
+  const wrong = (preview: Observation["preview"]) =>
+    check(Platform.MAC, pdf, saw(pdf, { seen: [first, { dialog: "look", preview: preview ?? null }] }))[0]
+  expect(wrong({ name: "log.txt", kind: "none", text: null })).toMatch(/preview: expected .*a\.pdf.*log\.txt/)
+  expect(wrong({ name: "log.txt", kind: "text", text: "We went north." })).toMatch(/preview/)
+  expect(wrong({ name: "a.pdf", kind: "image", text: null })).toMatch(/preview/)
+  expect(wrong(null)).toMatch(/preview/)
+  // A player that did not look at all proves nothing.
+  expect(check(Platform.MAC, pdf, saw(pdf, { seen: [first, { dialog: "look" }] }))[0]).toMatch(/preview/)
+})
+
+it("refuses a gap that says of nothing what is there instead", () => {
+  const none = { name: "a.pdf", kind: "none", text: null } as const
+  const same = { ...pdf, act: [{ do: [press(Command.LOOK)], see: { preview: none } }] } as const
+  expect(ScenarioProblem([same])).toContain('"plays look-pdf" never comes to "preview", which mac is said to lack.')
+})
+
 it("finds features without a scenario, names used twice, idle acts and gaps that a scenario never comes to", () => {
   const problem = ScenarioProblem([copy, { ...copy, act: [{ do: [], see: {} }] }, { ...openApp, act: copy.act }])
   expect(problem).toContain('Two scenarios are called "plays copy".')
