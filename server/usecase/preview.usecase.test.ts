@@ -1,7 +1,8 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
 
-import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
+import { ProviderReason } from "@/shared/config/error.config"
+import { PreviewBound, PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
@@ -40,7 +41,8 @@ const seed = (key: string, size: number, contentType?: string, contentEncoding?:
 }
 const ref = (key: string) => ({ remoteId, bucket, key: ObjectKey.make(key) })
 const describe = (key: string) => Effect.flatMap(PreviewUsecase, (preview) => preview.describe(ref(key)))
-const fetch = (key: string) => Effect.flatMap(PreviewUsecase, (preview) => preview.fetch(ref(key)))
+const fetch = (key: string, bound: PreviewBound = PreviewBound.NONE) =>
+  Effect.flatMap(PreviewUsecase, (preview) => preview.fetch({ ...ref(key), bound }))
 const reads = Effect.flatMap(S3Memory, (memory) =>
   Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "getObject").length)
 )
@@ -63,6 +65,82 @@ it.effect("offers only allow-listed types, within what a client can hold", () =>
     }
     expect(yield* Effect.flip(describe("nothing"))).toMatchObject({ _tag: "ObjectNotFound" })
     expect(yield* Effect.flip(describe("a/./b"))).toMatchObject({ _tag: "ObjectUnaddressable" })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("lets the gallery load only small images and texts by itself", () =>
+  Effect.gen(function* () {
+    const { AUTOMATIC_IMAGE_BYTE: image, AUTOMATIC_TEXT_BYTE: text } = PreviewLimit
+    for (const [key, size, encoding, automatic] of [
+      ["a.png", image, undefined, true],
+      ["b.png", image + 1, undefined, false],
+      ["empty.txt", 0, undefined, true],
+      ["long.txt", 1e9, undefined, true],
+      // What a small compressed text unpacks to is not known.
+      ["zipped.txt", text, "gzip", false],
+      // The name of an upload method and no compression.
+      ["signed.txt", 1e9, "aws-chunked", true],
+      ["a.pdf", 5, undefined, false],
+      ["a.mp4", 5, undefined, false],
+      ["a.svg", 5, undefined, false]
+    ] as const) {
+      yield* seed(key, size, undefined, encoding)
+      expect([key, (yield* describe(key)).automatic]).toEqual([key, automatic])
+    }
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("reads no byte more than the bound, also from a server that ignores ranges", () =>
+  Effect.gen(function* () {
+    const [disk, memory] = [yield* DiskMemory, yield* S3Memory]
+    yield* seed("long.txt", 5_000_000)
+    yield* seed("big.png", PreviewLimit.AUTOMATIC_IMAGE_BYTE + 1)
+    yield* seed("a.zip", 5)
+    for (const rangeIgnored of [false, true]) {
+      yield* memory.configure(endpoint, { rangeIgnored })
+      yield* seed("long.txt", 5_000_000 + Number(rangeIgnored))
+      const gallery = yield* fetch("long.txt", PreviewBound.GALLERY)
+      expect(yield* disk.byte(gallery.path)).toHaveLength(PreviewLimit.AUTOMATIC_TEXT_BYTE)
+      expect(gallery.preview.previewSize).toBe(PreviewLimit.AUTOMATIC_TEXT_BYTE)
+      const look = yield* fetch("long.txt", PreviewBound.LOOK)
+      expect(yield* disk.byte(look.path)).toHaveLength(PreviewLimit.TEXT_BYTE)
+      expect(look.preview).toMatchObject({ previewSize: PreviewLimit.TEXT_BYTE })
+    }
+    const before = yield* reads
+    for (const [key, bound] of [
+      ["big.png", PreviewBound.GALLERY],
+      ["a.zip", PreviewBound.GALLERY],
+      ["a.zip", PreviewBound.LOOK]
+    ] as const) {
+      expect(yield* Effect.flip(fetch(key, bound))).toMatchObject({ reason: ProviderReason.TOO_LARGE })
+    }
+    expect(yield* reads).toBe(before)
+    expect(yield* disk.byte((yield* fetch("big.png", PreviewBound.LOOK)).path)).toHaveLength(
+      PreviewLimit.AUTOMATIC_IMAGE_BYTE + 1
+    )
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("never gives another app a cut copy, whatever was looked at before", () =>
+  Effect.gen(function* () {
+    const disk = yield* DiskMemory
+    yield* seed("long.txt", 1_000_000)
+    const order = [PreviewBound.GALLERY, PreviewBound.NONE, PreviewBound.LOOK, PreviewBound.GALLERY, PreviewBound.NONE]
+    const path: string[] = []
+    for (const bound of order) {
+      const copy = yield* fetch("long.txt", bound)
+      path.push(copy.path)
+      expect(copy.path).toMatch(/\/long\.txt$/)
+      if (bound === PreviewBound.NONE) expect(yield* disk.byte(copy.path)).toHaveLength(1_000_000)
+    }
+    expect(new Set(path).size).toBe(3)
+    // Every copy is reused.
+    expect(yield* reads).toBe(3)
+    // What fits is the whole object, so one copy serves everybody.
+    yield* seed("short.txt", 5)
+    const short = yield* Effect.forEach(Object.values(PreviewBound), (bound) => fetch("short.txt", bound))
+    expect(new Set(short.map((copy) => copy.path)).size).toBe(1)
+    expect(yield* reads).toBe(4)
   }).pipe(Effect.provide(layer))
 )
 

@@ -29,10 +29,11 @@ import { ToMoment } from "../entity/moment.entity"
 import { IsVersion, type ByteRange, type ObjectHead, type ObjectHeader, type Version } from "../entity/object.entity"
 import { Expectation, ObjectRepository, type Attempt, type Receipt } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
+import { BoundSize, DescribePreview } from "./bound.usecase"
 import { ByteBudget, ByteBudgetLayer } from "./budget.usecase"
 import { IsPlanned, type OpenUpload } from "./journal.usecase"
 import { ListingUsecase } from "./listing.usecase"
-import { AlternateName, ContentTypeOf, Disposition, InlineTypeOf } from "./media.usecase"
+import { AlternateName, CompressionOf, ContentTypeOf, Disposition, InlineTypeOf } from "./media.usecase"
 import { SameRequest } from "./plan.usecase"
 import { JobRegistry, JobRegistryLayer, type JobRecord } from "./registry.usecase"
 import { Ending, MakeMutex } from "./signal.usecase"
@@ -58,7 +59,7 @@ export interface Content {
   readonly disposition: string
   readonly contentEncoding: Option.Option<string>
   readonly etag: string
-  /** Size of the whole object. */
+  /** Size of the whole object, or of what the bound leaves of it. */
   readonly size: number
   /** Present for a 206 answer. */
   readonly range: Option.Option<ByteRange>
@@ -750,12 +751,16 @@ const make = Effect.gen(function* () {
     const connection = yield* remote.connect(remoteId)
     const head = yield* object.head(connection, { bucket, key })
     if (Option.isNone(head)) return yield* new ObjectNotFound({ key })
-    const { etag, header, size } = head.value
+    const { header } = head.value
+    // With a bound the object is as if it ended there, and everything below counts up to that end.
+    const size = yield* BoundSize(query.bound, DescribePreview({ remoteId, bucket, key }, head.value))
+    const cut = size < head.value.size
     const wanted = ParseRange(range, size)
     if (!wanted) {
       const detail = `The range is outside the ${size} bytes of this object.`
       return yield* new ProviderError({ reason: ProviderReason.INVALID_RANGE, detail, status: 416 })
     }
+    const asked = Option.getOrUndefined(wanted) ?? (cut ? { start: 0, end: size - 1 } : undefined)
     // Asked for by version, so a range can never come from another object than the size and type.
     const {
       body,
@@ -765,10 +770,10 @@ const make = Effect.gen(function* () {
       bucket,
       key,
       version: head.value,
-      ...(Option.isSome(wanted) ? { range: wanted.value } : {})
+      ...(asked ? { range: asked } : {})
     })
     // The headers announce what HEAD said, so an answer about anything else would be cut short or joined wrongly.
-    if (sent.size !== size || length !== Option.match(wanted, { onNone: () => size, onSome: RangeSize })) {
+    if (sent.size !== head.value.size || length !== (asked ? RangeSize(asked) : size)) {
       const detail = "The provider sent another range than it was asked for."
       return yield* new ProviderError({ reason: ProviderReason.PROTOCOL, detail, status: null })
     }
@@ -777,10 +782,9 @@ const make = Effect.gen(function* () {
     return {
       contentType: inline ?? "application/octet-stream",
       disposition: Disposition(name, inline !== undefined),
-      contentEncoding: Option.fromUndefinedOr(header.contentEncoding).pipe(
-        Option.filter((encoding) => /^(?:gzip|br|zstd|deflate)$/i.test(encoding))
-      ),
-      etag,
+      contentEncoding: Option.fromUndefinedOr(CompressionOf(header.contentEncoding)),
+      // The start of an object is not the object. A client that has one must not join it with a piece of the other.
+      etag: cut ? head.value.etag.replace(/"?$/, `-${size}"`) : head.value.etag,
       size,
       range: wanted,
       length,

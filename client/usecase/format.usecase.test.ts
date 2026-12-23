@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest"
 
 import { FolderRow, ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapter"
-import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ListingId, ManifestId, Revision, type Listing } from "@/shared/dto/listing.dto"
 
 import { ItemText, PartialOf, SizeText, SplitName, StatusText } from "./format.usecase"
@@ -14,12 +14,13 @@ const holding = (phase: ListingPhase, rowCount: number, loadedCount = rowCount, 
     listingId: ListingId.make("00000001-0000-4000-8000-000000000001"),
     revision: Revision.make(1),
     target: pane.target,
-    arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter },
+    arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter, group: GroupField.NONE },
     phase,
     rowCount,
     loadedCount,
     complete: phase === ListingPhase.COMPLETE,
     sorted: false,
+    group: [],
     failure: null
   }
   return Adopt(pane, listing)

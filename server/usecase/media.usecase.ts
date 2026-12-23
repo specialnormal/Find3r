@@ -1,59 +1,121 @@
 import { InlineType, type PreviewKind } from "@/shared/config/preview.config"
+import type { ValueOf } from "@/shared/config/value.config"
 import { EncodeKey } from "@/shared/dto/key.dto"
 
-/** Extension to media type and the words of the Kind column. */
-const Media = {
-  png: ["image/png", "PNG image"],
-  jpg: ["image/jpeg", "JPEG image"],
-  jpeg: ["image/jpeg", "JPEG image"],
-  gif: ["image/gif", "GIF image"],
-  webp: ["image/webp", "WebP image"],
-  avif: ["image/avif", "AVIF image"],
-  bmp: ["image/bmp", "BMP image"],
-  heic: ["image/heic", "HEIC image"],
-  tif: ["image/tiff", "TIFF image"],
-  tiff: ["image/tiff", "TIFF image"],
-  svg: ["image/svg+xml", "SVG image"],
-  pdf: ["application/pdf", "PDF document"],
-  txt: ["text/plain", "Plain text"],
-  log: ["text/plain", "Log file"],
-  md: ["text/markdown", "Markdown document"],
-  csv: ["text/csv", "CSV document"],
-  json: ["application/json", "JSON document"],
-  yaml: ["application/yaml", "YAML document"],
-  yml: ["application/yaml", "YAML document"],
-  toml: ["application/toml", "TOML document"],
-  html: ["text/html", "HTML document"],
-  htm: ["text/html", "HTML document"],
-  xml: ["application/xml", "XML document"],
-  css: ["text/css", "CSS file"],
-  js: ["text/javascript", "JavaScript file"],
-  ts: ["text/plain", "TypeScript file"],
-  mp3: ["audio/mpeg", "MP3 audio"],
-  m4a: ["audio/mp4", "MPEG-4 audio"],
-  wav: ["audio/wav", "WAV audio"],
-  ogg: ["audio/ogg", "Ogg audio"],
-  flac: ["audio/flac", "FLAC audio"],
-  mp4: ["video/mp4", "MPEG-4 movie"],
-  webm: ["video/webm", "WebM movie"],
-  mov: ["video/quicktime", "QuickTime movie"],
-  zip: ["application/zip", "ZIP archive"],
-  gz: ["application/gzip", "Gzip archive"],
-  tar: ["application/x-tar", "Tar archive"],
-  doc: ["application/msword", "Word document"],
-  docx: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Word document"],
-  xls: ["application/vnd.ms-excel", "Excel workbook"],
-  xlsx: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Excel workbook"],
-  ppt: ["application/vnd.ms-powerpoint", "PowerPoint presentation"],
-  pptx: ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "PowerPoint presentation"]
-} as const satisfies Record<string, readonly [string, string]>
+/** What rows are put together by when they are grouped by kind, in the order the groups are listed. */
+export const KindGroup = {
+  IMAGE: "Images",
+  MOVIE: "Movies",
+  AUDIO: "Audio",
+  PDF: "PDF Documents",
+  DOCUMENT: "Documents",
+  CODE: "Code and Data",
+  ARCHIVE: "Archives",
+  OTHER: "Other"
+} as const
+export type KindGroup = ValueOf<typeof KindGroup>
 
-const known: ReadonlyMap<string, readonly [string, string]> = new Map(Object.entries(Media))
+/**
+ * Extension to media type, the words of the Kind column and its group. The only place that knows them: clients show
+ * what the server says. Their icon tables name no extension that is missing here.
+ */
+const Media = {
+  png: ["image/png", "PNG image", KindGroup.IMAGE],
+  jpg: ["image/jpeg", "JPEG image", KindGroup.IMAGE],
+  jpeg: ["image/jpeg", "JPEG image", KindGroup.IMAGE],
+  jpe: ["image/jpeg", "JPEG image", KindGroup.IMAGE],
+  gif: ["image/gif", "GIF image", KindGroup.IMAGE],
+  webp: ["image/webp", "WebP image", KindGroup.IMAGE],
+  avif: ["image/avif", "AVIF image", KindGroup.IMAGE],
+  bmp: ["image/bmp", "BMP image", KindGroup.IMAGE],
+  heic: ["image/heic", "HEIC image", KindGroup.IMAGE],
+  tif: ["image/tiff", "TIFF image", KindGroup.IMAGE],
+  tiff: ["image/tiff", "TIFF image", KindGroup.IMAGE],
+  svg: ["image/svg+xml", "SVG image", KindGroup.IMAGE],
+  ico: ["image/vnd.microsoft.icon", "Windows icon", KindGroup.IMAGE],
+  mp4: ["video/mp4", "MPEG-4 movie", KindGroup.MOVIE],
+  m4v: ["video/x-m4v", "MPEG-4 movie", KindGroup.MOVIE],
+  webm: ["video/webm", "WebM movie", KindGroup.MOVIE],
+  mov: ["video/quicktime", "QuickTime movie", KindGroup.MOVIE],
+  mkv: ["video/matroska", "Matroska movie", KindGroup.MOVIE],
+  avi: ["video/x-msvideo", "AVI movie", KindGroup.MOVIE],
+  mp3: ["audio/mpeg", "MP3 audio", KindGroup.AUDIO],
+  m4a: ["audio/mp4", "MPEG-4 audio", KindGroup.AUDIO],
+  aac: ["audio/aac", "AAC audio", KindGroup.AUDIO],
+  wav: ["audio/wav", "WAV audio", KindGroup.AUDIO],
+  ogg: ["audio/ogg", "Ogg audio", KindGroup.AUDIO],
+  opus: ["audio/ogg", "Opus audio", KindGroup.AUDIO],
+  flac: ["audio/flac", "FLAC audio", KindGroup.AUDIO],
+  aif: ["audio/aiff", "AIFF audio", KindGroup.AUDIO],
+  aiff: ["audio/aiff", "AIFF audio", KindGroup.AUDIO],
+  pdf: ["application/pdf", "PDF document", KindGroup.PDF],
+  txt: ["text/plain", "Plain text", KindGroup.DOCUMENT],
+  log: ["text/plain", "Log file", KindGroup.DOCUMENT],
+  md: ["text/markdown", "Markdown document", KindGroup.DOCUMENT],
+  rtf: ["application/rtf", "Rich text document", KindGroup.DOCUMENT],
+  doc: ["application/msword", "Word document", KindGroup.DOCUMENT],
+  docx: [
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "Word document",
+    KindGroup.DOCUMENT
+  ],
+  pages: ["application/vnd.apple.pages", "Pages document", KindGroup.DOCUMENT],
+  xls: ["application/vnd.ms-excel", "Excel workbook", KindGroup.DOCUMENT],
+  xlsx: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Excel workbook", KindGroup.DOCUMENT],
+  ppt: ["application/vnd.ms-powerpoint", "PowerPoint presentation", KindGroup.DOCUMENT],
+  pptx: [
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "PowerPoint presentation",
+    KindGroup.DOCUMENT
+  ],
+  csv: ["text/csv", "CSV document", KindGroup.CODE],
+  tsv: ["text/tab-separated-values", "TSV document", KindGroup.CODE],
+  json: ["application/json", "JSON document", KindGroup.CODE],
+  yaml: ["application/yaml", "YAML document", KindGroup.CODE],
+  yml: ["application/yaml", "YAML document", KindGroup.CODE],
+  toml: ["application/toml", "TOML document", KindGroup.CODE],
+  html: ["text/html", "HTML document", KindGroup.CODE],
+  htm: ["text/html", "HTML document", KindGroup.CODE],
+  xml: ["application/xml", "XML document", KindGroup.CODE],
+  css: ["text/css", "CSS file", KindGroup.CODE],
+  js: ["text/javascript", "JavaScript file", KindGroup.CODE],
+  mjs: ["text/javascript", "JavaScript file", KindGroup.CODE],
+  jsx: ["text/javascript", "JavaScript file", KindGroup.CODE],
+  ts: ["text/plain", "TypeScript file", KindGroup.CODE],
+  mts: ["text/plain", "TypeScript file", KindGroup.CODE],
+  tsx: ["text/plain", "TypeScript file", KindGroup.CODE],
+  rs: ["text/plain", "Rust file", KindGroup.CODE],
+  go: ["text/plain", "Go file", KindGroup.CODE],
+  py: ["text/plain", "Python file", KindGroup.CODE],
+  rb: ["text/plain", "Ruby file", KindGroup.CODE],
+  sh: ["text/plain", "Shell script", KindGroup.CODE],
+  sql: ["text/plain", "SQL file", KindGroup.CODE],
+  c: ["text/plain", "C file", KindGroup.CODE],
+  h: ["text/plain", "C header", KindGroup.CODE],
+  cpp: ["text/plain", "C++ file", KindGroup.CODE],
+  java: ["text/plain", "Java file", KindGroup.CODE],
+  swift: ["text/plain", "Swift file", KindGroup.CODE],
+  kt: ["text/plain", "Kotlin file", KindGroup.CODE],
+  zip: ["application/zip", "ZIP archive", KindGroup.ARCHIVE],
+  gz: ["application/gzip", "Gzip archive", KindGroup.ARCHIVE],
+  tgz: ["application/gzip", "Gzip archive", KindGroup.ARCHIVE],
+  tar: ["application/x-tar", "Tar archive", KindGroup.ARCHIVE],
+  xz: ["application/x-xz", "XZ archive", KindGroup.ARCHIVE],
+  bz2: ["application/x-bzip2", "Bzip2 archive", KindGroup.ARCHIVE],
+  zst: ["application/zstd", "Zstandard archive", KindGroup.ARCHIVE],
+  "7z": ["application/x-7z-compressed", "7-Zip archive", KindGroup.ARCHIVE],
+  rar: ["application/vnd.rar", "RAR archive", KindGroup.ARCHIVE],
+  dmg: ["application/x-apple-diskimage", "Disk image", KindGroup.ARCHIVE],
+  iso: ["application/x-iso9660-image", "Disk image", KindGroup.ARCHIVE]
+} as const satisfies Record<string, readonly [string, string, KindGroup]>
+
+const known: ReadonlyMap<string, readonly [string, string, KindGroup]> = new Map(Object.entries(Media))
 const inline: ReadonlyMap<string, PreviewKind> = new Map(Object.entries(InlineType))
 /** Types that are text to a reader and harmless when served as `text/plain`. */
 const textual = new Set([
   "text/markdown",
   "text/csv",
+  "text/tab-separated-values",
   "text/css",
   "text/javascript",
   "application/json",
@@ -76,6 +138,13 @@ export const KindLabel = (name: string): string => {
   return known.get(extension)?.[1] ?? `${extension.toUpperCase()} file`
 }
 
+/** A name without an extension is a document, as in the Kind column. */
+export const KindGroupOf = (name: string): KindGroup => {
+  const extension = extensionOf(name)
+  if (extension === undefined) return KindGroup.DOCUMENT
+  return known.get(extension)?.[2] ?? KindGroup.OTHER
+}
+
 /** The allow-listed type an object may be shown as. Undefined means it can only be downloaded. */
 export const InlineTypeOf = (name: string, stored: string | undefined): string | undefined => {
   const base = (stored ?? "").split(";")[0]?.trim().toLowerCase() ?? ""
@@ -86,6 +155,10 @@ export const InlineTypeOf = (name: string, stored: string | undefined): string |
 
 /** How an allow-listed type is shown. */
 export const PreviewKindOf = (type: string | undefined): PreviewKind | undefined => inline.get(type ?? "")
+
+/** The compression a client has to undo. Other values, such as `aws-chunked`, only say how the bytes were uploaded. */
+export const CompressionOf = (encoding: string | undefined): string | undefined =>
+  encoding !== undefined && /^(?:gzip|br|zstd|deflate)$/i.test(encoding) ? encoding : undefined
 
 /** One file name that any disk accepts and that keeps its extension when cut. */
 export const SafeName = (name: string): string => {

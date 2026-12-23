@@ -4,6 +4,7 @@ import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
 import { ListingLimit } from "@/shared/config/listing.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 
+import { Desk } from "./desk.dto"
 import {
   JobNotFound,
   JobRejected,
@@ -37,7 +38,7 @@ import {
 } from "./listing.dto"
 import { Count } from "./number.dto"
 import { Location, ObjectDetail, ObjectRef } from "./object.dto"
-import { Preview, PreviewFile } from "./preview.dto"
+import { Preview, PreviewFile, PreviewRequest } from "./preview.dto"
 import { BucketCatalog, Guard, Remote, RemoteCheck, RemoteDraft, RemoteId } from "./remote.dto"
 import { AppStatus } from "./status.dto"
 import { UploadId, UploadRequest, UploadTicket } from "./upload.dto"
@@ -266,10 +267,15 @@ export const NativeRpc = RpcGroup.make(
     stream: true
   }),
   /**
-   * Downloads an object to a private temporary file for Quick Look or another app. Reuses an unchanged copy.
-   * Interrupting it deletes the partial file.
+   * Downloads an object to a private temporary file for Quick Look, the gallery or another app. Reuses an unchanged
+   * copy. A bounded copy never takes the place of a whole one. Fails with `too-large` when the bound allows no
+   * preview. Interrupting it deletes the partial file.
    */
-  Rpc.make("PreviewFetch", { payload: ObjectRef, success: PreviewFile, error: ObjectFailure })
+  Rpc.make("PreviewFetch", { payload: PreviewRequest, success: PreviewFile, error: ObjectFailure }),
+  /** Where the window was and how it looked. Never fails: what cannot be read is left at its default. */
+  Rpc.make("DeskRecall", { success: Desk }),
+  /** Remembers the window durably before replying. The last call wins. */
+  Rpc.make("DeskSave", { payload: Desk, error: StateError })
 )
 
 /** Rejects a call whose session has ended. The server checks it on every call, not only on the upgrade. */

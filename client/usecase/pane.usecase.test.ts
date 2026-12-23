@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest"
 
 import { ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapter"
 import { PaneConfig } from "@/client/config/finder.config"
-import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ListingId, Revision, type Listing } from "@/shared/dto/listing.dto"
 
 import {
@@ -26,12 +26,13 @@ const listing = (rowCount: number, revision = 1, phase: Listing["phase"] = Listi
   listingId,
   revision: Revision.make(revision),
   target,
-  arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" },
+  arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE },
   phase,
   rowCount,
   loadedCount: rowCount,
   complete: phase === ListingPhase.COMPLETE,
   sorted: true,
+  group: [],
   failure: null
 })
 const row = (offset: number, count: number, tag = "") =>

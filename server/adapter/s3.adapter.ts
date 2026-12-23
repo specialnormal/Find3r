@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer, Option, Redacted, Schedule, Schema, Stream, type Scope } from "effect"
+import { Clock, Context, Effect, Layer, Option, Redacted, Schedule, Schema, Stream, identity, type Scope } from "effect"
 import type { Digest, Mac } from "effect/crypto"
 import { HttpBody, HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
 
@@ -204,6 +204,20 @@ const S3Limit = {
   DOCUMENT: 16 * 1024 * 1024,
   PART_PAGE: 1_000
 } as const
+
+/** Passes this many bytes on and then asks for no more. */
+const takeByte =
+  (size: number) =>
+  <E, R>(self: Stream.Stream<Uint8Array, E, R>): Stream.Stream<Uint8Array, E, R> =>
+    self.pipe(
+      Stream.mapAccum(
+        () => size,
+        (rest, chunk) =>
+          [rest - chunk.length, [{ chunk: chunk.subarray(0, rest), last: chunk.length >= rest }]] as const
+      ),
+      Stream.takeUntil(({ last }) => last),
+      Stream.map(({ chunk }) => chunk)
+    )
 
 interface Call {
   readonly operation: keyof S3Interface
@@ -602,12 +616,20 @@ const makeS3 = Effect.gen(function* () {
         const last = Math.min(range?.end ?? size - 1, size - 1)
         const [sentFirst, sentLast] = status === 206 ? [Number(start), Number(end)] : [0, size - 1]
         const length = last - first + 1
-        if (sentFirst !== first || sentLast !== last || (declared !== undefined && declared !== length)) {
+        // A provider that ignores the range sends the whole object. Its start is still what was asked for.
+        const excess = status !== 206 && first === 0 && last < sentLast
+        const announced = excess ? size : length
+        if (
+          sentFirst !== first ||
+          (sentLast !== last && !excess) ||
+          (declared !== undefined && declared !== announced)
+        ) {
           return yield* protocol("not the requested range")
         }
         const miscount = fault(call, ProviderReason.BYTE_COUNT, `expected ${length} bytes`, { status })
         const body = response.stream.pipe(
           Stream.mapError(() => miscount),
+          excess ? takeByte(length) : identity,
           Stream.timeoutOrElse({
             duration: S3Limit.BODY_IDLE,
             orElse: () => Stream.fail(fault(call, ProviderReason.TIMEOUT, "the body stalled", { status }))

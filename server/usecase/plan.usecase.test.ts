@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing"
 
 import { JobReason } from "@/shared/config/error.config"
 import { JobKind, JobLimit, JobNotice } from "@/shared/config/job.config"
-import { ListingLimit, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingLimit, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { JobId, JobRequest, PathRequest, type PlanEvent } from "@/shared/dto/job.dto"
 import { BucketName, EntryName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
@@ -101,7 +101,7 @@ const remove = (selection: Selection) => JobRequest.cases.Delete.make({ source: 
 const openFolder = Effect.flatMap(ListingUsecase, (listing) =>
   listing.open({
     target: ListingTarget.cases.Folder.make({ location: at("a/") }),
-    arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+    arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
   })
 )
 

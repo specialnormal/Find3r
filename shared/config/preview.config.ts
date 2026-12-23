@@ -33,5 +33,19 @@ export const InlineType = {
 export const PreviewLimit = {
   /** Text shown before the preview is cut. */
   TEXT_BYTE: 512 * 1024,
-  IMAGE_BYTE: 64 * 1024 * 1024
+  IMAGE_BYTE: 64 * 1024 * 1024,
+  /** The same two for a preview nobody asked for, which the gallery loads when the selection rests. */
+  AUTOMATIC_TEXT_BYTE: 64 * 1024,
+  AUTOMATIC_IMAGE_BYTE: 8 * 1024 * 1024
 } as const
+
+/** How much of an object a request may answer with. The server keeps to it before it reads. */
+export const PreviewBound = {
+  /** The whole object. Downloads and Open in App. */
+  NONE: "none",
+  /** Quick Look: at most `Preview.previewSize`. */
+  LOOK: "look",
+  /** The gallery: only what `Preview.automatic` allows, and less text. */
+  GALLERY: "gallery"
+} as const
+export type PreviewBound = ValueOf<typeof PreviewBound>

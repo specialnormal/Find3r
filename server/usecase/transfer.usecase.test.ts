@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing"
 
 import { ProviderReason, RemoteReason, UploadReason } from "@/shared/config/error.config"
 import { JobAction, JobKind, JobState } from "@/shared/config/job.config"
+import { PreviewBound, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { ConflictPolicy, ContentMode, TransferLimit } from "@/shared/config/transfer.config"
 import { ObjectConflict } from "@/shared/dto/error.dto"
@@ -928,10 +929,15 @@ check("an upload that the provider forgot starts from its first part", (store) =
   })
 )
 
-const open = (key: string, mode: ContentMode = ContentMode.ATTACHMENT, range?: string) =>
+const open = (
+  key: string,
+  mode: ContentMode = ContentMode.ATTACHMENT,
+  range?: string,
+  bound: PreviewBound = PreviewBound.NONE
+) =>
   Effect.gen(function* () {
     const transfer = yield* TransferUsecase
-    const query = { remote: remoteId, bucket, key: ObjectKey.make(key), mode }
+    const query = { remote: remoteId, bucket, key: ObjectKey.make(key), mode, bound }
     const content = yield* transfer.open(query, Option.fromUndefinedOr(range))
     const body = yield* Stream.mkString(Stream.decodeText(content.body))
     return { ...content, body }
@@ -980,6 +986,49 @@ within("a range comes from the version whose size was announced", () =>
     const memory = yield* S3Memory
     yield* memory.before("getObject", memory.seed(endpoint, bucket, [text("a", "abc")]))
     expect(yield* Effect.flip(open("a", ContentMode.ATTACHMENT, "bytes=2-4"))).toMatchObject({ _tag: "ObjectChanged" })
+  })
+)
+
+within("a bounded answer is as if the object ended there", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const size = 700_000
+    yield* seed({ key: ObjectKey.make("long.txt"), size }, { key: ObjectKey.make("a.zip"), size: 5 })
+    yield* seed({ key: ObjectKey.make("big.png"), size: PreviewLimit.AUTOMATIC_IMAGE_BYTE + 1 })
+    const limit = PreviewLimit.AUTOMATIC_TEXT_BYTE
+    const gallery = (key: string, range?: string) => open(key, ContentMode.INLINE, range, PreviewBound.GALLERY)
+    for (const rangeIgnored of [false, true]) {
+      yield* memory.configure(endpoint, { rangeIgnored })
+      const cut = yield* gallery("long.txt")
+      expect(cut).toMatchObject({ size: limit, length: limit, range: Option.none(), contentType: "text/plain" })
+      expect(cut.body).toHaveLength(limit)
+      expect(yield* gallery("long.txt", "bytes=0-9")).toMatchObject({
+        size: limit,
+        length: 10,
+        range: Option.some({ start: 0, end: 9 })
+      })
+      // An open end is the bound and not the object's.
+      expect(yield* gallery("long.txt", "bytes=0-")).toMatchObject({ length: limit })
+      const whole = yield* open("long.txt")
+      expect(whole).toMatchObject({ size, length: size })
+      // Halves of the two must never be joined.
+      expect(cut.etag).not.toBe(whole.etag)
+      expect(yield* open("long.txt", ContentMode.INLINE, undefined, PreviewBound.LOOK)).toMatchObject({
+        length: PreviewLimit.TEXT_BYTE
+      })
+    }
+    yield* memory.configure(endpoint, { rangeIgnored: false })
+    expect(yield* gallery("long.txt", "bytes=-1")).toMatchObject({
+      range: Option.some({ start: limit - 1, end: limit - 1 })
+    })
+    expect(yield* Effect.flip(gallery("long.txt", `bytes=${limit}-`))).toMatchObject({ status: 416 })
+
+    const read = Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "getObject").length)
+    const before = yield* read
+    for (const key of ["a.zip", "big.png"]) {
+      expect(yield* Effect.flip(gallery(key))).toMatchObject({ reason: ProviderReason.TOO_LARGE })
+    }
+    expect(yield* read).toBe(before)
   })
 )
 

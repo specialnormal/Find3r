@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest"
 import { Cause, Effect, Layer, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 
+import { DeskUsecase } from "@/server/usecase/desk.usecase"
 import { JobUsecase } from "@/server/usecase/job.usecase"
 import { ListingUsecase } from "@/server/usecase/listing.usecase"
 import { ObjectUsecase } from "@/server/usecase/object.usecase"
@@ -9,6 +10,7 @@ import { PreviewUsecase } from "@/server/usecase/preview.usecase"
 import { RemoteUsecase } from "@/server/usecase/remote.usecase"
 import { StatusUsecase } from "@/server/usecase/status.usecase"
 import { TransferUsecase } from "@/server/usecase/transfer.usecase"
+import { LookDefault } from "@/shared/config/look.config"
 import { HelperRpc } from "@/shared/dto/finder.dto"
 import { JobId, JobRequest, PathRequest } from "@/shared/dto/job.dto"
 import { BucketName, EntryName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
@@ -27,7 +29,7 @@ const revision = Revision.make(1)
 const bucket = BucketName.make("photo")
 const ref = { remoteId, bucket, key: ObjectKey.make("a") }
 const location = { remoteId, bucket, prefix: FolderPrefix.make("") }
-const arrangement = { field: "name", order: "ascending", filter: "" } as const
+const arrangement = { field: "name", order: "ascending", filter: "", group: "none" } as const
 const setting = {
   id: remoteId,
   name: "NAS",
@@ -53,7 +55,8 @@ const usecase = Layer.mergeAll(
   Layer.mock(ObjectUsecase, {}),
   Layer.mock(PreviewUsecase, {}),
   Layer.mock(JobUsecase, {}),
-  Layer.mock(TransferUsecase, {})
+  Layer.mock(TransferUsecase, {}),
+  Layer.mock(DeskUsecase, {})
 )
 const layer = Layer.merge(FinderControllerLayer, NativeControllerLayer).pipe(Layer.provide(usecase))
 
@@ -119,7 +122,9 @@ it.effect("forwards every call to its own usecase method", () =>
         ),
         "Job.planPath"
       ],
-      PreviewFetch: [client.PreviewFetch(ref), "Preview.fetch"]
+      PreviewFetch: [client.PreviewFetch({ ...ref, bound: "look" }), "Preview.fetch"],
+      DeskRecall: [client.DeskRecall(), "Desk.recall"],
+      DeskSave: [client.DeskSave({ place: null, look: LookDefault }), "Desk.save"]
     } as const
     expect(Object.keys(call).sort()).toEqual([...HelperRpc.requests.keys()].sort())
     for (const [effect, expected] of Object.values(call)) expect(yield* reached(effect)).toBe(expected)

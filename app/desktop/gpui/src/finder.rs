@@ -185,6 +185,7 @@ impl Finder {
                 field: SortField::Name,
                 order: SortOrder::Ascending,
                 filter: String::new(),
+                group: GroupField::None,
             },
             selection: Selection::default(),
             awaited: None,

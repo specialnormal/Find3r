@@ -2,6 +2,7 @@ import { expect, it, vi } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http"
 
+import { PreviewBound } from "@/shared/config/preview.config"
 import { ContentMode } from "@/shared/config/transfer.config"
 import { LoginLimited, LoginRefused, SessionExpired, UploadNotFound } from "@/shared/dto/error.dto"
 import { ObjectKey } from "@/shared/dto/key.dto"
@@ -102,7 +103,13 @@ it.effect("builds a same-origin address that keeps the key's exact bytes", () =>
   Effect.gen(function* () {
     const { objectUrl } = yield* Content
     const key = ObjectKey.make("trip/%FF%20a.bin")
-    const url = objectUrl({ remote: SampleRemoteId, bucket: SampleBucket, key, mode: ContentMode.INLINE })
+    const url = objectUrl({
+      remote: SampleRemoteId,
+      bucket: SampleBucket,
+      key,
+      mode: ContentMode.INLINE,
+      bound: PreviewBound.NONE
+    })
     expect(new URLSearchParams(url.split("?")[1]).get("key")).toBe(key)
   }).pipe(Effect.provide(serve(() => undefined)))
 )

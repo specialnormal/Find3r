@@ -387,6 +387,37 @@ it.effect("reads bytes as they arrive and checks their count", () => {
   })
 })
 
+it.effect("takes the start of an object from a provider that ignores the range, and no more", () =>
+  Effect.gen(function* () {
+    const pulled = yield* Ref.make(0)
+    const context = yield* Effect.context()
+    const body = yield* Stream.toReadableStreamEffect(
+      Stream.range(1, 1_000).pipe(
+        Stream.rechunk(1),
+        Stream.mapEffect((serial) =>
+          Effect.as(
+            Ref.update(pulled, (count) => count + 1),
+            new Uint8Array(1_024).fill(serial)
+          )
+        )
+      )
+    )
+    const { layer } = scripted(() => new Response(body, { headers: { ...headHeader, "content-length": "1024000" } }))
+    const found = yield* Effect.provide(
+      Effect.flatMap(S3, (s3) => s3.getObject(connection, { ...a, range: { start: 0, end: 1_499 } })),
+      layer
+    )
+    // The head still tells the whole size.
+    expect([found.length, found.head.size]).toEqual([1_500, 1_024_000])
+    const part = yield* Stream.runCollect(found.body).pipe(Effect.provide(context))
+    expect(part.map((chunk) => [chunk.length, chunk[0]])).toEqual([
+      [1_024, 1],
+      [476, 2]
+    ])
+    expect(yield* Ref.get(pulled)).toBeLessThan(10)
+  }).pipe(Effect.scoped)
+)
+
 it.effect("does not wait for the whole object before giving the first bytes", () =>
   Effect.gen(function* () {
     const pulled = yield* Ref.make(0)

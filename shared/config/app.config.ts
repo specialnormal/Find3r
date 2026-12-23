@@ -56,6 +56,8 @@ export const DataPath = {
   REMOTE: "remote",
   JOB: "job",
   VAULT: "vault.json",
+  /** What the Mac window last showed. */
+  DESK: "desk.json",
   MASTER_KEY: "master.key",
   LOCK: "find3r.lock"
 } as const

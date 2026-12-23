@@ -4,7 +4,7 @@ import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingId, ListingTarget, Revision, type Arrangement, type Listing } from "@/shared/dto/listing.dto"
@@ -41,7 +41,7 @@ const layer = ListingUsecaseLayer.pipe(Layer.provideMerge(base))
 const at = (prefix = "") => ({ remoteId, bucket, prefix: FolderPrefix.make(prefix) })
 const folder = (prefix = "") => ListingTarget.cases.Folder.make({ location: at(prefix) })
 const search = (start: string) => ListingTarget.cases.Search.make({ location: at(), start: KeyPrefix.make(start) })
-const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
 const unknown = ListingId.make("11111111-1111-4111-8111-111111111111")
 
 const seed = (object: ReadonlyArray<string | S3Seed>) =>
@@ -160,17 +160,25 @@ it.effect(
     Effect.gen(function* () {
       const listing = yield* ListingUsecase
       yield* seed(many(251_000))
-      const opened = yield* listing.open({ target: folder(), arrangement: byName })
+      const arrangement: Arrangement = { ...byName, group: GroupField.KIND }
+      const opened = yield* listing.open({ target: folder(), arrangement })
+      expect(opened).toMatchObject({ sorted: false, group: [] })
       const seen = yield* watch(opened.listingId)
-      expect(yield* seen.phase(ListingPhase.PAUSED)).toMatchObject({ loadedCount: ListingLimit.PAUSE, sorted: false })
-      // Sorting what is loaded is allowed; it stays labelled partial.
-      const sorted = yield* listing.arrange({ listingId: opened.listingId, arrangement: byName })
-      expect(sorted).toMatchObject({ phase: "paused", sorted: true, complete: false })
+      // What is loaded is sorted and grouped as soon as loading rests. It stays labelled partial.
+      const paused = yield* seen.phase(ListingPhase.PAUSED)
+      expect(paused).toMatchObject({ loadedCount: ListingLimit.PAUSE, sorted: true, complete: false })
+      expect(paused.group).toEqual([{ label: "Documents", count: ListingLimit.PAUSE }])
+      // Another view of the same folder is sorted for the same reason.
+      expect(yield* listing.open({ target: folder(), arrangement })).toMatchObject({ phase: "paused", sorted: true })
       const more = yield* listing.more({ listingId: opened.listingId })
       expect(more).toMatchObject({ phase: "loading" })
+      // The groups go in a revision of their own before the first new row can come.
+      const cleared = yield* seen.until(({ revision }) => revision > paused.revision)
+      expect(cleared).toMatchObject({ loadedCount: ListingLimit.PAUSE, sorted: false, group: [] })
       expect(yield* seen.until(({ loadedCount }) => loadedCount > ListingLimit.PAUSE)).toMatchObject({ sorted: false })
       const full = yield* seen.phase(ListingPhase.FULL)
       expect(full).toMatchObject({ loadedCount: ListingLimit.MAXIMUM, complete: false, sorted: true })
+      expect(full.group).toEqual([{ label: "Documents", count: ListingLimit.MAXIMUM }])
       expect(yield* listing.more({ listingId: opened.listingId })).toMatchObject({ phase: "full" })
       expect(yield* pageCall).toBe(250)
       yield* Fiber.interrupt(seen.fiber)
@@ -200,6 +208,122 @@ it.effect("sorts by every column with folders first and filters without regard t
     expect(yield* show({ field: SortField.KIND })).toEqual(["y", "z", "a.pdf", "b.txt", "C.txt"])
     expect(yield* show({ filter: "c" })).toEqual(["C.txt"])
     expect(yield* show({ filter: "none" })).toEqual([])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("groups rows after filtering, and leaves offsets, windows and frozen ranges to the rows alone", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* seed(["z/x", "b.txt", "a.jpg", "c.jpg", "d.txt", "e.zip"])
+    const arrangement: Arrangement = { ...byName, group: GroupField.KIND }
+    const opened = yield* listing.open({ target: folder(), arrangement })
+    const count = (state: Listing) => state.group.map((one) => [one.label, one.count])
+    expect(count(opened)).toEqual([
+      ["Folders", 1],
+      ["Images", 2],
+      ["Documents", 2],
+      ["Archives", 1]
+    ])
+    expect(yield* nameOf(opened)).toEqual(["z", "a.jpg", "c.jpg", "b.txt", "d.txt", "e.zip"])
+    // From the last image to the first document. The header between them is nothing that could be chosen.
+    const chosen = yield* listing.freeze({ ...opened, range: { start: 2, end: 4 } })
+    expect(yield* listing.expand(Selection.cases.Manifest.make({ manifestId: chosen.manifestId, except: [] }))).toEqual(
+      ["c.jpg", "b.txt"]
+    )
+    const { listingId } = opened
+    const down = { ...arrangement, field: SortField.KIND, order: SortOrder.DESCENDING }
+    const turned = yield* listing.arrange({ listingId, arrangement: down })
+    expect(count(turned).map(([label]) => label)).toEqual(["Folders", "Archives", "Documents", "Images"])
+    const filtered = yield* listing.arrange({ listingId, arrangement: { ...arrangement, filter: "jpg" } })
+    expect(count(filtered)).toEqual([["Images", 2]])
+    const none = yield* listing.arrange({ listingId, arrangement: { ...arrangement, filter: "nothing" } })
+    expect(none).toMatchObject({ rowCount: 0, sorted: true, group: [] })
+    expect((yield* listing.arrange({ listingId, arrangement: byName })).group).toEqual([])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("keeps the provider's order and shows no groups until loading rests", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* seed(many(2_500))
+    const arrangement: Arrangement = { ...byName, group: GroupField.NAME }
+    const { listingId } = yield* listing.open({ target: folder(), arrangement })
+    // Nobody watches, so more pages are still to come.
+    const idle = yield* listing.arrange({ listingId, arrangement: { ...arrangement, filter: "f1" } })
+    expect(idle).toMatchObject({ phase: "idle", sorted: false, group: [] })
+    expect(yield* nameOf(idle, 0, 3)).toEqual(["f1", "f10", "f100"])
+    yield* listing.arrange({ listingId, arrangement })
+    const seen = yield* watch(listingId)
+    const done = yield* seen.phase(ListingPhase.COMPLETE)
+    expect(done).toMatchObject({ sorted: true, group: [{ label: "F", count: 2_500 }] })
+    yield* Fiber.interrupt(seen.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
+/** Local time in Bangkok, the zone of `base`. */
+const local = (text: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(`${text}+07:00`))
+const dated = (name: string, text: string): S3Seed => ({ key: ObjectKey.make(name), modifiedEpoch: local(text) })
+const labelOf = (state: Listing) => state.group.map((one) => `${one.label} ${one.count}`)
+
+it.effect("names the days anew at midnight, under the same revision while no row moves", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* TestClock.setTime(local("2026-05-20T23:50:30"))
+    yield* seed([
+      dated("a", "2026-05-20T10:00"),
+      dated("b", "2026-05-19T10:00"),
+      dated("c", "2026-05-18T10:00"),
+      dated("d", "2026-05-20T09:00")
+    ])
+    const group = GroupField.MODIFIED
+    const newest: Arrangement = { ...byName, field: SortField.MODIFIED, order: SortOrder.DESCENDING, group }
+    const same = yield* listing.open({ target: folder(), arrangement: newest })
+    const moving = yield* listing.open({ target: folder(), arrangement: { ...byName, group } })
+    const other = yield* listing.open({ target: folder(), arrangement: { ...byName, group: GroupField.NAME } })
+    const today = ["Today 2", "Yesterday 1", "Previous 7 Days 1"]
+    expect([labelOf(same), labelOf(moving)]).toEqual([today, today])
+    const seen = [yield* watch(same.listingId), yield* watch(moving.listingId), yield* watch(other.listingId)] as const
+    yield* TestClock.adjust("9 minutes")
+    expect(yield* nameOf(same)).toEqual(["a", "d", "b", "c"])
+    yield* TestClock.adjust("30 seconds")
+
+    const tomorrow = ["Yesterday 2", "Previous 7 Days 2"]
+    const renamed = yield* seen[0].until((state) => labelOf(state)[0] === tomorrow[0])
+    expect([labelOf(renamed), renamed.revision]).toEqual([tomorrow, same.revision])
+    // A selection made before midnight still means the same rows.
+    expect(yield* nameOf(same)).toEqual(["a", "d", "b", "c"])
+    const moved = yield* seen[1].until((state) => labelOf(state)[0] === tomorrow[0])
+    expect(labelOf(moved)).toEqual(tomorrow)
+    // b and c share a group now and are sorted by name inside it, which moves no row here.
+    expect(moved.revision).toBe(moving.revision)
+    const still = yield* listing.arrange({ listingId: other.listingId, arrangement: byName })
+    expect(still.revision).toBe(other.revision + 1)
+    yield* Fiber.interruptAll(seen.map(({ fiber }) => fiber))
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("takes a new revision at midnight only when joining two days moves a row", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    yield* TestClock.setTime(local("2026-05-20T22:00"))
+    yield* seed([dated("a", "2026-05-18T10:00"), dated("b", "2026-05-19T10:00"), dated("c", "2026-05-20T10:00")])
+    const arrangement: Arrangement = { ...byName, group: GroupField.MODIFIED }
+    const opened = yield* listing.open({ target: folder(), arrangement })
+    const seen = yield* watch(opened.listingId)
+    yield* seen.phase(ListingPhase.COMPLETE)
+    expect(yield* nameOf(opened)).toEqual(["c", "b", "a"])
+    yield* TestClock.adjust("2 hours")
+    const next = yield* seen.until((state) => labelOf(state).length === 2)
+    expect([labelOf(next), next.revision]).toEqual([["Yesterday 1", "Previous 7 Days 2"], opened.revision + 1])
+    expect(yield* nameOf(next)).toEqual(["c", "a", "b"])
+    yield* Fiber.interrupt(seen.fiber)
+
+    // Nobody watches over the next two midnights, so the first look afterwards puts it right.
+    yield* TestClock.adjust("2 days")
+    yield* listing.window({ ...next, offset: 0, limit: 1 })
+    const back = yield* watch(opened.listingId)
+    expect(labelOf(yield* Queue.take(back.state))).toEqual(["Previous 7 Days 3"])
+    yield* Fiber.interrupt(back.fiber)
   }).pipe(Effect.provide(layer))
 )
 
@@ -358,6 +482,8 @@ it.effect("reports a failed page, keeps the rows and recovers on refresh", () =>
     const seen = yield* watch(opened.listingId)
     expect(yield* seen.phase(ListingPhase.FAILED)).toMatchObject({
       loadedCount: 1_000,
+      // Nothing more comes by itself, so the rows are put in order.
+      sorted: true,
       failure: { reason: ProviderReason.UNREACHABLE }
     })
     const { listingId } = opened
@@ -404,7 +530,7 @@ it.effect("evicts the least recent unwatched listing and never a watched one", (
 
     const d = yield* load("d")
     const crowded = yield* d.phase(ListingPhase.CROWDED)
-    expect(crowded.loadedCount).toBe(1_000)
+    expect(crowded).toMatchObject({ loadedCount: 1_000, sorted: true })
     // A reload that does not fit beside its old rows takes their place.
     yield* listing.refresh(a)
     yield* a.until(({ rowCount }) => rowCount < 1_700)
@@ -515,7 +641,7 @@ it.effect(
       const seen = yield* watch(listingId)
       yield* seen.phase(ListingPhase.COMPLETE)
       const by = (order: SortOrder) =>
-        listing.arrange({ listingId, arrangement: { field: SortField.SIZE, order, filter: "f1" } })
+        listing.arrange({ listingId, arrangement: { ...byName, field: SortField.SIZE, order, filter: "f1" } })
       const first = yield* Effect.forkChild(by(SortOrder.ASCENDING), { startImmediately: true })
       const last = yield* listing.arrange({ listingId, arrangement: { ...byName, order: SortOrder.DESCENDING } })
       yield* Fiber.join(first)

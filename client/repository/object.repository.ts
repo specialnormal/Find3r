@@ -4,7 +4,7 @@ import { Query, UiRpc } from "effect/ui"
 
 import { Content } from "@/client/adapter/content.adapter"
 import { FinderClient } from "@/client/adapter/finder.adapter"
-import { PreviewKind } from "@/shared/config/preview.config"
+import { PreviewBound, PreviewKind } from "@/shared/config/preview.config"
 import { ContentMode } from "@/shared/config/transfer.config"
 import { WebRpc } from "@/shared/dto/finder.dto"
 import { Preview } from "@/shared/dto/preview.dto"
@@ -54,7 +54,8 @@ export class PreviewBodyQuery extends Query.Service<PreviewBodyQuery>()("find3r/
           remote: ref.remoteId,
           bucket: ref.bucket,
           key: ref.key,
-          mode: ContentMode.INLINE
+          mode: ContentMode.INLINE,
+          bound: PreviewBound.NONE
         })
         const unreadable = Effect.mapError(() => new PreviewUnreadable())
         if (kind === PreviewKind.TEXT) {

@@ -31,7 +31,7 @@ export const HttpRoute = {
   LOGIN: "/session/login",
   LOGOUT: "/session/logout",
   SESSION: "/session",
-  /** `GET ?remote=&bucket=&key=&mode=` with an optional Range header. `key` is the ObjectKey wire form. */
+  /** `GET ?remote=&bucket=&key=&mode=&bound=` with an optional Range header. `key` is the ObjectKey wire form. */
   OBJECT: "/content/object",
   /** `PUT /content/upload/:id/:part`, where part starts at 1. */
   UPLOAD: "/content/upload",

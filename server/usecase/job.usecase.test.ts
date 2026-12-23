@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing"
 
 import { JobReason, ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobAction, JobLimit, JobPhase, JobState } from "@/shared/config/job.config"
-import { SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { ConflictChoice, ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest, type Job } from "@/shared/dto/job.dto"
@@ -385,7 +385,7 @@ within("a copy that lands after a cancel shows up in an open listing", () =>
     const listing = yield* ListingUsecase
     const { listingId } = yield* listing.open({
       target: ListingTarget.cases.Folder.make({ location: copy("a", "to/").target }),
-      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
     })
     let row = 0
     const watching = yield* Effect.forkChild(
@@ -702,7 +702,7 @@ within("a copy that lands while a cancel still waits shows up in an open listing
     const listing = yield* ListingUsecase
     const { listingId } = yield* listing.open({
       target: ListingTarget.cases.Folder.make({ location: copy("a", "to/").target }),
-      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+      arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
     })
     let row = 0
     const watching = yield* Effect.forkChild(

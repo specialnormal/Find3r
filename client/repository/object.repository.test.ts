@@ -36,7 +36,8 @@ const preview = (kind: PreviewKind, previewSize = 5, size = 5): Preview => ({
   kind,
   contentType: "text/plain",
   size,
-  previewSize
+  previewSize,
+  automatic: false
 })
 const first = (one: Preview, status?: number) =>
   Effect.gen(function* () {
