@@ -109,6 +109,7 @@ impl Finder {
         let height = (view.height - px(96.)).max(px(240.));
         let fact = |text: String| {
             col()
+                .debug_selector(|| "look-icon".into())
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -131,7 +132,8 @@ impl Finder {
             }),
             Scene::Image(path) => {
                 let dim = tone.dim;
-                row().size_full().justify_center().p(px(12.)).child(
+                let base = row().debug_selector(|| "look-image".into());
+                base.size_full().justify_center().p(px(12.)).child(
                     img(path.clone())
                         .size_full()
                         .object_fit(ObjectFit::ScaleDown)
@@ -148,6 +150,7 @@ impl Finder {
             Scene::Text { line, cut } => {
                 let text = line.clone();
                 col()
+                    .debug_selector(|| "look-text".into())
                     .size_full()
                     .child(
                         uniform_list("look-text", line.len(), move |range, _, _| {

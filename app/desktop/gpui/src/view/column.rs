@@ -175,7 +175,7 @@ impl Finder {
             .on_click(cx.listener(move |this, _, _, cx| this.click_blank(at, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| this.enter(at, cx)),
+                cx.listener(move |this, _, _, cx| this.point_blank(at, cx)),
             )
             .when_some(place, |d, place| carry::target(d, place, None, cx))
             .when(lands, |d| d.bg(tone.accent.opacity(0.12)))
@@ -183,7 +183,7 @@ impl Finder {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tone.accent.opacity(0.12)))
             .on_drop(cx.listener(move |this, path: &ExternalPaths, _, cx| {
                 if !this.busy() && !this.dead {
-                    this.upload_into(at, path.paths().to_vec(), cx)
+                    this.upload_into(at, (this.outside.dropped)(path), cx)
                 }
             }))
             .child(div().flex_1().min_h_0().w_full().child(body))
@@ -415,6 +415,7 @@ impl Finder {
                     .text_center()
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_clamp(4)
+                    .debug_selector(|| format!("summary-{}", item.name()))
                     .child(widget::fitted(item.name(), TEXT, room * 3., window)),
             )
             .children(fact.into_iter().map(|text| {

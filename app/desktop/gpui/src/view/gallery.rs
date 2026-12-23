@@ -87,6 +87,7 @@ impl Finder {
                     .child(
                         div()
                             .id("strip")
+                            .debug_selector(|| "strip".into())
                             .size_full()
                             .overflow_x_scroll()
                             .track_scroll(&scroll)

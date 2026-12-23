@@ -213,6 +213,7 @@ impl Finder {
             )
             .child(if self.filtering {
                 row()
+                    .debug_selector(|| "field-Filter".into())
                     .w(px(140.))
                     .rounded(px(8.))
                     .bg(tone.field)

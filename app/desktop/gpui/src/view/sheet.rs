@@ -121,6 +121,7 @@ impl Finder {
                 .child(title("New folder".into()))
                 .child(
                     div()
+                        .debug_selector(|| "field-Folder".into())
                         .rounded(px(6.))
                         .bg(tone.field)
                         .child(Input::new(input).h(px(28.)).text_size(widget::TEXT)),

@@ -72,6 +72,7 @@ impl Finder {
         let column: Rc<[Column]> = column(room, root).into();
         let message = |text: String| {
             col()
+                .debug_selector(|| "message".into())
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -164,6 +165,14 @@ impl Finder {
                     this.select(cx, |selection, _| selection.clear());
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    if !split {
+                        this.point_blank(this.active(), cx)
+                    }
+                }),
+            )
             .on_key_down(cx.listener(Self::key))
             // Each column takes its own.
             .can_drop(move |value, _, _| !split && value.is::<ExternalPaths>())
@@ -172,7 +181,7 @@ impl Finder {
             })
             .on_drop(cx.listener(|this, path: &ExternalPaths, _, cx| {
                 if !this.busy() && !this.dead {
-                    this.upload(path.paths().to_vec(), cx)
+                    this.upload((this.outside.dropped)(path), cx)
                 }
             }))
             .child(body)
@@ -325,7 +334,10 @@ impl Finder {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| this.point(at, index, cx)),
+                cx.listener(move |this, _, _, cx| {
+                    this.pointed = true;
+                    this.point(at, index, cx)
+                }),
             )
             .when(bucket && item.addressable() && !renamed, |d| {
                 carry::source(d, at, index, cx)
@@ -403,6 +415,7 @@ impl Finder {
             .filter(|rename| rename.key == row.key())?;
         Some(
             div()
+                .debug_selector(|| "field-Rename".into())
                 .w_full()
                 .rounded(px(4.))
                 .bg(tone.field)

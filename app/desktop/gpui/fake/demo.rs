@@ -1040,8 +1040,15 @@ impl Demo {
                 }))
             }
             "JobDismiss" => {
-                self.done
-                    .push(act("dismiss", self.job_name(&job), Value::Null));
+                // Leaving a plan is no act of its own.
+                if self
+                    .work
+                    .iter()
+                    .any(|work| work.job["jobId"] == job.as_str() && work.job["state"] != "planned")
+                {
+                    self.done
+                        .push(act("dismiss", self.job_name(&job), Value::Null));
+                }
                 self.work.retain(|work| work.job["jobId"] != job.as_str());
                 self.change += 1;
                 now(Value::Null)

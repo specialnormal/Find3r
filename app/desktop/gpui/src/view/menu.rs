@@ -215,7 +215,7 @@ impl Trigger {
         };
         let base = widget::row()
             .id(id)
-            .debug_selector(|| id.into())
+            .debug_selector(|| if able { id.into() } else { format!("{id} off") })
             .flex_none()
             .justify_center()
             .gap(px(3.))

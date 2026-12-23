@@ -258,7 +258,7 @@ fn leaving_the_name_field_keeps_the_new_name_and_escape_does_not(cx: &mut TestAp
 #[gpui::test]
 fn the_toolbar_deletes_what_is_selected_and_hides_the_sidebar(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    stage.press("delete");
+    stage.press("delete off");
     assert!(
         stage.read(|finder| finder.sheet.is_none()),
         "nothing is selected"

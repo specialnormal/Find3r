@@ -87,6 +87,8 @@ pub enum Report {
 pub struct Outside {
     pub choose: Box<dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>>,
     pub open: Box<dyn Fn(&Path, &mut App)>,
+    /// The files in a drop.
+    pub dropped: Box<dyn Fn(&ExternalPaths) -> Vec<PathBuf>>,
 }
 impl Default for Outside {
     fn default() -> Self {
@@ -96,6 +98,7 @@ impl Default for Outside {
                 cx.spawn(async move |_| path.await.ok()?.ok()?)
             }),
             open: Box::new(|path, cx| cx.open_with_system(path)),
+            dropped: Box::new(|drop| drop.paths().to_vec()),
         }
     }
 }
@@ -206,6 +209,8 @@ pub struct Finder {
     /// What an open job report says, by job.
     pub report: HashMap<String, Report>,
     pub outside: Outside,
+    /// The right button went down on a row, so the menu is about the selection.
+    pub(crate) pointed: bool,
     _watch: Vec<Subscription>,
 }
 
@@ -277,6 +282,7 @@ impl Finder {
             carry: None,
             report: HashMap::new(),
             outside: Outside::default(),
+            pointed: false,
             _watch: vec![
                 watch,
                 // Whatever changed, this one place sees it.
@@ -1292,6 +1298,13 @@ impl Finder {
         if !has {
             self.select(cx, |selection, listing| selection.set(listing, index));
             self.hasten(cx);
+        }
+    }
+
+    /// The right button went down somewhere in a pane. Beside the rows, the menu is about the folder.
+    pub(crate) fn point_blank(&mut self, at: usize, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.pointed) {
+            self.click_blank(at, cx);
         }
     }
 

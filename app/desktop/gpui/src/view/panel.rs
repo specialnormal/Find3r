@@ -65,6 +65,7 @@ impl Finder {
                         .text_center()
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(4)
+                        .debug_selector(|| format!("info-{}", item.name()))
                         .child(widget::fitted(item.name(), widget::TEXT, INFO * 3., window)),
                 );
             match &self.detail {
@@ -183,6 +184,7 @@ impl Finder {
     ) -> Stateful<Div> {
         div()
             .id(id)
+            .debug_selector(|| id.into())
             .absolute()
             .top(px(8.))
             .right(px(10.))
@@ -256,6 +258,7 @@ impl Finder {
             .as_ref()
             .filter(|_| job.state == JobState::Waiting);
         col()
+            .debug_selector(|| format!("job-{at}"))
             .px(px(16.))
             .py(px(12.))
             .gap(px(6.))

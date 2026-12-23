@@ -31,6 +31,8 @@ struct Helper {
     /// Loading and jobs stand still.
     frozen: bool,
     interrupted: u64,
+    /// Frames read, apart from the question about them.
+    heard: u64,
     /// Calls whose replies are kept until `Flush`, as a slow helper would.
     stall: Vec<String>,
     late: Vec<(String, Answer)>,
@@ -89,6 +91,10 @@ impl Helper {
                 let watch = self.open.values();
                 let count = watch.filter(|open| matches!(open.flow, Flow::Watch(_)));
                 succeed(id, json!(count.count()))
+            }
+            "Heard" => {
+                self.heard -= 1;
+                succeed(id, json!(self.heard))
             }
             "Interrupted" => succeed(id, json!(self.interrupted)),
             "Fail" => fail(id, json!({"_tag":"Fail","error":payload})),
@@ -178,6 +184,7 @@ impl Helper {
     }
 
     fn receive(&mut self, frame: Value) {
+        self.heard += 1;
         let id = frame["requestId"].as_str().unwrap_or_default().to_owned();
         match frame["_tag"].as_str() {
             Some("Request") => {
@@ -235,6 +242,7 @@ fn main() {
         sent: 0,
         frozen: false,
         interrupted: 0,
+        heard: 0,
         stall: Vec::new(),
         late: Vec::new(),
     };

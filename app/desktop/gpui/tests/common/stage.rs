@@ -8,20 +8,48 @@ use find3r_gpui::{
     state::place::Place,
     view::{sheet::Sheet, tone},
 };
-use gpui::{Entity, TestAppContext, VisualTestContext, prelude::*};
+use gpui::{
+    Bounds, Entity, Pixels, TestAppContext, VisualTestContext, Window, div, prelude::*, px,
+};
 use gpui_component::Root;
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 pub const NAS: &str = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11";
 
+/// Holds the window's content and can move all of it.
+pub struct Stand {
+    finder: Entity<Finder>,
+    down: usize,
+}
+impl Render for Stand {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let base = div().absolute().left_0().top(px(self.down as f32));
+        base.size_full().child(self.finder.clone())
+    }
+}
+
 pub struct Stage {
     pub finder: Entity<Finder>,
+    stand: Entity<Stand>,
+    /// How often somebody looked.
+    look: usize,
     pub cx: &'static mut VisualTestContext,
 }
 
 impl Stage {
     pub fn open(cx: &mut TestAppContext) -> Self {
+        let mut stage = Self::over(env!("CARGO_BIN_EXE_find3r-fake").into(), cx);
+        stage.until("the first remote's buckets", |finder| {
+            finder.pane().listing.count() == 3 && finder.pane().listing.row(0).is_some()
+        });
+        stage
+    }
+    /// A window over any helper, before the first reply.
+    pub fn over(program: PathBuf, cx: &mut TestAppContext) -> Self {
         let _ = Asset;
         cx.executor().allow_parking();
         cx.update(|cx| {
@@ -29,24 +57,30 @@ impl Stage {
             tone::apply(cx);
             action::bind(cx);
         });
+        Self::window(program, cx)
+    }
+    pub fn window(program: PathBuf, cx: &mut TestAppContext) -> Self {
         let mut made = None;
         let window = cx.add_window(|window, cx| {
-            let finder =
-                cx.new(|cx| Finder::new(env!("CARGO_BIN_EXE_find3r-fake").into(), window, cx));
-            made = Some(finder.clone());
-            Root::new(finder, window, cx)
+            let finder = cx.new(|cx| Finder::new(program, window, cx));
+            let own = finder.clone();
+            let stand = cx.new(|_| Stand {
+                finder: own,
+                down: 0,
+            });
+            made = Some((finder, stand.clone()));
+            Root::new(stand, window, cx)
         });
         let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
         // Fields report that the keyboard left them only in an active window.
         cx.update(|window, _| window.activate_window());
-        let mut stage = Self {
-            finder: made.unwrap(),
+        let (finder, stand) = made.unwrap();
+        Self {
+            finder,
+            stand,
+            look: 0,
             cx,
-        };
-        stage.until("the first remote's buckets", |finder| {
-            finder.pane().listing.count() == 3 && finder.pane().listing.row(0).is_some()
-        });
-        stage
+        }
     }
     /// The helper is another process, so replies arrive in real time.
     #[track_caller]
@@ -79,6 +113,37 @@ impl Stage {
         let reply = wait(call).unwrap();
         self.cx.run_until_parked();
         reply
+    }
+    fn bounds(&mut self, name: &[String], down: usize) -> Vec<Option<Bounds<Pixels>>> {
+        self.stand.update(self.cx, |stand, cx| {
+            stand.down = down;
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+        name.iter()
+            .map(|name| self.cx.debug_bounds(name.clone().leak()))
+            .collect()
+    }
+    /// Where things are, or `None` for what is not on the screen. GPUI also remembers what was there before. So
+    /// everything is drawn once more, further down by a distance that was never used, and what is there has moved.
+    pub fn seen(&mut self, name: &[String]) -> Vec<Option<Bounds<Pixels>>> {
+        self.look += 1;
+        let down = self.look;
+        let first = self.bounds(name, 0);
+        let then = self.bounds(name, down);
+        self.bounds(&[], 0);
+        first
+            .into_iter()
+            .zip(then)
+            .map(|(first, then)| {
+                let first = first.filter(|one| !one.is_empty())?;
+                let moved = f32::from(then?.origin.y - first.origin.y);
+                ((moved - down as f32).abs() < 0.5).then_some(first)
+            })
+            .collect()
+    }
+    pub fn has(&mut self, name: &str) -> bool {
+        self.seen(&[name.to_owned()])[0].is_some()
     }
     /// Draws, so that rows are asked for and buttons can be pressed.
     pub fn press(&mut self, name: &'static str) {

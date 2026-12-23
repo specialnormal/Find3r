@@ -31,6 +31,11 @@ pub fn picture(name: &str, size: f32) -> Img {
         .flex_none()
 }
 
+/// What a test finds a button by. A disabled one goes by another name, so that nobody presses it unawares.
+fn found(id: &str, enabled: bool) -> String {
+    format!("{id}{}", if enabled { "" } else { " off" })
+}
+
 /// A toolbar button. A disabled one keeps its tooltip but ignores clicks.
 pub fn tool(
     id: &'static str,
@@ -43,7 +48,7 @@ pub fn tool(
 ) -> Stateful<Div> {
     row()
         .id(id)
-        .debug_selector(|| id.into())
+        .debug_selector(|| found(id, enabled))
         .flex_none()
         .justify_center()
         .w(px(32.))
@@ -90,7 +95,7 @@ pub fn button(
     let name = id.to_string();
     row()
         .id(id)
-        .debug_selector(|| name)
+        .debug_selector(|| found(&name, enabled))
         .flex_none()
         .justify_center()
         .h(px(26.))
@@ -160,7 +165,13 @@ pub fn labeled(text: &'static str, body: impl IntoElement, tone: Tone) -> Div {
                 .text_color(tone.dim)
                 .child(text),
         )
-        .child(div().flex_1().min_w_0().child(body))
+        .child(
+            div()
+                .debug_selector(|| format!("field-{text}"))
+                .flex_1()
+                .min_w_0()
+                .child(body),
+        )
 }
 
 /// A name in one line, cut in the middle to `room`.

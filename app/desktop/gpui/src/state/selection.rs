@@ -198,9 +198,24 @@ impl<R: Row + Clone> Selection<R> {
             }
             self.row.insert(key.into(), Self::pick(listing, index, row));
         }
-        self.anchor = Self::mark(listing, index, key);
-        self.cursor = self.anchor.clone();
+        // Nobody sees a cursor on a row that is not selected any more, so it goes to one that is.
+        let index = self.nearest(listing, index).unwrap_or(index);
+        if let Some(row) = listing.row(index) {
+            self.anchor = Self::mark(listing, index, row.key());
+            self.cursor = self.anchor.clone();
+        }
         true
+    }
+    /// The closest selected row, the one itself first.
+    fn nearest(&self, listing: &Listing<R>, index: usize) -> Option<usize> {
+        let has = |at: &usize| {
+            let row = listing.row(*at);
+            row.is_some_and(|row| self.has(listing, *at, row.key()))
+        };
+        (0..listing.count())
+            .flat_map(|away| [index.checked_sub(away), index.checked_add(away)])
+            .flatten()
+            .find(has)
     }
 
     /// Selects from the anchor to `index`. A range that is too long, or not fully held here,
@@ -315,6 +330,9 @@ mod test {
         assert_eq!(keys(&selection), ["a", "b"]);
         selection.toggle(&listing, 0);
         assert_eq!(selection.only().unwrap(), "b");
+        assert_eq!(selection.cursor(), Some("b"), "the next arrow starts there");
+        selection.toggle(&listing, 1);
+        assert_eq!(selection.cursor(), Some("b"), "nothing else is selected");
         selection.set(&listing, 2);
         assert_eq!(keys(&selection), ["c"]);
     }
