@@ -1,0 +1,32 @@
+name: Debug
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: 19a69d9587027ea17b1a7ab2ebb699d3f0e4c63501522c3fc798563265e891f5
+      - uses: ./.github/actions/prepare
+      - shell: bash
+        run: |
+          set -x
+          git --version; git config --list --show-origin | grep -v -i token || true
+          work=$(mktemp -d /tmp/find3r-version-XXXXXX)
+          git worktree add --detach --quiet "$work" HEAD^1
+          cd "$work"
+          bun install --frozen-lockfile --ignore-scripts
+          bun ./node_modules/.bin/changeset version
+          git add --all
+          git write-tree
+          git -C "$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}'
+          git diff --cached --stat HEAD@{0} | tail -5 || true
+          git diff --cached "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" | head -200
+          git status --short | head -40
