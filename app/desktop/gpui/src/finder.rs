@@ -1378,9 +1378,14 @@ impl Finder {
     pub fn step(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
         self.intend();
         let pane = self.pane();
-        let from = self.selection.at(&pane.listing);
+        // On a row that is not selected, nobody sees the cursor.
+        let cursor = self
+            .selection
+            .cursor()
+            .filter(|_| !self.selection.is_empty());
+        let from = cursor.and_then(|_| self.selection.at(&pane.listing));
         // Between a new order and its rows, the cursor's position is not known.
-        if let Some(key) = self.selection.cursor()
+        if let Some(key) = cursor
             && from.is_none()
         {
             self.awaited = Some(Await::Key(key.into()));

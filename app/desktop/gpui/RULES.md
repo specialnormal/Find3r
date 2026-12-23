@@ -124,7 +124,11 @@ with their consonant and the extension stays visible.
 **Rename.** Leaving the field gives the new name, as in Finder and on the web; only Escape does not. The object is noted
 when the field opens, because another folder may be shown by the time the name is given.
 
-**Keyboard.** A field that closes takes the focus along, so the window gives it back to the list on the next draw.
+**Keyboard.** With nothing selected, Down and Right enter at the first row, Up and Left at the last, whatever row the
+keyboard was on. Beside a list there is nothing, so Left and Right do nothing there; in a column Left leads to the
+parent.
+
+A field that closes takes the focus along, so the window gives it back to the list on the next draw.
 Without that, every key and menu command goes nowhere.
 
 **Parity.** `tests/parity.rs` plays `app/parity/scenario.json` with keys, clicks, menus and drags, and writes what can

@@ -555,3 +555,48 @@ fn quick_look_holds_one_decoded_image_and_lets_go_of_it(cx: &mut TestAppContext)
             .simulate_mouse_move(point(px(1.), px(1.)), None, none);
     }
 }
+
+#[gpui::test]
+fn with_nothing_selected_an_arrow_enters_at_its_end(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let name = stage.name();
+    let (first, last) = (name.first().cloned(), name.last().cloned());
+    let door = Some("photo".to_owned());
+    let held = Modifiers {
+        platform: true,
+        ..Modifiers::default()
+    };
+    // Icons, list, columns and gallery. Beside a list there is nothing, and beside a column its parent.
+    for (key, left, right) in [
+        ("cmd-1", &last, &first),
+        ("cmd-2", &None, &None),
+        ("cmd-3", &door, &first),
+        ("cmd-4", &last, &first),
+    ] {
+        for (arrow, end) in [
+            ("down", &first),
+            ("up", &last),
+            ("right", right),
+            ("left", left),
+        ] {
+            for before in ["empty space", "a row left out"] {
+                stage.go(Place::bucket(NAS, "photo"));
+                view(&mut stage, key);
+                stage.finder.update(stage.cx, |finder, cx| {
+                    finder.select(cx, |one, _| one.clear())
+                });
+                if before == "a row left out" {
+                    // The keyboard stands on a row that is not selected any more, and nobody sees it there.
+                    let at = stage.read(Finder::active);
+                    let at = middle(&mut stage, &format!("name-{at}-movie.mp4"));
+                    stage.cx.simulate_click(at, Modifiers::default());
+                    stage.cx.simulate_click(at, held);
+                    assert!(stage.read(|finder| finder.selection.is_empty()));
+                }
+                stage.key(arrow);
+                rest(&mut stage, 200);
+                assert_eq!(stage.chosen(), *end, "{key} {arrow} after {before}");
+            }
+        }
+    }
+}

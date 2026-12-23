@@ -200,7 +200,7 @@ impl Layout {
     pub fn step(&self, from: Option<usize>, step: Step, height: f32) -> Option<usize> {
         let last = self.count.checked_sub(1)?;
         let Some(from) = from.map(|from| from.min(last)) else {
-            let back = matches!(step, Step::Up | Step::PageUp | Step::Last);
+            let back = matches!(step, Step::Up | Step::Left | Step::PageUp | Step::Last);
             return Some(if back { last } else { 0 });
         };
         let group = self.group_of(from);
@@ -375,6 +375,7 @@ mod test {
             (Step::Down, 0),
             (Step::Right, 0),
             (Step::Up, 9),
+            (Step::Left, 9),
             (Step::PageUp, 9),
             (Step::Last, 9),
         ] {
