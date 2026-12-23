@@ -184,16 +184,23 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
 
-    it.effect("groups exactly the names that one folder cannot hold together", () =>
+    it.effect("groups the names that one folder cannot hold together, and no others on the usual disk", () =>
       Effect.gen(function* () {
         const disk = yield* Disk
         const directory = yield* disk.temporary
+        const isOne = Effect.fnUntraced(function* (folder: string, first: string, second: string) {
+          yield* save(directory, `${folder}/${first}`, "")
+          return (yield* disk.exist(directory, [`${folder}/${second}`])).length > 0
+        })
+        // The usual disks of macOS and Windows take both cases for one name. Those of Linux do not, and some on a Mac.
+        // There the rule stays careful: it may group too much, but must never miss a pair.
+        const isUsual = yield* isOne("usual", "case", "CASE")
+        if (host === HostName.WINDOWS) expect(isUsual).toBe(true)
         for (const [index, [first, second]] of spelling.entries()) {
-          yield* save(directory, `${index}/${first}`, "")
-          const found = yield* disk.exist(directory, [`${index}/${second}`])
-          expect(disk.collide([first, "other", second]), `${first} ${second}`).toEqual(
-            found.length === 0 ? [] : [[first, second]]
-          )
+          const pair = `${first} ${second}`
+          const found = disk.collide([first, "other", second])
+          if (yield* isOne(String(index), first, second)) expect(found, pair).toEqual([[first, second]])
+          else if (isUsual) expect(found, pair).toEqual([])
         }
       }).pipe(Effect.scoped, Effect.provide(layer))
     )

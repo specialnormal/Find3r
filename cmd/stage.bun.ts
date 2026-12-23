@@ -25,10 +25,13 @@ export const Folder = Effect.acquireRelease(
   (path) => Effect.promise(() => fs.rm(path, { recursive: true, force: true }))
 )
 
-/** Lets everybody read what is there. `S-1-1-0` is everybody on Windows, in every language. */
+/** Everybody on Windows, in every language. Bun's shell would look for files with this name if it stood in the command. */
+const everybody = "*S-1-1-0:R"
+
+/** Lets everybody read what is there. */
 export const Expose = (path: string, kind?: PrivacyKind) =>
   Effect.promise(async () => {
-    if (IsWindows) await Bun.$`icacls ${path} /grant *S-1-1-0:R`.quiet()
+    if (IsWindows) await Bun.$`icacls ${path} /grant ${everybody}`.quiet()
     else await fs.chmod(path, kind === "folder" ? 0o755 : 0o644)
   })
 

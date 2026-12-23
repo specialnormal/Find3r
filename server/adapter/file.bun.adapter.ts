@@ -200,6 +200,8 @@ const makeStep = (privacy: PrivacyInterface) => {
       if (!(yield* step(() => isThere(path)))) yield* orThere(create(path, PrivacyKind.FILE))
       const left = yield* close(real)
       const opened = yield* step(async () => {
+        // SQLite would be content to read a file it may not write, and then its lock keeps nobody out.
+        await (await fs.open(path, "a")).close()
         database = new Database(path)
         database.run("PRAGMA busy_timeout = 0")
         database.run("PRAGMA journal_mode = MEMORY")
