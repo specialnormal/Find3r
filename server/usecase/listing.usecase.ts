@@ -12,6 +12,7 @@ import {
   Revision,
   type Arrangement,
   type Listing,
+  type ListingGroup,
   type ListingTarget
 } from "@/shared/dto/listing.dto"
 import type { Location, Row, Selection } from "@/shared/dto/object.dto"
@@ -20,6 +21,7 @@ import type { Call } from "../entity/call.entity"
 import { ToMoment } from "../entity/moment.entity"
 import { ObjectRepository, type ObjectPage } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
+import { GroupIndex } from "./group.usecase"
 import { KindLabel } from "./media.usecase"
 import { NaturalKey, SortIndex } from "./order.usecase"
 import { Follow, MakeSignal, type Signal } from "./signal.usecase"
@@ -104,6 +106,10 @@ interface View {
   arrangement: Arrangement
   /** Row numbers in view order. Undefined means every row as loaded. */
   order: Array<number> | Uint32Array | undefined
+  /** Empty unless `sorted`. */
+  group: ReadonlyArray<ListingGroup>
+  /** When the labels in `group` stop being true, because another day begins. */
+  until: number
   sorted: boolean
   revision: number
   watching: number
@@ -113,6 +119,8 @@ interface View {
 
 /** Rows handled between two turns of the event loop. */
 const slice = 8_192
+/** How often to look whether another day began. A longer sleep would end late on a computer that slept too. */
+const tick = 60_000
 
 const emptyLoad = (): Load => ({
   entry: [],
@@ -124,6 +132,13 @@ const emptyLoad = (): Load => ({
 
 const isComplete = (source: Source, load: Load) => source.loaded && Option.isNone(load.cursor)
 const isFinal = (source: Source, load: Load) => isComplete(source, load) || load.read >= ListingLimit.MAXIMUM
+
+/**
+ * The one rule for when rows follow their arrangement: whenever no page is on its way. While pages arrive, and while
+ * nobody watches a listing that has more, rows keep the provider's order and there are no groups.
+ */
+const isSorted = (source: Source, load: Load) =>
+  isFinal(source, load) || load.read >= source.limit || source.crowded || source.failure !== undefined
 
 const phaseOf = (source: Source): ListingPhase => {
   const load = source.next ?? source.load
@@ -226,6 +241,13 @@ const arranged = Effect.fnUntraced(function* (load: Load, size: number, { field,
   return result
 })
 
+const unsorted = {
+  order: undefined,
+  group: [],
+  until: Number.POSITIVE_INFINITY,
+  sorted: false
+} satisfies Pick<View, "order" | "group" | "until" | "sorted">
+
 const rowCount = (view: View) => (view.order ?? view.source.load.entry).length
 const entryAt = ({ order, source }: View, offset: number) => source.load.entry[order ? (order[offset] ?? -1) : offset]
 
@@ -254,7 +276,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       loadedCount: source.load.entry.length,
       complete: isComplete(source, source.load) && !source.settling,
       sorted: view.sorted,
-      group: [],
+      group: view.group,
       failure: source.failure ?? null
     }
   }
@@ -330,44 +352,82 @@ const make = Effect.fnUntraced(function* (cache: number) {
     }
   }
 
-  /** The order of a view over the first `size` rows of a load. */
+  /** The order and the groups of a view over the first `size` rows of a load. */
   const orderOf = Effect.fnUntraced(function* (
     load: Load,
     size: number,
     arrangement: Arrangement,
     sorted: boolean
-  ): Effect.fn.Return<View["order"]> {
-    if (sorted) return yield* arranged(load, size, arrangement)
-    if (arrangement.filter === "") return undefined
+  ): Effect.fn.Return<Pick<View, "order" | "group" | "until">> {
+    if (sorted) {
+      const order = yield* arranged(load, size, arrangement)
+      return yield* GroupIndex(order, load.entry, arrangement, yield* Clock.currentTimeMillis, zone)
+    }
+    const none = { group: [], until: Number.POSITIVE_INFINITY }
+    if (arrangement.filter === "") return { order: undefined, ...none }
     const matches = matcher(arrangement.filter)
     const found: number[] = []
     yield* sweep(size, (index) => {
       const item = load.entry[index]
       if (item && matches(item)) found.push(index)
     })
-    return found
+    return { order: found, ...none }
   })
 
-  /** Puts a view in its arrangement, or back in provider order, and gives it a new revision. */
-  const arrange = (view: View, sorted: boolean) =>
+  const hasSameOrder = Effect.fnUntraced(function* (left: View["order"], right: View["order"]) {
+    if (left === undefined || right === undefined || left.length !== right.length) return false
+    let same = true
+    yield* sweep(left.length, (index) => (same = left[index] === right[index]))
+    return same
+  })
+
+  /**
+   * Puts a view in its arrangement, or back in provider order, and gives it a new revision. With `keep` it gets one
+   * only if a row moved, so that a selection outlives new labels.
+   */
+  const arrange = (view: View, keep = false) =>
     view.gate.withPermit(
       Effect.gen(function* () {
         for (;;) {
           const { arrangement, source } = view
           const { load } = source
           const size = load.entry.length
-          const order = yield* orderOf(load, size, arrangement, sorted)
+          const sorted = isSorted(source, load)
+          const next = yield* orderOf(load, size, arrangement, sorted)
+          const same = keep && (yield* hasSameOrder(view.order, next.order))
           // The rows or the wish changed while this yielded.
-          if (source.load !== load || view.arrangement !== arrangement) continue
+          if (source.load !== load || view.arrangement !== arrangement || isSorted(source, load) !== sorted) continue
           if (sorted && load.entry.length !== size) continue
-          view.order = order
-          view.sorted = sorted
-          view.revision++
+          Object.assign(view, { ...next, sorted, revision: same ? view.revision : view.revision + 1 })
           if (!sorted) extend(view, size)
           return
         }
       })
     )
+
+  /** Sorts what is not sorted yet and should be, or the other way round. Every other view keeps its revision. */
+  const align = (source: Source) =>
+    Effect.suspend(() => {
+      const wish = isSorted(source, source.load)
+      const wrong = Array.from(source.view).filter(({ sorted }) => sorted !== wish)
+      return Effect.forEach(wrong, (view) => arrange(view), { discard: true })
+    })
+
+  /** Names the days of a view anew when another one has begun since they were named. */
+  const redate = Effect.fnUntraced(function* (view: View) {
+    if ((yield* Clock.currentTimeMillis) < view.until) return
+    yield* arrange(view, true)
+    yield* view.source.signal.bump
+  })
+
+  /** Runs while the view is watched. One that shows no days waits here for nothing but its next change. */
+  const followDay = (view: View) =>
+    Effect.gen(function* () {
+      const seen = view.source.signal.now()
+      const rest = view.until - (yield* Clock.currentTimeMillis)
+      yield* rest === Number.POSITIVE_INFINITY ? view.source.signal.after(seen) : Effect.sleep(Math.min(rest, tick))
+      yield* redate(view)
+    }).pipe(Effect.forever)
 
   /**
    * Ends a load. The orders of a finished reload are worked out beside the old rows, then rows and orders change
@@ -376,17 +436,14 @@ const make = Effect.fnUntraced(function* (cache: number) {
   const settle = (source: Source) =>
     Effect.gen(function* () {
       const load = source.next ?? source.load
-      const final = isFinal(source, load)
-      if (load === source.load && !final) return
-      const wish = ({ sorted }: View) => final || (sorted && load.read >= source.limit)
+      const sorted = isSorted(source, load)
+      if (load === source.load && !sorted) return
       source.settling = true
       const ready = yield* Effect.forEach(Array.from(source.view), (view) => {
         const { arrangement } = view
-        const sorted = wish(view)
-        return Effect.map(orderOf(load, load.entry.length, arrangement, sorted), (order) => ({
+        return Effect.map(orderOf(load, load.entry.length, arrangement, sorted), (next) => ({
           arrangement,
-          order,
-          sorted,
+          next,
           view
         }))
       })
@@ -394,16 +451,16 @@ const make = Effect.fnUntraced(function* (cache: number) {
       source.next = undefined
       source.settling = false
       const done = new Set<View>()
-      for (const { arrangement, order, sorted, view } of ready) {
+      for (const { arrangement, next, view } of ready) {
         if (view.arrangement !== arrangement) continue
-        Object.assign(view, { order, sorted, revision: view.revision + 1 })
+        Object.assign(view, { ...next, sorted, revision: view.revision + 1 })
         done.add(view)
       }
       // Views that were opened or rearranged in the meantime.
       const late = Array.from(source.view).filter((view) => !done.has(view))
       for (const view of late) {
-        Object.assign(view, { order: undefined, sorted: false, revision: view.revision + 1 })
-        yield* arrange(view, wish(view))
+        Object.assign(view, { ...unsorted, revision: view.revision + 1 })
+        yield* arrange(view)
       }
     }).pipe(Effect.uninterruptible)
 
@@ -416,7 +473,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
         Effect.suspend(() => {
           source.next = undefined
           source.failure = toFailure(error)
-          return source.signal.bump
+          return Effect.andThen(align(source), source.signal.bump)
         })
       )
     )
@@ -450,13 +507,18 @@ const make = Effect.fnUntraced(function* (cache: number) {
           const load = source.next ?? source.load
           // Pages are appended, so rows go back to the provider's order until the load ends.
           if (load === source.load) {
-            const sorted = Array.from(source.view).filter((view) => view.sorted)
-            yield* Effect.forEach(sorted, (view) => arrange(view, false), { discard: true })
+            const sorted = Array.from(source.view).some((view) => view.sorted)
+            yield* align(source)
+            // Said before the next page is asked for, so that no client counts groups that are gone.
+            if (sorted) yield* source.signal.bump
           }
           if (!(yield* admit(ListingLimit.PAGE, source))) {
             // The old rows make room for the ones that replace them.
             if (source.next) yield* settle(source)
-            else source.crowded = true
+            else {
+              source.crowded = true
+              yield* align(source)
+            }
             yield* source.signal.bump
             return true
           }
@@ -464,6 +526,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
           if (Result.isFailure(page)) {
             source.next = undefined
             source.failure = toFailure(page.failure)
+            yield* align(source)
           } else {
             append(source, load, page.success)
             if (phaseOf(source) !== ListingPhase.LOADING) yield* settle(source)
@@ -599,8 +662,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
         source,
         gate: yield* Semaphore.make(1),
         arrangement,
-        order: undefined,
-        sorted: false,
+        ...unsorted,
         revision: 0,
         watching: 0,
         used: now,
@@ -608,7 +670,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       }
       opened.set(listingId, view)
       source.view.add(view)
-      yield* arrange(view, isFinal(source, source.load))
+      yield* arrange(view)
       return snapshot(view)
     }),
 
@@ -617,6 +679,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
         Effect.gen(function* () {
           const view = yield* find(listingId)
           yield* Effect.acquireRelease(enter(view), () => leave(view))
+          yield* redate(view)
+          yield* Effect.forkScoped(followDay(view))
           return Follow(
             view.source.signal,
             Effect.suspend(() =>
@@ -646,8 +710,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
     arrange: Effect.fn("Listing.arrange")(function* ({ arrangement, listingId }) {
       const view = yield* find(listingId)
       view.arrangement = arrangement
-      // While pages arrive the rows keep the provider's order; the end of the load sorts them once.
-      yield* arrange(view, phaseOf(view.source) !== ListingPhase.LOADING || isFinal(view.source, view.source.load))
+      yield* arrange(view)
       yield* view.source.signal.bump
       return snapshot(view)
     }),

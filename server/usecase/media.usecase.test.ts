@@ -1,6 +1,15 @@
 import { expect, it } from "vitest"
 
-import { AlternateName, ContentTypeOf, Disposition, InlineTypeOf, KindLabel, SafeName } from "./media.usecase"
+import {
+  AlternateName,
+  ContentTypeOf,
+  Disposition,
+  InlineTypeOf,
+  KindGroup,
+  KindGroupOf,
+  KindLabel,
+  SafeName
+} from "./media.usecase"
 
 it("trusts a stored type on the allow-list and guesses only when the type says nothing", () => {
   expect(InlineTypeOf("a.bin", "image/PNG; x=1")).toBe("image/png")
@@ -35,6 +44,25 @@ it("names files for people", () => {
   expect(ContentTypeOf("a.png")).toBe("image/png")
   expect(ContentTypeOf("a.svg")).toBe("image/svg+xml")
   expect(ContentTypeOf("a")).toBe("application/octet-stream")
+})
+
+it("knows a group for everything the two apps draw an icon for", () => {
+  const list = {
+    [KindGroup.IMAGE]: "jpg jpe jpeg png gif webp avif bmp tif tiff heic svg ico",
+    [KindGroup.MOVIE]: "mp4 mov m4v webm mkv avi",
+    [KindGroup.AUDIO]: "mp3 m4a aac wav ogg opus flac aif aiff",
+    [KindGroup.PDF]: "pdf",
+    [KindGroup.DOCUMENT]: "txt md log rtf doc docx pages xls xlsx ppt pptx",
+    [KindGroup.CODE]:
+      "js jsx mjs ts tsx mts json yaml yml toml xml htm html css rs go py rb sh sql c h cpp java swift kt csv tsv",
+    [KindGroup.ARCHIVE]: "zip tgz gz tar xz bz2 zst 7z rar dmg iso",
+    [KindGroup.OTHER]: "bin xyz"
+  }
+  for (const [group, extension] of Object.entries(list)) {
+    for (const one of extension.split(" ")) expect([one, KindGroupOf(`a.${one}`)]).toEqual([one, group])
+  }
+  expect(KindGroupOf("README")).toBe(KindGroup.DOCUMENT)
+  expect(KindGroupOf("a.MKV")).toBe(KindGroup.MOVIE)
 })
 
 it("writes a disposition that no name can break out of", () => {

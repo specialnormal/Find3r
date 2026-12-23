@@ -136,7 +136,7 @@ const size = [
   [10_000_000, "10 to 100 MB"],
   [1_000_000, "1 to 10 MB"],
   [100_000, "100 KB to 1 MB"],
-  [1, "under 100 KB"],
+  [1, "Under 100 KB"],
   [0, "Zero bytes"]
 ] as const
 const groupOrder: Readonly<Record<GroupField, ReadonlyArray<string>>> = {
