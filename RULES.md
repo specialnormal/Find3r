@@ -259,7 +259,8 @@ Settled in [view.md](plan/spec/finder/view.md); the Mac's own reasons are in its
 - A child folder opens after 150 ms of rest, or at once on a click. Without the rest, holding an arrow key would list
   every folder on the way.
 - An action takes exactly what is highlighted when it is chosen, and a confirmation names what it holds: count, size and
-  first names, never the present selection. An open one is not cancelled by a refresh, or nobody could delete anything in
+  first names, never the present selection. The names come with the plan (`JobPlan.root`), because what was chosen may be
+  gone from the bucket by then. An open one is not cancelled by a refresh, or nobody could delete anything in
   a busy folder.
 - Named rows are checked against every revision with one `ListingCheck`. A row is let go only when it is missing from a
   finished listing; a failure says nothing about any row. No action uses the selection before that answer. The wait is

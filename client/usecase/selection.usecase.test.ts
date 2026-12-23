@@ -75,7 +75,7 @@ it("names at most as many rows as one request may hold", () => {
 })
 
 it("takes rows out of a frozen selection and puts them back", () => {
-  const all = Freeze(NoChoice, manifest, [])
+  const all = Freeze(NoChoice, manifest)
   expect(ChoiceCount(all)).toBe(42_000)
   expect(HasFolder(all)).toBe(true)
   const less = ToggleRow(all, first, 0) ?? NoChoice
@@ -85,7 +85,7 @@ it("takes rows out of a frozen selection and puts them back", () => {
   expect(IsChosen(less, second, 1)).toBe(true)
   expect(ToggleRow(less, first, 0)).toMatchObject({ frozen: { except: [] } })
   expect(ToggleRow(all, first, 42_001)).toBeUndefined()
-  expect(ToggleRow(Freeze(NoChoice, { ...manifest, end: 1, count: 1 }, []), first, 0)).toBe(NoChoice)
+  expect(ToggleRow(Freeze(NoChoice, { ...manifest, end: 1, count: 1 }), first, 0)).toBe(NoChoice)
 })
 
 it("keeps named rows after a re-sort but forgets offsets", () => {
@@ -97,12 +97,10 @@ it("keeps named rows after a re-sort but forgets offsets", () => {
 
 it("drops a frozen selection as soon as the rows change places, even when their number stays", () => {
   const pane = Adopt(MakePane(1, FolderTarget(SampleLocation)), listing(5, 1))
-  const whole = Freeze(NoChoice, { ...manifest, end: 5, count: 5 }, [])
+  const whole = Freeze(NoChoice, { ...manifest, end: 5, count: 5 })
   expect(Resettle(whole, pane, listing(9, 1))).toBe(whole)
   expect(Resettle(whole, pane, listing(5, 2))).toBe(NoChoice)
-  expect(Resettle(Freeze(NoChoice, { ...manifest, start: 1, end: 3, count: 2 }, []), pane, listing(5, 2))).toBe(
-    NoChoice
-  )
+  expect(Resettle(Freeze(NoChoice, { ...manifest, start: 1, end: 3, count: 2 }), pane, listing(5, 2))).toBe(NoChoice)
 })
 
 it("notices rows no operation accepts", () => {

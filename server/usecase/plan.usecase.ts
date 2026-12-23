@@ -75,7 +75,8 @@ interface Root {
 
 interface Manifest {
   readonly kind: JobKind
-  readonly label: string
+  /** The names of what the user chose, without what is not there. */
+  readonly root: ReadonlyArray<string>
   readonly target: string | null
   readonly notice: ReadonlySet<JobNotice>
   readonly draft: ReadonlyArray<Draft>
@@ -96,6 +97,8 @@ export const SameRequest = Schema.toEquivalence(JournalEntry.cases.Header.fields
 const reject = (reason: JobReason, detail: string) => new JobRejected({ reason, detail })
 const isMarker = ({ key, size }: Pick<ObjectEntry, "key" | "size">) => size === 0 && key.endsWith("/")
 const labelOf = (name: ReadonlyArray<string>) => (name.length === 1 ? (name[0] ?? "") : `${name.length} items`)
+
+const nameRoot = (root: ReadonlyArray<Root>) => root.map(({ key }) => DisplayName(key))
 
 /** The longest start that all texts share. */
 export const CommonPrefix = (text: ReadonlyArray<string>): string => {
@@ -382,7 +385,7 @@ export const MakePlanner = Effect.gen(function* () {
       )
       return {
         kind: JobKind.DELETE,
-        label: labelOf(root.map(({ key }) => DisplayName(key))),
+        root: nameRoot(root),
         target: null,
         notice,
         draft
@@ -396,7 +399,7 @@ export const MakePlanner = Effect.gen(function* () {
       const next = `${ParentPrefix(key)}${EncodeKey(name)}${key.endsWith("/") ? "/" : ""}`
       const source: JobSource = { remoteId, bucket, selection: { _tag: "Pick", key: [key] } }
       const { draft } = yield* relocate(source, { remoteId, bucket }, () => next, true, server, notice, progress)
-      return { kind: JobKind.RENAME, label: DisplayName(key), target: name, notice, draft }
+      return { kind: JobKind.RENAME, root: [DisplayName(key)], target: name, notice, draft }
     }
     const { source, target } = request
     if (!IsAddressable(target.prefix)) return yield* new ObjectUnaddressable({ key: target.prefix })
@@ -405,7 +408,7 @@ export const MakePlanner = Effect.gen(function* () {
     const { draft, root } = yield* relocate(source, target, place, moves, server, notice, progress)
     return {
       kind: moves ? JobKind.MOVE : JobKind.COPY,
-      label: labelOf(root.map(({ key }) => DisplayName(key))),
+      root: nameRoot(root),
       target: readable(target),
       notice,
       draft
@@ -425,7 +428,7 @@ export const MakePlanner = Effect.gen(function* () {
     const taken = new Map<string, ObjectKey>()
     const pair: Array<{ readonly file: DiskFile; readonly key: ObjectKey }> = []
     const group = new Map<string, ObjectKey[]>()
-    const label: string[] = []
+    const root: string[] = []
     for (const one of new Set(chosen)) {
       const file: DiskFile[] = []
       yield* Effect.mapError(
@@ -437,7 +440,7 @@ export const MakePlanner = Effect.gen(function* () {
       )
       const [top] = file
       if (!top) continue
-      label.push(top.name)
+      root.push(top.name)
       // A folder with something in it exists through its content. Only an empty one needs a marker.
       const filled = new Set(file.map(({ name }) => name.slice(0, Math.max(name.lastIndexOf("/"), 0))))
       for (const found of file) {
@@ -463,7 +466,7 @@ export const MakePlanner = Effect.gen(function* () {
     if (existing.size > 0) notice.add(JobNotice.RACE)
     return {
       kind: JobKind.UPLOAD_PATH,
-      label: labelOf(label),
+      root,
       target: readable(target),
       notice,
       draft: pair.map(({ file, key }) => ({
@@ -545,7 +548,7 @@ export const MakePlanner = Effect.gen(function* () {
     const existing = new Map(found.map((file) => [file.name, file]))
     return {
       kind: JobKind.DOWNLOAD_PATH,
-      label: labelOf(root.map(({ key }) => DisplayName(key))),
+      root: nameRoot(root),
       target: directory,
       notice,
       draft: pair.map(({ entry, marker }, index) => {
@@ -577,12 +580,15 @@ export const MakePlanner = Effect.gen(function* () {
         const targetModified = yield* ToMoment(existing.modifiedEpoch)
         conflict.push({ item, name: PlaceName(target), sourceSize: size, targetSize: existing.size, targetModified })
       }
+      const count = fold.sealed?.count ?? 0
       return {
         jobId: fold.jobId,
         kind: header.kind,
-        count: fold.sealed?.count ?? 0,
+        count,
         size: fold.sealed?.size ?? 0,
         label: header.label,
+        rootCount: header.root?.count ?? count,
+        root: header.root?.name ?? [],
         conflictCount: taken.length,
         conflict,
         notice: header.notice,
@@ -640,7 +646,7 @@ export const MakePlanner = Effect.gen(function* () {
             const found = connection.find((one) => one.remoteId === remoteId)
             return found ? Effect.succeed(found) : new RemoteNotFound({ remoteId })
           }
-          const { draft, kind, label, notice, target } = yield* make(server, progress)
+          const { draft, kind, notice, root, target } = yield* make(server, progress)
           // What is written, and what is deleted: a late write must not be lost either, nor a late delete hit a new file.
           const deletes = kind === JobKind.DELETE || kind === JobKind.MOVE || kind === JobKind.RENAME
           const wanted = draft.flatMap(({ source, target }) =>
@@ -656,7 +662,8 @@ export const MakePlanner = Effect.gen(function* () {
             jobId,
             kind,
             request,
-            label,
+            label: labelOf(root),
+            root: { count: root.length, name: root.slice(0, JobLimit.ROOT) },
             target,
             notice: Array.from(notice),
             address,

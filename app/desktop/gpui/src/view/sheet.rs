@@ -7,35 +7,19 @@ use crate::{contract::*, finder::Finder, state::text};
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputEvent, InputState};
 
-/// What the user chose, as it was when the plan was asked for.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Chosen {
-    /// The first names, as far as they are known here.
-    pub name: Vec<String>,
-    /// How many items were chosen. A folder is one, whatever is in it.
-    pub count: u64,
+/// The names under the question. A single item is named in the question itself.
+pub fn list(plan: &JobPlan) -> &[String] {
+    if plan.root_count < 2 { &[] } else { &plan.root }
 }
-impl Chosen {
-    pub const FIRST: usize = 3;
-
-    /// The names under the question. A single item is named in the question itself.
-    pub fn list(&self) -> Vec<String> {
-        if self.count < 2 {
-            return Vec::new();
-        }
-        self.name.iter().take(Self::FIRST).cloned().collect()
-    }
-    /// How many items the list leaves out.
-    pub fn more(&self) -> u64 {
-        self.count - self.list().len() as u64
-    }
+/// How many items the list leaves out.
+pub fn more(plan: &JobPlan) -> u64 {
+    plan.root_count.saturating_sub(list(plan).len() as u64)
 }
 
 /// A question and all it says. It describes what the plan holds, whatever is selected by now.
 pub struct Plan {
     pub id: String,
     pub kind: JobKind,
-    pub chosen: Chosen,
     /// Counted so far.
     pub count: u64,
     pub size: u64,
@@ -73,10 +57,10 @@ fn verb(kind: JobKind) -> &'static str {
 }
 
 /// The question in one sentence, always with the plan's count.
-pub fn question(plan: &JobPlan, chosen: &Chosen) -> String {
+pub fn question(plan: &JobPlan) -> String {
     let item = count(plan.count, "item");
     // The label is a name only if one item was chosen.
-    let what = match (plan.count, chosen.count) {
+    let what = match (plan.count, plan.root_count) {
         (1, _) => format!("“{}”", plan.label),
         (_, 1) => format!("“{}” ({item})", plan.label),
         _ => item,
@@ -204,9 +188,8 @@ impl Finder {
         Some(scrim(tone).child(card))
     }
 
-    fn view_chosen(&self, chosen: &Chosen, window: &Window, tone: Tone) -> Option<Div> {
-        let list = chosen.list();
-        let more = chosen.more();
+    fn view_root(&self, plan: &JobPlan, window: &Window, tone: Tone) -> Option<Div> {
+        let (list, more) = (list(plan), more(plan));
         (!list.is_empty()).then(|| {
             col()
                 .gap(px(2.))
@@ -263,9 +246,9 @@ impl Finder {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.))
                         .line_clamp(4)
-                        .child(question(ready, &plan.chosen)),
+                        .child(question(ready)),
                 )
-                .children(self.view_chosen(&plan.chosen, window, tone))
+                .children(self.view_root(ready, window, tone))
                 .child(div().text_color(tone.dim).child(format!(
                     "{}, {}",
                     count(ready.count, "item"),
@@ -341,49 +324,43 @@ impl Finder {
 
 #[cfg(test)]
 mod test {
-    use super::{Chosen, question};
+    use super::{list, more, question};
+    use crate::contract::JobPlan;
     use serde_json::json;
 
-    fn asked(label: &str, count: u64, chosen: Chosen) -> String {
+    fn plan(label: &str, count: u64, root: &[&str], root_count: u64) -> JobPlan {
         let plan = serde_json::from_value(json!({
             "jobId":"j","kind":"delete","count":count,"size":0,"label":label,
-            "conflictCount":0,"conflict":[],"notice":[]
+            "rootCount":root_count,"root":root,"conflictCount":0,"conflict":[],"notice":[]
         }));
-        question(&plan.unwrap(), &chosen)
-    }
-    fn chosen(name: &[&str], count: u64) -> Chosen {
-        let name = name.iter().map(|name| name.to_string()).collect();
-        Chosen { name, count }
+        plan.unwrap()
     }
 
     #[test]
     fn one_item_is_named_and_several_are_counted() {
         let end = "This cannot be undone here.";
         assert_eq!(
-            asked("a.txt", 1, chosen(&["a.txt"], 1)),
+            question(&plan("a.txt", 1, &["a.txt"], 1)),
             format!("Delete “a.txt”? {end}")
         );
         assert_eq!(
-            asked("trip", 4_000, chosen(&["trip"], 1)),
+            question(&plan("trip", 4_000, &["trip"], 1)),
             format!("Delete “trip” (4,000 items)? {end}")
         );
         assert_eq!(
-            asked("3 items", 4_002, chosen(&["a.txt", "b.txt", "trip"], 3)),
+            question(&plan("3 items", 4_002, &["a.txt", "b.txt", "trip"], 3)),
             format!("Delete 4,002 items? {end}")
-        );
-        assert_eq!(
-            asked("5000 items", 5_000, Chosen::default()),
-            format!("Delete 5,000 items? {end}")
         );
     }
     #[test]
     fn the_first_names_are_listed_and_the_rest_is_counted() {
-        let many = chosen(&["a", "b", "c", "d"], 1_000);
-        assert_eq!((many.list().len(), many.more()), (3, 997));
-        let two = chosen(&["a", "b"], 2);
-        assert_eq!((two.list(), two.more()), (vec!["a".into(), "b".into()], 0));
-        assert!(chosen(&["a"], 1).list().is_empty(), "the question names it");
-        // Rows of a manifest that are not held here have no name.
-        assert_eq!(chosen(&[], 5_000).list().len(), 0);
+        let many = plan("1000 items", 1_000, &["a", "b", "c"], 1_000);
+        assert_eq!((list(&many).len(), more(&many)), (3, 997));
+        let two = plan("2 items", 2, &["a", "b"], 2);
+        assert_eq!((list(&two).len(), more(&two)), (2, 0));
+        assert!(
+            list(&plan("a", 1, &["a"], 1)).is_empty(),
+            "the question names it"
+        );
     }
 }

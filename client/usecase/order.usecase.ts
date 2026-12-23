@@ -14,13 +14,12 @@ import { Location, ObjectRef } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { UploadId } from "@/shared/dto/upload.dto"
 
-import { Held } from "./selection.usecase"
 import { FinderMessage } from "./state.usecase"
 
 const newId = Effect.sync(() => JobId.make(crypto.randomUUID()))
 
 /** Gives a request the id that makes every later call about it safe to repeat. */
-export const PrepareJob = Command.make("PrepareJob", { args: { request: JobRequest, held: Held } }, (job) =>
+export const PrepareJob = Command.make("PrepareJob", { args: { request: JobRequest } }, (job) =>
   Effect.map(newId, (jobId) => FinderMessage.PreparedJob({ jobId, ...job }))
 )
 

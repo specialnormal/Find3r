@@ -54,6 +54,8 @@ export const JournalEntry = Schema.TaggedUnion({
       Schema.TaggedStruct("Folder", { ref: ObjectRef })
     ]),
     label: Schema.String,
+    /** See `JobPlan`. An older version did not record it. */
+    root: Schema.optionalKey(Schema.Struct({ count: Count, name: Schema.Array(Schema.String) })),
     target: Schema.NullOr(Schema.String),
     notice: Schema.Array(Schema.Enum(JobNotice)),
     /** Every remote the job uses. A job without it was planned by an older version and cannot start or resume. */
