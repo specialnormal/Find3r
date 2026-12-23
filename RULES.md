@@ -271,6 +271,9 @@ Settled in [view.md](plan/spec/finder/view.md); the Mac's own reasons are in its
   finished listing; a failure says nothing about any row. No action uses the selection before that answer. The wait is
   limited, repeated a few times, and then said with a way to try again. An order or a filter that never comes is
   treated the same way.
+- At most one check and one freeze are open, and one order request per listing. A newer request ends the older, and so
+  does leaving what it was about. An unwanted freeze is waited for briefly, because only its answer names the manifest to
+  release.
 - A drag carries its own source from the start, and a drop is refused unless the settled selection still is that source.
   Rows are drawn by object and not by place, and a click counts only for the row that was pressed, since rows move while
   a button is held.
