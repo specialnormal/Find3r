@@ -270,19 +270,17 @@ impl Finder {
     /// The name of a group above its rows. It is not a row: a click on it is a click on empty space.
     fn view_group(&self, at: usize, span: usize, window: &Window, tone: Tone) -> AnyElement {
         let label = self.pane[at].label(span).to_owned();
-        let count = self.pane[at].span().get(span).copied().unwrap_or(0);
         let (height, edge) = match self.shape() {
             ViewMode::Icon => (icon_metric(self.style.icon_size).head, 16.),
             ViewMode::Column => (LIST_METRIC.head, 12.),
             ViewMode::List | ViewMode::Gallery => (LIST_METRIC.head, 16.),
         };
-        let name = widget::fitted(&label, SMALL, px(self.width(at) - 80.).max(px(90.)), window);
+        let name = widget::fitted(&label, SMALL, px(self.width(at) - 40.), window);
         row()
             .debug_selector(|| format!("head-{at}-{label}"))
             .h(px(height))
             .w_full()
             .px(px(edge))
-            .gap(px(6.))
             .bg(tone.bar)
             .border_b_1()
             .border_color(tone.line)
@@ -295,7 +293,6 @@ impl Finder {
                     .text_color(tone.text.opacity(0.8))
                     .child(name),
             )
-            .child(widget::number(count as u64))
             .into_any_element()
     }
     fn view_part(
