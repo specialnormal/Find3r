@@ -1,6 +1,6 @@
 //! The connection against a scripted helper process.
 mod common;
-use common::wait;
+use common::{helper_at, wait};
 use find3r_gpui::{
     service::{Service, Stream},
     wire::Failure,
@@ -9,6 +9,34 @@ use serde_json::{Value, json};
 
 fn fake() -> (Service, async_channel::Receiver<String>) {
     Service::start(env!("CARGO_BIN_EXE_find3r-fake").into())
+}
+
+/// The picture in the README is of a window with nothing to warn about. Every other one shows what a window warns of.
+#[test]
+fn the_healthy_sample_has_no_warning_and_no_broken_remote() {
+    let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let program = folder.join(format!("{}.healthy", std::process::id()));
+    let _ = std::fs::remove_file(&program);
+    helper_at(&program);
+    let worry = |(service, _): (Service, async_channel::Receiver<String>)| {
+        let status = wait(service.call("AppStatus", Value::Null)).unwrap();
+        let remote = wait(service.call("RemoteList", Value::Null)).unwrap();
+        let mut worry = status["warning"].as_array().unwrap().clone();
+        for remote in remote.as_array().unwrap() {
+            match remote["state"].as_str() {
+                Some("ready") => worry.extend(remote["warning"].as_array().unwrap().clone()),
+                state => worry.push(json!(state)),
+            }
+        }
+        (worry, status["keySource"].clone())
+    };
+    let bad = vec![
+        json!("keychain-unavailable"),
+        json!("plain-http"),
+        json!("broken"),
+    ];
+    assert_eq!(worry(fake()), (bad, json!("data-file")));
+    assert_eq!(worry(Service::start(program)), (vec![], json!("keychain")));
 }
 
 fn next(mut stream: Stream) -> (Option<Result<Vec<Value>, Failure>>, Stream) {

@@ -207,6 +207,8 @@ export interface Scene {
   readonly name: string
   readonly width: number
   readonly click?: readonly [x: number, y: number]
+  /** Leaves out the frame, which the window does not draw and which is black in a picture. */
+  readonly bare?: boolean
   readonly key: ReadonlyArray<ReadonlyArray<keyof typeof Key>>
 }
 
@@ -214,12 +216,17 @@ const Width = { USUAL: 1080, SMALLEST: 960 } as const
 /** The middle of the menu button, which stands in the upper left corner. */
 const MenuButton = [28, 26] as const
 
+const OpenPhoto = [["down"], ["down"], ["down"], ["ctrl", "o"]] as const
+
+/** For the README, over the sample that has nothing to warn about. */
+export const HealthyScene: ReadonlyArray<Scene> = [{ name: "readme", width: Width.USUAL, bare: true, key: OpenPhoto }]
+
 /**
  * A walk through the window over the scripted helper, whose bucket `photo` has long names in Latin and Thai letters.
  * Rows are reached by arrows: the second one is a Thai folder, the fifth a long Latin name and the tenth `notes.txt`.
  */
 export const Scene: ReadonlyArray<Scene> = [
-  { name: "sidebar", width: Width.USUAL, key: [["down"], ["down"], ["down"], ["ctrl", "o"]] },
+  { name: "sidebar", width: Width.USUAL, key: OpenPhoto },
   { name: "sidebar-hidden", width: Width.USUAL, key: [["ctrl", "alt", "s"]] },
   { name: "smallest-sidebar-hidden", width: Width.SMALLEST, key: [] },
   { name: "smallest-sidebar", width: Width.SMALLEST, key: [["ctrl", "alt", "s"]] },
@@ -240,10 +247,11 @@ export const Scene: ReadonlyArray<Scene> = [
 
 /** The same for `deploy/window.ps1`, which knows numbers only. */
 export const ScenePlay = (scene: ReadonlyArray<Scene>) =>
-  scene.map(({ click = [], key, name, width }) => ({
+  scene.map(({ bare = false, click = [], key, name, width }) => ({
     name,
     width,
     click,
+    bare,
     key: key.map((chord) => chord.map((one) => Key[one]))
   }))
 

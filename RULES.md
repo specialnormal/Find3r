@@ -601,7 +601,9 @@ only call them and the scripts in `deploy/`.
   take its helper with it. The helper's lock in the data folder proves that the window really started it, since a window
   that shows an error is not blank either.
 - **More pictures are for a person to look at.** `scene:windows` opens the unpacked app with `find3r-fake`, walks through
-  `Scene` in [`windows.ts`](cmd/windows.ts) and takes a picture after each step. The keys are real, because GPUI asks the
+  `Scene` in [`windows.ts`](cmd/windows.ts) and takes a picture after each step.
+  `HealthyScene` comes first and makes `readme.png`: it has no frame and no warning, because the fake then runs under a name
+  that ends in `.healthy`. Copy it from the artifact to `docs/screenshot/windows.png` when the window looks different. The keys are real, because GPUI asks the
   keyboard whether Ctrl is held, and a posted message does not say so. Real keys go to whatever is in front, so a picture
   that is blank or did not change is a warning. Only an app that ends by itself or a script that breaks fails the job. Dragging
   from Explorer, the system's file dialog and Snap are not in it, because other programs own them.

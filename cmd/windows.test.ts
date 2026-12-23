@@ -5,6 +5,7 @@ import {
   AnswerProblem,
   ArchiveName,
   FileProblem,
+  HealthyScene,
   LookProblem,
   NewestKit,
   NoticeProblem,
@@ -149,15 +150,21 @@ it.effect("reads the report of the photographer", () =>
 it("tells the photographer which keys to press", () => {
   const play = ScenePlay([
     { name: "open", width: 1080, key: [["down"], ["ctrl", "o"]] },
-    { name: "menu", width: 960, click: [28, 26], key: [] }
+    { name: "menu", width: 960, click: [28, 26], bare: true, key: [] }
   ])
   expect(play).toEqual([
-    { name: "open", width: 1080, click: [], key: [[0x28], [0xa2, 0x4f]] },
-    { name: "menu", width: 960, click: [28, 26], key: [] }
+    { name: "open", width: 1080, click: [], bare: false, key: [[0x28], [0xa2, 0x4f]] },
+    { name: "menu", width: 960, click: [28, 26], bare: true, key: [] }
   ])
   // Each name becomes a file.
-  expect(new Set(Scene.map(({ name }) => name)).size).toBe(Scene.length)
-  for (const { name } of Scene) expect(name).toMatch(/^[a-z-]+$/)
+  const all = [...HealthyScene, ...Scene]
+  expect(new Set(all.map(({ name }) => name)).size).toBe(all.length)
+  for (const { name } of all) expect(name).toMatch(/^[a-z-]+$/)
+})
+
+it("takes one picture for the README, without the frame around the window", () => {
+  expect(HealthyScene.map(({ bare, name }) => [name, bare])).toEqual([["readme", true]])
+  expect(Scene.some(({ bare }) => bare)).toBe(false)
 })
 
 it("doubts a scene that is blank, looks like the one before it or has another width", () => {

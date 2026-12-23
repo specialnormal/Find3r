@@ -241,10 +241,13 @@ fn main() {
     if let Some(case) = name.strip_suffix(".replay") {
         return replay::run(case);
     }
-    // The parity check names it `<case>.stage`.
-    let demo = match name.ends_with(".stage") {
-        true => Demo::of(world::World::read(Path::new(&own))),
-        false => Demo::new(),
+    // The parity check names it `<case>.stage`, and the picture for the README `<any>.healthy`.
+    let demo = if name.ends_with(".stage") {
+        Demo::of(world::World::read(Path::new(&own)))
+    } else if name.ends_with(".healthy") {
+        Demo::healthy()
+    } else {
+        Demo::new()
     };
     let (tx, rx) = mpsc::channel::<Value>();
     std::thread::spawn(move || {

@@ -12,6 +12,7 @@ import {
   ArchiveName,
   FileProblem,
   FullVersion,
+  HealthyScene,
   LookProblem,
   NewestKit,
   NoticeProblem,
@@ -259,6 +260,16 @@ const look = Effect.gen(function* () {
   yield* refuse(LookProblem(seen, data))
 })
 
+const walk = Effect.fnUntraced(function* (name: string, wanted: ReadonlyArray<Scene>, helper: string) {
+  const file = yield* FileSystem.FileSystem
+  const play = join(Folder.WORK, `${name}.json`)
+  yield* file.writeFileString(play, JSON.stringify(ScenePlay(wanted)))
+  const { seen } = yield* photograph(name, ["-Scene", play], { FIND3R_SERVICE: helper })
+  for (const problem of SceneProblem(wanted, seen.scene))
+    yield* Console.log(`::warning title=Windows picture::${problem}`)
+  if (!seen.alive) return yield* new WindowsError({ message: "The window ended by itself." })
+})
+
 /**
  * For a person to look at. Real keys depend on the window being in front, so a picture that seems wrong is only said.
  * A window that ends by itself is a fault whatever happened to the keys.
@@ -267,14 +278,12 @@ const scene = Effect.gen(function* () {
   yield* requirePackage
   const file = yield* FileSystem.FileSystem
   yield* run("cargo", FakeFlag, { ...process.env, CARGO_TARGET_DIR: Folder.TARGET })
-  const play = join(Folder.WORK, "scene.json")
-  yield* file.writeFileString(play, JSON.stringify(ScenePlay(Scene)))
-  const { seen } = yield* photograph("scene", ["-Scene", play], {
-    FIND3R_SERVICE: join(Folder.TARGET, "debug", "find3r-fake.exe")
-  })
-  for (const problem of SceneProblem(Scene, seen.scene))
-    yield* Console.log(`::warning title=Windows picture::${problem}`)
-  if (!seen.alive) return yield* new WindowsError({ message: "The window ended by itself." })
+  const fake = join(Folder.TARGET, "debug", "find3r-fake.exe")
+  // The scripted helper takes its sample from its own name.
+  const healthy = join(Folder.WORK, "sample.healthy")
+  yield* file.copyFile(fake, healthy)
+  yield* walk("healthy", HealthyScene, healthy)
+  yield* walk("scene", Scene, fake)
 })
 
 const program = Effect.gen(function* () {

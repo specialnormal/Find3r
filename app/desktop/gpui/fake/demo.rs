@@ -61,6 +61,8 @@ pub struct Demo {
     /// Only for the parity check.
     world: Option<World>,
     desk: Value,
+    /// What the window is told about its helper.
+    status: Value,
     /// What was asked for since the last look, by meaning.
     done: Vec<Value>,
     /// Remotes whose buckets were listed before.
@@ -116,6 +118,7 @@ impl Demo {
         let mut demo = Self {
             world: None,
             desk: json!({"place":null,"look":{"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}}),
+            status: json!({"version":"0.0.0","host":"desktop","keySource":"data-file","warning":["keychain-unavailable"],"timeZone":"Asia/Bangkok"}),
             done: Vec::new(),
             listed: BTreeSet::new(),
             now: NOW,
@@ -171,6 +174,19 @@ impl Demo {
                 (900, 1_785_000_000_000),
             );
         }
+        demo
+    }
+
+    /// The same objects with nothing to warn about.
+    pub fn healthy() -> Self {
+        let mut demo = Self::new();
+        demo.status["keySource"] = json!("keychain");
+        demo.status["warning"] = json!([]);
+        demo.remote.retain(|remote| remote["state"] == "ready");
+        for remote in &mut demo.remote {
+            remote["warning"] = json!([]);
+        }
+        demo.remote[0]["setting"]["endpoint"] = json!("https://nas.local:9000");
         demo
     }
 
@@ -743,9 +759,7 @@ impl Demo {
             }
         }
         match tag {
-            "AppStatus" => now(
-                json!({"version":"0.0.0","host":"desktop","keySource":"data-file","warning":["keychain-unavailable"],"timeZone":"Asia/Bangkok"}),
-            ),
+            "AppStatus" => now(self.status.clone()),
             "DeskRecall" => now(self.desk.clone()),
             "DeskSave" => {
                 self.desk = payload;

@@ -20,13 +20,16 @@ using System.Runtime.InteropServices;
 public class Shot { public int Width, Height, Client, Color; public double Share, Change; }
 public static class Camera {
   [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] struct Spot { public int X, Y; }
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr to, uint flag);
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Spot spot);
   static int[] last = new int[0];
 
-  public static Shot Take(IntPtr window, string path) {
+  // `bare` saves the picture without the frame. What is counted is always the whole.
+  public static Shot Take(IntPtr window, string path, bool bare) {
     SetProcessDPIAware();
     Rect rect; GetWindowRect(window, out rect);
     Shot shot = new Shot(); shot.Width = rect.Right - rect.Left; shot.Height = rect.Bottom - rect.Top;
@@ -37,7 +40,11 @@ public static class Camera {
       using (Graphics to = Graphics.FromImage(image)) {
         IntPtr target = to.GetHdc(); PrintWindow(window, target, 2); to.ReleaseHdc(target);
       }
-      image.Save(path, ImageFormat.Png);
+      if (bare) {
+        Spot origin = new Spot(); ClientToScreen(window, ref origin);
+        Rectangle part = new Rectangle(origin.X - rect.Left, origin.Y - rect.Top, inner.Right, inner.Bottom);
+        using (Bitmap cut = image.Clone(part, PixelFormat.Format32bppRgb)) cut.Save(path, ImageFormat.Png);
+      } else image.Save(path, ImageFormat.Png);
       BitmapData data = image.LockBits(new Rectangle(0, 0, shot.Width, shot.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
       int[] line = new int[shot.Width], all = new int[shot.Width * shot.Height];
       Dictionary<int, int> count = new Dictionary<int, int>(); int most = 0, at = 0, other = 0;
@@ -119,7 +126,7 @@ try {
     $app.Refresh()
     if (-not $app.HasExited) {
       $title = $app.MainWindowTitle
-      $shot = [Camera]::Take($app.MainWindowHandle, $Picture)
+      $shot = [Camera]::Take($app.MainWindowHandle, $Picture, $false)
       foreach ($step in $play) {
         if ($app.HasExited) { break }
         $window = $app.MainWindowHandle
@@ -131,7 +138,7 @@ try {
           Start-Sleep -Milliseconds 400
         }
         Start-Sleep -Milliseconds 1500
-        $one = [Camera]::Take($window, (Join-Path (Split-Path -Parent $Picture) "$($step.name).png"))
+        $one = [Camera]::Take($window, (Join-Path (Split-Path -Parent $Picture) "$($step.name).png"), $step.bare)
         $seenScene += [ordered]@{
           name = $step.name; client = $one.Client; width = $one.Width; height = $one.Height
           color = $one.Color; share = $one.Share; change = $one.Change
