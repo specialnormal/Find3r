@@ -7,7 +7,7 @@ import { Location } from "@/shared/dto/object.dto"
 
 import { CountText, ItemText, ShortName, SizeText } from "./format.usecase"
 import { PlaceName } from "./place.usecase"
-import { Choice, type Held } from "./selection.usecase"
+import { Choice } from "./selection.usecase"
 
 interface Verb {
   readonly doing: string
@@ -48,16 +48,16 @@ export interface Confirmation {
   readonly conflictMore: number
 }
 
-const quoted = ({ count, label }: JobPlan) => (count === 1 ? `“${label}”` : label)
+const quoted = ({ label, rootCount }: JobPlan) => (rootCount === 1 ? `“${label}”` : label)
 
-const nameOf = ({ count, name }: Held): string | null => {
-  if (count <= 1 || name.length === 0) return null
-  const known = name.map((one) => `“${ShortName(one)}”`).join(", ")
-  return count > name.length ? `${known} and ${CountText(count - name.length)} more` : known
+const nameOf = ({ root, rootCount }: JobPlan): string | null => {
+  if (rootCount <= 1 || root.length === 0) return null
+  const known = root.map((one) => `“${ShortName(one)}”`).join(", ")
+  return rootCount > root.length ? `${known} and ${CountText(rootCount - root.length)} more` : known
 }
 
-/** The words of the confirmation. They come from the frozen plan and what it was made for, never from the screen. */
-export const ConfirmationOf = (plan: JobPlan, target: Location | null, held: Held): Confirmation => {
+/** The words of the confirmation. They come from the frozen plan, never from the screen. */
+export const ConfirmationOf = (plan: JobPlan, target: Location | null): Confirmation => {
   const { button } = verb[plan.kind]
   const destructive = plan.kind === JobKind.DELETE
   const size = plan.size > 0 ? ` (${SizeText(plan.size)})` : ""
@@ -67,7 +67,7 @@ export const ConfirmationOf = (plan: JobPlan, target: Location | null, held: Hel
     body: destructive
       ? `${plan.count === 1 ? "1 item" : ItemText(plan.count)}${size} will be deleted from the bucket. You cannot undo this.`
       : `${ItemText(plan.count)}${size}.`,
-    name: nameOf(held),
+    name: nameOf(plan),
     notice: plan.notice.map((item) => notice[item]),
     button,
     destructive,

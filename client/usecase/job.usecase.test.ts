@@ -15,6 +15,8 @@ const plan: JobPlan = {
   count: 1,
   size: 2_400_000,
   label: "beach.jpg",
+  rootCount: 1,
+  root: ["beach.jpg"],
   conflictCount: 0,
   conflict: [],
   notice: [],
@@ -45,31 +47,36 @@ const job: Job = {
 
 it("names what a delete removes, without promising that old versions go too", () => {
   const text = ConfirmationOf(
-    { ...plan, kind: JobKind.DELETE, count: 1_204, label: "3 items", notice: [JobNotice.VERSION_KEPT] },
-    null,
-    { name: ["a.txt", "trip", "ภาพถ่าย.jpg"], count: 5 }
+    {
+      ...plan,
+      kind: JobKind.DELETE,
+      count: 1_204,
+      label: "5 items",
+      rootCount: 5,
+      root: ["a.txt", "trip", "ภาพถ่าย.jpg"],
+      notice: [JobNotice.VERSION_KEPT]
+    },
+    null
   )
   expect(text.name).toBe("“a.txt”, “trip”, “ภาพถ่าย.jpg” and 2 more")
-  expect(text.title).toBe("Delete 3 items?")
+  expect(text.title).toBe("Delete 5 items?")
   expect(text.body).toContain("1,204 items (2.4 MB)")
   expect(text.notice[0]).toContain("may keep older versions")
   expect(text.destructive).toBe(true)
-  const one = { name: ["beach.jpg"], count: 1 }
-  expect(ConfirmationOf({ ...plan, kind: JobKind.DELETE }, null, one)).toMatchObject({
+  expect(ConfirmationOf({ ...plan, kind: JobKind.DELETE }, null)).toMatchObject({
     title: "Delete “beach.jpg”?",
     name: null
   })
-  const two = ConfirmationOf(plan, null, { name: ["b.txt", `${"x".repeat(200)}.zip`], count: 2 })
+  const folder = { ...plan, kind: JobKind.DELETE, count: 40, label: "trip", root: ["trip"] }
+  expect(ConfirmationOf(folder, null)).toMatchObject({ title: "Delete “trip”?", name: null })
+  const two = ConfirmationOf({ ...plan, count: 2, rootCount: 2, root: ["b.txt", `${"x".repeat(200)}.zip`] }, null)
   expect(two.name).toMatch(/^“b\.txt”, “x{48}….{0,12}\.zip”$/)
-  expect(ConfirmationOf(plan, null, { name: [], count: 900 }).name).toBeNull()
+  expect(ConfirmationOf({ ...plan, count: 900, rootCount: 900, root: [] }, null).name).toBeNull()
 })
 
 it("names the destination and the conflicts that need an answer", () => {
   const target = { ...SampleLocation, prefix: FolderPrefix.make("trip/") }
-  const text = ConfirmationOf({ ...plan, conflictCount: 7, conflict: [conflict] }, target, {
-    name: ["beach.jpg"],
-    count: 1
-  })
+  const text = ConfirmationOf({ ...plan, conflictCount: 7, conflict: [conflict] }, target)
   expect(text).toMatchObject({ title: "Copy “beach.jpg” to “trip”?", conflict: ["trip/beach.jpg"], conflictMore: 6 })
 })
 

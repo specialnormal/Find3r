@@ -4,11 +4,11 @@ use crate::{
     contract::*,
     finder::{Finder, Report},
     picture,
-    state::{job, place, text},
+    state::{job, text},
     view::{
         form::{Form, Outcome},
         look::{self, Look, Scene},
-        sheet::{Chosen, Plan, Sheet},
+        sheet::{Plan, Sheet},
     },
     wire::Failure,
 };
@@ -38,17 +38,8 @@ impl Finder {
             JobRequest::Rename { .. } => JobKind::Rename,
             JobRequest::Delete { .. } => JobKind::Delete,
         };
-        let chosen = match &request {
-            JobRequest::Copy { source, .. }
-            | JobRequest::Move { source, .. }
-            | JobRequest::Delete { source } => self.chosen(source),
-            JobRequest::Rename { source, .. } => Chosen {
-                name: vec![place::name(&source.key)],
-                count: 1,
-            },
-        };
         let feed = self.client.job_plan(&id, &request);
-        self.prepare(id, kind, chosen, feed, cx);
+        self.prepare(id, kind, feed, cx);
     }
     pub fn plan_path(&mut self, request: PathRequest, cx: &mut Context<Self>) {
         let id = Uuid::new_v4().to_string();
@@ -56,47 +47,16 @@ impl Finder {
             PathRequest::UploadPath { .. } => JobKind::UploadPath,
             PathRequest::DownloadPath { .. } => JobKind::DownloadPath,
         };
-        let chosen = match &request {
-            PathRequest::UploadPath { path, .. } => Chosen {
-                name: (path.iter().take(Chosen::FIRST))
-                    .map(|path| path.rsplit('/').next().unwrap_or(path).to_owned())
-                    .collect(),
-                count: path.len() as u64,
-            },
-            PathRequest::DownloadPath { source, .. } => self.chosen(source),
-        };
         let feed = self.client.path_plan(&id, &request);
-        self.prepare(id, kind, chosen, feed, cx);
+        self.prepare(id, kind, feed, cx);
     }
-    /// The names behind a source, in the order they were listed in when it was chosen.
-    fn chosen(&self, source: &JobSource) -> Chosen {
-        if self.source().as_ref() == Some(source) {
-            return self.selection_chosen();
+    /// The same choice with its rows as they are listed here. The question names the first ones.
+    pub(crate) fn listed(&self, mut source: JobSource) -> JobSource {
+        if let Picked::Pick { key } = &mut source.selection {
+            let listing = &self.pane().listing;
+            key.sort_by_cached_key(|key| listing.find(key).unwrap_or(usize::MAX));
         }
-        if let Some(clip) = self.clip.as_ref().filter(|clip| clip.source == *source) {
-            return clip.chosen.clone();
-        }
-        match &source.selection {
-            Picked::Pick { key } => Chosen {
-                name: (key.iter().take(Chosen::FIRST))
-                    .map(|key| place::name(key))
-                    .collect(),
-                count: key.len() as u64,
-            },
-            Picked::Manifest { .. } => Chosen::default(),
-        }
-    }
-    /// The selection in words.
-    pub(crate) fn selection_chosen(&self) -> Chosen {
-        Chosen {
-            name: (self
-                .selection
-                .first(&self.pane().listing, Chosen::FIRST)
-                .iter())
-            .map(|row| row.name().to_owned())
-            .collect(),
-            count: self.selection.count(),
-        }
+        source
     }
 
     /// Counts, then asks or starts. Dropping the sheet drops the task, which drops the plan.
@@ -104,7 +64,6 @@ impl Finder {
         &mut self,
         id: String,
         kind: JobKind,
-        chosen: Chosen,
         mut feed: Feed<PlanEvent>,
         cx: &mut Context<Self>,
     ) {
@@ -145,7 +104,6 @@ impl Finder {
         self.sheet = Some(Sheet::Plan(Plan {
             id,
             kind,
-            chosen,
             count: 0,
             size: 0,
             ready: None,
@@ -312,6 +270,7 @@ impl Finder {
             return;
         }
         if let Some(source) = self.source() {
+            let source = self.listed(source);
             self.plan(JobRequest::Delete { source }, cx);
         }
     }
@@ -389,7 +348,9 @@ impl Finder {
         if !self.ready(cx) {
             return;
         }
-        let Some(source) = self.source() else { return };
+        let Some(source) = self.source().map(|source| self.listed(source)) else {
+            return;
+        };
         let option = PathPromptOptions {
             files: false,
             directories: true,
@@ -655,7 +616,7 @@ mod test {
     fn plan(kind: &str, count: u64, conflict: u64, notice: &[&str]) -> JobPlan {
         serde_json::from_value(json!({
             "jobId":"j","kind":kind,"count":count,"size":0,"label":"a",
-            "conflictCount":conflict,"conflict":[],"notice":notice
+            "rootCount":count,"root":[],"conflictCount":conflict,"conflict":[],"notice":notice
         }))
         .unwrap()
     }

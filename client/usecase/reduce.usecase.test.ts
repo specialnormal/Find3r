@@ -455,7 +455,7 @@ test("answers that arrive late", (it) => {
     })
   )
 
-  it.effect("names in the dialog what was chosen, also when nothing is highlighted any more", () =>
+  it.effect("names in the dialog what the plan holds, whatever is highlighted by now", () =>
     Effect.gen(function* () {
       const race = yield* makeRace
       yield* race.act(Action.SELECT_ALL)
@@ -469,7 +469,7 @@ test("answers that arrive late", (it) => {
       const { choice, sheet } = race.model
       if (sheet?._tag !== "Confirm") throw new Error("not asked")
       expect(nameOf(choice.row)).toEqual(["005.txt"])
-      expect(ConfirmationOf(sheet.plan, null, sheet.held)).toMatchObject({
+      expect(ConfirmationOf(sheet.plan, null)).toMatchObject({
         title: `Delete ${count - 1} items?`,
         name: `“trip”, “002.txt”, “003.txt” and ${count - 4} more`
       })

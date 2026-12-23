@@ -195,7 +195,7 @@ impl Finder {
             ]
         };
         if let Some(clip) = self.clip.as_ref().filter(|_| !root) {
-            let count = widget::count(clip.chosen.count, "Item");
+            let count = widget::count(clip.count, "Item");
             list.extend([
                 Entry::Line,
                 Entry::new(format!("Paste {count}"), Paste),

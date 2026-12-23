@@ -412,11 +412,14 @@ impl Demo {
             "DownloadPath" => "download-path".into(),
             other => other.to_lowercase(),
         };
-        let (count, size, label, conflict) = if tag == "UploadPath" {
+        let (count, size, root, conflict) = if tag == "UploadPath" {
             let path = request["path"].as_array().cloned().unwrap_or_default();
-            let first = path.first().map(text).unwrap_or_default();
-            let name = first.rsplit('/').next().unwrap_or_default().to_owned();
-            (path.len(), 1_000_000, name, Vec::new())
+            let name = |path: &Value| {
+                let path = text(path);
+                path.rsplit('/').next().unwrap_or_default().to_owned()
+            };
+            let root: Vec<_> = path.iter().map(name).collect();
+            (path.len(), 1_000_000, root, Vec::new())
         } else {
             let bucket = text(&request["source"]["bucket"]);
             let pair = self.pair(&request);
@@ -440,19 +443,24 @@ impl Demo {
                     Some(json!({"item":at,"name":decode(to),"sourceSize":size(key),"targetSize":found.0,"targetModified":moment(found.1)}))
                 })
                 .collect();
-            // What was chosen, where a folder is one item.
+            // What was chosen and is still there, where a folder is one item.
             let root = match tag.as_str() {
                 "Rename" => vec![text(&request["source"]["key"])],
                 _ => self.chosen(&request["source"]["selection"]),
             };
-            let label = match root.as_slice() {
-                [key] => {
+            let name = root
+                .iter()
+                .filter(|key| pair.iter().any(|(found, _)| found.starts_with(*key)))
+                .map(|key| {
                     let key = key.trim_end_matches('/');
                     decode(key.rsplit('/').next().unwrap_or_default())
-                }
-                many => format!("{} items", many.len()),
-            };
-            (pair.len(), total, label, conflict)
+                })
+                .collect();
+            (pair.len(), total, name, conflict)
+        };
+        let label = match root.as_slice() {
+            [name] => name.clone(),
+            many => format!("{} items", many.len()),
         };
         if count == 0 {
             return Answer::Fail(json!({"_tag":"JobRejected","reason":"empty","detail":""}));
@@ -462,7 +470,8 @@ impl Demo {
             "Delete" => &["version-kept"],
             _ => &[],
         };
-        let plan = json!({"jobId":id,"kind":kind,"count":count,"size":size,"label":label,"conflictCount":conflict.len(),
+        let plan = json!({"jobId":id,"kind":kind,"count":count,"size":size,"label":label,"rootCount":root.len(),
+            "root":root.iter().take(3).collect::<Vec<_>>(),"conflictCount":conflict.len(),
             "conflict":conflict.iter().take(100).collect::<Vec<_>>(),"notice":notice,"expires":moment(1_800_000_000_000)});
         let target = match tag.as_str() {
             "Delete" => Value::Null,

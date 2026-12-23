@@ -26,7 +26,7 @@ import { DefaultOrder, ViewMode } from "@/shared/config/look.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobRequest } from "@/shared/dto/job.dto"
 import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
-import { ManifestId, type Arrangement, type Listing, type ListingTarget, type Manifest } from "@/shared/dto/listing.dto"
+import { ManifestId, type Arrangement, type Listing, type ListingTarget } from "@/shared/dto/listing.dto"
 import type { Location, Row } from "@/shared/dto/object.dto"
 import type { QuestionId } from "@/shared/dto/question.dto"
 import type { UploadId } from "@/shared/dto/upload.dto"
@@ -93,9 +93,6 @@ import {
   PickRow,
   Resettle,
   See,
-  HeldLimit,
-  HeldOf,
-  type Held,
   ToggleRow,
   ToSelection,
   type Choice
@@ -387,21 +384,6 @@ const choose = (model: FinderModel, choice: Choice, quick = false): Next =>
 const chooseSeen = (model: FinderModel, choice: Choice, quick = false): Next =>
   choose(model, See(choice, ActivePane(model)?.listing), quick)
 
-/** The first rows of a frozen selection that are loaded. */
-const sampleOf = (model: FinderModel, { end, start }: Manifest): ReadonlyArray<Row> => {
-  const pane = ActivePane(model)
-  const found: Row[] = []
-  for (const { number } of pane?.page.toSorted((left, right) => left.number - right.number) ?? []) {
-    const first = number * PaneConfig.PAGE
-    for (let index = Math.max(first, start); index < Math.min(first + PaneConfig.PAGE, end); index++) {
-      const row = pane && RowNow(pane, index)
-      if (row) found.push(row)
-      if (found.length === HeldLimit.SAMPLE) return found
-    }
-  }
-  return found
-}
-
 /** Asks for exactly the rows listed here. The server may have read more by now, and those nobody has seen. */
 const freeze = (model: FinderModel, pane: Pane, range: { readonly start: number; readonly end: number }): Next => {
   const listing = LiveListing(pane)
@@ -506,18 +488,13 @@ const sourceOf = (place: Location | undefined, choice: Choice) => {
   return place && selection && { remoteId: place.remoteId, bucket: place.bucket, selection }
 }
 
-const prepare = (model: FinderModel, request: JobRequest, held: Held): Next => [
-  model,
-  [PrepareJob.make({ request, held })]
-]
+const prepare = (model: FinderModel, request: JobRequest): Next => [model, [PrepareJob.make({ request })]]
 
 const paste = (model: FinderModel, tag: "Copy" | "Move"): Next => {
   const { clipboard } = model
   const target = ActivePlace(model)
   const source = clipboard && sourceOf(clipboard.source, clipboard.choice)
-  return source && target
-    ? prepare(model, JobRequest.cases[tag].make({ source, target }), HeldOf(clipboard.choice))
-    : stay(model)
+  return source && target ? prepare(model, JobRequest.cases[tag].make({ source, target })) : stay(model)
 }
 
 const start = (
@@ -709,7 +686,7 @@ const act = (model: FinderModel, action: Action): Next => {
       return stay({ ...model, sheet: Sheet.cases.Folder.make({ busy: false, problem: null }) })
     case Action.DELETE: {
       const source = sourceOf(place, model.choice)
-      return source ? prepare(model, JobRequest.cases.Delete.make({ source }), HeldOf(model.choice)) : stay(model)
+      return source ? prepare(model, JobRequest.cases.Delete.make({ source })) : stay(model)
     }
     case Action.COPY:
       return stay(place ? { ...model, clipboard: { source: place, choice: model.choice } } : model)
@@ -758,7 +735,7 @@ const rename = (model: FinderModel, name: string): Next => {
     return stay({ ...model, rename: { row, name, problem } })
   }
   const request = JobRequest.cases.Rename.make({ source: RefOf(place, row), name })
-  return prepare({ ...model, rename: null }, request, { name: [row.name], count: 1 })
+  return prepare({ ...model, rename: null }, request)
 }
 
 /** What takes the user away from a name being typed also takes that name, or gives it up when it is not one. */
@@ -1113,7 +1090,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       if (wanted && isCurrent(model, manifest) && manifest.count > 0) {
         // The answer says which rows were frozen, whatever was asked for. The highlight now goes by those offsets, so rows from before may not stay on screen.
         const next = edit(model, model.active, DropStale)
-        return choose(next, Freeze(model.choice, manifest, sampleOf(next, manifest)))
+        return choose(next, Freeze(model.choice, manifest))
       }
       const release = Command.match(ReleaseSelection.make({ manifestId: manifest.manifestId }), quiet)
       return wanted
@@ -1196,12 +1173,12 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       if (!IsSettled(model)) return [model, [Notify.make(Refusal.UNSETTLED)]]
       // Like Finder: a drag moves within one volume and copies to another.
       const tag = IsNear(carry, target) && !model.copying ? "Move" : "Copy"
-      return source ? prepare(model, JobRequest.cases[tag].make({ source, target }), HeldOf(carry.choice)) : stay(model)
+      return source ? prepare(model, JobRequest.cases[tag].make({ source, target })) : stay(model)
     }
     case "PreparedJob": {
-      const { held, jobId, request } = message
+      const { jobId, request } = message
       return [
-        { ...model, sheet: Sheet.cases.Counting.make({ jobId, request, held, count: 0, size: 0 }) },
+        { ...model, sheet: Sheet.cases.Counting.make({ jobId, request, count: 0, size: 0 }) },
         [
           Command.match(PlanJob.make({ jobId, request }), {
             onSuccess: (event) => FinderMessage.ChangedPlan({ jobId, event }),
@@ -1216,7 +1193,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const { event } = message
       if (event._tag === "Counting")
         return stay({ ...model, sheet: { ...sheet, count: event.count, size: event.size } })
-      const confirm = Sheet.cases.Confirm.make({ plan: event.plan, request: sheet.request, held: sheet.held })
+      const confirm = Sheet.cases.Confirm.make({ plan: event.plan, request: sheet.request })
       return NeedConfirm(event.plan) ? stay({ ...model, sheet: confirm }) : start(model, confirm, ConflictPolicy.ASK)
     }
     case "FailedPlan":
