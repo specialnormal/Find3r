@@ -406,12 +406,62 @@ const changelog = `# @homelab/find3r
 - 1234567: Last.
 `
 
-it.effect("takes one version's notes from the changelog", () =>
-  Effect.gen(function* () {
-    expect(yield* NoteOf(changelog, "0.10.0")).toBe("### Minor Changes\n\n- abc1234: Newer.\n")
-    expect(yield* NoteOf(changelog, "0.1.0")).toBe(
-      "### Minor Changes\n\n- def5678: Older, with a line\n  ## that looks like a heading\n\n### Patch Changes\n\n- 1234567: Last.\n"
-    )
-    expect((yield* Effect.flip(NoteOf(changelog, "0.1"))).message).toContain("CHANGELOG.md")
-  })
+const multiChangelog = `# @homelab/find3r
+
+## 0.1.4
+
+### Patch Changes
+
+- d444444: Fourth.
+
+## 0.1.3
+
+### Patch Changes
+
+- c333333: Third.
+
+## 0.1.2
+
+### Minor Changes
+
+- b222222: Second.
+
+## 0.1.1
+
+### Patch Changes
+
+- a111111: First.
+`
+
+it.effect(
+  "takes one version's notes when the version before was published, and rolls in all skipped sections otherwise",
+  () =>
+    Effect.gen(function* () {
+      // When the version immediately before (0.1.0) was published, output equals today's single-section body.
+      expect(yield* NoteOf(changelog, "0.10.0", ["v0.1.0"])).toBe("### Minor Changes\n\n- abc1234: Newer.\n")
+      expect(yield* NoteOf(changelog, "0.1.0", [])).toBe(
+        "### Minor Changes\n\n- def5678: Older, with a line\n  ## that looks like a heading\n\n### Patch Changes\n\n- 1234567: Last.\n"
+      )
+      expect((yield* Effect.flip(NoteOf(changelog, "0.1", []))).message).toContain("CHANGELOG.md")
+
+      // One skipped version (0.1.2 skipped, 0.1.1 published -> 0.1.3 includes 0.1.3 and 0.1.2, stops before 0.1.1).
+      expect(yield* NoteOf(multiChangelog, "0.1.3", ["v0.1.1"])).toBe(
+        "### Patch Changes\n\n- c333333: Third.\n\n## 0.1.2\n\n### Minor Changes\n\n- b222222: Second.\n"
+      )
+
+      // Multiple skipped versions (0.1.2 and 0.1.3 skipped, 0.1.1 published -> 0.1.4 includes 0.1.4, 0.1.3, 0.1.2).
+      expect(yield* NoteOf(multiChangelog, "0.1.4", ["v0.1.1"])).toBe(
+        "### Patch Changes\n\n- d444444: Fourth.\n\n## 0.1.3\n\n### Patch Changes\n\n- c333333: Third.\n\n## 0.1.2\n\n### Minor Changes\n\n- b222222: Second.\n"
+      )
+
+      // When 0.1.3 was published, 0.1.4 includes only 0.1.4 (identical to today); non-semver tags are ignored.
+      expect(yield* NoteOf(multiChangelog, "0.1.4", ["nightly", "vbad", "v0.1.1", "v0.1.3", "v0.1.0"])).toBe(
+        "### Patch Changes\n\n- d444444: Fourth.\n"
+      )
+
+      // Recovering an older release (0.1.2) when a higher one (0.1.4) is already published ignores higher tags.
+      expect(yield* NoteOf(multiChangelog, "0.1.2", ["v0.1.1", "v0.1.4"])).toBe(
+        "### Minor Changes\n\n- b222222: Second.\n"
+      )
+    })
 )

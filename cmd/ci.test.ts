@@ -7,6 +7,7 @@ import { Effect } from "effect"
 
 import {
   BuildImportGraph,
+  CheckVersionChange,
   CiError,
   IsReleaseInput,
   IsSemverAbove,
@@ -256,6 +257,7 @@ it("flags release inputs so PRs trial versioning and archive collection", () => 
     ".github/workflows/build.yml",
     "cmd/release.ts",
     "cmd/release.bun.ts",
+    "cmd/git.bun.ts",
     "cmd/notice.ts",
     "deploy/server.sh",
     "deploy/gpui.sh",
@@ -303,6 +305,22 @@ it("balances slowest test files across shards and verifies exact shard union", (
   expect(extra).toBeInstanceOf(CiError)
   expect(extra.message).toContain("unexpected")
 })
+
+it.effect("refuses any version decrease or non-generated version edit in package.json", () =>
+  Effect.gen(function* () {
+    // Unchanged version is allowed.
+    expect(yield* CheckVersionChange("0.1.1", "0.1.1")).toBe("unchanged")
+    // Strictly higher semver requires exact generated tree verification by caller.
+    expect(yield* CheckVersionChange("0.1.1", "0.1.2")).toBe("increase")
+    // Version decrease (e.g. 0.1.1 back to 0.1.0) or malformed version is always refused.
+    const decrease = yield* Effect.flip(CheckVersionChange("0.1.1", "0.1.0"))
+    expect(decrease).toBeInstanceOf(CiError)
+    expect(decrease.message).toContain("0.1.1")
+    expect(decrease.message).toContain("0.1.0")
+    const malformed = yield* Effect.flip(CheckVersionChange("0.1.1", "0.1.1-beta.1"))
+    expect(malformed).toBeInstanceOf(CiError)
+  })
+)
 
 it("compares semantic versions numerically", () => {
   expect(IsSemverAbove("0.2.0", "0.1.1")).toBe(true)

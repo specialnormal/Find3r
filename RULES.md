@@ -353,7 +353,8 @@ Versions are exact because the RPC, UI and crypto modules of Effect are marked u
 ## Releases
 
 [`release.ts`](cmd/release.ts) decides release actions against a repository in memory, [`ci.ts`](cmd/ci.ts) decides
-import-derived slow-job scopes, shard balance, versioning trials and Istanbul coverage verification, and
+import-derived slow-job scopes, shard balance, version-change validation and Istanbul coverage verification,
+[`git.bun.ts`](cmd/git.bun.ts) provides shared Git and isolated Changesets helpers, and
 [`release.bun.ts`](cmd/release.bun.ts) and [`ci.bun.ts`](cmd/ci.bun.ts) speak to Git, GitHub and Vitest. The workflows
 only call them and the scripts in `deploy/`.
 
@@ -363,11 +364,16 @@ only call them and the scripts in `deploy/`.
   `pulls?state=open&base=main&head=owner:release/version` (never matching a fork), closing obsolete open version pull
   requests when no changesets remain (`OpenVersion` and `CloseObsolete` in [`release.ts`](cmd/release.ts)).
 - **One exact definition of a pure version commit.** A commit introducing a new version is pure if and only if running
-  `bunx changeset version` on its first parent produces the exact Git tree hash of that commit. [`ci.bun.ts`](cmd/ci.bun.ts)
-  enforces this on `pull_request` (before bypassing `changeset status`) and on `merge_group` (so the queue drops
-  `[feature, version]` or tampered `package.json` batches), and [`release.bun.ts`](cmd/release.bun.ts) enforces it again
-  on `main` because `Gate` is optional today. Enforced by [`release.test.ts`](cmd/release.test.ts) and
-  [`ci.test.ts`](cmd/ci.test.ts).
+  `changeset version` on its first parent — inside an isolated scratch worktree outside the checkout with that parent's
+  own frozen dependencies and CLI — produces the exact Git tree hash of that commit. Any `package.json` version edit in
+  a pull request or merge group (including a version decrease) that is not an exact generated increase fails `plan` in
+  [`ci.bun.ts`](cmd/ci.bun.ts), and [`release.bun.ts`](cmd/release.bun.ts) enforces purity again on unpublished versions
+  on `main` (skipping replay for already-published versions) because `Gate` is optional today. Enforced by
+  [`release.test.ts`](cmd/release.test.ts) and [`ci.test.ts`](cmd/ci.test.ts).
+- **Skipped versions never lose their notes.** Both the GitHub release notes (`NOTES.md`) and the version pull request's
+  body (`NoteOf` in [`release.ts`](cmd/release.ts)) include every `CHANGELOG.md` section above the newest published
+  version strictly lower than the target version, so automatically or manually skipped versions roll into the next
+  release while normal consecutive releases stay single-section. Enforced by [`release.test.ts`](cmd/release.test.ts).
 - **Nothing is public before every check and archive passes, from an introducing commit on `origin/main`.** Every job in
   [`release.yml`](.github/workflows/release.yml) runs only on `refs/heads/main`, and both `Plan` (before building) and
   `Publish` (before tagging) verify that the target commit lies on `origin/main`'s first-parent history. For an
@@ -390,9 +396,11 @@ only call them and the scripts in `deploy/`.
 - **CI always runs lint, format and typecheck, and gates slow jobs behind one `Gate`.** [`PlanScope`](cmd/ci.ts)
   derives `smoke`, `server` and `mac` dependencies from real imports (`BuildImportGraph`, retaining deleted roots) and
   skips provably unaffected slow jobs only when `.github/workflows/ci.yml` has a completed successful run for the
-  event's base SHA (`actions: read`). Changesets, `.changeset/config.json` and `CHANGELOG.md` trigger a fast versioning,
-  notes and archive-name trial in `plan` (`NeedsVersionTrial`) without forcing a Mac build; release inputs
-  (`IsReleaseInput`) also trigger archive collection. Unit tests take their file list from `vitest list --filesOnly`,
+  event's base SHA (`actions: read`). Changesets, `.changeset/config.json` and `CHANGELOG.md` trigger a fast versioning
+  and notes trial in `plan` (`NeedsVersionTrial`) without forcing a Mac build; when release inputs (`IsReleaseInput`)
+  change and a version bump is pending, `trial_version=true` tells the `server`, `mac` and `collect` jobs in
+  [`build.yml`](.github/workflows/build.yml) to run `changeset version` before packing so real archives and notes are
+  built and verified for the generated version. Unit tests take their file list from `vitest list --filesOnly`,
   balance across 3 shards by recorded duration, merge Vitest blob reports with `vitest run --merge-reports --coverage`
   using [`vitest.config.ts`](vitest.config.ts) thresholds, and verify exact shard union and non-empty Istanbul coverage
   totals. `Gate` validates every plan output and allows a skipped `build` only when zero slow jobs were requested. Only

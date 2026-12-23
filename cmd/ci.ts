@@ -3,6 +3,7 @@ import { posix } from "node:path"
 import type { CoverageMap } from "@vitest/istanbul-lib-coverage"
 import { Effect, Schema } from "effect"
 
+import type { ValueOf } from "@/shared/config/value.config"
 import vitestConfig from "@/vitest.config"
 
 export class CiError extends Schema.TaggedError<CiError>()("CiError", { message: Schema.String }) {}
@@ -156,7 +157,7 @@ const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
   }
 
   if (path.startsWith("cmd/")) {
-    if (/^cmd\/(?:ci|release)(?:\.bun)?\.ts$/.test(path)) return AllSlow
+    if (/^cmd\/(?:ci|git|release)(?:\.bun)?\.ts$/.test(path)) return AllSlow
     return {
       test: true,
       smoke: graph.smoke.has(path),
@@ -200,7 +201,7 @@ export const IsReleaseInput = (changed: ReadonlyArray<string>): boolean =>
     (path) =>
       path.startsWith(".github/workflows/") ||
       path.startsWith(".github/actions/") ||
-      /^cmd\/(?:release|ci|notice)(?:\.bun)?\.ts$/.test(path) ||
+      /^cmd\/(?:ci|git|notice|release)(?:\.bun)?\.ts$/.test(path) ||
       path === "deploy/server.sh" ||
       path === "deploy/gpui.sh" ||
       path === "deploy/mac.sh" ||
@@ -291,6 +292,27 @@ export const IsSemverAbove = (candidate: string, base: string): boolean => {
   if (!Semver.test(candidate) || !Semver.test(base)) return false
   return candidate.localeCompare(base, "en", { numeric: true }) > 0
 }
+
+export const VersionChange = {
+  UNCHANGED: "unchanged",
+  INCREASE: "increase"
+} as const
+export type VersionChange = ValueOf<typeof VersionChange>
+
+/**
+ * Classifies a `package.json` version change between base and head. Any change that is not a strict semver increase
+ * (such as a version decrease or malformed version) fails immediately.
+ */
+export const CheckVersionChange = Effect.fn("Ci.checkVersionChange")(function* (
+  baseVersion: string,
+  headVersion: string
+) {
+  if (headVersion === baseVersion) return VersionChange.UNCHANGED
+  if (IsSemverAbove(headVersion, baseVersion)) return VersionChange.INCREASE
+  return yield* new CiError({
+    message: `package.json version changed from ${baseVersion} to ${headVersion}, which is not a valid semver increase.`
+  })
+})
 
 const MetricKey = ["statements", "branches", "functions", "lines"] as const
 

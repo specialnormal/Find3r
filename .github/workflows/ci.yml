@@ -29,6 +29,7 @@ jobs:
       server: ${{ steps.plan.outputs.server }}
       mac: ${{ steps.plan.outputs.mac }}
       collect: ${{ steps.plan.outputs.collect }}
+      trial_version: ${{ steps.plan.outputs.trial_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +61,7 @@ jobs:
       server: ${{ needs.plan.outputs.server == 'true' }}
       mac: ${{ needs.plan.outputs.mac == 'true' }}
       collect: ${{ needs.plan.outputs.collect == 'true' }}
+      trial_version: ${{ needs.plan.outputs.trial_version == 'true' }}
       save_cache: false
 
   gate:
@@ -78,13 +80,14 @@ jobs:
           RUN_SERVER: ${{ needs.plan.outputs.server }}
           RUN_MAC: ${{ needs.plan.outputs.mac }}
           RUN_COLLECT: ${{ needs.plan.outputs.collect }}
+          RUN_TRIAL_VERSION: ${{ needs.plan.outputs.trial_version }}
         run: |
           if [[ "$PLAN_RESULT" != "success" ]]; then
             echo "plan finished with: $PLAN_RESULT" >&2
             exit 1
           fi
           requested=0
-          for name in RUN_TEST RUN_SMOKE RUN_SERVER RUN_MAC RUN_COLLECT; do
+          for name in RUN_TEST RUN_SMOKE RUN_SERVER RUN_MAC RUN_COLLECT RUN_TRIAL_VERSION; do
             value="${!name}"
             if [[ "$value" != "true" && "$value" != "false" ]]; then
               echo "Missing or malformed plan output: $name='$value'" >&2

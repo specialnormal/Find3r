@@ -85,9 +85,20 @@ export class Forge extends Context.Service<Forge, ForgeInterface>()("find3r/Forg
 
 const tagOf = (version: string) => `v${version}`
 
+const parseSemver = (value: string): readonly [number, number, number] | undefined => {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(value)
+  if (!match) return undefined
+  return [Number(match[1]), Number(match[2]), Number(match[3])]
+}
+
+const compareSemver = (left: readonly [number, number, number], right: readonly [number, number, number]) =>
+  left[0] - right[0] || left[1] - right[1] || left[2] - right[2]
+
 const isAbove = (tag: string, version: string) => {
-  if (!/^v\d+\.\d+\.\d+$/.test(tag)) return false
-  return tag.slice(1).localeCompare(version, "en", { numeric: true }) > 0
+  if (!tag.startsWith("v")) return false
+  const left = parseSemver(tag.slice(1))
+  const right = parseSemver(version)
+  return left !== undefined && right !== undefined && compareSemver(left, right) > 0
 }
 
 /**
@@ -265,14 +276,12 @@ export const Publish = Effect.fn("Release.publish")(function* (release: {
   yield* forge.publish({ tag, note: release.note, file: release.file, latest })
 })
 
-export const ExpectedArchive = (version: string): ReadonlyArray<string> => [
-  `Find3r-${version}-macos-arm64.zip`,
-  `find3r-server-${version}-linux-arm64.tar.gz`,
-  `find3r-server-${version}-linux-x64.tar.gz`
-]
-
 export const ArchiveProblem = (version: string, name: ReadonlyArray<string>): string | undefined => {
-  const expected = ExpectedArchive(version)
+  const expected = [
+    `Find3r-${version}-macos-arm64.zip`,
+    `find3r-server-${version}-linux-arm64.tar.gz`,
+    `find3r-server-${version}-linux-x64.tar.gz`
+  ]
   const missing = expected.filter((one) => !name.includes(one))
   if (missing.length > 0) return `Missing: ${missing.join(", ")}.`
   const extra = name.filter((one) => !expected.includes(one))
@@ -285,11 +294,36 @@ export const SumOf = (file: ReadonlyArray<{ readonly name: string; readonly sum:
     .map(({ name, sum }) => `${sum}  ${name}\n`)
     .join("")
 
-export const NoteOf = Effect.fnUntraced(function* (changelog: string, version: string) {
+/**
+ * Returns all CHANGELOG.md sections starting at `## <version>` down to (excluding) the newest published version
+ * strictly lower than `version`. When the version immediately before was published, this equals that single section;
+ * when one or more versions were skipped, their notes are included here.
+ */
+export const NoteOf = Effect.fnUntraced(function* (
+  changelog: string,
+  version: string,
+  published: ReadonlyArray<string> = []
+) {
   const line = changelog.split("\n")
   const start = line.indexOf(`## ${version}`)
   if (start < 0) return yield* new ReleaseError({ message: `CHANGELOG.md has no entry for ${version}.` })
+  const target = parseSemver(version)
+  let boundary: readonly [number, number, number] | undefined
+  if (target) {
+    for (const tag of published) {
+      if (!tag.startsWith("v")) continue
+      const parsed = parseSemver(tag.slice(1))
+      if (!parsed || compareSemver(target, parsed) <= 0) continue
+      if (!boundary || compareSemver(parsed, boundary) > 0) boundary = parsed
+    }
+  }
   const rest = line.slice(start + 1)
-  const end = rest.findIndex((text) => text.startsWith("## "))
+  const end = boundary
+    ? rest.findIndex((text) => {
+        if (!text.startsWith("## ")) return false
+        const heading = parseSemver(text.slice(3))
+        return heading !== undefined && compareSemver(heading, boundary) <= 0
+      })
+    : -1
   return `${(end < 0 ? rest : rest.slice(0, end)).join("\n").trim()}\n`
 })

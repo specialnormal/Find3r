@@ -33,6 +33,10 @@ on:
         description: Assemble SHA256SUMS, NOTES.md and the verified release artifact
         type: boolean
         default: false
+      trial_version:
+        description: Run `changeset version` before packing and collecting to verify archives and notes for a pending bump
+        type: boolean
+        default: false
       save_cache:
         description: Save Cargo, Rustup and Docker layer caches (only enabled on refs/heads/main)
         type: boolean
@@ -165,6 +169,8 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
+      - if: inputs.trial_version
+        run: bun ./node_modules/.bin/changeset version
       - run: bun run pack:server
       - if: inputs.collect
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -231,6 +237,8 @@ jobs:
       - run: cargo fmt --check --manifest-path app/desktop/gpui/Cargo.toml
       - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path app/desktop/gpui/Cargo.toml
+      - if: inputs.trial_version
+        run: bun ./node_modules/.bin/changeset version
       - run: bun run build:gpui
       - run: bun run pack:mac
       - if: inputs.collect
@@ -293,12 +301,17 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/prepare
+      - if: inputs.trial_version
+        run: bun ./node_modules/.bin/changeset version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: archive-*
           merge-multiple: true
           path: .build/release
-      - run: bun cmd/release.bun.ts collect
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bun cmd/release.bun.ts collect
       - run: sha256sum --check SHA256SUMS
         working-directory: .build/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
