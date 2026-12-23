@@ -279,6 +279,8 @@ another type keep it.
 
 Copies for previews are temporary and hold at most `PreviewLimit.COPY_BYTE` together; the least recently shown go first.
 The helper cannot know when the app has finished reading, so the last few stay whatever they weigh.
+What has to go is chosen and forgotten in one step and deleted afterwards. A choice that waited for the disk could delete
+a copy that was shown again meanwhile.
 
 Open in App gets a file of its own. The user may edit it there, so no preview shows it, and nothing writes to it or drops
 it before the program ends. Opening the object again gives the same file only while neither has changed.

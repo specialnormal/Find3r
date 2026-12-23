@@ -82,18 +82,26 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     copy.set(address, own)
   }
 
-  /** Makes room. What is in use or was only just shown stays. */
-  const trim = Effect.gen(function* () {
+  /**
+   * Makes room. What is in use or was only just shown stays. All that has to go is chosen and forgotten in one step:
+   * the disk is slow, and meanwhile somebody may be shown one of the copies that are still to be deleted.
+   */
+  const trim = Effect.suspend(() => {
     let [byte, count] = [0, 0]
+    const old: Copy[] = []
     for (const [address, one] of Array.from(copy).toReversed()) {
-      // Another request may have been here while the last folder was being deleted.
-      if (one.user > 0 || copy.get(address) !== one) continue
+      if (one.user > 0) continue
       byte += one.size
       if (one.etag !== undefined && (++count <= cache.count || byte <= cache.byte)) continue
       byte -= one.size
       copy.delete(address)
-      yield* Scope.close(one.scope, Exit.void)
+      old.push(one)
     }
+    // Nobody has to wait for it, only the end of the program does.
+    return Effect.forEach(old, (one) => Scope.close(one.scope, Exit.void), { discard: true }).pipe(
+      Effect.uninterruptible,
+      Effect.forkIn(scope, { startImmediately: true })
+    )
   })
 
   const makeFolder = Effect.gen(function* () {

@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Layer, Redacted } from "effect"
+import { Deferred, Effect, Fiber, Latch, Layer, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
@@ -11,7 +11,7 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
-import { PathAbsentLayer, PathLayer } from "../repository/path.repository"
+import { PathAbsentLayer, PathLayer, PathRepository } from "../repository/path.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
 import { PreviewUsecase, PreviewUsecaseFrom, PreviewUsecaseLayer } from "./preview.usecase"
 
@@ -223,6 +223,41 @@ it.effect("holds no more copies than it may, and never drops one that somebody m
   }).pipe(
     Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide(PathLayer), Layer.provideMerge(base)))
   )
+)
+
+it.effect("never deletes a copy that was shown again while the disk was busy with others", () =>
+  Effect.gen(function* () {
+    const gate = yield* Latch.make(true)
+    const slow = Layer.effect(
+      PathRepository,
+      Effect.map(PathRepository, (path) => {
+        // Runs before the folder is deleted, which is where a real disk takes its time.
+        const temporary = Effect.tap(path.temporary, () => Effect.addFinalizer(() => gate.await))
+        return PathRepository.of({ ...path, temporary })
+      })
+    ).pipe(Layer.provide(PathLayer))
+    yield* Effect.gen(function* () {
+      const disk = yield* DiskMemory
+      for (const key of ["a.png", "b.png", "c.png"]) {
+        yield* seed(key, 10)
+        yield* fetch(key, PreviewBound.LOOK)
+      }
+      yield* seed("huge.png", 1_000)
+      yield* gate.close
+      // It makes room by dropping the two oldest, and the disk is slow with the first of them.
+      const huge = yield* Effect.forkChild(fetch("huge.png", PreviewBound.LOOK))
+      yield* TestClock.adjust("1 second")
+      const again = yield* Effect.forkChild(fetch("a.png", PreviewBound.LOOK))
+      yield* TestClock.adjust("1 second")
+      const early = [huge.pollUnsafe(), again.pollUnsafe()].map((exit) => exit !== undefined)
+      yield* gate.open
+      const shown = [yield* Fiber.join(huge), yield* Fiber.join(again)].map(({ path }) => path)
+      yield* TestClock.adjust("1 second")
+      expect(yield* disk.path).toEqual(shown.toSorted())
+      // Nobody waits for what is only deleted.
+      expect(early).toEqual([true, true])
+    }).pipe(Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide(slow))))
+  }).pipe(Effect.provide(base))
 )
 
 it.effect("leaves a file alone once another app was given it", () =>
