@@ -3,7 +3,7 @@ use super::{
     menu::{Kind, Trigger, fill},
     sidebar::BAR,
     tone::Tone,
-    widget::{self, Weight, button, icon, row, tool},
+    widget::{self, Weight, button, col, icon, row, tool},
 };
 use crate::{
     contract::{GroupField, SortField, ViewMode},
@@ -324,8 +324,25 @@ impl Finder {
                 )),
             );
         }
-        let note = self.note.clone()?;
-        Some(
+        let unsure = self.unsure().then(|| {
+            line(
+                tone.caution,
+                if self.stuck() {
+                    "Find3r could not select these items. Try again, or select others.".into()
+                } else {
+                    "Find3r could not check whether the selected items are still there. Until it can, nothing is done with them.".into()
+                },
+            )
+            .child(button(
+                "check-again",
+                "Try Again",
+                Weight::Plain,
+                true,
+                tone,
+                cx.listener(|this, _, _, cx| this.check_again(cx)),
+            ))
+        });
+        let note = self.note.clone().map(|note| {
             line(tone.caution, note).child(
                 div()
                     .id("note-close")
@@ -337,8 +354,10 @@ impl Finder {
                         this.note = None;
                         cx.notify()
                     })),
-            ),
-        )
+            )
+        });
+        (unsure.is_some() || note.is_some())
+            .then(|| col().flex_none().children(unsure).children(note))
     }
 
     /// Where the search field looks. Shown once there is something to look for.

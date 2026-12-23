@@ -44,7 +44,7 @@ impl Stage {
     pub fn open(cx: &mut TestAppContext) -> Self {
         let mut stage = Self::over(env!("CARGO_BIN_EXE_find3r-fake").into(), cx);
         stage.until("the first remote's buckets", |finder| {
-            finder.pane().listing.count() == 3 && finder.pane().listing.row(0).is_some()
+            finder.pane().listing.count() == 3 && finder.pane().listing.current(0).is_some()
         });
         stage
     }
@@ -210,7 +210,7 @@ impl Stage {
                 .meta
                 .as_ref()
                 .is_some_and(|meta| meta.complete)
-                && finder.pane().listing.row(0).is_some()
+                && finder.pane().listing.current(0).is_some()
         });
     }
     pub fn photo(cx: &mut TestAppContext) -> Self {
@@ -229,7 +229,7 @@ impl Stage {
                 .meta
                 .as_ref()
                 .is_some_and(|meta| meta.phase == ListingPhase::Paused)
-                && finder.pane().listing.row(0).is_some()
+                && finder.pane().listing.current(0).is_some()
         });
     }
     pub fn name(&mut self) -> Vec<String> {

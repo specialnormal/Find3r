@@ -7,6 +7,7 @@ use crate::{
     gallery::Large,
     pane::Pane,
     press::{Press, Spot},
+    proof::{CHECKING, Freeze, Proof},
     search::Search,
     service::Service,
     state::{
@@ -20,7 +21,11 @@ use crate::{
         strip::Strip,
         text,
     },
-    view::{form::Form, look::Look, sheet::Sheet},
+    view::{
+        form::Form,
+        look::Look,
+        sheet::{Chosen, Sheet},
+    },
     wire::Failure,
 };
 use gpui::{prelude::*, *};
@@ -45,8 +50,6 @@ pub fn icon_metric(size: IconSize) -> Metric {
     };
     Metric { line, head: 31. }
 }
-/// The most picked rows looked up again in a new revision. Past this, the user selects again.
-const PROVE_LIMIT: usize = 200;
 /// Opening a folder is announced only when it takes longer than this.
 const TARDY: Duration = Duration::from_millis(400);
 /// Place and look are saved after this long without another change.
@@ -74,7 +77,7 @@ fn settle<T>(mut ask: Ask<T>, limit: Duration) {
 #[derive(Clone)]
 pub struct Clip {
     pub source: JobSource,
-    pub count: u64,
+    pub chosen: Chosen,
 }
 
 /// The details of one job, asked for by the user.
@@ -166,11 +169,12 @@ pub struct Finder {
     pub selection: Selection<Row>,
     pub(crate) awaited: Option<Await>,
     /// Grows whenever the user points somewhere else, so that a late reply cannot move the selection.
-    aim: u64,
-    /// The aim a manifest was asked for. Until it arrives, what is selected is not known.
-    freezing: Option<u64>,
-    /// Picked keys being looked up in the current revision.
-    proving: BTreeSet<String>,
+    pub(crate) aim: u64,
+    /// A manifest that was asked for. Until it arrives, what is selected is not known.
+    pub(crate) freezing: Option<Freeze>,
+    pub(crate) proof: Proof,
+    /// The selected row to bring back into sight once the check has found it in the new order.
+    pub(crate) stay: Option<String>,
     seek: Seek,
 
     /// A listing is being closed to make room for the active one.
@@ -257,7 +261,8 @@ impl Finder {
             awaited: None,
             aim: 0,
             freezing: None,
-            proving: BTreeSet::new(),
+            proof: Proof::default(),
+            stay: None,
             seek: Seek::default(),
             making: false,
             wide: Vec::new(),
@@ -661,7 +666,6 @@ impl Finder {
     pub(crate) fn forget(&mut self, cx: &mut Context<Self>) {
         self.commit_rename(cx);
         self.intend();
-        self.proving.clear();
         self.choose(cx, |selection, _| selection.clear());
         self.put_look(None, cx);
         cx.notify();
@@ -847,6 +851,9 @@ impl Finder {
                 self.pane[at].shift(moved);
             }
             if at == self.active {
+                if same {
+                    self.hear(cx);
+                }
                 self.locate(cx);
                 self.make_room(cx);
             } else {
@@ -875,85 +882,42 @@ impl Finder {
         }
         let id = pane.listing_id().map(str::to_owned);
         if active {
-            self.proving.clear();
             if self.selection.manifest().is_some() {
                 self.select(cx, |selection, listing| selection.settle(listing));
                 self.note = Some(CHANGED.into());
             }
             self.prove(cx);
+            // The check asks where a selected row is, so there is no need to ask twice.
+            self.stay = stay.clone().filter(|key| self.selection.names(key));
+            if self.stay.is_some() {
+                return true;
+            }
         }
         if let Some((key, id)) = stay.zip(id) {
             let ask = self.client.locate_key(&id, revision, &key);
-            self.ask(ask, cx, move |this, reply, cx| {
+            let aim = self.aim;
+            self.ask(ask, cx, move |this, reply, _| {
                 let Some((at, place)) = this.placed(reply) else {
                     return;
                 };
-                match place.offset {
-                    Some(index) => {
-                        if at == this.active {
-                            this.selection.moved(&this.pane[at].listing, &key, index);
-                        }
-                        this.show(at, index);
+                // The user has gone somewhere else since.
+                if at == this.active && this.aim != aim {
+                    return;
+                }
+                if let Some(index) = place.offset {
+                    if at == this.active {
+                        this.selection.moved(&this.pane[at].listing, &key, index);
                     }
-                    None if at == this.active => {
-                        this.select(cx, |selection, _| selection.forget(&key))
-                    }
-                    None => {}
+                    this.show(at, index);
                 }
             });
         }
         true
     }
 
-    /// Asks the helper for each picked row this revision is not known to contain, and lets go of those it lacks.
-    fn prove(&mut self, cx: &mut Context<Self>) {
-        let mut key = self.selection.unproved(&self.pane().listing);
-        let Some(id) = self.pane().listing_id().map(str::to_owned) else {
-            // A remote's buckets are all held here.
-            for key in key {
-                let listing = &self.pane[self.active].listing;
-                match listing.find(&key) {
-                    Some(index) => self.selection.moved(listing, &key, index),
-                    None => self.select(cx, |selection, _| selection.forget(&key)),
-                }
-            }
-            return;
-        };
-        if key.len() > PROVE_LIMIT {
-            self.select(cx, |selection, _| selection.clear());
-            self.note = Some(CHANGED.into());
-            return;
-        }
-        key.retain(|key| !self.proving.contains(key));
-        let revision = self.pane().listing.revision();
-        for key in key {
-            self.proving.insert(key.clone());
-            let ask = self.client.locate_key(&id, revision, &key);
-            let id = id.clone();
-            self.ask(ask, cx, move |this, reply, cx| {
-                if !this.shows(&id, revision) {
-                    return;
-                }
-                this.proving.remove(&key);
-                if let Err(failure) = &reply
-                    && this.outdated(&id, failure, cx)
-                {
-                    return;
-                }
-                match this.found(reply) {
-                    Some(index) => {
-                        let listing = &this.pane[this.active].listing;
-                        this.selection.moved(listing, &key, index)
-                    }
-                    None => this.select(cx, |selection, _| selection.forget(&key)),
-                }
-            });
-        }
-    }
-
     /// The listing and revision the selection is about. Revisions count from one in every listing, so the number
     /// alone proves nothing.
-    fn shows(&self, id: &str, revision: u64) -> bool {
+    pub(crate) fn shows(&self, id: &str, revision: u64) -> bool {
         self.pane().listing.revision() == revision && self.pane().listing_id() == Some(id)
     }
     /// A position and its pane, if it is one in what is on screen.
@@ -972,7 +936,7 @@ impl Finder {
     }
 
     /// Learns of a newer revision from a refusal. The watch brings the rest of the news.
-    fn outdated(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn outdated(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) -> bool {
         let Failure::Typed(error) = failure else {
             return false;
         };
@@ -1250,17 +1214,16 @@ impl Finder {
     /// Before anything acts on the selection: what is highlighted must be exactly what is selected,
     /// and must stay so while a question about it is open.
     pub fn ready(&mut self, cx: &mut Context<Self>) -> bool {
-        let known = self.freezing != Some(self.aim)
-            && self.selection.unproved(&self.pane().listing).is_empty();
+        let known = self.settled();
         if known {
             self.intend();
-        } else {
-            self.note = Some("The selection is still being checked. Try again in a moment.".into());
+        } else if !self.unsure() {
+            self.note = Some(CHECKING.into());
             cx.notify();
         }
         known
     }
-    fn release(&self, manifest: String, cx: &mut Context<Self>) {
+    pub(crate) fn release(&self, manifest: String, cx: &mut Context<Self>) {
         let copied = matches!(
             &self.clip,
             Some(Clip { source: JobSource { selection: Picked::Manifest { manifest_id, .. }, .. }, .. })
@@ -1344,37 +1307,6 @@ impl Finder {
             self.freeze(0..count, cx);
         }
     }
-    /// Asks for exactly the rows listed here. The helper may have read more by now, and those nobody has seen.
-    fn freeze(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let Some(id) = self.pane().listing_id().map(str::to_owned) else {
-            return;
-        };
-        self.intend();
-        let (aim, revision) = (self.aim, self.pane().listing.revision());
-        self.freezing = Some(aim);
-        let ask = self.client.freeze(&id, revision, &range);
-        self.ask(ask, cx, move |this, reply, cx| {
-            this.freezing.take_if(|asked| *asked == aim);
-            let wanted = this.aim == aim;
-            match reply {
-                Ok(manifest)
-                    if wanted
-                        && manifest.count > 0
-                        && this.shows(&manifest.listing_id, manifest.revision) =>
-                {
-                    this.select(cx, |selection, _| selection.freeze(manifest));
-                    return;
-                }
-                Ok(manifest) => this.release(manifest.manifest_id, cx),
-                Err(failure) if failure.tag() == "RevisionStale" => {}
-                Err(failure) => return this.report(&failure),
-            }
-            if wanted {
-                this.note = Some(CHANGED.into());
-            }
-        });
-    }
-
     pub fn step(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
         self.intend();
         let pane = self.pane();
@@ -1481,7 +1413,7 @@ impl Finder {
         let Some(source) = self.source() else { return };
         let old = self.clip.replace(Clip {
             source,
-            count: self.selection.count(),
+            chosen: self.selection_chosen(),
         });
         if let Some(Clip {
             source:
@@ -1597,7 +1529,7 @@ impl Finder {
             self.filter
                 .update(cx, |field, cx| field.set_value("", window, cx));
             self.leave_search(cx);
-        } else if self.awaited.is_some() || self.freezing == Some(self.aim) {
+        } else if self.awaited.is_some() || self.freezes() {
             self.intend();
         } else {
             self.intend();
