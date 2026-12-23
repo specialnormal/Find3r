@@ -297,7 +297,8 @@ Open in App gets a file of its own. The user may edit it there, so no preview sh
 the object again gives the same file only while neither has changed.
 Such a file is read-only and lies in `DATA_DIR/open`. It arrives in `DATA_DIR/partial` and gets its place only when it is
 whole and its note in `DATA_DIR/gift` is durable. So no name ever says what may be deleted: an object can have any name,
-also that of our own temporary files. At the end, and at the next start after a crash, it is deleted only
+also that of our own temporary files. Each file is judged by itself, from a list of what is directly in its folder. No
+symlink is followed: one is kept as a link, and the file it leads to keeps its mode. At the end, and at the next start after a crash, it is deleted only
 if its size, time and content are what we wrote; anything else, or anything uncertain, moves to `DATA_DIR/kept`.
 
 ## Parity

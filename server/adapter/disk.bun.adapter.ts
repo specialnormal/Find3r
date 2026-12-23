@@ -16,7 +16,16 @@ import {
 } from "../entity/disk.entity"
 import { CollideName, IsPlainName } from "./disk-name.adapter"
 import { Disk } from "./disk.adapter"
-import { CodeOf, PlaceNew, PrivateMode, SyncFolder, SyncHandle, TemporaryIn, WriteWhole } from "./durable.bun.adapter"
+import {
+  CodeOf,
+  PlaceByRename,
+  PlaceNew,
+  PrivateMode,
+  SyncFolder,
+  SyncHandle,
+  TemporaryIn,
+  WriteWhole
+} from "./durable.bun.adapter"
 
 const ChunkSize = 256 * 1024
 
@@ -122,6 +131,17 @@ const childOf = async (path: string) =>
     .filter((item) => item.isFile() || item.isDirectory())
     .map((item) => join(path, item.name))
     .sort((left, right) => (left < right ? -1 : 1))
+
+const child = (path: string) =>
+  attempt(path, async () => {
+    if (!isAbsolute(path) || path.includes("\0") || !(await stat(path)).isDirectory()) throw unsafe(path)
+    const file: DiskFile[] = []
+    for (const name of (await fs.readdir(path)).sort()) {
+      const found = await orAbsent(stat(join(path, name)))
+      if (found) file.push(describe(join(path, name), name, found))
+    }
+    return file
+  })
 
 const walk = (path: string) =>
   Stream.suspend(() => {
@@ -267,20 +287,25 @@ const digest = (file: DiskFile) =>
     ).pipe(Effect.map(() => hash.digest("hex")))
   })
 
-const move = ({ folder, path }: DiskFile, { directory, locked, name }: DiskMoveInput) =>
+const move = ({ path }: DiskFile, { directory, locked, name }: DiskMoveInput) =>
   attempt(path, async () => {
     const found = await stat(path)
     const parent = await enter(directory, partOf(directory, name).slice(0, -1), true)
     if (parent === undefined) throw unsafe(join(directory, name))
     const target = join(parent, basename(name))
     if (await orAbsent(stat(target))) throw failure(DiskReason.EXISTS, target, "Something with this name exists.")
-    const mode = (Number(found.mode) & 0o700) | PrivateMode[folder ? "FOLDER" : "FILE"]
-    await fs.chmod(path, locked ? PrivateMode.LOCKED : mode)
-    if (folder) {
+    const right = Number(found.mode) & 0o700
+    // Neither its mode nor another name may be given to what a symlink leads to.
+    if (found.isSymbolicLink()) await PlaceByRename(path, target)
+    else if (found.isDirectory()) {
+      await fs.chmod(path, right | PrivateMode.FOLDER)
       // A rename replaces an empty folder, and only this one can be there: making it fails when the name is taken.
       await fs.mkdir(target)
       await fs.rename(path, target)
-    } else await PlaceNew(path, target)
+    } else {
+      await fs.chmod(path, locked ? PrivateMode.LOCKED : right | PrivateMode.FILE)
+      await PlaceNew(path, target)
+    }
     await SyncFolder(parent)
     await SyncFolder(dirname(path))
   }).pipe(Effect.uninterruptible)
@@ -307,5 +332,5 @@ const temporary = Effect.acquireRelease(
 /** The Mac user's own files. Nothing here follows a symlink out of a folder the user chose. */
 export const DiskBunLayer = Layer.succeed(
   Disk,
-  Disk.of({ walk, read, exist, collide: CollideName, save, makeFolder, digest, move, remove, temporary })
+  Disk.of({ walk, child, read, exist, collide: CollideName, save, makeFolder, digest, move, remove, temporary })
 )

@@ -68,6 +68,11 @@ export const PartialPrefix = ".find3r-tmp-"
 export interface DiskAccess {
   /** The file, or the folder and everything below it, parents first. Symlinks are not followed or returned. */
   readonly walk: (path: string) => Stream.Stream<DiskFile, DiskError>
+  /**
+   * What is directly in this folder, by its name there, and nothing below. A symlink is listed as the file it is, not
+   * as what it leads to, and a folder must not be one.
+   */
+  readonly child: (path: string) => Effect.Effect<ReadonlyArray<DiskFile>, DiskError>
   /** None of the bytes are trustworthy until the stream ends: it then fails with `changed` if the file moved. */
   readonly read: (
     file: DiskFile,

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Stream } from "effect"
+import { Context, Effect, Layer, Option, type Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 
 import { DataPath } from "@/shared/config/app.config"
@@ -66,17 +66,10 @@ export const GiftFrom = (directory: string) =>
 
       /** What is directly in a folder. An absent one is empty. */
       const entryOf = (folder: string) =>
-        Stream.runCollect(disk.walk(folder)).pipe(
-          Effect.map((found) =>
-            found.flatMap((one) => {
-              const [, name, ...rest] = one.name.split("/")
-              return name === undefined || rest.length > 0 ? [] : [{ ...one, name }]
-            })
-          ),
-          Effect.catchIf(
-            ({ reason }) => reason === DiskReason.NOT_FOUND,
-            () => Effect.succeed([])
-          )
+        Effect.catchIf(
+          disk.child(folder),
+          ({ reason }) => reason === DiskReason.NOT_FOUND,
+          () => Effect.succeed([])
         )
       const removeFolder = (path: string) => disk.remove({ path, name: "", folder: true, size: 0, modifiedEpoch: 0 })
       /** Deletes a folder of `partial`, where everything is ours. */

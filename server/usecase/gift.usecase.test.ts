@@ -177,6 +177,48 @@ it.effect("does the same at the next start after a crash, and keeps what it know
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("lets no file or folder that it cannot read stop the others", () =>
+  Effect.gen(function* () {
+    const disk = yield* DiskMemory
+    let closed = ""
+    yield* run(
+      Effect.gen(function* () {
+        const { directory } = yield* give("a.txt", "hello")
+        yield* write(`${directory}/secret/one.txt`, "one")
+        yield* disk.deny(`${directory}/secret`)
+        closed = (yield* give("closed.txt", "hello")).directory
+        yield* write(`${closed}/closed.txt`, "closed")
+        yield* disk.deny(closed)
+        // Links are what they are, wherever they lead.
+        const other = yield* give("b.txt", "hello")
+        yield* disk.erase(`${other.directory}/b.txt`)
+        yield* write("/Users/h/b.txt", "hello")
+        yield* disk.link(`${other.directory}/b.txt`, "/Users/h/b.txt")
+        yield* write(`${(yield* give("z.txt", "hello")).directory}/z.txt`, "edits")
+      }),
+      false
+    )
+    yield* run(Effect.void)
+    expect(yield* left).toEqual({
+      "/Users/h/b.txt": "hello",
+      "kept/secret/one.txt": "one",
+      "kept/z.txt": "edits",
+      "open/id/closed.txt": "closed"
+    })
+    expect(yield* disk.linked).toEqual({ "/data/kept/b.txt": "/Users/h/b.txt" })
+    expect(yield* note).toEqual([closed.replace("/data/open", "gift") + ".json"])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("lets the program start while a slow disk is still being looked at", () =>
+  Effect.gen(function* () {
+    const gift = yield* GiftRepository
+    const slow = GiftRepository.of({ ...gift, list: Effect.never, earlier: Effect.never, clear: Effect.never })
+    const scope = yield* Scope.make()
+    yield* CareForGift.pipe(Effect.provideService(GiftRepository, slow), Effect.provideService(Scope.Scope, scope))
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("leaves everything in place when it cannot be kept, and tries again at the next start", () =>
   Effect.gen(function* () {
     const disk = yield* DiskMemory

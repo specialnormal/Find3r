@@ -51,20 +51,25 @@ export const PrivateMode = { FOLDER: 0o700, FILE: 0o600, LOCKED: 0o400 } as cons
 
 const linkUnsupported = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK"])
 
+/** Claims the name first, which keeps the rename from replacing a file. */
+export const PlaceByRename = async (from: string, path: string) => {
+  await (await fs.open(path, "wx", PrivateMode.FILE)).close()
+  try {
+    await fs.rename(from, path)
+  } catch (failed) {
+    await fs.rm(path, { force: true })
+    throw failed
+  }
+}
+
 /** Moves a finished file into place, and fails with EEXIST rather than replace anything. */
 export const PlaceNew = async (temporary: string, path: string) => {
   try {
     await fs.link(temporary, path)
   } catch (error) {
     if (!linkUnsupported.has(CodeOf(error))) throw error
-    // exFAT and some shares have no hard links. Claiming the name first keeps the rename from replacing a file.
-    await (await fs.open(path, "wx", PrivateMode.FILE)).close()
-    try {
-      return await fs.rename(temporary, path)
-    } catch (failed) {
-      await fs.rm(path, { force: true })
-      throw failed
-    }
+    // exFAT and some shares have no hard links.
+    return await PlaceByRename(temporary, path)
   }
   await fs.unlink(temporary)
 }

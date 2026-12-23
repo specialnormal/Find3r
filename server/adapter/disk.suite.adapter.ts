@@ -39,6 +39,24 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
 
+    it.effect("lists what is directly in a folder and nothing below", () =>
+      Effect.gen(function* () {
+        const disk = yield* Disk
+        const directory = yield* disk.temporary
+        const saved = yield* save(directory, "b.txt", "12")
+        yield* save(directory, "a/deep.txt", "1")
+        const [folder, file, ...rest] = yield* disk.child(directory)
+        expect([file, rest]).toEqual([saved, []])
+        expect(folder).toMatchObject({ path: `${directory}/a`, name: "a", folder: true, size: 0 })
+        for (const [path, reason] of [
+          [`${directory}/none`, DiskReason.NOT_FOUND],
+          [saved.path, DiskReason.UNSAFE]
+        ] as const) {
+          expect((yield* Effect.flip(disk.child(path))).reason).toBe(reason)
+        }
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    )
+
     it.effect("never replaces without permission and leaves nothing after a short body", () =>
       Effect.gen(function* () {
         const disk = yield* Disk

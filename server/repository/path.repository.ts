@@ -17,6 +17,7 @@ const absent = (path: string) =>
 /** For the web server, whose operator must never reach the server's own disk through a job. */
 export const PathAbsentLayer = Layer.succeed(PathRepository, {
   walk: (path) => Stream.fail(absent(path)),
+  child: (path) => Effect.fail(absent(path)),
   read: ({ path }) => Stream.fail(absent(path)),
   exist: (directory) => Effect.fail(absent(directory)),
   collide: () => [],

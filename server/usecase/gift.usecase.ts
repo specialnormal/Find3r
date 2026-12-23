@@ -12,8 +12,9 @@ const isOurs = Effect.fnUntraced(function* (note: Option.Option<GiftNote>, file:
   if (file.folder || Option.isNone(note)) return false
   const { digest, modifiedEpoch, name, size } = note.value
   if (file.name !== name || file.size !== size || file.modifiedEpoch !== modifiedEpoch) return false
-  // An app may write as many bytes as before and put the old time back.
-  return (yield* (yield* GiftRepository).digest(file)) === digest
+  // An app may write as many bytes as before and put the old time back. What cannot be read is not known to be ours.
+  const now = yield* Effect.option((yield* GiftRepository).digest(file))
+  return Option.isSome(now) && now.value === digest
 })
 
 /** Moves a file to where a person finds it, under the first name that is free. */

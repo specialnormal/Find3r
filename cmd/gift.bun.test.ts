@@ -1,6 +1,6 @@
 import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { expect, it } from "@effect/vitest"
 import { Effect, Schedule, Schema } from "effect"
@@ -100,7 +100,8 @@ const replace = (path: string, content: string) =>
 const isPrivate = (path: string) => Effect.promise(async () => ((await fs.lstat(path)).mode & 0o077) === 0)
 const contentOf = (folder: string) =>
   Effect.promise(async () => {
-    const name = await fs.readdir(folder).catch(() => [])
+    const entry = await fs.readdir(folder, { withFileTypes: true }).catch(() => [])
+    const name = entry.filter((one) => one.isFile()).map((one) => one.name)
     return Object.fromEntries(
       await Promise.all(name.map(async (one) => [one, await fs.readFile(join(folder, one), "utf8")] as const))
     )
@@ -140,6 +141,17 @@ it.effect(
       yield* replace(yield* first.give("a.txt"), "edits that are longer")
       // Named like our own unfinished downloads.
       yield* replace(yield* first.give(".find3r-tmp-notes.txt"), "notes")
+      // Beside a file, a folder that nobody may read and a link to a file of the user's. Another is a link itself.
+      const side = yield* first.give("side.txt")
+      const linked = yield* first.give("linked.txt")
+      const mine = join(directory, "mine.txt")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(mine, text)
+        await fs.mkdir(join(dirname(side), "secret"), { mode: 0 })
+        await fs.symlink(mine, join(dirname(side), "beside.txt"))
+        await fs.rm(linked, { force: true })
+        await fs.symlink(mine, linked)
+      })
       // As many bytes, and the old time put back.
       const sly = yield* first.give("sly.txt")
       const { atime, mtime } = yield* Effect.promise(() => fs.stat(sly))
@@ -155,6 +167,14 @@ it.effect(
         Effect.retry({ schedule: Schedule.spaced(50), times: 200 })
       )
       const saved = { ".find3r-tmp-notes.txt": "notes", "a.txt": "edits that are longer", "sly.txt": "edits" }
+      const list = Effect.promise(() => fs.readdir(kept, { withFileTypes: true }))
+      const special = (yield* list).filter((one) => !one.isFile())
+      expect(special.map((one) => [one.name, one.isSymbolicLink()]).sort()).toEqual([
+        ["beside.txt", true],
+        ["linked.txt", true],
+        ["secret", false]
+      ])
+      expect([yield* isPrivate(mine), yield* isPrivate(join(kept, "secret"))]).toEqual([false, true])
       expect(yield* contentOf(kept)).toEqual(saved)
 
       yield* second.give("same.txt")
