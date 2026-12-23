@@ -416,6 +416,18 @@ impl Finder {
         }
     }
 
+    /// What shows a row as selected. The parity check believes in a selection only where it finds this.
+    pub(super) fn highlight<E: Styled + InteractiveElement>(
+        element: E,
+        at: usize,
+        index: usize,
+        color: Hsla,
+    ) -> E {
+        element
+            .bg(color)
+            .debug_selector(|| format!("on-{at}-{index}"))
+    }
+
     pub(super) fn rename_field(&self, row: &Row, tone: Tone) -> Option<Div> {
         let rename = self
             .rename
@@ -485,7 +497,9 @@ impl Finder {
         });
         let room = name - px(50.);
         let room = if folder.is_some() { room * 0.6 } else { room };
-        let base = base.when(on, |d| d.bg(back));
+        let base = base.relative().when(on, |d| {
+            d.child(Self::highlight(div().absolute().inset_0(), at, index, back))
+        });
         self.gear(base, at, item, window, tone, cx)
             .child(
                 row()
@@ -575,7 +589,7 @@ impl Finder {
                 .max_w(px(width - 8.))
                 .px(px(5.))
                 .rounded(px(4.))
-                .when(on, |d| d.bg(back))
+                .when(on, |d| Self::highlight(d, at, index, back))
                 .text_color(text)
                 .text_size(px(12.))
                 .whitespace_nowrap()

@@ -135,7 +135,9 @@ Without that, every key and menu command goes nowhere.
 be seen. It never judges and never reads the expectation; `cmd/parity-check.bun.ts` does that. Its helper
 (`fake/world.rs`) answers from the recorded `listing.json`. The bucket list is no pane of the contract and is left out.
 GPUI never forgets where something was drawn once, so `Stage::seen` draws everything again in another place and believes
-only what moved with it.
+only what moved with it. A row counts as selected only where its highlight is drawn (`Finder::highlight`, the one
+function for all views), and a sort or a group only where its tick is, in a menu that the player opens for that. While a
+field or a question has the keyboard, no menu can be opened and the report leaves both out.
 
 **Driving.** `src/drive.rs` plays a script in the real window and photographs it, for `deploy/drive.sh`. Its commands
 can also set the window's size and its light or dark look, run a command by name, and press, drag or open a context

@@ -362,7 +362,10 @@ impl Finder {
                     .px(px(7.))
                     .gap(px(6.))
                     .rounded(px(5.))
-                    .bg(back)
+                    .map(|d| match mark {
+                        Mark::Chosen => Self::highlight(d, at, index, back),
+                        Mark::Trail | Mark::None => d.bg(back),
+                    })
                     .text_color(text)
                     .child(match self.pane[at].location() {
                         Some(_) => picture(art(item), 18.).into_any_element(),

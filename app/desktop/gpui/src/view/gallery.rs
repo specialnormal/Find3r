@@ -161,7 +161,7 @@ impl Finder {
                 .max_w(px(CELL - 6.))
                 .px(px(4.))
                 .rounded(px(4.))
-                .when(on, |d| d.bg(back))
+                .when(on, |d| Self::highlight(d, at, index, back))
                 .text_color(text)
                 .text_size(SMALL)
                 .whitespace_nowrap()
