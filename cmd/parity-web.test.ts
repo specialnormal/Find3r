@@ -34,7 +34,7 @@ import { PolicyText } from "@/client/usecase/job.usecase"
 import { CellAt, HeaderOf, SectionOf, VisibleOf } from "@/client/usecase/section.usecase"
 import { Platform } from "@/shared/config/feature.config"
 import { JobAction, JobState } from "@/shared/config/job.config"
-import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
+import { ListingLimit, GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
 import { IconSize, ViewMode } from "@/shared/config/look.config"
 import { PreviewKind } from "@/shared/config/preview.config"
 import { RemoteState } from "@/shared/config/remote.config"
@@ -342,13 +342,14 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
       FinderRpc.toLayerHandler("SelectionFreeze", (request) =>
         Effect.gen(function* () {
           const manifest = yield* memory.SelectionFreeze(request)
-          const { listingId, revision, start: offset } = manifest
-          const limit = Math.max(manifest.count, 1)
-          const { row } = yield* memory.ListingWindow({ listingId, revision, offset, limit })
-          frozen.set(
-            manifest.manifestId,
-            row.map(({ key }) => key)
+          const { count, listingId, revision, start } = manifest
+          const limit = ListingLimit.WINDOW
+          const offset = Array.from({ length: Math.ceil(count / limit) }, (_, at) => start + at * limit)
+          const window = yield* Effect.forEach(offset, (from) =>
+            memory.ListingWindow({ listingId, revision, offset: from, limit })
           )
+          const key = window.flatMap(({ row }) => row.map((one) => one.key))
+          frozen.set(manifest.manifestId, key.slice(0, count))
           return manifest
         }).pipe(Effect.orDie)
       ),
