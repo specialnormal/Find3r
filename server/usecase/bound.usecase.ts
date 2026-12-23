@@ -32,9 +32,15 @@ const shapeOf = (name: string, { header, size }: ObjectHead) => {
 export const DescribePreview = (ref: ObjectRef, head: ObjectHead): Preview => {
   const name = DisplayName(ref.key)
   const shape = shapeOf(name, head)
-  // The same bytes stored again with another type keep their ETag, and may do so within one second.
+  // Stored again with another type or compression, an object may keep a weak ETag, its length and its second.
   const { automatic, contentType, previewSize } = shape
-  const version = [VersionText(head), contentType, previewSize, automatic].join(" ")
+  const version = [
+    VersionText(head),
+    contentType,
+    EncodingOf(head.header.contentEncoding),
+    previewSize,
+    automatic
+  ].join(" ")
   return { ref, name, size: head.size, ...shape, version }
 }
 
