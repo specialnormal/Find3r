@@ -234,6 +234,11 @@ A freeze takes exactly the rows it was asked for, at that revision, and answers 
 end of what is loaded, so the range may be shorter than the request, and a client must highlight the answer.
 See [Listing](plan/spec/finder/spec.md#listing).
 
+`ListingCheck` finds up to 1,000 named rows in one pass over one revision, since a call for each would walk the rows a
+thousand times. "Not there" may only mean "not there yet", so the answer also says whether the listing had finished:
+it is in one of `FinishedPhase` and no reload is due, not even one that has yet to begin. A client lets go of a key
+only on a "not there" from a finished listing. A failure says nothing about any key.
+
 A listing is sorted whenever loading rests: complete, paused, full, crowded or failed. While it loads it is in the
 provider's order and has no groups. One predicate says so for every caller, because two of them once disagreed.
 

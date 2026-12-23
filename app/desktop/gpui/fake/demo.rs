@@ -862,6 +862,18 @@ impl Demo {
                 });
                 now(json!({"listingId":id,"revision":listing.revision,"offset":offset}))
             }
+            "ListingCheck" => {
+                let listing = self.listing.get(&id)?;
+                let offset: Vec<_> = (payload["key"].as_array()?.iter())
+                    .map(|key| {
+                        (listing.view.iter()).position(|at| listing.source[*at]["key"] == *key)
+                    })
+                    .collect();
+                let finished = matches!(listing.phase(), "complete" | "paused" | "full");
+                now(
+                    json!({"listingId":id,"revision":listing.revision,"offset":offset,"finished":finished}),
+                )
+            }
             "SelectionFreeze" => {
                 let listing = self.listing.get(&id)?;
                 let from = payload["range"]["start"].as_u64().unwrap_or(0) as usize;

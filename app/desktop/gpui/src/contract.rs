@@ -522,6 +522,17 @@ pub struct ListingPosition {
     pub revision: u64,
     pub offset: Option<usize>,
 }
+/// Where many rows are, all in the revision that was asked about. A key that is not there may be let go of only when
+/// the listing had finished: otherwise it is not there yet.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingCheck {
+    pub listing_id: String,
+    pub revision: u64,
+    /// One for each key, in the order they were asked in.
+    pub offset: Vec<Option<usize>>,
+    pub finished: bool,
+}
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {

@@ -29,6 +29,7 @@ import {
   Arrangement,
   Listing,
   ListingId,
+  ListingCheck,
   ListingPosition,
   ListingTarget,
   ListingWindow,
@@ -154,6 +155,23 @@ export const FinderRpc = RpcGroup.make(
       seek: Schema.TaggedUnion({ Key: { key: ObjectKey }, Name: { name: Schema.NonEmptyString } })
     },
     success: ListingPosition,
+    error: Schema.Union([ListingExpired, RevisionStale])
+  }),
+  /**
+   * Where the rows a client named are in this revision, for example the picked ones after a refresh. One call answers
+   * for all of them, so never ask `ListingLocate` for each.
+   *
+   * A client may let go of a key ONLY when an answer about the revision it shows has a null offset for it AND says
+   * `finished`. In any other case it keeps the key and asks again about the next revision. A failure of any kind, an
+   * answer that never came included, says nothing about any key.
+   */
+  Rpc.make("ListingCheck", {
+    payload: {
+      listingId: ListingId,
+      revision: Revision,
+      key: Schema.Array(ObjectKey).check(Schema.isBetweenLength(1, ListingLimit.SELECTION))
+    },
+    success: ListingCheck,
     error: Schema.Union([ListingExpired, RevisionStale])
   }),
   /** Continues past the 100,000 pause, up to 250,000. Does nothing in any other phase. */

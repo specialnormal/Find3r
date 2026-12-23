@@ -341,6 +341,7 @@ fn every_recorded_reply_can_be_read() {
                     | "ListingRefresh" => read::<Listing>(value),
                     "ListingWindow" => read::<ListingWindow>(value),
                     "ListingLocate" => read::<ListingPosition>(value),
+                    "ListingCheck" => read::<ListingCheck>(value),
                     "SelectionFreeze" => read::<Manifest>(value),
                     "ObjectStat" => read::<ObjectDetail>(value),
                     "PreviewDescribe" => read::<Preview>(value),
