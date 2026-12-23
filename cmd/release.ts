@@ -295,6 +295,38 @@ export const SumOf = (file: ReadonlyArray<{ readonly name: string; readonly sum:
     .join("")
 
 /**
+ * `changeset version` lists the notes of one kind in the order it read their files, which differs from machine to
+ * machine. Sorting the notes of the newest version makes the generated tree the same everywhere, so a version commit can
+ * be recognised by its exact tree. Older versions keep the order they were published with.
+ */
+export const SortNote = (changelog: string): string => {
+  const line = changelog.split("\n")
+  const start = line.findIndex((text) => text.startsWith("## "))
+  if (start < 0) return changelog
+  const next = line.findIndex((text, at) => at > start && text.startsWith("## "))
+  const end = next < 0 ? line.length : next
+  const sorted: Array<string> = []
+  let item: Array<Array<string>> = []
+  const flush = () => {
+    const last = item.at(-1) ?? []
+    const blank = last.length - last.findLastIndex((text) => text !== "") - 1
+    if (blank > 0) last.splice(last.length - blank, blank)
+    const text = item.map((one) => one.join("\n")).toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+    sorted.push(...text, ...Array.from({ length: blank }, () => ""))
+    item = []
+  }
+  for (const text of line.slice(start + 1, end)) {
+    if (text.startsWith("- ")) item.push([text])
+    else if (text.startsWith("### ") || item.length === 0) {
+      flush()
+      sorted.push(text)
+    } else item.at(-1)?.push(text)
+  }
+  flush()
+  return [...line.slice(0, start + 1), ...sorted, ...line.slice(end)].join("\n")
+}
+
+/**
  * Returns all CHANGELOG.md sections starting at `## <version>` down to (excluding) the newest published version
  * strictly lower than `version`. When the version immediately before was published, this equals that single section;
  * when one or more versions were skipped, their notes are included here.
