@@ -1523,6 +1523,58 @@
       ]
     },
     {
+      "name": "keeps a selected row whose page comes late after a reload, and leaves it alone until then",
+      "feature": "select",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":"slow/"}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {"do":[{"_tag":"Arrive"},{"_tag":"Click","row":"e.pdf"}],"see":{"selection":["e.pdf"]}},
+        {"do":[{"_tag":"Press","command":"reload"}],"see":{"pane":[[{"row":"B.txt"},{"row":"a10.txt"},{"row":"a2.txt"},{"row":"c.jpg"}]]}},
+        {"do":[{"_tag":"Press","command":"delete","attempt":true},{"_tag":"Agree"}],"see":{"dialog":null,"done":[]}},
+        {"do":[{"_tag":"Arrive"}],"see":{"pane":[[{"row":"d"},{"row":"a2.txt"},{"row":"a10.txt"},{"row":"B.txt"},{"row":"c.jpg"},{"row":"e.pdf"}]],"selection":["e.pdf"]}},
+        {"do":[{"_tag":"Press","command":"delete"},{"_tag":"Agree"}],"see":{"done":[{"act":"delete","item":["photo/slow/e.pdf"],"target":null}]}}
+      ]
+    },
+    {
+      "name": "keeps a selected row that nobody can check, and checks it again when asked",
+      "feature": "select",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":"trip/"}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {
+          "do": [
+            {"_tag":"Click","row":"sun.jpg"},
+            {"_tag":"Check","answer":false},
+            {"_tag":"Press","command":"reload"},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000},
+            {"_tag":"Rest","millis":4000}
+          ],
+          "see": {"pane":[[{"row":"day"},{"row":"log.txt"},{"row":"sea.jpg"},{"row":"sun.jpg"}]],"note":["unsure"]}
+        },
+        {"do":[{"_tag":"Press","command":"delete","attempt":true},{"_tag":"Agree"}],"see":{"dialog":null,"done":[]}},
+        {"do":[{"_tag":"Check","answer":true},{"_tag":"Press","command":"check-again"}],"see":{"selection":["sun.jpg"],"note":[]}},
+        {"do":[{"_tag":"Press","command":"delete"},{"_tag":"Agree"}],"see":{"done":[{"act":"delete","item":["photo/trip/sun.jpg"],"target":null}]}}
+      ]
+    },
+    {
       "name": "goes to the name that is typed",
       "feature": "type-ahead",
       "start": {

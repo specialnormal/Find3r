@@ -81,6 +81,12 @@ it.effect("goes on from a pause when asked, and from loading when the provider a
       .ListingWatch({ listingId: slow.opened.listingId })
       .pipe(Stream.take(1), Stream.runCollect)
     expect(now).toMatchObject({ phase: ListingPhase.COMPLETE, sorted: true, group: slow.last?.span })
+    // Read again, it begins with its first page once more.
+    const again = yield* client.ListingRefresh({ listingId: slow.opened.listingId })
+    expect(again).toMatchObject({ phase: ListingPhase.LOADING, rowCount: 4 })
+    yield* memory.arrive
+    const done = yield* client.ListingRefresh({ listingId: slow.opened.listingId })
+    expect(done).toMatchObject({ phase: ListingPhase.COMPLETE, rowCount: 6 })
   }).pipe(Effect.provide(FinderMemoryLayer))
 )
 
