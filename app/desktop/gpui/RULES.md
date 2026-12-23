@@ -84,9 +84,17 @@ context, menu bar) are built from the same entries.
 **Selection.** Marks are keys, never offsets. Up to 1,000 picked rows are sent as keys; a larger range or Select All is
 frozen by the helper into a manifest. A new sort order drops a manifest and says so.
 
-What is highlighted is exactly what a delete or move takes. Four rules keep it so:
-- `Finder::renew` is the only way an open listing gets a new revision. It drops a manifest and has the helper find each
-  picked key again. A key it cannot find, because of a refresh or a filter, is let go; above 200 keys all are.
+An action takes exactly what is highlighted when it is chosen, and a confirmation names what it holds: the plan's count
+and size, and the first names of what was chosen (`Chosen`), kept from the moment the plan was asked for. An open
+question keeps its plan, even if the highlight changes or ends meanwhile. These rules keep it so:
+- `Finder::renew` is the only way an open listing gets a new revision. It drops a manifest and has the helper check all
+  picked keys again, in one call (`proof.rs`).
+- A key is let go of only when a listing that had finished does not have it, because of a refresh or a filter. While the
+  listing loads, a row that is not there may only be not there yet, so the check goes on with every page. If the listing
+  stops half way, the window says that it is unsure.
+- A failure or a missing answer says nothing about any key. A check may take 4 seconds and is tried three times. Then
+  the window says so, with a button to try again, and the next news of the listing starts another try.
+- A check belongs to one selection in one order of the rows. Another one drops it, and its answer with it.
 - An answer counts only for the listing and revision it names, and only if the user has not pointed elsewhere since
   (`aim`). Revisions count from one in every listing, so a number alone proves nothing. A late manifest is released.
 - `Finder::ready` stands before every action on the selection. It refuses while a manifest or a proof is on its way, and
