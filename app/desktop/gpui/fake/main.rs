@@ -12,7 +12,7 @@ use std::{
     io::{BufRead, Write, stdin, stdout},
     path::Path,
     sync::mpsc::{self, RecvTimeoutError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct Open {
@@ -35,7 +35,9 @@ struct Helper {
     heard: u64,
     /// Calls whose replies are kept until `Flush`, as a slow helper would.
     stall: Vec<String>,
-    late: Vec<(String, Answer)>,
+    late: Vec<(String, String, Answer)>,
+    /// Answers cross with the interrupt of their call.
+    cross: bool,
 }
 
 fn write(frame: Value) {
@@ -101,13 +103,22 @@ impl Helper {
             "Die" => fail(id, json!({"_tag":"Die","defect":"boom"})),
             "Garble" => println!("Listening"),
             "Crash" => std::process::exit(3),
+            "Cross" => {
+                self.cross = payload == true;
+                succeed(id, Value::Null);
+            }
+            // How many calls with this name wait for an answer.
+            "Late" => {
+                let late = self.late.iter().filter(|(_, held, _)| payload == *held);
+                succeed(id, json!(late.count()));
+            }
             "Stall" => {
                 self.stall.push(payload.as_str().unwrap_or_default().into());
                 succeed(id, Value::Null);
             }
             "Flush" => {
                 self.stall.clear();
-                for (id, answer) in std::mem::take(&mut self.late) {
+                for (id, _, answer) in std::mem::take(&mut self.late) {
                     self.answer(&id, answer);
                 }
                 succeed(id, Value::Null);
@@ -115,7 +126,7 @@ impl Helper {
             _ => match self.demo.call(tag, payload) {
                 // Worked out now, told later.
                 Some(answer) if self.stall.iter().any(|held| held == tag) => {
-                    self.late.push((id.into(), answer))
+                    self.late.push((id.into(), tag.into(), answer))
                 }
                 Some(answer) => self.answer(id, answer),
                 None => fail(
@@ -203,7 +214,18 @@ impl Helper {
                 self.count.remove(&id);
                 self.open.remove(&id);
                 self.held.retain(|(held, _)| *held != id);
-                self.late.retain(|(late, _)| *late != id);
+                if let Some(at) = self.late.iter().position(|(late, ..)| *late == id) {
+                    let (_, _, answer) = self.late.remove(at);
+                    if self.cross {
+                        return self.answer(&id, answer);
+                    }
+                    // It was stopped before it had done anything.
+                    if let Answer::Now(value) = answer
+                        && value.get("manifestId").is_some()
+                    {
+                        self.demo.call("SelectionRelease", value);
+                    }
+                }
                 fail(&id, json!({"_tag":"Interrupt","fiberId":null}));
             }
             _ => {}
@@ -245,11 +267,23 @@ fn main() {
         heard: 0,
         stall: Vec::new(),
         late: Vec::new(),
+        cross: false,
     };
+    // Things happen by themselves only when nothing was asked for a while. An echo is how a test waits for that.
+    let quiet = Duration::from_millis(60);
+    let mut next = Instant::now() + quiet;
     loop {
-        match rx.recv_timeout(Duration::from_millis(60)) {
-            Ok(frame) => helper.receive(frame),
-            Err(RecvTimeoutError::Timeout) => helper.tick(),
+        match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(frame) => {
+                if frame["tag"] != "Echo" && frame["_tag"] != "Ack" {
+                    next = Instant::now() + quiet;
+                }
+                helper.receive(frame)
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                helper.tick();
+                next = Instant::now() + quiet;
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         }
         helper.flow();

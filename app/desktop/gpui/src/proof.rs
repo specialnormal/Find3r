@@ -1,7 +1,7 @@
 //! Shows that what is selected is still in the listing. Until then nothing may act on it, and an answer that did not
 //! come is never taken for a "not there".
 use crate::{
-    contract::ListingPhase,
+    contract::{ListingPhase, Manifest},
     finder::{CHANGED, Finder},
     wire::Failure,
 };
@@ -35,14 +35,12 @@ pub(crate) enum Proof {
     Lost,
 }
 
-/// A range or everything, on its way as a manifest.
+/// A range or everything, on its way as a manifest. Pointing elsewhere drops it, which ends the call.
 pub(crate) struct Freeze {
-    aim: u64,
     range: Range<usize>,
     revision: u64,
-    /// The user was told that no answer came.
-    lost: bool,
-    _wait: Task<()>,
+    /// The call. `None` once the user was told that no answer came.
+    task: Option<Task<()>>,
 }
 
 impl Finder {
@@ -59,23 +57,21 @@ impl Finder {
         };
         proof || self.stuck()
     }
-    /// What is selected is on its way as a manifest, and the user has not pointed elsewhere since.
+    /// What is selected is on its way as a manifest.
     pub(crate) fn freezes(&self) -> bool {
-        self.freezing
-            .as_ref()
-            .is_some_and(|freeze| freeze.aim == self.aim)
+        self.freezing.is_some()
     }
     /// Whether the user was told that a manifest did not come.
     pub(crate) fn stuck(&self) -> bool {
-        self.freezes() && self.freezing.as_ref().is_some_and(|freeze| freeze.lost)
+        self.freezing
+            .as_ref()
+            .is_some_and(|freeze| freeze.task.is_none())
     }
     /// The user wants another try.
     pub fn check_again(&mut self, cx: &mut Context<Self>) {
-        match self.freezing.take_if(|freeze| freeze.lost) {
-            Some(freeze) if freeze.aim == self.aim => {
-                self.ask_freeze(freeze.range, freeze.revision, 0, cx)
-            }
-            _ => self.prove(cx),
+        match self.freezing.take() {
+            Some(freeze) => self.ask_freeze(freeze.range, freeze.revision, 0, cx),
+            None => self.prove(cx),
         }
         cx.notify();
     }
@@ -85,7 +81,9 @@ impl Finder {
         self.intend();
         self.ask_freeze(range, self.pane().listing.revision(), 0, cx);
     }
-    /// No call is given up here: a manifest that comes late is taken if it is still wanted, and released if not.
+    /// The next try ends the one before it. A manifest that comes too late is released, see [`Client::freeze`].
+    ///
+    /// [`Client::freeze`]: crate::client::Client::freeze
     fn ask_freeze(
         &mut self,
         range: Range<usize>,
@@ -96,53 +94,50 @@ impl Finder {
         let Some(id) = self.pane().listing_id().map(str::to_owned) else {
             return;
         };
-        let aim = self.aim;
         let ask = self.client.freeze(&id, revision, &range);
-        self.ask(ask, cx, move |this, reply, cx| {
-            // The first answer counts, whichever try it belongs to.
-            let own = this.freezing.take_if(|freeze| freeze.aim == aim).is_some();
-            let wanted = own && this.aim == aim;
-            match reply {
-                Ok(manifest)
-                    if wanted
-                        && manifest.count > 0
-                        && this.shows(&manifest.listing_id, manifest.revision) =>
-                {
-                    this.select(cx, |selection, _| selection.freeze(manifest));
-                    return;
-                }
-                Ok(manifest) => this.release(manifest.manifest_id, cx),
-                Err(failure) if failure.tag() == "RevisionStale" => {}
-                Err(failure) if own => return this.report(&failure),
-                Err(_) => {}
-            }
-            if wanted {
-                this.note = Some(CHANGED.into());
-            }
-        });
-        let again = range.clone();
-        let wait = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LIMIT).await;
+        let task = cx.spawn(async move |this, cx| {
+            let reply = ask.with_timeout(LIMIT, cx.background_executor()).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.freezes() {
-                    return;
-                }
-                if tried + 1 < TRY {
-                    this.ask_freeze(again, revision, tried + 1, cx);
-                } else if let Some(freeze) = &mut this.freezing {
-                    freeze.lost = true;
-                    this.note.take_if(|note| note == CHECKING);
+                match reply {
+                    Ok(reply) => this.frozen(reply, cx),
+                    Err(_) => {
+                        let Some(freeze) = this.freezing.take() else {
+                            return;
+                        };
+                        if tried + 1 < TRY {
+                            this.ask_freeze(freeze.range, revision, tried + 1, cx);
+                        } else {
+                            this.freezing = Some(Freeze {
+                                task: None,
+                                ..freeze
+                            });
+                            this.note.take_if(|note| note == CHECKING);
+                        }
+                    }
                 }
                 cx.notify();
             });
         });
         self.freezing = Some(Freeze {
-            aim,
             range,
             revision,
-            lost: false,
-            _wait: wait,
+            task: Some(task),
         });
+    }
+    fn frozen(&mut self, reply: Result<Manifest, Failure>, cx: &mut Context<Self>) {
+        self.freezing = None;
+        match reply {
+            Ok(manifest)
+                if manifest.count > 0 && self.shows(&manifest.listing_id, manifest.revision) =>
+            {
+                self.select(cx, |selection, _| selection.freeze(manifest));
+                return;
+            }
+            Ok(manifest) => self.release(manifest.manifest_id, cx),
+            Err(failure) if failure.tag() == "RevisionStale" => {}
+            Err(failure) => return self.report(&failure),
+        }
+        self.note = Some(CHANGED.into());
     }
 
     /// Another selection, another order of the rows, or the user's wish: whatever was asked before is void.

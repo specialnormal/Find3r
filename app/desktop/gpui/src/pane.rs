@@ -30,6 +30,8 @@ pub struct Pane {
     pub(crate) arrange: Option<Task<()>>,
     /// Pages on their way, by offset. Dropping one interrupts it.
     pub(crate) page: HashMap<usize, Task<()>>,
+    /// The search for the row to bring into sight.
+    pub(crate) seek: Option<Task<()>>,
     /// Icons per line, set while drawing.
     pub across: usize,
     pub scroll: UniformListScrollHandle,
@@ -58,6 +60,7 @@ impl Pane {
             asked: None,
             arrange: None,
             page: HashMap::new(),
+            seek: None,
             across: 1,
             scroll: UniformListScrollHandle::new(),
             strip: ScrollHandle::new(),

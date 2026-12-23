@@ -237,7 +237,7 @@ impl Finder {
             return;
         };
         let ask = self.client.locate_key(id, pane.listing.revision(), &key);
-        self.ask(ask, cx, |this, reply, _| {
+        let task = self.task(ask, cx, |this, reply, _| {
             if let Some((at, place)) = this.placed(reply)
                 && let Some(index) = place.offset
                 && !std::mem::replace(&mut this.pane[at].led, true)
@@ -245,6 +245,7 @@ impl Finder {
                 this.show(at, index);
             }
         });
+        self.pane[at].seek = Some(task);
     }
 
     /// Asks again for what one pane could not show.

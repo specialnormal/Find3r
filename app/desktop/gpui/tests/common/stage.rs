@@ -87,6 +87,11 @@ impl Stage {
     pub fn until(&mut self, what: &str, done: impl Fn(&Finder) -> bool) {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
+            // The test clock runs much faster than the helper. So the helper first answers what it was asked, or a
+            // call would seem to take too long. A dead one answers nothing.
+            let call = self.read(|finder| finder.client.service().call("Echo", Value::Null));
+            let _ = wait(call);
+            self.cx.run_until_parked();
             // Pauses before a request run on the test clock.
             self.cx.executor().advance_clock(Duration::from_millis(200));
             self.cx.run_until_parked();

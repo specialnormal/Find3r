@@ -169,9 +169,11 @@ pub struct Finder {
     pub selection: Selection<Row>,
     pub(crate) awaited: Option<Await>,
     /// Grows whenever the user points somewhere else, so that a late reply cannot move the selection.
-    pub(crate) aim: u64,
+    aim: u64,
     /// A manifest that was asked for. Until it arrives, what is selected is not known.
     pub(crate) freezing: Option<Freeze>,
+    /// The search for a row to select, by its key or the start of its name.
+    seeking: Option<Task<()>>,
     pub(crate) proof: Proof,
     /// The selected row to bring back into sight once the check has found it in the new order.
     pub(crate) stay: Option<String>,
@@ -261,6 +263,7 @@ impl Finder {
             awaited: None,
             aim: 0,
             freezing: None,
+            seeking: None,
             proof: Proof::default(),
             stay: None,
             seek: Seek::default(),
@@ -896,7 +899,7 @@ impl Finder {
         if let Some((key, id)) = stay.zip(id) {
             let ask = self.client.locate_key(&id, revision, &key);
             let aim = self.aim;
-            self.ask(ask, cx, move |this, reply, _| {
+            let task = self.task(ask, cx, move |this, reply, _| {
                 let Some((at, place)) = this.placed(reply) else {
                     return;
                 };
@@ -911,6 +914,7 @@ impl Finder {
                     this.show(at, index);
                 }
             });
+            self.pane[at].seek = Some(task);
         }
         true
     }
@@ -1057,13 +1061,14 @@ impl Finder {
         };
         let revision = self.pane().listing.revision();
         let ask = self.client.locate_key(id, revision, &key);
-        self.ask(ask, cx, move |this, reply, cx| {
+        let task = self.task(ask, cx, move |this, reply, cx| {
             if let Some(index) = this.found(reply)
                 && matches!(&this.awaited, Some(Await::Key(awaited)) if *awaited == key)
             {
                 this.arrive_at(index, false, cx);
             }
         });
+        self.seeking = Some(task);
     }
 
     /// Selects an awaited row if it is held now.
@@ -1206,10 +1211,13 @@ impl Finder {
         cx.notify();
         result
     }
-    /// The user points somewhere new. Whatever an earlier choice was still waiting for is void.
+    /// The user points somewhere new. Whatever an earlier choice was still waiting for is void, and
+    /// its calls end.
     pub fn intend(&mut self) {
         self.aim += 1;
         self.awaited = None;
+        self.seeking = None;
+        self.freezing = None;
     }
     /// Before anything acts on the selection: what is highlighted must be exactly what is selected,
     /// and must stay so while a question about it is open.
@@ -1367,15 +1375,14 @@ impl Finder {
             }
             return true;
         };
-        let (aim, revision) = (self.aim, self.pane().listing.revision());
+        let revision = self.pane().listing.revision();
         let ask = self.client.locate_name(&id, revision, &name);
-        self.ask(ask, cx, move |this, reply, cx| {
-            if let Some(index) = this.found(reply)
-                && this.aim == aim
-            {
+        let task = self.task(ask, cx, move |this, reply, cx| {
+            if let Some(index) = this.found(reply) {
                 this.arrive_at(index, false, cx);
             }
         });
+        self.seeking = Some(task);
         true
     }
 
