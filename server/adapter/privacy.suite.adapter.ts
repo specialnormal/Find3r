@@ -3,6 +3,7 @@ import { Effect, type Layer, type Scope } from "effect"
 import { describe } from "vitest"
 
 import { Privacy, PrivacyCode, PrivacyKind } from "./privacy.adapter"
+import { RefusalOf } from "./refusal.suite.adapter"
 
 export interface PrivacyStage {
   /** A path below an empty folder that is there. */
@@ -25,10 +26,10 @@ export const PrivacySuite = <R, E>(
           const own = path(`own-${kind}`)
           yield* privacy.create(own, kind)
           expect(yield* privacy.isClosed(own), kind).toBe(true)
-          expect((yield* Effect.flip(privacy.create(own, kind))).code).toBe(PrivacyCode.EXISTS)
+          expect((yield* RefusalOf(privacy.create(own, kind))).code).toBe(PrivacyCode.EXISTS)
           const other = path(`other-${kind}`)
           yield* expose(other, kind)
-          expect((yield* Effect.flip(privacy.create(other, kind))).code).toBe(PrivacyCode.EXISTS)
+          expect((yield* RefusalOf(privacy.create(other, kind))).code).toBe(PrivacyCode.EXISTS)
           expect(yield* privacy.isClosed(other), kind).toBe(false)
         }
       }).pipe(Effect.scoped, Effect.provide(layer))
@@ -58,7 +59,7 @@ export const PrivacySuite = <R, E>(
           privacy.create(path("none/a"), PrivacyKind.FILE),
           privacy.create(path("none/a"), PrivacyKind.FOLDER)
         ]) {
-          expect((yield* Effect.flip(refused)).code).toBe(PrivacyCode.ABSENT)
+          expect((yield* RefusalOf(refused)).code).toBe(PrivacyCode.ABSENT)
         }
         expect(privacy.repair(none)).toContain(none)
       }).pipe(Effect.scoped, Effect.provide(layer))

@@ -7,6 +7,7 @@ import { JoinPath } from "@/shared/dto/path.dto"
 
 import { DiskReason, type DiskError, type DiskVersion } from "../entity/disk.entity"
 import { Disk } from "./disk.adapter"
+import { RefusalOf } from "./refusal.suite.adapter"
 
 const byte = (text: string) => new TextEncoder().encode(text)
 
@@ -71,7 +72,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
           [JoinPath(directory, "none"), DiskReason.NOT_FOUND],
           [saved.path, DiskReason.UNSAFE]
         ] as const) {
-          expect((yield* Effect.flip(disk.child(path))).reason).toBe(reason)
+          expect((yield* RefusalOf(disk.child(path))).reason).toBe(reason)
         }
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
@@ -88,14 +89,14 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
         const disk = yield* Disk
         const directory = yield* disk.temporary
         yield* save(directory, "a", "old")
-        expect((yield* Effect.flip(save(directory, "a", "new"))).reason).toBe(DiskReason.EXISTS)
+        expect((yield* RefusalOf(save(directory, "a", "new"))).reason).toBe(DiskReason.EXISTS)
         const [old] = yield* disk.exist(directory, ["a"])
         if (!old) return yield* Effect.die("The file is not there.")
         yield* save(directory, "a", "newer", { replace: old })
         // That permission was for the old file only.
-        expect((yield* Effect.flip(save(directory, "a", "newest", { replace: old }))).reason).toBe(DiskReason.EXISTS)
+        expect((yield* RefusalOf(save(directory, "a", "newest", { replace: old }))).reason).toBe(DiskReason.EXISTS)
         yield* save(directory, "gone", "new", { replace: old })
-        expect((yield* Effect.flip(save(directory, "b", "short", { size: 9 }))).reason).toBe(DiskReason.BYTE_COUNT)
+        expect((yield* RefusalOf(save(directory, "b", "short", { size: 9 }))).reason).toBe(DiskReason.BYTE_COUNT)
         expect((yield* disk.exist(directory, ["a", "b", "gone"])).map((file) => file.name)).toEqual(["a", "gone"])
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
@@ -112,10 +113,10 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
             Stream.concat(Stream.make(byte("ne")), Stream.fromEffect(Effect.as(happen, byte("w"))))
           )
         const edit = save(directory, "a", "edited", { replace: approved })
-        expect((yield* Effect.flip(during("a", approved, edit))).reason).toBe(DiskReason.EXISTS)
+        expect((yield* RefusalOf(during("a", approved, edit))).reason).toBe(DiskReason.EXISTS)
         const add = save(directory, "b", "added")
-        expect((yield* Effect.flip(during("b", null, add))).reason).toBe(DiskReason.EXISTS)
-        expect((yield* Effect.flip(during("c", approved, disk.makeFolder(directory, "c")))).reason).toBe(
+        expect((yield* RefusalOf(during("b", null, add))).reason).toBe(DiskReason.EXISTS)
+        expect((yield* RefusalOf(during("c", approved, disk.makeFolder(directory, "c")))).reason).toBe(
           DiskReason.EXISTS
         )
         const left = yield* Stream.runCollect(disk.walk(directory))
@@ -132,9 +133,9 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
         const disk = yield* Disk
         const directory = yield* disk.temporary
         for (const bad of ["../a", "/a", "a/../../b", "a\0"]) {
-          expect((yield* Effect.flip(save(directory, bad, ""))).reason).toBe(DiskReason.UNSAFE)
+          expect((yield* RefusalOf(save(directory, bad, ""))).reason).toBe(DiskReason.UNSAFE)
         }
-        const absent = yield* Effect.flip(Stream.runDrain(disk.walk(JoinPath(directory, "none"))))
+        const absent = yield* RefusalOf(Stream.runDrain(disk.walk(JoinPath(directory, "none"))))
         expect(absent.reason).toBe(DiskReason.NOT_FOUND)
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
@@ -158,7 +159,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
           [first, "z"]
         ] as const) {
           const reason = from === second ? DiskReason.EXISTS : DiskReason.NOT_FOUND
-          expect((yield* Effect.flip(disk.move(from, { directory: kept, name }))).reason).toBe(reason)
+          expect((yield* RefusalOf(disk.move(from, { directory: kept, name }))).reason).toBe(reason)
         }
         yield* disk.makeFolder(directory, "pack")
         yield* save(directory, "pack/one", "1")
@@ -168,8 +169,8 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
         const pack = (yield* top).find(({ name }) => name.endsWith("/pack"))
         if (!pack) return yield* Effect.die("The folder is not there.")
         // A folder with something in it never goes, and moves as a whole.
-        expect((yield* Effect.flip(disk.remove(pack))).reason).toBe(DiskReason.EXISTS)
-        expect((yield* Effect.flip(disk.move(pack, { directory: kept, name: "a" }))).reason).toBe(DiskReason.EXISTS)
+        expect((yield* RefusalOf(disk.remove(pack))).reason).toBe(DiskReason.EXISTS)
+        expect((yield* RefusalOf(disk.move(pack, { directory: kept, name: "a" }))).reason).toBe(DiskReason.EXISTS)
         yield* disk.move(pack, { directory: kept, name: "pack" })
         expect((yield* disk.exist(kept, ["a", "pack", "pack/one"])).map(({ size }) => size)).toEqual([3, 0, 1])
 
@@ -177,7 +178,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
         const [moved] = yield* disk.exist(kept, ["a"])
         if (!moved) return yield* Effect.die("The file is not there.")
         yield* save(kept, "a", "newer", { replace: moved })
-        expect((yield* Effect.flip(disk.remove(moved))).reason).toBe(DiskReason.CHANGED)
+        expect((yield* RefusalOf(disk.remove(moved))).reason).toBe(DiskReason.CHANGED)
         yield* disk.remove(second)
         yield* disk.remove(second)
         expect((yield* top).map(({ name }) => name.split("/").at(-1))).toEqual(["c", "empty", "kept"])
@@ -212,7 +213,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
         for (const one of awkward) {
           const fitted = disk.fit(one)
           expect(fitted === one, one).toBe(host === HostName.POSIX)
-          if (fitted !== one) expect((yield* Effect.flip(save(directory, one, "1"))).reason).toBe(DiskReason.UNSAFE)
+          if (fitted !== one) expect((yield* RefusalOf(save(directory, one, "1"))).reason).toBe(DiskReason.UNSAFE)
           yield* save(directory, fitted, "1")
         }
         const file = yield* Stream.runCollect(disk.walk(directory))
@@ -232,7 +233,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
             save(path, "a", ""),
             disk.makeFolder(path, "a")
           ]) {
-            expect((yield* Effect.flip(refused)).reason, path).toBe(DiskReason.UNSAFE)
+            expect((yield* RefusalOf(refused)).reason, path).toBe(DiskReason.UNSAFE)
           }
         }
       }).pipe(Effect.provide(layer))

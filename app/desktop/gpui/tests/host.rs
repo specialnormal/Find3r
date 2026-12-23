@@ -279,6 +279,30 @@ fn the_key_that_copies_dragged_rows_is_the_one_people_know(cx: &mut TestAppConte
     }
 }
 
+/// The window shows what the helper calls an upload. The scripted one must know a name in either system's path, or
+/// every other test of an upload is about something no person sees.
+#[gpui::test]
+fn an_upload_is_called_by_its_name_and_not_by_its_path(cx: &mut TestAppContext) {
+    for path in [
+        "/Users/me/สวัสดี note.txt",
+        r"C:\Users\RUNNER~1\me\สวัสดี note.txt",
+        r"\\nas\me\สวัสดี note.txt",
+    ] {
+        let mut stage = Stage::photo_on(Host::Windows, cx);
+        let count = stage.read(|finder| finder.pane().listing.count());
+        stage
+            .finder
+            .update(stage.cx, |finder, cx| finder.upload(vec![path.into()], cx));
+        stage.until("the uploaded file", |finder| {
+            finder.pane().listing.count() == count + 1
+        });
+        let label = stage.read(|finder| finder.board.job()[0].label.clone());
+        assert_eq!(label, "สวัสดี note.txt", "{path}");
+        assert!(stage.name().contains(&label), "{path}");
+    }
+}
+
+/// The scripted helper writes every path with `/`, also on Windows.
 #[gpui::test]
 fn a_file_is_opened_by_the_path_its_system_writes(cx: &mut TestAppContext) {
     for host in BOTH {

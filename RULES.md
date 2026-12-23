@@ -497,6 +497,9 @@ them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/f
 `bun run test:live` runs unchanged on macOS and Windows. What differs is in [`stage.bun.ts`](cmd/stage.bun.ts), and a
 test asks the privacy judge rather than mode bits. [`helper.bun.test.ts`](cmd/helper.bun.test.ts) compiles the desktop
 helper and downloads names with it that Windows cannot hold, because a compiled program loads its libraries differently.
+Only on GitHub's Windows machine it also lets the helper make its key in the Credential Manager: the helper knows no
+other item than the app's own, which opens real credentials on a person's computer. The shared suites take an expected
+error with `RefusalOf`, since `Effect.flip` reports a success as "Unknown error: undefined".
 
 Two checks are too slow or need an account, so a person runs them:
 

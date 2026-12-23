@@ -3,6 +3,7 @@ import { Effect, Option, type Layer } from "effect"
 import { describe } from "vitest"
 
 import { File, FileReason } from "./file.adapter"
+import { RefusalOf } from "./refusal.suite.adapter"
 
 /** What every `File` implementation must do. The layer must start on an empty data directory. */
 export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
@@ -33,7 +34,7 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
       Effect.gen(function* () {
         const file = yield* File
         yield* file.create("master.key", "first")
-        expect((yield* Effect.flip(file.create("master.key", "second"))).reason).toBe(FileReason.EXISTS)
+        expect((yield* RefusalOf(file.create("master.key", "second"))).reason).toBe(FileReason.EXISTS)
         expect(yield* file.read("master.key")).toEqual(Option.some("first"))
       }).pipe(Effect.provide(layer))
     )
@@ -42,8 +43,8 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
       Effect.gen(function* () {
         const file = yield* File
         for (const bad of ["../a", "/etc/passwd", "a/../../b", "", "a//b"]) {
-          expect((yield* Effect.flip(file.read(bad))).reason).toBe(FileReason.NAME)
-          expect((yield* Effect.flip(file.write(bad, ""))).reason).toBe(FileReason.NAME)
+          expect((yield* RefusalOf(file.read(bad))).reason).toBe(FileReason.NAME)
+          expect((yield* RefusalOf(file.write(bad, ""))).reason).toBe(FileReason.NAME)
         }
       }).pipe(Effect.provide(layer))
     )
@@ -54,7 +55,7 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* file.lock
-            expect((yield* Effect.flip(Effect.scoped(file.lock))).reason).toBe(FileReason.LOCKED)
+            expect((yield* RefusalOf(Effect.scoped(file.lock))).reason).toBe(FileReason.LOCKED)
           })
         )
         yield* Effect.scoped(file.lock)
