@@ -1,6 +1,6 @@
 # Find3r Edge (Blood 0.0.19)
 
-<img src="deploy/icon.svg" width="128" alt="The icon of Find3r: a 3 made of three folders">
+<img src="deploy/edge-icon.png" width="128" alt="The icon of Find3r Edge">
 
 > **Edge / Pre-alpha release line (`0.3.0-edge.1`)**: A full-stack rewrite of Find3r in **Blood 0.0.19** — one pure-Blood domain contract (`shared/`), one Clean Architecture core (`server/`), a single-process native Metal GPU desktop app (`app/desktop/` using `pkg/ui`), and a native HTTP server (`app/server/` using `pkg/http`).
 >

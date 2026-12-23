@@ -3,6 +3,8 @@ name: Edge Prerelease
 on:
   push:
     branches: [edge]
+  pull_request:
+    branches: [edge]
   workflow_dispatch:
 
 permissions:
@@ -25,8 +27,12 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
-          curl -fsSL https://get.blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          curl -fsSL https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh
+          rm -f /tmp/blood-install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install "${BLOOD_VERSION}" || true
+          "$HOME/.blood/bin/blood" toolchain default "${BLOOD_VERSION}" || true
       - name: Verify toolchain
         run: blood --version
       - name: Check and test workspace
@@ -41,8 +47,12 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
-          curl -fsSL https://get.blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          curl -fsSL https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh
+          rm -f /tmp/blood-install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install "${BLOOD_VERSION}" || true
+          "$HOME/.blood/bin/blood" toolchain default "${BLOOD_VERSION}" || true
       - name: Build, sign, and pack Find3r-Edge.app
         run: bash deploy/edge-mac.sh
       - uses: actions/upload-artifact@v4
@@ -61,8 +71,12 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
-          curl -fsSL https://get.blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          curl -fsSL https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh
+          rm -f /tmp/blood-install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" toolchain install "${BLOOD_VERSION}" || true
+          "$HOME/.blood/bin/blood" toolchain default "${BLOOD_VERSION}" || true
       - name: Build find3r-edge-server (Linux x64)
         run: |
           mkdir -p .build/linux/find3r-edge-server-${FIND3R_EDGE_VERSION}-linux-x64 .build/release
@@ -79,6 +93,7 @@ jobs:
 
   release:
     needs: [build-mac, build-linux]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
