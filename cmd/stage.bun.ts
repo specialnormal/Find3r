@@ -92,12 +92,19 @@ const Reply = Schema.fromJsonString(
   ])
 )
 
+/** So that a helper asks no password store. */
+const given = { FIND3R_MASTER_KEY: "0".repeat(64) }
+
 /** A helper over this data directory, asked over stdio one question at a time, the way the app asks it. */
-export const Helper = Effect.fnUntraced(function* (command: string[], directory: string) {
+export const Helper = Effect.fnUntraced(function* (
+  command: string[],
+  directory: string,
+  own: Readonly<Record<string, string>> = given
+) {
   const child = yield* Effect.acquireRelease(
     Effect.sync(() =>
       Bun.spawn(command, {
-        env: Environment({ FIND3R_DATA_DIR: directory, FIND3R_MASTER_KEY: "0".repeat(64) }),
+        env: Environment({ FIND3R_DATA_DIR: directory, ...own }),
         stdin: "pipe",
         stdout: "pipe",
         stderr: "ignore"

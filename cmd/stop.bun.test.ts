@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing"
 
 import { ConnectionLayer } from "@/client/adapter/connection.adapter"
 import { FinderClient, FinderClientFrom } from "@/client/adapter/finder.adapter"
+import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
 import { JobReason } from "@/shared/config/error.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { HttpRoute } from "@/shared/config/transfer.config"
@@ -99,7 +100,7 @@ it.effect(
       yield* Fiber.interrupt(creating)
 
       const second = yield* running(directory)
-      const refused = yield* Effect.flip((yield* second.rpc).FolderCreate(folder))
+      const refused = yield* RefusalOf((yield* second.rpc).FolderCreate(folder))
       expect(refused).toMatchObject({ _tag: "JobRejected", reason: JobReason.RESERVED })
       // Real processes need real time.
     }).pipe(TestClock.withLive),

@@ -18,6 +18,7 @@ import { KeySuite } from "@/server/adapter/key.suite.adapter"
 import { Privacy, PrivacyCode, PrivacyError, PrivacyKind } from "@/server/adapter/privacy.adapter"
 import { PrivacyBunLayer } from "@/server/adapter/privacy.bun.adapter"
 import { PrivacySuite } from "@/server/adapter/privacy.suite.adapter"
+import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
 import { DiskReason } from "@/server/entity/disk.entity"
 import { DataFolder, DataPath, KeySourceName } from "@/shared/config/app.config"
 
@@ -140,10 +141,22 @@ it.effect("does not start over a lock file that it may not write", () =>
   Effect.gen(function* () {
     const directory = yield* Folder
     const path = join(directory, DataPath.LOCK)
-    yield* Effect.promise(() => fs.writeFile(path, "", { mode: 0o400 }))
-    if (process.getuid?.() === 0) return
     const lock = Effect.flatMap(File, (file) => file.lock).pipe(Effect.scoped, Effect.provide(FileBunFrom(directory)))
-    expect(yield* Effect.flip(lock)).toMatchObject({ reason: FileReason.WRITE, name: DataPath.LOCK })
+    // Read-only and open to others, as from a backup. It is made private like everything else, and with that writable.
+    yield* Effect.promise(() => fs.writeFile(path, ""))
+    yield* Effect.promise(() => fs.chmod(path, 0o444))
+    yield* lock
+    expect([yield* IsPrivate(path), yield* IsWritable(path)]).toEqual([true, true])
+
+    // Private already, so nothing touches it. No mode keeps the superuser out.
+    if (process.getuid?.() === 0) return
+    yield* Effect.promise(() => fs.chmod(path, 0o400))
+    const code = IsWindows ? "EPERM" : "EACCES"
+    expect(yield* RefusalOf(lock)).toMatchObject({
+      reason: FileReason.WRITE,
+      name: DataPath.LOCK,
+      detail: `Cannot write ${DataPath.LOCK}: ${code}`
+    })
     // It starts once the file is writable, so the failure has left nothing behind.
     yield* Effect.promise(() => fs.chmod(path, 0o600))
     yield* lock
@@ -215,7 +228,7 @@ it.effect("stores no key on a disk that cannot keep others out", () =>
       )
     ).pipe(Layer.provide(PrivacyBunLayer))
     const key = KeyBunFrom({ ...none, keychain: false }).pipe(Layer.provide(FileFrom(directory)), Layer.provide(open))
-    const error = yield* Effect.flip(
+    const error = yield* RefusalOf(
       Effect.flatMap(KeySource, (source) => source.create(KeySourceName.DATA_FILE)).pipe(Effect.provide(key))
     )
     expect(error.reason).toBe(KeyReason.UNAVAILABLE)
@@ -243,7 +256,7 @@ it.effect("replaces a file that another program has open for a moment, and gives
     const last = yield* Effect.exit(disk.save({ directory, name: "a", size: 4, replace: next }, text("last")))
     expect(yield* Effect.promise(() => fs.readFile(path, "utf8"))).toBe(IsWindows ? "next" : "last")
     expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual(["a"])
-    if (IsWindows) expect(yield* Effect.flip(last)).toMatchObject({ reason: DiskReason.DENIED })
+    if (IsWindows) expect(yield* RefusalOf(last)).toMatchObject({ reason: DiskReason.DENIED })
     // Reading on is no concern of the one who replaced it.
     expect(yield* Effect.promise(() => holder.readFile("utf8"))).toBe("next")
   }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
@@ -260,10 +273,10 @@ it.effect("follows no link while it reads, walks or saves", () =>
     })
     const link = { ...mine, path: join(directory, "file") }
     const read = Stream.runDrain(disk.read(link, { start: 0, end: 0 }))
-    expect((yield* Effect.flip(read)).reason).toBe(DiskReason.UNSAFE)
+    expect((yield* RefusalOf(read)).reason).toBe(DiskReason.UNSAFE)
     expect((yield* Stream.runCollect(disk.walk(directory))).map(({ folder }) => folder)).toEqual([true])
     const out = disk.save({ directory, name: "folder/a", size: 1, replace: null }, text("1"))
-    expect((yield* Effect.flip(out)).reason).toBe(DiskReason.UNSAFE)
+    expect((yield* RefusalOf(out)).reason).toBe(DiskReason.UNSAFE)
     // A link is moved as the link it is, whatever it leads to.
     for (const file of yield* disk.child(directory)) {
       yield* disk.move(file, { directory, name: `kept-${file.name}` })

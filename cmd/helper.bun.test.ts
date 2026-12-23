@@ -5,6 +5,7 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
 
+import { AppConfig, DataPath } from "@/shared/config/app.config"
 import { JobNotice, JobState } from "@/shared/config/job.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { Job, PlanEvent } from "@/shared/dto/job.dto"
@@ -60,3 +61,30 @@ it.effect(
     }).pipe(TestClock.withLive),
   120_000
 )
+
+// The helper knows only the app's own item. On a person's computer that one opens real credentials, so this runs only
+// on a machine that is thrown away afterwards.
+if (IsWindows && process.env["GITHUB_ACTIONS"] === "true") {
+  it.effect(
+    "the compiled helper keeps its key in the Credential Manager, and finds it again",
+    () =>
+      Effect.gen(function* () {
+        const item = { service: AppConfig.KEYCHAIN_SERVICE, name: AppConfig.KEYCHAIN_NAME }
+        const key = Effect.promise(() => Bun.secrets.get(item))
+        expect((yield* key) === null, "no key is there before").toBe(true)
+        yield* Effect.addFinalizer(() => Effect.promise(() => Bun.secrets.delete(item)))
+        const [command, data] = [yield* compiled, yield* Folder]
+        const start = Effect.gen(function* () {
+          const { ask } = yield* Helper([command], data, {})
+          const status = yield* Schema.decodeUnknownEffect(AppStatus)((yield* ask("AppStatus", null)).value)
+          expect(status).toMatchObject({ keySource: "keychain", warning: [] })
+          return yield* key
+        }).pipe(Effect.scoped)
+        const first = yield* start
+        // Compared here, so that a failure prints no key.
+        expect(first !== null && (yield* start) === first, "the key is there and stays").toBe(true)
+        expect(yield* Effect.promise(() => fs.readdir(data))).not.toContain(DataPath.MASTER_KEY)
+      }).pipe(TestClock.withLive),
+    120_000
+  )
+}
