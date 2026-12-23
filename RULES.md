@@ -395,7 +395,7 @@ and takes nothing over from the folder above.
   folder above is only as closed as that one. Closing something therefore protects its list and takes it back from any
   other owner. What apps put into our folders inherits from them and is not judged.
 - **On Windows a `master.key` that is not private is refused, a link too.** It is judged and read through one handle, or
-  somebody could exchange it in between. macOS and Linux read it all the same and only warn, as above: there a link is how
+  somebody could exchange it in between. It is read to its end, so nothing behind a key goes unseen. macOS and Linux read it all the same and only warn, as above: there a link is how
   containers hand over a secret. Since a link was passed over in silence, they now warn when others can read its target.
 - **Files and folders are made with their list, not closed afterwards**, since a moment is enough to open a file. The
   content follows only after the check. A disk without owners, such as exFAT, accepts the list and ignores it, so what
@@ -457,7 +457,12 @@ systems are tested on any machine.
 - **Windows moves nothing over a file that is open or read-only.** A virus scanner opens every new file for a moment, so
   a refused move is tried again for about a second, and the file is compared with what the user saw before each try. A
   file that stays open is `denied`. The wait uses the real clock, because the live suites run on a test clock, on which
-  it would never end. A read-only file is unlocked first, and locked again if the move fails.
+  it would never end.
+- **A read-only file is unlocked before a move over it, and locked again if the move fails**
+  ([`LockMark`](server/adapter/lock-mark.adapter.ts)). `chmod` goes by name and could lock a file that has just taken it,
+  so on Windows the mark is changed through a handle, and only after the same handle has shown that it is still that
+  file. One handle cannot stay open over the move: Windows moves nothing over a file with an open handle, whatever that
+  handle shares. If another program moves the file away in that moment, it stays writable.
 - **Neither system moves a folder onto one that is there.** macOS replaces an empty one, so a folder of ours claims the
   name first. Windows never replaces one, so the claim itself would be in the way.
 - **A link is recognised before a file is opened.** Windows has no `O_NOFOLLOW`, and a junction needs no rights to make.

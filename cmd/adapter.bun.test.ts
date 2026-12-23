@@ -1,3 +1,4 @@
+import { dlopen } from "bun:ffi"
 import fs from "node:fs/promises"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
@@ -9,7 +10,7 @@ import { vi } from "vitest"
 import { Disk } from "@/server/adapter/disk.adapter"
 import { DiskBunLayer } from "@/server/adapter/disk.bun.adapter"
 import { DiskSuite } from "@/server/adapter/disk.suite.adapter"
-import { PlaceOver } from "@/server/adapter/durable.bun.adapter"
+import { CodeOf, PlaceOver, PlaceOverFrom } from "@/server/adapter/durable.bun.adapter"
 import { File, FileReason } from "@/server/adapter/file.adapter"
 import { FileBunFrom, FileFrom } from "@/server/adapter/file.bun.adapter"
 import { FileSuite } from "@/server/adapter/file.suite.adapter"
@@ -17,10 +18,12 @@ import { HostBun } from "@/server/adapter/host.bun.adapter"
 import { KeyReason, KeySource } from "@/server/adapter/key.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
 import { KeySuite } from "@/server/adapter/key.suite.adapter"
+import type { LockMark } from "@/server/adapter/lock-mark.adapter"
 import { Privacy, PrivacyCode, PrivacyError, PrivacyKind } from "@/server/adapter/privacy.adapter"
 import { PrivacyBunLayer } from "@/server/adapter/privacy.bun.adapter"
 import { PrivacySuite } from "@/server/adapter/privacy.suite.adapter"
 import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
+import { WindowsMark } from "@/server/adapter/windows.bun.adapter"
 import { DiskReason } from "@/server/entity/disk.entity"
 import { DataFolder, DataPath, KeySourceName } from "@/shared/config/app.config"
 
@@ -284,32 +287,97 @@ it.effect("adds to a private journal, also when it vanishes right before", () =>
   }).pipe(Effect.scoped)
 )
 
-it.effect("locks a file again that it could not replace, but no other that came meanwhile", () =>
+/** Does through a handle of Node what `WindowsMark` does, so that every system checks what surrounds it. */
+const withHandle = async <A>(path: string, work: (handle: fs.FileHandle, id: string) => Promise<A>) => {
+  const handle = await fs.open(path, "r")
+  try {
+    const { dev, ino } = await handle.stat({ bigint: true })
+    return await work(handle, `${dev} ${ino}`)
+  } finally {
+    await handle.close()
+  }
+}
+const lockMark: LockMark = IsWindows
+  ? WindowsMark
+  : {
+      take: (path) =>
+        withHandle(path, async (handle, id) => {
+          await handle.chmod(0o600)
+          return id
+        }),
+      restore: (path, id) =>
+        withHandle(path, async (handle, now) => {
+          if (now === id) await handle.chmod(0o400)
+        })
+    }
+
+it.effect("locks a file again that it could not replace, but never another that took its name", () =>
   Effect.gen(function* () {
     const directory = yield* Folder
     const [path, temporary] = [join(directory, "a"), join(directory, "new")]
-    // Windows looks once more after it has unlocked the file.
-    const last = IsWindows ? 2 : 1
-    for (const isOther of [false, true]) {
+    /** Another program gives the name to a file of its own at one of these moments, or never. */
+    const Moment = { NEVER: "never", TAKE: "take", CHECK: "check", RESTORE: "restore" } as const
+    for (const moment of Object.values(Moment)) {
       yield* Effect.promise(async () => {
         await fs.writeFile(temporary, "new")
         await fs.writeFile(path, "old")
         await fs.chmod(path, 0o400)
+        const arrive = async (now: string, mode: number) => {
+          if (now !== moment) return
+          // The first one stays under another name, so that its number is not given again.
+          const kept = join(directory, `kept-${moment}`)
+          await fs.rename(path, kept)
+          await fs.chmod(kept, 0o600)
+          await fs.writeFile(path, "other")
+          await fs.chmod(path, mode)
+        }
         let look = 0
-        const placed = PlaceOver(temporary, path, async () => {
-          if (++look < last) return
-          if (isOther) {
-            // The first one stays under another name, so that its number is not given again.
-            await fs.rename(path, join(directory, "kept"))
-            await fs.writeFile(path, "other")
+        const place = PlaceOverFrom({
+          take: async (at) => {
+            await arrive(Moment.TAKE, 0o400)
+            return await lockMark.take(at)
+          },
+          restore: async (at, id) => {
+            await arrive(Moment.RESTORE, 0o600)
+            await lockMark.restore(at, id)
           }
+        })
+        // It looks once before it takes the mark away, and again before it moves.
+        const placed = place(temporary, path, async () => {
+          if (++look < 2) return
+          await arrive(Moment.CHECK, 0o600)
           throw new Error("changed")
         })
         await expect(placed).rejects.toThrow("changed")
       })
-      expect(yield* IsWritable(path)).toBe(isOther)
-      if (!isOther) yield* Effect.promise(() => fs.chmod(path, 0o600))
+      expect(yield* Effect.promise(() => fs.readFile(path, "utf8"))).toBe(moment === Moment.NEVER ? "old" : "other")
+      // Each is as it was, or as the other program made it.
+      expect(yield* IsWritable(path), moment).toBe(moment === Moment.CHECK || moment === Moment.RESTORE)
+      yield* Effect.promise(() => fs.chmod(path, 0o600))
     }
+    yield* Effect.promise(async () => {
+      await fs.chmod(path, 0o400)
+      await PlaceOver(temporary, path)
+    })
+    expect(yield* Effect.promise(() => fs.readFile(path, "utf8"))).toBe("new")
+    expect(yield* IsWritable(path)).toBe(true)
+  }).pipe(Effect.scoped)
+)
+
+it.effect("reads a key file to its end, and takes nothing for a key that has more behind it", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const path = join(directory, DataPath.MASTER_KEY)
+    const file = FileBunFrom(directory)
+    const read = Effect.gen(function* () {
+      yield* (yield* File).lock
+      return Option.isSome(yield* (yield* KeySource).read(KeySourceName.DATA_FILE))
+    }).pipe(Effect.scoped, Effect.provide(KeyBunFrom({ ...none, keychain: false }).pipe(Layer.provideMerge(file))))
+    const padded = `${"ab".repeat(32)}${"\n".repeat(10_000)}`
+    yield* Effect.promise(() => fs.writeFile(path, padded))
+    expect(yield* read).toBe(true)
+    yield* Effect.promise(() => fs.writeFile(path, `${padded}x`))
+    expect(yield* RefusalOf(read)).toMatchObject({ reason: KeyReason.INVALID, source: KeySourceName.DATA_FILE })
   }).pipe(Effect.scoped)
 )
 
@@ -445,6 +513,35 @@ if (IsWindows) {
         }
       }
     }).pipe(Effect.scoped, Effect.provide(PrivacyBunLayer))
+  )
+
+  // This is why `PlaceOver` closes its handle first. Should it fail one day, the handle can stay open over the move.
+  it.effect("moves nothing over a file while a handle is open that could only change its marks", () =>
+    Effect.gen(function* () {
+      const directory = yield* Folder
+      const [path, temporary] = [join(directory, "a"), join(directory, "new")]
+      yield* Effect.promise(async () => {
+        await fs.writeFile(path, "old")
+        await fs.writeFile(temporary, "new")
+      })
+      const kernel = dlopen("kernel32.dll", {
+        CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "u64"], returns: "u64" },
+        CloseHandle: { args: ["u64"], returns: "i32" }
+      }).symbols
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          // FILE_WRITE_ATTRIBUTES, shared for reading, writing and deleting, OPEN_EXISTING
+          yield* Effect.acquireRelease(
+            Effect.sync(() => kernel.CreateFileW(Buffer.from(`${path}\0`, "utf16le"), 0x100, 7, null, 3, 0, 0)),
+            (handle) => Effect.sync(() => kernel.CloseHandle(handle))
+          )
+          const moved = yield* Effect.promise(() => fs.rename(temporary, path).then(() => "moved", CodeOf))
+          expect(moved).toMatch(/^(?:EPERM|EACCES|EBUSY)$/)
+        })
+      )
+      yield* Effect.promise(() => fs.rename(temporary, path))
+      expect(yield* Effect.promise(() => fs.readFile(path, "utf8"))).toBe("new")
+    }).pipe(Effect.scoped)
   )
 
   it.effect("another program of Windows sees the same access list", () =>

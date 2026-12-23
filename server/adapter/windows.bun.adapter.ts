@@ -2,22 +2,24 @@ import { dlopen } from "bun:ffi"
 import fs from "node:fs/promises"
 
 import { AccessListOf, AdministratorId, IsClosedList, IsTrustedOwner, LongPath } from "./access-list.adapter"
+import { FactOf, FactSize, MarkedAttribute, type LockMark } from "./lock-mark.adapter"
 import { PrivacyCode, PrivacyKind } from "./privacy.adapter"
 
 /**
- * Access lists through `advapi32`, for what neither Bun nor Node offers. Every call and its types were measured on
+ * Access lists and file handles, for what neither Bun nor Node offers. Every call and its types were measured on
  * Windows Server 2025 with Bun 1.5.0, and `Get-Acl` saw the same lists. Handles and addresses are numbers of 64 bits.
  */
 
-const Access = { GENERIC_READ: 0x8000_0000, GENERIC_WRITE: 0x4000_0000 } as const
+const Access = { GENERIC_READ: 0x8000_0000, GENERIC_WRITE: 0x4000_0000, READ_MARK: 0x80, WRITE_MARK: 0x100 } as const
 const Information = { OWNER: 1, DACL: 4, PROTECTED: 0x8000_0000 } as const
 const Token = { QUERY: 8, USER: 1, GROUP: 2 } as const
-/** To read a file while others have it open, and a link rather than what it leads to. */
+/** To use a file while others have it open, and a link rather than what it leads to. */
 const Share = { READ: 1, WRITE: 2, DELETE: 4 } as const
 const OpenLink = 0x0020_0000
-const Attribute = { FOLDER: 0x10, LINK: 0x400 } as const
-/** More than any key in text form. */
-const SecretSize = 4_096
+/** One read. Any key in text form is shorter. */
+const PartSize = 4_096
+/** FILE_BASIC_INFO: four times, of which zero changes none, and the attributes. */
+const Basic = { CLASS: 0, SIZE: 40, ATTRIBUTE: 32 } as const
 const Revision = 1
 const FileObject = 1
 const CreateNew = 1
@@ -62,6 +64,7 @@ const open = () => {
     CreateDirectoryW: { args: ["ptr", "ptr"], returns: "i32" },
     CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "u64"], returns: "u64" },
     GetFileInformationByHandle: { args: ["u64", "ptr"], returns: "i32" },
+    SetFileInformationByHandle: { args: ["u64", "i32", "ptr", "u32"], returns: "i32" },
     ReadFile: { args: ["u64", "ptr", "u32", "ptr", "ptr"], returns: "i32" }
   }).symbols
 
@@ -146,31 +149,58 @@ const open = () => {
       ),
       (at) => print(at, wanted)
     )
+  /** Works with what has this name now, a link itself included, and says what it is. */
+  const withFile = <A>(path: string, access: number, work: (handle: bigint, fact: ReturnType<typeof FactOf>) => A) => {
+    const share = Share.READ | Share.WRITE | Share.DELETE
+    const handle = kernel.CreateFileW(wide(LongPath(path)), access, share, null, OpenExisting, OpenLink, 0)
+    if (handle === InvalidHandle) throw refuse(kernel.GetLastError())
+    try {
+      const data = Buffer.alloc(FactSize)
+      must(kernel.GetFileInformationByHandle(handle, data))
+      return work(handle, FactOf(data))
+    } finally {
+      kernel.CloseHandle(handle)
+    }
+  }
+  /** Everything up to the end, so nothing behind a key stays unseen. */
+  const contentOf = (handle: bigint) => {
+    const part: Buffer[] = []
+    for (;;) {
+      const [room, count] = [Buffer.alloc(PartSize), Buffer.alloc(4)]
+      must(kernel.ReadFile(handle, room, room.length, count, null))
+      if (count.readUInt32LE() === 0) return Buffer.concat(part).toString("utf8")
+      part.push(room.subarray(0, count.readUInt32LE()))
+    }
+  }
+  const setMark = (handle: bigint, attribute: number, isLocked: boolean) => {
+    const data = Buffer.alloc(Basic.SIZE)
+    data.writeUInt32LE(MarkedAttribute(attribute, isLocked), Basic.ATTRIBUTE)
+    must(kernel.SetFileInformationByHandle(handle, Basic.CLASS, data, data.length))
+  }
   return {
     user,
     isClosed: (path: string) => IsClosedList(listOf(path), name, isAdministrator),
     /** Judges and reads through one handle, so nobody can exchange the file in between. */
-    read: (path: string) => {
-      const share = Share.READ | Share.WRITE | Share.DELETE
-      const at = wide(LongPath(path))
-      const handle = kernel.CreateFileW(at, Access.GENERIC_READ, share, null, OpenExisting, OpenLink, 0)
-      if (handle === InvalidHandle) throw refuse(kernel.GetLastError())
-      try {
-        const about = Buffer.alloc(52)
-        must(kernel.GetFileInformationByHandle(handle, about))
-        if ((about.readUInt32LE() & (Attribute.LINK | Attribute.FOLDER)) !== 0) throw failure(PrivacyCode.LINK)
+    read: (path: string) =>
+      withFile(path, Access.GENERIC_READ, (handle, { isFile }) => {
+        if (!isFile) throw failure(PrivacyCode.LINK)
         const list = using(
           address((out) => zero(advapi.GetSecurityInfo(handle, FileObject, wanted, null, null, null, null, out))),
           (security) => print(security, wanted)
         )
         if (!IsClosedList(list, name, isAdministrator)) throw failure(PrivacyCode.OPEN)
-        const [content, count] = [Buffer.alloc(SecretSize), Buffer.alloc(4)]
-        must(kernel.ReadFile(handle, content, content.length, count, null))
-        return content.toString("utf8", 0, count.readUInt32LE())
-      } finally {
-        kernel.CloseHandle(handle)
-      }
-    },
+        return contentOf(handle)
+      }),
+    takeMark: (path: string) =>
+      withFile(path, Access.READ_MARK | Access.WRITE_MARK, (handle, { attribute, id, isFile, isLocked }) => {
+        if (!isFile || !isLocked) return
+        setMark(handle, attribute, false)
+        return id
+      }),
+    restoreMark: (path: string, known: string) =>
+      withFile(path, Access.READ_MARK | Access.WRITE_MARK, (handle, { attribute, id }) => {
+        if (id === known) setMark(handle, attribute, true)
+      }),
     create: (path: string, kind: PrivacyKind) =>
       using(parse(AccessListOf(kind, user)), (security) => {
         const [at, option] = [wide(LongPath(path)), attribute(security)]
@@ -227,3 +257,9 @@ export const WindowsAccess = {
   },
   user: () => own().user
 } as const
+
+/** For `durable.bun.adapter.ts`. */
+export const WindowsMark: LockMark = {
+  take: async (path) => own().takeMark(path),
+  restore: async (path, id) => own().restoreMark(path, id)
+}

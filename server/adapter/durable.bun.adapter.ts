@@ -7,6 +7,8 @@ import { HostName } from "@/shared/config/host.config"
 
 import { PartialPrefix } from "../entity/disk.entity"
 import { HostBun } from "./host.bun.adapter"
+import type { LockMark } from "./lock-mark.adapter"
+import { WindowsMark } from "./windows.bun.adapter"
 
 /**
  * Promise-based steps shared by the private data directory and the user's disk. Adapters wrap them in Effects.
@@ -90,29 +92,29 @@ export const WhileShared = async <A>(work: () => Promise<A>): Promise<A> => {
 
 /**
  * Gives a finished file the name of another one, which goes. `check` runs right before each try and stops it by
- * throwing, since the file may have changed while the last try waited.
+ * throwing, since the file may have changed while the last try waited. `mark` is for a system that replaces no read-only
+ * file. Elsewhere the folder alone decides.
  */
-export const PlaceOver = async (temporary: string, path: string, check: () => Promise<unknown> = async () => {}) => {
-  const place = () =>
-    WhileShared(async () => {
-      await check()
-      await fs.rename(temporary, path)
-    })
-  // Windows replaces no read-only file. Elsewhere the folder alone decides.
-  const look = () => fs.lstat(path, { bigint: true }).catch(() => undefined)
-  const old = isWindows ? await look() : undefined
-  if (!old?.isFile() || (old.mode & 0o200n) !== 0n) return await place()
-  await check()
-  await fs.chmod(path, 0o600)
-  try {
-    await place()
-  } catch (error) {
-    // Another file may have come meanwhile, and nobody asked to lock that one.
-    const now = await look()
-    if (now?.ino === old.ino && now.dev === old.dev) await fs.chmod(path, LockedMode).catch(() => undefined)
-    throw error
+export const PlaceOverFrom =
+  (mark?: LockMark) =>
+  async (temporary: string, path: string, check: () => Promise<unknown> = async () => {}) => {
+    const place = () =>
+      WhileShared(async () => {
+        await check()
+        await fs.rename(temporary, path)
+      })
+    const old = mark ? await fs.lstat(path).catch(() => undefined) : undefined
+    if (!mark || !old?.isFile() || (old.mode & 0o200) !== 0) return await place()
+    await check()
+    const id = await mark.take(path)
+    try {
+      await place()
+    } catch (error) {
+      if (id !== undefined) await mark.restore(path, id).catch(() => undefined)
+      throw error
+    }
   }
-}
+export const PlaceOver = PlaceOverFrom(isWindows ? WindowsMark : undefined)
 
 // The last one is how Windows says it of a disk without them.
 const linkUnsupported = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK", "EISDIR"])
