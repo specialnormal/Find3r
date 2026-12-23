@@ -57,6 +57,13 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
 
+    it.effect("tells how much is free", () =>
+      Effect.gen(function* () {
+        const disk = yield* Disk
+        expect(yield* disk.free(yield* disk.temporary)).toBeGreaterThan(0)
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    )
+
     it.effect("never replaces without permission and leaves nothing after a short body", () =>
       Effect.gen(function* () {
         const disk = yield* Disk

@@ -29,6 +29,8 @@ export interface GiftRepositoryInterface {
     size: number,
     body: Stream.Stream<Uint8Array, E, R>
   ) => Effect.Effect<Gift, DiskError | StateError | E, R>
+  /** Bytes free where gifts are written. */
+  readonly free: Effect.Effect<number, DiskError>
   /** Every gift, those of earlier runs included. */
   readonly list: Effect.Effect<ReadonlyArray<string>, DiskError | StateError>
   /** Those of earlier runs only. */
@@ -116,6 +118,7 @@ export const GiftFrom = (directory: string) =>
           })
           return yield* Effect.onError(write, () => Effect.ignore(undo))
         }),
+        free: disk.free(directory),
         list,
         earlier: Effect.map(list, (found) => found.filter((id) => !own.has(id))),
         clear: Effect.gen(function* () {
@@ -150,6 +153,7 @@ const absent = Effect.fail(
 /** For the web server, which has no apps to give anything to. */
 export const GiftAbsentLayer = Layer.succeed(GiftRepository, {
   create: () => absent,
+  free: absent,
   list: Effect.succeed([]),
   earlier: Effect.succeed([]),
   clear: Effect.void,

@@ -1,6 +1,9 @@
-import { Effect, Option } from "effect"
+import { Effect, Option, Semaphore, Stream, type Scope } from "effect"
 
-import { DataPath } from "@/shared/config/app.config"
+import { AppConfig, DataPath } from "@/shared/config/app.config"
+import { StateReason } from "@/shared/config/error.config"
+import { PreviewLimit } from "@/shared/config/preview.config"
+import { StateError } from "@/shared/dto/error.dto"
 
 import type { DiskFile } from "../entity/disk.entity"
 import type { GiftNote } from "../entity/gift.entity"
@@ -58,4 +61,51 @@ export const CareForGift = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => settleSome("list"))
   const { clear } = yield* GiftRepository
   yield* Effect.forkScoped(Effect.andThen(settleSome("earlier"), Effect.ignore(clear)))
+})
+
+/** Whole gigabytes, as macOS counts them. */
+const reserve = `${PreviewLimit.RESERVE_BYTE / 1_000_000_000} GB`
+
+/** Gives files to other apps, as long as the disk has room for them. */
+export const MakeGiver = Effect.gen(function* () {
+  const gift = yield* GiftRepository
+  yield* CareForGift
+  const gate = Semaphore.makeUnsafe(1)
+  /** Files on their way, each with what has not arrived. The disk does not know of that yet. */
+  const coming = new Set<{ byte: number }>()
+
+  const claim = Effect.fnUntraced(function* (name: string, size: number) {
+    // A disk that does not tell is not known to be full, and a write that does not fit fails safely.
+    const free = yield* Effect.orElseSucceed(gift.free, () => Number.POSITIVE_INFINITY)
+    const promised = Array.from(coming).reduce((sum, { byte }) => sum + byte, 0)
+    if (free - promised - size < PreviewLimit.RESERVE_BYTE) {
+      return yield* new StateError({
+        reason: StateReason.FULL,
+        detail: `“${name}” was not opened, because less than ${reserve} would stay free on this disk. Quitting ${AppConfig.NAME} deletes the files it gave to other apps, except changed ones.`
+      })
+    }
+    const own = { byte: size }
+    coming.add(own)
+    return own
+  })
+
+  return <E1, E2, R>(
+    name: string,
+    size: number,
+    read: Effect.Effect<Stream.Stream<Uint8Array, E1>, E2, R | Scope.Scope>
+  ) =>
+    Effect.acquireUseRelease(
+      gate.withPermit(claim(name, size)),
+      (own) =>
+        Effect.scoped(
+          Effect.flatMap(read, (body) =>
+            gift.create(
+              name,
+              size,
+              Stream.tap(body, ({ length }) => Effect.sync(() => void (own.byte -= length)))
+            )
+          )
+        ),
+      (own) => Effect.sync(() => coming.delete(own))
+    )
 })

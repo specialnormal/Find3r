@@ -8,14 +8,13 @@ import type { ObjectRef } from "@/shared/dto/object.dto"
 import type { PreviewRequest } from "@/shared/dto/preview.dto"
 
 import type { Call } from "../entity/call.entity"
-import type { DiskError } from "../entity/disk.entity"
+import { DiskReason, type DiskError } from "../entity/disk.entity"
 import { IsStrongEtag } from "../entity/object.entity"
-import { GiftRepository } from "../repository/gift.repository"
 import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { BoundSize, DescribePreview } from "./bound.usecase"
-import { CareForGift } from "./gift.usecase"
+import { MakeGiver } from "./gift.usecase"
 import { SafeName } from "./media.usecase"
 import { MakeMutex } from "./signal.usecase"
 
@@ -29,7 +28,8 @@ export class PreviewUsecase extends Context.Service<PreviewUsecase, PreviewUseca
   "find3r/PreviewUsecase"
 ) {}
 
-const toStateError = ({ detail }: DiskError) => new StateError({ reason: StateReason.WRITE, detail })
+const toStateError = ({ detail, reason }: DiskError) =>
+  new StateError({ reason: reason === DiskReason.FULL ? StateReason.FULL : StateReason.WRITE, detail })
 
 /** One temporary copy for previews. It has a folder of its own, so that it keeps its name. */
 interface Copy {
@@ -54,9 +54,8 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
   const remote = yield* RemoteRepository
   const object = yield* ObjectRepository
   const path = yield* PathRepository
-  const gift = yield* GiftRepository
   const scope = yield* Scope.Scope
-  yield* CareForGift
+  const give = yield* MakeGiver
   const mutex = MakeMutex<string>()
   /**
    * Copies by object address, and a cut one by its length too: whoever asks for the whole object never gets the start
@@ -152,7 +151,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     if (request.bound === PreviewBound.NONE) {
       // It belongs to the user from then on and may hold their edits, so nothing here shows it, writes to it or gives it
       // again. `gift.usecase.ts` decides what becomes of it when the program ends.
-      const { directory } = yield* Effect.scoped(Effect.flatMap(read, (body) => gift.create(name, size, body)))
+      const { directory } = yield* give(name, size, read)
       return { path: `${directory}/${name}`, preview }
     }
 

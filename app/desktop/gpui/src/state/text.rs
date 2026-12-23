@@ -59,6 +59,7 @@ pub fn typed(error: &Value) -> String {
         }
         ("JobRejected", _) => "The job cannot do that now.",
         ("UploadNotFound" | "UploadRejected", _) => "The upload could not be finished.",
+        ("StateError", "full") => "This Mac's disk is too full.",
         ("StateError", "locked") => "Another copy of Find3r is using the same data.",
         ("StateError", "key-missing" | "key-wrong" | "key-invalid" | "key-unavailable") => {
             "The key that protects your credentials is missing or wrong."

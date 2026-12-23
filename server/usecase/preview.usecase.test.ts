@@ -3,7 +3,7 @@ import { Deferred, Effect, Fiber, Latch, Layer, Redacted } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
-import { ProviderReason } from "@/shared/config/error.config"
+import { ProviderReason, StateReason } from "@/shared/config/error.config"
 import { PreviewBound, PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
@@ -337,6 +337,35 @@ it.effect("keeps an edited file when the program ends, and deletes every other c
     expect(yield* disk.path).toEqual(["/data/kept/a.txt"])
     expect(yield* disk.byte("/data/kept/a.txt")).toEqual(new TextEncoder().encode("edits"))
   }).pipe(Effect.provide(base))
+)
+
+it.effect("gives no file that would fill the disk, and keeps those it gave", () =>
+  Effect.gen(function* () {
+    const [disk, memory] = [yield* DiskMemory, yield* S3Memory]
+    yield* seed("a.txt", 5)
+    yield* seed("b.txt", 5)
+    yield* disk.limit(PreviewLimit.RESERVE_BYTE + 5)
+    const first = yield* fetch("a.txt")
+    yield* disk.limit(PreviewLimit.RESERVE_BYTE + 4)
+    expect(yield* Effect.flip(fetch("b.txt"))).toMatchObject({
+      _tag: "StateError",
+      reason: StateReason.FULL,
+      detail: expect.stringContaining("“b.txt” was not opened, because less than 1 GB would stay free")
+    })
+    // Nothing was asked for, and the file from before is still there.
+    expect([yield* reads, yield* disk.path]).toEqual([1, [first.path]])
+
+    // One that is still arriving needs its room too, but only for what has not arrived.
+    yield* disk.limit(PreviewLimit.RESERVE_BYTE + 9)
+    const [arrived, wait] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* memory.before("getObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(wait)))
+    const slow = yield* Effect.forkChild(fetch("a.txt"))
+    yield* Deferred.await(arrived)
+    expect(yield* Effect.flip(fetch("b.txt"))).toMatchObject({ reason: StateReason.FULL })
+    yield* Deferred.succeed(wait, undefined)
+    yield* Fiber.join(slow)
+    expect(yield* disk.byte((yield* fetch("b.txt")).path)).toHaveLength(5)
+  }).pipe(Effect.provide(layer))
 )
 
 it.effect("leaves nothing behind when a file for another app does not arrive", () =>

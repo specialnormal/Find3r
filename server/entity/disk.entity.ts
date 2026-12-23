@@ -101,6 +101,8 @@ export interface DiskAccess {
    * with `exists`. Succeeds for what is gone.
    */
   readonly remove: (file: DiskFile) => Effect.Effect<void, DiskError>
+  /** Bytes that this user may still write to the disk that holds this path. */
+  readonly free: (path: string) => Effect.Effect<number, DiskError>
   /** A private folder that is deleted with the scope. */
   readonly temporary: Effect.Effect<string, DiskError, Scope.Scope>
 }

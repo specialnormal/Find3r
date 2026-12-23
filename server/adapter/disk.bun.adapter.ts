@@ -324,6 +324,12 @@ const remove = (file: DiskFile) =>
     await SyncFolder(dirname(file.path))
   }).pipe(Effect.uninterruptible)
 
+const free = (path: string) =>
+  attempt(path, async () => {
+    const { bavail, bsize } = await fs.statfs(path)
+    return bavail * bsize
+  })
+
 const temporary = Effect.acquireRelease(
   attempt(tmpdir(), async () => fs.mkdtemp(join(await fs.realpath(tmpdir()), "find3r-"))),
   (path) => Effect.ignore(attempt(path, () => fs.rm(path, { recursive: true, force: true })))
@@ -332,5 +338,5 @@ const temporary = Effect.acquireRelease(
 /** The Mac user's own files. Nothing here follows a symlink out of a folder the user chose. */
 export const DiskBunLayer = Layer.succeed(
   Disk,
-  Disk.of({ walk, child, read, exist, collide: CollideName, save, makeFolder, digest, move, remove, temporary })
+  Disk.of({ walk, child, read, exist, collide: CollideName, save, makeFolder, digest, move, remove, free, temporary })
 )

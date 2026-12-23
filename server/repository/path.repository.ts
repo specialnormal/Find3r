@@ -26,5 +26,6 @@ export const PathAbsentLayer = Layer.succeed(PathRepository, {
   digest: ({ path }) => Effect.fail(absent(path)),
   move: ({ path }) => Effect.fail(absent(path)),
   remove: ({ path }) => Effect.fail(absent(path)),
+  free: (path) => Effect.fail(absent(path)),
   temporary: Effect.fail(absent(""))
 })

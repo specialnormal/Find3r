@@ -302,6 +302,10 @@ followed: one is kept as a link, and the file it leads to keeps its mode. At the
 crash, it is deleted only if its size, time and content are what we wrote; anything else, or anything uncertain, moves
 to `DATA_DIR/kept`.
 
+Every such file stays until the program ends, so before each one the disk must have room for it and for what is still
+arriving, and `PreviewLimit.RESERVE_BYTE` more. Otherwise it is refused. Older ones never go to make room, because an
+app may have them open.
+
 ## Parity
 
 Two apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person

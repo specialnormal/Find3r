@@ -16,6 +16,8 @@ export interface DiskMemoryInterface {
   readonly path: Effect.Effect<ReadonlyArray<string>>
   /** Absolute paths of the files that nobody may write, sorted. */
   readonly locked: Effect.Effect<ReadonlyArray<string>>
+  /** How much is free from now on. Nothing that is written changes it. */
+  readonly limit: (byte: number) => Effect.Effect<void>
   /** Nobody may look into this folder any more. */
   readonly deny: (path: string) => Effect.Effect<void>
   /** Deletes a file whatever it is. */
@@ -42,6 +44,7 @@ const make = Effect.sync(() => {
   const touched = new Set<string>()
   const denied = new Set<string>()
   let serial = 0
+  let room = Number.POSITIVE_INFINITY
 
   const failure = (reason: DiskReason, path: string) => new DiskError({ reason, path, detail: `${reason}: ${path}` })
   const get = (path: string) => node.get(fold(path))
@@ -187,6 +190,7 @@ const make = Effect.sync(() => {
         node.delete(fold(file.path))
         return Effect.void
       }),
+    free: () => Effect.sync(() => room),
     temporary: Effect.acquireRelease(
       Effect.map(Clock.currentTimeMillis, (now) => {
         const path = `/private/tmp/find3r-${++serial}`
@@ -217,6 +221,7 @@ const make = Effect.sync(() => {
         .sort()
     ),
     erase: (path) => Effect.sync(() => void node.delete(fold(path))),
+    limit: (byte) => Effect.sync(() => void (room = byte)),
     deny: (path) => Effect.sync(() => void denied.add(fold(path))),
     touchDuringRead: (path) => Effect.sync(() => void touched.add(fold(path)))
   })
