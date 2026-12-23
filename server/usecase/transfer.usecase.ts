@@ -36,7 +36,7 @@ import {
 } from "../entity/object.entity"
 import { Expectation, ObjectRepository, type Attempt, type Receipt } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
-import { BoundSize, DescribePreview } from "./bound.usecase"
+import { BoundSize, DescribePreview, SameMeaning } from "./bound.usecase"
 import { ByteBudget, ByteBudgetLayer } from "./budget.usecase"
 import { IsPlanned, type OpenUpload } from "./journal.usecase"
 import { ListingUsecase } from "./listing.usecase"
@@ -779,13 +779,15 @@ const make = Effect.gen(function* () {
       body,
       head: sent,
       length
-    } = yield* object.read(connection, {
-      bucket,
-      key,
-      version: head.value,
-      show: true,
-      ...(asked ? { range: asked } : {})
-    })
+    } = yield* object
+      .read(connection, {
+        bucket,
+        key,
+        version: head.value,
+        show: true,
+        ...(asked ? { range: asked } : {})
+      })
+      .pipe(Effect.flatMap((found) => SameMeaning(head.value, found)))
     // The headers announce what HEAD said, so an answer about anything else would be cut short or joined wrongly.
     if (sent.size !== head.value.size || length !== (asked ? RangeSize(asked) : size)) {
       const detail = "The provider sent another range than it was asked for."

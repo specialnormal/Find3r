@@ -992,6 +992,23 @@ within("a weak ETag stops no download, also from a server that never matches suc
   })
 )
 
+within("sends no body under a type or an encoding that it does not have", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const put = (contentType: string, contentEncoding?: string) => {
+      const header = { contentType, metadata: {}, ...(contentEncoding === undefined ? {} : { contentEncoding }) }
+      return memory.seed(endpoint, bucket, [{ ...text("a", "01234"), etag: 'W/"same"', modifiedEpoch: 1_000, header }])
+    }
+    for (const [type, encoding] of [["application/zip"], ["image/png"], ["text/plain", "gzip"]] as const) {
+      for (const mode of [ContentMode.INLINE, ContentMode.ATTACHMENT]) {
+        yield* put("text/plain")
+        yield* memory.before("getObject", put(type, encoding))
+        expect(yield* Effect.flip(open("a", mode)), `${type} ${mode}`).toMatchObject({ _tag: "ObjectChanged" })
+      }
+    }
+  })
+)
+
 within("a range comes from the version whose size was announced", () =>
   Effect.gen(function* () {
     yield* seed(text("a", "0123456789"))
