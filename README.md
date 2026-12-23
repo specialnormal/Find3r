@@ -185,6 +185,10 @@ Both apps show a folder as icons, list, columns or gallery, grouped by name, kin
 the same fields in either direction. The three menus are in the toolbar, and in the menu of an empty spot. View Options
 (⌘J) has the rest. Info follows the selection. The Mac app and the browser remember this look for all folders.
 
+![The Mac app in column view, grouped by kind, with the Group By menu](docs/screenshot/group.png)
+
+![The web app with icons grouped by kind](docs/screenshot/web.png)
+
 Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
 your provider. The other views read a file only when you ask.
 
