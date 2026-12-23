@@ -199,6 +199,21 @@ const twice = Effect.fnUntraced(function* (play: Play, on: Locator.Locator) {
   yield* play.fire(on, "dblclick", pointer)
 })
 
+/** A call that the server never answers. It counts how often it was made, and how many of them are open. */
+const makeHang = () => {
+  const count = {
+    asked: 0,
+    open: 0,
+    most: 0,
+    hang: Effect.suspend(() => {
+      count.asked++
+      count.most = Math.max(count.most, ++count.open)
+      return Effect.never
+    }).pipe(Effect.onInterrupt(() => Effect.sync(() => void count.open--)))
+  }
+  return count
+}
+
 const DragData = Schema.Struct({ data: Schema.Record(Schema.String, Schema.String) })
 const pointer = { button: 0, x: 0, y: 0, shift: false, ctrl: false, alt: false, meta: false }
 /** Picks a row up with the mouse, and tells what the browser then puts on the drag. */
@@ -970,6 +985,99 @@ test("the web window", (it) => {
       yield* play.expect(status).toHaveText(/1 of 3 selected, 12 bytes$/)
       yield* play.click(remove)
       yield* play.expect(role("dialog")).toHaveText(/Delete “a\.txt”\?/)
+    })
+  )
+
+  it.effect("has one check open at most, and none once nobody waits for it", () =>
+    Effect.gen(function* () {
+      const check = makeHang()
+      const { later, play } = yield* openBucket({
+        change: () => FinderRpc.toLayerHandler("ListingCheck", () => check.hang)
+      })
+      yield* play.click(row("a.txt"))
+      yield* play.press("r", { code: "KeyR", meta: true })
+      for (const pause of ["5 seconds", "6 seconds", "8 seconds", "4 seconds"] as const) yield* later(pause)
+      expect(check).toMatchObject({ asked: 4, open: 1, most: 1 })
+      yield* play.click(role("button", { name: "Try Again" }))
+      yield* later("1 second")
+      expect(check).toMatchObject({ asked: 5, open: 1, most: 1 })
+      yield* play.focus(files)
+      yield* play.press("Escape")
+      yield* later("1 second")
+      expect(check).toMatchObject({ asked: 5, open: 0 })
+    })
+  )
+
+  it.effect("has one request for an order open at most, and none once the folder is left", () =>
+    Effect.gen(function* () {
+      const order = makeHang()
+      const { later, play } = yield* openBucket({
+        change: () => FinderRpc.toLayerHandler("ListingArrange", () => order.hang)
+      })
+      yield* play.click(role("button", { name: /^Size/ }))
+      for (const pause of ["5 seconds", "6 seconds", "8 seconds", "4 seconds"] as const) yield* later(pause)
+      expect(order).toMatchObject({ asked: 4, open: 1, most: 1 })
+      yield* play.click(role("button", { name: "Try Again" }))
+      yield* later("1 second")
+      expect(order).toMatchObject({ asked: 5, open: 1, most: 1 })
+      yield* twice(play, row("trip"))
+      yield* later("1 second")
+      expect(order.open).toBe(0)
+    })
+  )
+
+  it.effect("has one freeze open at most, frees what comes too late, and cuts off what never comes", () =>
+    Effect.gen(function* () {
+      const count = { open: 0, most: 0, frozen: 0, freed: 0 }
+      let slow: Duration.Input = "1 second"
+      const { later, play } = yield* openBucket({
+        row: Array.from({ length: 700 }, (_, index) => ObjectRow(`${String(index).padStart(3, "0")}.txt`, index)),
+        change: (client) =>
+          Layer.mergeAll(
+            FinderRpc.toLayerHandler("SelectionFreeze", (request) =>
+              Effect.acquireUseRelease(
+                Effect.sync(() => void (count.most = Math.max(count.most, ++count.open))),
+                () =>
+                  Effect.andThen(
+                    Effect.sleep(slow),
+                    Effect.tap(Effect.orDie(client.SelectionFreeze(request)), () => Effect.sync(() => count.frozen++))
+                  ),
+                () => Effect.sync(() => void count.open--)
+              )
+            ),
+            FinderRpc.toLayerHandler("SelectionRelease", (request) =>
+              Effect.andThen(
+                Effect.sync(() => void count.freed++),
+                Effect.orDie(client.SelectionRelease(request))
+              )
+            )
+          )
+      })
+      const status = Locator.className("status-main")
+      const all = play.press("a", { code: "KeyA", meta: true })
+      yield* play.click(row("000.txt"))
+      // Nobody waits for the first any more, and the third waits for its turn.
+      yield* all
+      yield* play.click(row("001.txt"))
+      yield* all
+      yield* TestHost.settle
+      expect(count).toEqual({ open: 1, most: 1, frozen: 0, freed: 0 })
+      yield* later("1 second")
+      expect(count).toEqual({ open: 1, most: 1, frozen: 1, freed: 1 })
+      yield* later("1 second")
+      expect(count).toEqual({ open: 0, most: 1, frozen: 2, freed: 1 })
+      yield* play.expect(status).toHaveText(/^700 loaded items selected/)
+
+      slow = "1 hour"
+      yield* play.click(row("001.txt"))
+      yield* all
+      yield* later("1 second")
+      yield* play.click(row("002.txt"))
+      yield* later("1 second")
+      expect(count).toEqual({ open: 1, most: 1, frozen: 2, freed: 2 })
+      yield* later("2 seconds")
+      expect(count).toEqual({ open: 0, most: 1, frozen: 2, freed: 2 })
+      yield* play.expect(status).toHaveText(/^1 of 700 selected/)
     })
   )
 
