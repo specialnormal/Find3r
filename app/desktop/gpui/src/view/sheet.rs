@@ -56,13 +56,26 @@ fn verb(kind: JobKind) -> &'static str {
     }
 }
 
-/// The question in one sentence, always with the plan's count.
-pub fn question(plan: &JobPlan) -> String {
+/// All that the plan holds. Three names and two more are not six items, unless it says why.
+pub fn total(plan: &JobPlan) -> String {
+    let all = count(plan.count, "item");
+    let size = widget::size(plan.size);
+    if plan.root_count < 2 || plan.root_count == plan.count {
+        return format!("{all}, {size}");
+    }
+    format!(
+        "{} chosen, {all} in all, {size}",
+        widget::number(plan.root_count)
+    )
+}
+
+/// The question in one sentence, always with the plan's count. A single item goes by the `name` there is room for.
+pub fn question(plan: &JobPlan, name: &str) -> String {
     let item = count(plan.count, "item");
     // The label is a name only if one item was chosen.
     let what = match (plan.count, plan.root_count) {
-        (1, _) => format!("“{}”", plan.label),
-        (_, 1) => format!("“{}” ({item})", plan.label),
+        (1, _) => format!("“{name}”"),
+        (_, 1) => format!("“{name}” ({item})"),
         _ => item,
     };
     match plan.kind {
@@ -246,14 +259,14 @@ impl Finder {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.))
                         .line_clamp(4)
-                        .child(question(ready)),
+                        // Two lines at most, or the end of the question would be cut off.
+                        .child(question(
+                            ready,
+                            &widget::fitted(&ready.label, px(14.), px(640.), window),
+                        )),
                 )
                 .children(self.view_root(ready, window, tone))
-                .child(div().text_color(tone.dim).child(format!(
-                    "{}, {}",
-                    count(ready.count, "item"),
-                    widget::size(ready.size)
-                )))
+                .child(div().text_color(tone.dim).child(total(ready)))
                 .when(ready.conflict_count > 0, |d| {
                     let more = ready.conflict_count - ready.conflict.len().min(3) as u64;
                     d.child(format!(
@@ -324,7 +337,7 @@ impl Finder {
 
 #[cfg(test)]
 mod test {
-    use super::{list, more, question};
+    use super::{list, more, question, total};
     use crate::contract::JobPlan;
     use serde_json::json;
 
@@ -340,17 +353,32 @@ mod test {
     fn one_item_is_named_and_several_are_counted() {
         let end = "This cannot be undone here.";
         assert_eq!(
-            question(&plan("a.txt", 1, &["a.txt"], 1)),
+            question(&plan("a.txt", 1, &["a.txt"], 1), "a.txt"),
             format!("Delete “a.txt”? {end}")
         );
         assert_eq!(
-            question(&plan("trip", 4_000, &["trip"], 1)),
+            question(&plan("trip", 4_000, &["trip"], 1), "trip"),
             format!("Delete “trip” (4,000 items)? {end}")
         );
         assert_eq!(
-            question(&plan("3 items", 4_002, &["a.txt", "b.txt", "trip"], 3)),
+            question(
+                &plan("3 items", 4_002, &["a.txt", "b.txt", "trip"], 3),
+                "3 items"
+            ),
             format!("Delete 4,002 items? {end}")
         );
+    }
+    #[test]
+    fn folders_explain_why_there_are_more_items_than_names() {
+        let say = |count, root| total(&plan("", count, &[], root));
+        assert_eq!(say(6, 5), "5 chosen, 6 items in all, 0 bytes");
+        assert_eq!(say(5, 5), "5 items, 0 bytes");
+        assert_eq!(
+            say(6, 1),
+            "6 items, 0 bytes",
+            "the question names the folder"
+        );
+        assert_eq!(say(1, 1), "1 item, 0 bytes");
     }
     #[test]
     fn the_first_names_are_listed_and_the_rest_is_counted() {

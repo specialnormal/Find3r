@@ -549,6 +549,7 @@ fn a_download_asks_again_when_the_local_file_changed(cx: &mut TestAppContext) {
     stage.steer("Question", json!({"jobId":id,"conflict":question("first")}));
     stage.steer("Freeze", json!(false));
     stage.asking(&id);
+    stage.steer("Freeze", json!(true));
     stage.steer("Stall", json!("JobResolve"));
     stage.press("every-0");
     stage.press("Replace-0");
@@ -569,6 +570,7 @@ fn a_download_asks_again_when_the_local_file_changed(cx: &mut TestAppContext) {
         "Question",
         json!({"jobId":id,"conflict":question("second")}),
     );
+    stage.steer("Freeze", json!(false));
     stage.steer("Flush", Value::Null);
     stage.until("the second question", |finder| {
         finder.board.waiting().is_some_and(|job| {

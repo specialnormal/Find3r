@@ -94,10 +94,11 @@ question keeps its plan, even if the highlight changes or ends meanwhile. These 
   stops half way, the window says that it is unsure.
 - A failure or a missing answer says nothing about any key. A check may take 4 seconds and is tried three times. Then
   the window says so, with a button to try again, and the next news of the listing starts another try.
-- Select All and a range wait for their manifest in the same way. An answer that comes late is taken while it is still
-  wanted, and released if not. Choosing anything else ends the wait. A sort or a filter that is not answered stops no
+- Select All and a range wait for their manifest in the same way. Choosing anything else ends the wait. A sort or a filter that is not answered stops no
   action, since rows are named by key.
 - A check belongs to one selection in one order of the rows. Another one drops it, and its answer with it.
+- At most one check, one freeze and one search for a row are open. The next one, or a choice that needs none, drops the
+  task, which interrupts the call. A manifest that crosses with the interrupt is released (`Service::call_or_undo`).
 - An answer counts only for the listing and revision it names, and only if the user has not pointed elsewhere since
   (`aim`). Revisions count from one in every listing, so a number alone proves nothing. A late manifest is released.
 - `Finder::ready` stands before every action on the selection. It refuses while a manifest or a proof is on its way, and

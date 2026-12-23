@@ -141,11 +141,18 @@ impl Client {
         self.ask("ListingClose", json!({"listingId":id}))
     }
     /// `end` is exclusive. The reply says where the frozen rows really end.
+    /// Dropping it releases the manifest, even if that was already on its way.
     pub fn freeze(&self, id: &str, revision: u64, range: &std::ops::Range<usize>) -> Ask<Manifest> {
-        self.ask(
+        let range = json!({"start":range.start,"end":range.end});
+        let reply = self.0.call_or_undo(
             "SelectionFreeze",
-            json!({"listingId":id,"revision":revision,"range":{"start":range.start,"end":range.end}}),
-        )
+            json!({"listingId":id,"revision":revision,"range":range}),
+            Some(|value| {
+                let manifest = value.get("manifestId")?;
+                Some(("SelectionRelease", json!({"manifestId":manifest})))
+            }),
+        );
+        Box::pin(async move { read(reply.await?) })
     }
     pub fn release(&self, manifest: &str) -> Ask<Done> {
         self.ask("SelectionRelease", json!({"manifestId":manifest}))

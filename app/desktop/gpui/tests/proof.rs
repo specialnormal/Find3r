@@ -327,19 +327,6 @@ fn a_select_all_nobody_answers_is_asked_again_and_then_the_user_can(cx: &mut Tes
     stage.key("home");
     assert!(stage.read(|finder| finder.settled() && !finder.unsure()));
     assert!(!stage.has("check-again"));
-
-    stage.key("cmd-a");
-    stage.until("the end once more", Finder::unsure);
-    // It is still wanted, so an answer that comes even now is welcome.
-    stage.steer("Flush", Value::Null);
-    stage.until("everything", |finder| finder.selection.count() == 12);
-    stage.steer("Echo", Value::Null);
-    assert!(stage.read(|finder| finder.settled() && !finder.unsure()));
-    assert_eq!(
-        stage.steer("Manifests", Value::Null),
-        json!(1),
-        "the answers of the other tries are released"
-    );
 }
 
 #[gpui::test]
@@ -352,6 +339,71 @@ fn a_select_all_nobody_answers_is_asked_again_with_the_button(cx: &mut TestAppCo
     assert!(stage.read(|finder| !finder.unsure() && !finder.settled()));
     stage.steer("Flush", Value::Null);
     stage.until("everything", |finder| finder.selection.count() == 12);
+    assert_eq!(stage.steer("Manifests", Value::Null), json!(1));
+}
+
+/// How many calls with this name the helper still has to answer.
+fn open(stage: &mut Stage, tag: &str) -> Value {
+    stage.steer("Echo", Value::Null);
+    stage.steer("Late", json!(tag))
+}
+
+#[gpui::test]
+fn a_question_to_the_helper_ends_when_nobody_waits_for_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.pick("sun", "sunset.jpg");
+    for tag in [CHECK, "SelectionFreeze"] {
+        stage.steer("Stall", json!(tag));
+        match tag {
+            CHECK => reload(&mut stage),
+            _ => stage.key("cmd-a"),
+        }
+        assert_eq!(open(&mut stage, tag), json!(1), "{tag}");
+        stage.until("the end of the tries", Finder::unsure);
+        assert_eq!(open(&mut stage, tag), json!(0), "{tag}: given up");
+        for _ in 0..3 {
+            stage.press("check-again");
+            assert_eq!(open(&mut stage, tag), json!(1), "{tag}: once more");
+            stage
+                .finder
+                .update(stage.cx, |finder, cx| finder.check_again(cx));
+            assert_eq!(open(&mut stage, tag), json!(1), "{tag}: at most one");
+            stage.until("the end of the tries", Finder::unsure);
+        }
+        stage.press("check-again");
+        stage.until("the rows", |finder| {
+            finder.pane().listing.current(0).is_some()
+        });
+        stage.key("home");
+        assert_eq!(open(&mut stage, tag), json!(0), "{tag}: chosen anew");
+    }
+    assert_eq!(stage.steer("Manifests", Value::Null), json!(0));
+}
+
+#[gpui::test]
+fn a_search_for_a_row_ends_with_the_next_one(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.steer("Stall", json!("ListingLocate"));
+    for text in ["s", "u", "n"] {
+        stage.cx.simulate_input(text);
+        assert_eq!(open(&mut stage, "ListingLocate"), json!(1));
+    }
+    stage.key("home");
+    assert_eq!(open(&mut stage, "ListingLocate"), json!(0));
+}
+
+#[gpui::test]
+fn a_manifest_that_crosses_with_the_end_of_its_call_is_released(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.steer("Stall", json!("SelectionFreeze"));
+    stage.steer("Cross", json!(true));
+    stage.key("cmd-a");
+    assert_eq!(open(&mut stage, "SelectionFreeze"), json!(1));
+    assert_eq!(stage.steer("Manifests", Value::Null), json!(1));
+    stage.key("home");
+    stage.steer("Echo", Value::Null);
+    assert_eq!(stage.steer("Manifests", Value::Null), json!(0));
+    assert_eq!(stage.chosen().as_deref(), Some("2026"));
 }
 
 #[gpui::test]
