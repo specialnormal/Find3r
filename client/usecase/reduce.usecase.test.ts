@@ -422,6 +422,10 @@ test("answers that arrive late", (it) => {
       yield* race.act(Action.REFRESH)
       yield* race.only("ChangedListing")
       expect(ChoiceCount(race.model.choice)).toBe(0)
+      const [, said] = Reduce(race.model, M.DroppedRow({ target, id: race.model.carry?.id ?? "" }))
+      expect(said).toMatchObject([
+        { args: { title: "The selection changed during the drag.", detail: "Nothing was moved or copied." } }
+      ])
       expect(yield* drop).toEqual(["find3r/Notify"])
 
       // One row that is named survives the refresh, but only the server knows that yet.

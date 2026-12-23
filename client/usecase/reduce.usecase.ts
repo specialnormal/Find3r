@@ -825,10 +825,10 @@ const lift = (model: FinderModel, row: Row, index: number): Next => {
   })
 }
 
-/** Why a drop does nothing. */
+/** Why a drop does nothing. Both apps use the same words. */
 const Refusal = {
-  CHANGED: { title: "The selection changed during the drag", detail: "Nothing was dropped. Drag the items again." },
-  UNSETTLED: { title: "The selection is still being checked", detail: "Nothing was dropped. Try again in a moment." }
+  CHANGED: { title: "The selection changed during the drag.", detail: "Nothing was moved or copied." },
+  UNSETTLED: { title: "The selection is still being checked.", detail: "Try again in a moment." }
 } as const
 
 /** After the rows changed places: offsets mean something else now, and a row being looked for is looked for again. */
