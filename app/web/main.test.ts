@@ -187,12 +187,18 @@ type Play = Effect.Success<ReturnType<typeof open>>["play"]
 const choose = (play: Play, menu: string, item: string) =>
   Effect.andThen(play.click(role("button", { name: menu })), play.click(role("menuitemradio", { name: item })))
 
+/** A double click, with every event the browser sends for it. */
+const twice = Effect.fnUntraced(function* (play: Play, on: Locator.Locator) {
+  yield* play.click(on)
+  yield* play.click(on)
+  yield* play.fire(on, "dblclick", pointer)
+})
+
 const DragData = Schema.Struct({ data: Schema.Record(Schema.String, Schema.String) })
 const pointer = { button: 0, x: 0, y: 0, shift: false, ctrl: false, alt: false, meta: false }
 /** Picks a row up with the mouse, and tells what the browser then puts on the drag. */
 const lift = Effect.fnUntraced(function* (play: Play, source: Locator.Locator, held: { alt?: boolean } = {}) {
   yield* play.fire(source, "mousedown", { ...pointer, ...held })
-  if (held.alt) yield* play.expectIgnored()
   const node = play.root.query(source)
   if (node?._tag !== "Element") throw new Error("nothing to drag")
   const { data } = yield* Effect.orDie(Schema.decodeUnknownEffect(DragData)(node.eventOptions["dragstart"]))
@@ -272,7 +278,7 @@ test("the web window", (it) => {
   it.effect("walks folders in every view", () =>
     Effect.gen(function* () {
       const { play } = yield* openBucket()
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.expect(title).toHaveText("trip")
       yield* play.expect(row("sun.jpg")).toExist()
       yield* play.click(role("button", { name: "Back" }))
@@ -406,7 +412,7 @@ test("the web window", (it) => {
       yield* TestHost.settle
       yield* play.expect(Locator.text("Reconnecting…")).toBeAbsent()
       yield* memory.breakProvider
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.expect(role("alert")).toHaveText(/cannot be opened/)
       yield* play.click(role("button", { name: "Try Again" }))
       yield* play.expect(row("sun.jpg")).toExist()
@@ -654,7 +660,7 @@ test("the web window", (it) => {
       yield* play.fire(row("a.txt"), "mousedown", { button: 2 })
       yield* play.fire(row("a.txt"), "contextmenu", { x: 10, y: 10 })
       yield* play.click(role("menuitem", { name: /^Copy/ }))
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.focus(files)
       yield* play.press("v", { code: "KeyV", meta: true })
       yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/a\.txt/)
@@ -671,7 +677,7 @@ test("the web window", (it) => {
       yield* play.click(role("button", { name: "Sidebar" }))
       yield* play.expect(sidebar).toExist()
       // Choosing a bucket is why it was opened, so it makes room for the files again.
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.expect(sidebar).toBeAbsent()
       yield* play.click(role("button", { name: "Sidebar" }))
       yield* play.click(Locator.inside(sidebar, role("button", { name: SampleBucket })))
@@ -744,7 +750,7 @@ test("the web window", (it) => {
     Effect.gen(function* () {
       const { endSession, play } = yield* openBucket()
       yield* endSession
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       yield* play.expect(HtmlLocator.label("Password")).toExist()
       yield* play.expect(role("alert")).toHaveText(/session has ended/)
     })
@@ -790,7 +796,7 @@ test("the web window", (it) => {
       yield* play.expect(row("trip")).toHaveAttribute("class", /^(?!.*over)/)
       expect(yield* plans).toBe(1)
 
-      yield* play.fire(row("trip"), "dblclick")
+      yield* twice(play, row("trip"))
       const other = yield* lift(play, row("sun.jpg"))
       const bucket = Locator.inside(role("navigation", { name: "Remotes" }), role("button", { name: SampleBucket }))
       yield* play.fire(bucket, "dragenter")
@@ -1151,6 +1157,35 @@ test("the web window", (it) => {
       yield* play.drop(row("trip"), { data })
       yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/Cop(y|ied).*b\.txt/)
       yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/^(?!.*a\.txt)/)
+    })
+  )
+
+  it.effect("ignores a release, a double click and a drag that land on another row than the one pressed", () =>
+    Effect.gen(function* () {
+      const { memory, play } = yield* openBucket()
+      const a = play.root.query(row("a.txt"))
+      yield* play.click(row("a.txt"))
+      yield* play.fire(row("a.txt"), "mousedown", pointer)
+      // A row comes in above, and each one below it moves down under the pointer.
+      yield* memory.fill([...sample, ObjectRow("a.jpg", 1)])
+      yield* play.press("r", { code: "KeyR", meta: true })
+      yield* play.expect(row("a.jpg")).toExist()
+      expect(play.root.query(row("a.txt"))).toBe(a)
+      yield* play.fire(row("a.jpg"), "click", pointer)
+      yield* play.expect(chosen).toHaveText(/a\.txt/)
+      yield* play.fire(row("a.jpg"), "dblclick", pointer)
+      yield* play.expect(role("dialog")).toBeAbsent()
+      // Released between two rows, the click goes to what is around both.
+      yield* play.fire(row("a.txt"), "mousedown", pointer)
+      yield* play.fire(Locator.className("viewport"), "click", pointer)
+      yield* play.expect(chosen).toHaveText(/a\.txt/)
+      yield* play.fire(row("a.txt"), "mousedown", pointer)
+      yield* play.fire(row("a.jpg"), "dragstart", {})
+      yield* play.expect(chosen).toHaveText(/a\.txt/)
+      const node = play.root.query(row("trip"))
+      expect(node?._tag === "Element" && node.eventOptions["drop"]).toMatchObject({ accepts: ["Files"] })
+      yield* twice(play, row("a.txt"))
+      yield* play.expect(role("dialog", { name: "Quick Look: a.txt" })).toExist()
     })
   )
 

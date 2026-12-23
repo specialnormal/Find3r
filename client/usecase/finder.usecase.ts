@@ -95,6 +95,7 @@ export const Finder = Component.define({
       "ClickedRow",
       "OpenedRow",
       "PointedRow",
+      "PointedBlank",
       "ClickedBlank",
       "Scrolled",
       "Measured",

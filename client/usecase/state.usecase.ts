@@ -119,6 +119,20 @@ export const FinderModel = Schema.Struct({
   info: Schema.Boolean,
   /** View Options are open. */
   option: Schema.Boolean,
+  /**
+   * Where the mouse went down last. Rows may move before it comes up again, so a click, a double click or a drag counts
+   * only for the row that was pressed. A null key is the space beside the rows.
+   */
+  press: Schema.NullOr(
+    Schema.Struct({
+      serial: Schema.Int,
+      key: Schema.NullOr(ObjectKey),
+      /** It came up again on the same row. */
+      clicked: Schema.Boolean,
+      /** The press before it was a click on the same row. */
+      again: Schema.Boolean
+    })
+  ),
   /** What is being dragged. Only this is dropped, whatever is selected by then. */
   carry: Schema.NullOr(Carry),
   /** Option is down while rows are dragged, so letting go copies them. */
@@ -154,8 +168,13 @@ export const FinderMessage = UiSchema.TaggedEnum({
   ForgotTyping: {},
   ClickedRow: { pane: Schema.Int, row: Row, index: Schema.Int, extend: Schema.Boolean, toggle: Schema.Boolean },
   OpenedRow: { pane: Schema.Int, row: Row, index: Schema.Int },
-  /** A right click keeps a selection it lands in and replaces one it does not. */
-  PointedRow: { pane: Schema.Int, row: Row, index: Schema.Int },
+  /**
+   * The mouse went down on a row. With `pick` that already selects, as a plain press and a right click do: it keeps a
+   * selection it lands in and replaces one it does not.
+   */
+  PointedRow: { pane: Schema.Int, row: Row, index: Schema.Int, pick: Schema.Boolean },
+  /** The mouse went down beside the rows. With `pick` that already clears the selection. */
+  PointedBlank: { pane: Schema.Int, pick: Schema.Boolean },
   ClickedBlank: { pane: Schema.Int },
   /** The first and last line in sight, or items of the gallery's strip. */
   Scrolled: { serial: Schema.Int, first: Schema.Int, last: Schema.Int },
@@ -294,6 +313,7 @@ export const StartModel: FinderModel = {
   looking: false,
   info: false,
   option: false,
+  press: null,
   carry: null,
   copying: false,
   panel: false,

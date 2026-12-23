@@ -114,6 +114,25 @@ export const RowNow = (pane: Pane, index: number): Row | undefined => {
   return page && isCurrent(pane, page) ? RowAt(pane, index) : undefined
 }
 
+/** How new a window is. Those of another listing are older than all of this one. */
+const ageOf = ({ listing }: Pane, page: Page) => (page.listingId === listing?.listingId ? page.revision : 0)
+
+/**
+ * The row to draw at an offset. While some windows are newer than others, one row may be in two of them, at its old
+ * place and at its new one. Only the new one is drawn, because a row on screen is known by its key.
+ */
+export const RowDrawn = (pane: Pane, index: number): Row | undefined => {
+  const page = pageAt(pane, index)
+  const row = RowAt(pane, index)
+  if (!page || !row || isCurrent(pane, page)) return row
+  const age = ageOf(pane, page)
+  const elsewhere = pane.page.some((other) => {
+    const newer = ageOf(pane, other) - age || page.number - other.number
+    return other !== page && newer > 0 && other.row.some(({ key }) => key === row.key)
+  })
+  return elsewhere ? undefined : row
+}
+
 /** Lets go of rows from before the rows changed places, for when a highlight goes by offset. */
 export const DropStale = (pane: Pane): Pane => ({ ...pane, page: pane.page.filter((page) => isCurrent(pane, page)) })
 

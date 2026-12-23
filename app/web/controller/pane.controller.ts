@@ -4,7 +4,7 @@ import { VirtualList } from "effect/ui/kit"
 
 import { SortText } from "@/client/config/menu.config"
 import { RevealAt, RowSize, SectionIn, SizeOf } from "@/client/usecase/grid.usecase"
-import { IsLoading, PaneState, RowAt, RowCount, type Pane } from "@/client/usecase/pane.usecase"
+import { IsLoading, PaneState, RowCount, RowDrawn, type Pane } from "@/client/usecase/pane.usecase"
 import { PlaceName } from "@/client/usecase/place.usecase"
 import { HeaderOf, LineAt, type Section } from "@/client/usecase/section.usecase"
 import { FinderMessage, type FinderModel } from "@/client/usecase/state.usecase"
@@ -44,11 +44,11 @@ const role = {
 /** A row, or its place while it is on the way. */
 const cellAt = (h: FilesHelper, scene: Scene, at: number, pane: Pane, index: number) => {
   const { mode } = scene.finder
-  const row = RowAt(pane, index)
+  const row = RowDrawn(pane, index)
   return row
     ? RowOf[mode](h, scene, at, pane, row, index)
     : h.div
-        .key(`${pane.serial}:${index}`)
+        .key(`wait:${pane.serial}:${index}`)
         .class("row", "waiting", index % 2 === 1 && "odd")
         .attrs({ role: role[mode].row, "aria-busy": "true" })
 }
@@ -141,7 +141,7 @@ export const PaneOf = (h: FilesHelper, scene: Scene, at: number, pane: Pane) => 
             .on("click", () => FinderMessage.ClickedBlank({ pane: at }))
             // The menu that a right click opens is then about the folder itself.
             .on("mousedown", ({ button, ctrl }) =>
-              button === 2 || (ctrl && IsApple()) ? FinderMessage.ClickedBlank({ pane: at }) : undefined
+              FinderMessage.PointedBlank({ pane: at, pick: button === 2 || (ctrl && IsApple()) })
             )
             .onMount(WatchSize().pipe(Mount.map(FinderMessage.Measured)))
         )

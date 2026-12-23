@@ -16,6 +16,7 @@ import {
   PaneState,
   PutWindow,
   RowAt,
+  RowDrawn,
   RowsBetween,
   SearchTarget,
   type Pane
@@ -132,4 +133,22 @@ it("searches below the open folder and is loading until it has an answer", () =>
   expect(IsLoading({ ...pane, problem: "No." })).toBe(false)
   expect(IsLoading(opened(3))).toBe(false)
   expect(offsetOf(pane)).toEqual([])
+})
+
+it("draws no row twice while old rows wait for their replacements", () => {
+  const old = PutWindow(PutWindow(see(opened(400), 0, 399), window(0, 200)), window(200, 200))
+  const moved = Adopt(old, listing(401, 2))
+  // One row came in at the top, so the last one of the first window begins the second one now.
+  const next = { ...window(200, 200, 2), row: [...row(199, 1), ...row(200, 199)] }
+  const half = PutWindow(moved, next)
+  expect(RowDrawn(half, 200)?.name).toBe("199.txt")
+  expect(RowAt(half, 199)?.name).toBe("199.txt")
+  expect(RowDrawn(half, 199)).toBeUndefined()
+  expect(RowDrawn(half, 198)?.name).toBe("198.txt")
+  // Two windows of listings that are both gone, as after the server was started again twice.
+  const other = { ...listing(400), listingId: ListingId.make("00000001-0000-4000-8000-000000000002") }
+  const again = Adopt(half, other)
+  const name = Array.from({ length: 400 }, (_, index) => RowDrawn(again, index)?.name).filter(Boolean)
+  expect(new Set(name).size).toBe(name.length)
+  expect(name).toHaveLength(399)
 })

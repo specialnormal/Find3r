@@ -365,7 +365,7 @@ test("answers that arrive late", (it) => {
       yield* race.settle
       yield* race.send(M.ClickedRow({ ...old, extend: false, toggle: true }))
       expect(ChoiceCount(race.model.choice)).toBe(count)
-      yield* race.send(M.PointedRow(old))
+      yield* race.send(M.PointedRow({ ...old, pick: true }))
       expect(nameOf(race.model.choice.row)).toEqual(["007.txt"])
     })
   )

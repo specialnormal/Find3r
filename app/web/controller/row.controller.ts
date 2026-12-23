@@ -120,7 +120,8 @@ const frameOf = (h: FilesHelper, { finder, over }: Scene, at: number, pane: Pane
     row.kind === RowKind.FOLDER &&
     Inside(place, row).prefix === next.location.prefix
   const base = h.div
-    .key(`${pane.serial}:${index}`)
+    // By what it is and never by where it is, so that a press stays with its row when the rows move.
+    .key(`row:${pane.serial}:${row.key}`)
     .id(RowId(pane, index))
     .class(
       "row",
@@ -134,7 +135,7 @@ const frameOf = (h: FilesHelper, { finder, over }: Scene, at: number, pane: Pane
     .on("mousedown", ({ alt, button, ctrl, meta, shift }) => {
       const menu = button === 2 || (ctrl && IsApple())
       const plain = button === 0 && !meta && !shift && !ctrl && !alt
-      return menu || plain ? FinderMessage.PointedRow({ pane: at, row, index }) : undefined
+      return FinderMessage.PointedRow({ pane: at, row, index, pick: menu || plain })
     })
     .on("click", ({ ctrl, meta, shift }) =>
       FinderMessage.ClickedRow({ pane: at, row, index, extend: shift, toggle: !shift && (IsApple() ? meta : ctrl) })

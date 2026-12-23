@@ -200,9 +200,10 @@ const conform = (model: FinderModel, only?: number): Next => {
 /** Shows these targets, keeping panes that are already there so that columns do not blink. `tidy` opens the new ones. */
 const show = (model: FinderModel, target: ReadonlyArray<ListingTarget>, active: number): FinderModel => {
   let { serial } = model
-  const pane = target.map((one) => {
+  const pane = target.map((one, at) => {
     const old = model.pane.find((item) => Equal.equals(item.target, one))
-    return old && old.problem === null && (old.listing?.arrangement.filter ?? "") === "" ? old : MakePane(++serial, one)
+    const { filter } = arrangementAt({ ...model, active }, at)
+    return old && old.problem === null && (SoughtBy(old)?.filter ?? filter) === filter ? old : MakePane(++serial, one)
   })
   return { ...model, pane, active, serial }
 }
@@ -703,6 +704,31 @@ const isInPlace = (model: FinderModel, { key }: Row, index: number) => {
   return pane !== undefined && RowNow(pane, index)?.key === key
 }
 
+/** Notes where the mouse went down. */
+const press = (model: FinderModel, at: number, key: ObjectKey | null): FinderModel => {
+  const serial = model.pane[at]?.serial
+  if (serial === undefined) return { ...model, press: null }
+  const old = model.press
+  const again = old !== null && old.clicked && old.serial === serial && old.key === key
+  return { ...model, press: { serial, key, clicked: false, again } }
+}
+
+/** Whether the mouse went down on this row of this pane, or on the space beside the rows of it. */
+const isPressed = ({ pane, press: last }: FinderModel, at: number, key: ObjectKey | null) =>
+  last !== null && last.serial === pane[at]?.serial && last.key === key
+
+/**
+ * Follows a click, unless the rows moved while the mouse was down and it came up on something else. A click that comes
+ * without a press is one from the keyboard or a screen reader.
+ */
+const release = (model: FinderModel, at: number, key: ObjectKey | null, next: (model: FinderModel) => Next): Next => {
+  const { press: last } = model
+  if (last === null || last.clicked) return next(model)
+  return isPressed(model, at, key)
+    ? next({ ...model, press: { ...last, clicked: true } })
+    : stay({ ...model, press: null })
+}
+
 /** Goes where a click went: a name being typed is taken first, then the column under the pointer has the keyboard. */
 const visit = (model: FinderModel, at: number): Next => then(leaveName(model), (next) => enter(next, at))
 
@@ -821,21 +847,35 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     }
     case "ForgotTyping":
       return stay({ ...model, typed: "" })
-    case "ClickedRow":
-      return then(visit(model, message.pane), (next) => click(next, message))
-    case "OpenedRow":
-      return then(visit(model, message.pane), (next) =>
-        then(pointAt(next, message.row, message.index), (picked) => open(picked, message.row))
-      )
-    case "PointedRow":
-      return then(visit(model, message.pane), (next) => {
-        const { index, row } = message
-        const inPlace = isInPlace(next, row, index)
-        if (IsChosen(next.choice, row, index) && (inPlace || !next.choice.frozen)) return stay(next)
-        return pointAt(next, row, index)
+    case "PointedRow": {
+      const { index, pane, pick, row } = message
+      const pressed = press(model, pane, row.key)
+      if (!pick) return stay(pressed)
+      return then(visit(pressed, pane), (next) => {
+        const kept = IsChosen(next.choice, row, index) && (isInPlace(next, row, index) || !next.choice.frozen)
+        return kept ? stay(next) : pointAt(next, row, index)
       })
+    }
+    case "PointedBlank": {
+      const pressed = press(model, message.pane, null)
+      return message.pick ? then(visit(pressed, message.pane), (next) => choose(next, NoChoice)) : stay(pressed)
+    }
+    case "ClickedRow":
+      return release(model, message.pane, message.row.key, (heard) =>
+        then(visit(heard, message.pane), (next) => click(next, message))
+      )
+    case "OpenedRow": {
+      const { index, pane, row } = message
+      const twice = isPressed(model, pane, row.key) && model.press?.clicked && model.press.again
+      if (!twice) return stay({ ...model, press: null })
+      return then(visit({ ...model, press: null }, pane), (next) =>
+        then(pointAt(next, row, index), (picked) => open(picked, row))
+      )
+    }
     case "ClickedBlank":
-      return then(visit(model, message.pane), (next) => choose(next, NoChoice))
+      return release(model, message.pane, null, (heard) =>
+        then(visit(heard, message.pane), (next) => choose(next, NoChoice))
+      )
     case "RestedFolder":
       return unfold(model, true)
     case "Scrolled": {
@@ -1021,10 +1061,13 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
 
     case "HeldCopy":
       return stay({ ...model, copying: message.copy })
-    case "DraggedRow":
-      return then(visit({ ...model, carry: null }, message.pane), (next) => lift(next, message.row, message.index))
+    case "DraggedRow": {
+      const { index, pane, row } = message
+      const still = { ...model, carry: null }
+      return isPressed(model, pane, row.key) ? then(visit(still, pane), (next) => lift(next, row, index)) : stay(still)
+    }
     case "EndedDrag":
-      return stay({ ...model, carry: null })
+      return stay({ ...model, press: null, carry: null })
     case "DroppedRow": {
       const { id, target } = message
       const { carry } = model
