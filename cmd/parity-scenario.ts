@@ -49,6 +49,9 @@ const submit = cases.Submit.make({})
 const agree = cases.Agree.make({})
 /** Longer than any pause before a folder opens, a preview is fetched or a filter is sent. */
 const rest = cases.Rest.make({ millis: 1_000 })
+const check = (answer: boolean) => cases.Check.make({ answer })
+/** An app may ask a few times, with rests, before it says that nobody answers. */
+const patience = Array.from({ length: 10 }, () => cases.Rest.make({ millis: 4_000 }))
 
 // ---- Where a scenario begins
 
@@ -550,6 +553,28 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
       then([click("sun.jpg"), key(Key.ESCAPE)], { selection: [] })
     ),
     ...arrowScene(world),
+    scene(
+      Feature.SELECT,
+      "keeps a selected row whose page comes late after a reload, and leaves it alone until then",
+      startIn("slow/"),
+      then([cases.Arrive.make({}), click("e.pdf")], { selection: ["e.pdf"] }),
+      then([press(Command.RELOAD)], { pane: [line("slow/", { stage: 2 })] }),
+      then([press(Command.DELETE, { attempt: true }), agree], { dialog: null, done: [] }),
+      then([cases.Arrive.make({})], { pane: [line("slow/", { stage: 3 })], selection: ["e.pdf"] }),
+      then([press(Command.DELETE), agree], one(Act.DELETE, "photo/slow/e.pdf"))
+    ),
+    scene(
+      Feature.SELECT,
+      "keeps a selected row that nobody can check, and checks it again when asked",
+      startIn("trip/"),
+      then([click("sun.jpg"), check(false), press(Command.RELOAD), ...patience], {
+        note: [Note.UNSURE],
+        pane: [line("trip/")]
+      }),
+      then([press(Command.DELETE, { attempt: true }), agree], { dialog: null, done: [] }),
+      then([check(true), press(Command.CHECK_AGAIN)], { note: [], selection: ["sun.jpg"] }),
+      then([press(Command.DELETE), agree], one(Act.DELETE, "photo/trip/sun.jpg"))
+    ),
     scene(
       Feature.TYPE_AHEAD,
       "goes to the name that is typed",
