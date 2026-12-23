@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto"
 import fs, { type FileHandle } from "node:fs/promises"
 import { join } from "node:path"
 
+import { PartialPrefix } from "../entity/disk.entity"
+
 /**
  * Promise-based steps shared by the private data directory and the user's disk. Adapters wrap them in Effects.
  * They use `fs.<name>` on the default import, so a check can stop the process between two steps.
@@ -38,10 +40,8 @@ export const WriteWhole = async (handle: FileHandle, byte: Uint8Array) => {
   }
 }
 
-const temporaryPrefix = ".find3r-tmp-"
-
-export const TemporaryIn = (folder: string) => join(folder, `${temporaryPrefix}${randomBytes(8).toString("hex")}`)
-export const IsTemporary = (name: string) => name.startsWith(temporaryPrefix)
+export const TemporaryIn = (folder: string) => join(folder, `${PartialPrefix}${randomBytes(8).toString("hex")}`)
+export const IsTemporary = (name: string) => name.startsWith(PartialPrefix)
 
 export const CodeOf = (error: unknown): string =>
   error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNKNOWN"

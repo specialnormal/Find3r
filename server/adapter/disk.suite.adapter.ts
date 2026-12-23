@@ -95,6 +95,52 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
 
+    it.effect("tells content apart, moves without replacing and removes only what was described", () =>
+      Effect.gen(function* () {
+        const disk = yield* Disk
+        const directory = yield* disk.temporary
+        const input = { directory, name: "a", size: 3, replace: null, locked: true }
+        const first = yield* disk.save(input, Stream.make(byte("old")))
+        const second = yield* save(directory, "b", "new")
+        const same = yield* save(directory, "c", "old")
+        const digest = yield* Effect.forEach([first, second, same], disk.digest)
+        expect([digest[0] === digest[1], digest[0] === digest[2]]).toEqual([false, true])
+        expect(yield* disk.digest(yield* save(directory, "empty", ""))).not.toBe(digest[0])
+
+        yield* disk.makeFolder(directory, "kept")
+        const kept = `${directory}/kept`
+        yield* disk.move(first, kept, "a")
+        for (const [from, name] of [
+          [second, "a"],
+          [first, "z"]
+        ] as const) {
+          const reason = from === second ? DiskReason.EXISTS : DiskReason.NOT_FOUND
+          expect((yield* Effect.flip(disk.move(from, kept, name))).reason).toBe(reason)
+        }
+        yield* disk.makeFolder(directory, "pack")
+        yield* save(directory, "pack/one", "1")
+        const top = Effect.map(Stream.runCollect(disk.walk(directory)), (file) =>
+          file.filter(({ name }) => name.split("/").length === 2)
+        )
+        const pack = (yield* top).find(({ name }) => name.endsWith("/pack"))
+        if (!pack) return yield* Effect.die("The folder is not there.")
+        // A folder with something in it never goes, and moves as a whole.
+        expect((yield* Effect.flip(disk.remove(pack))).reason).toBe(DiskReason.EXISTS)
+        expect((yield* Effect.flip(disk.move(pack, kept, "a"))).reason).toBe(DiskReason.EXISTS)
+        yield* disk.move(pack, kept, "pack")
+        expect((yield* disk.exist(kept, ["a", "pack", "pack/one"])).map(({ size }) => size)).toEqual([3, 0, 1])
+
+        // What was moved belongs to the user and can be written again.
+        const [moved] = yield* disk.exist(kept, ["a"])
+        if (!moved) return yield* Effect.die("The file is not there.")
+        yield* save(kept, "a", "newer", { replace: moved })
+        expect((yield* Effect.flip(disk.remove(moved))).reason).toBe(DiskReason.CHANGED)
+        yield* disk.remove(second)
+        yield* disk.remove(second)
+        expect((yield* top).map(({ name }) => name.split("/").at(-1))).toEqual(["c", "empty", "kept"])
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    )
+
     it.effect("groups names that one Mac folder cannot hold together", () =>
       Effect.gen(function* () {
         const disk = yield* Disk

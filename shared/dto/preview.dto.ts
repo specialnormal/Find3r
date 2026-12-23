@@ -30,6 +30,8 @@ export const Preview = Schema.Struct({
 })
 export interface Preview extends Schema.Schema.Type<typeof Preview> {}
 
-/** A private temporary copy on the Mac. The helper deletes it when it exits. */
+/**
+ * A private copy on the Mac. The helper deletes it when it exits, unless it was meant for another app and has changed.
+ */
 export const PreviewFile = Schema.Struct({ path: Schema.String, preview: Preview })
 export interface PreviewFile extends Schema.Schema.Type<typeof PreviewFile> {}

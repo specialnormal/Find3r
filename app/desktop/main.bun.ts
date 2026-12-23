@@ -1,5 +1,5 @@
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 import { BunCrypto, BunRuntime, BunStdio } from "@effect/platform-bun"
 import { DateTime, Effect, Layer, Logger, Option } from "effect"
@@ -17,6 +17,7 @@ import { EnvConfig } from "@/server/config/env.config"
 import { RuntimeConfig } from "@/server/config/runtime.config"
 import { FinderControllerLayer, NativeControllerLayer } from "@/server/controller/rpc/finder.controller"
 import { DeskLayer } from "@/server/repository/desk.repository"
+import { GiftFrom } from "@/server/repository/gift.repository"
 import { JobLayer } from "@/server/repository/job.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathLayer } from "@/server/repository/path.repository"
@@ -37,8 +38,9 @@ import { HelperRpc } from "@/shared/dto/finder.dto"
 const MainLayer = Layer.unwrap(
   Effect.gen(function* () {
     const env = yield* EnvConfig
-    const directory = Option.getOrElse(env.dataDirectory, () =>
-      join(homedir(), "Library", "Application Support", AppConfig.NAME)
+    // Other apps are given paths below it.
+    const directory = resolve(
+      Option.getOrElse(env.dataDirectory, () => join(homedir(), "Library", "Application Support", AppConfig.NAME))
     )
 
     // Every later layer builds on the one before it, so nothing reads the directory unlocked or serves without a key.
@@ -57,7 +59,8 @@ const MainLayer = Layer.unwrap(
       RemoteLayer,
       JobLayer,
       ObjectLayer.pipe(Layer.provide(S3Layer), Layer.provide(S3HttpLayer)),
-      PathLayer.pipe(Layer.provide(DiskBunLayer))
+      PathLayer.pipe(Layer.provide(DiskBunLayer)),
+      GiftFrom(directory).pipe(Layer.provide(DiskBunLayer))
     )
     const usecase = Layer.mergeAll(
       StatusUsecaseLayer,
