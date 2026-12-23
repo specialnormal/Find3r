@@ -200,5 +200,5 @@ There the helper is `find3r-service.exe` beside the window's program, and starts
 
 **Program file.** `build.rs` gives the Windows program its icon, as number 1, which GPUI loads, and the version of
 `package.json`. It has no manifest: GPUI links its own, and two would not link. Only a Windows machine compiles
-resources; elsewhere the program is type-checked and never linked. `deploy/icon.ico` is drawn from `deploy/icon.svg` by
-`bun run icon`, on a Mac, without the margin that only macOS wants.
+resources; elsewhere the program is type-checked and never linked. `deploy/icon.ico` is cut from `deploy/icon.png` by
+`bun run icon`, on a Mac, without the margin and the shadow that only macOS wants.

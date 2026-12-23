@@ -28,10 +28,9 @@ notice=$!
 set_icon() {
   local icon="$work/Find3r.iconset" size
   mkdir "$icon"
-  sips -s format png deploy/icon.svg --out "$work/icon.png"
   for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$work/icon.png" --out "$icon/icon_${size}x${size}.png"
-    sips -z "$((size * 2))" "$((size * 2))" "$work/icon.png" --out "$icon/icon_${size}x${size}@2x.png"
+    sips -z "$size" "$size" deploy/icon.png --out "$icon/icon_${size}x${size}.png"
+    sips -z "$((size * 2))" "$((size * 2))" deploy/icon.png --out "$icon/icon_${size}x${size}@2x.png"
   done
   iconutil --convert icns --output "$next/Resources/Find3r.icns" "$icon"
 }

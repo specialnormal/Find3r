@@ -647,8 +647,16 @@ only call them and the scripts in `deploy/`.
   that is blank or did not change is a warning. Only an app that ends by itself or a script that breaks fails the job. Dragging
   from Explorer, the system's file dialog and Snap are not in it, because other programs own them.
   [`column.rs`](app/desktop/gpui/tests/column.rs) and [`host.rs`](app/desktop/gpui/tests/host.rs) check our side.
-- `deploy/icon.ico` is tracked, because Windows has no tool that draws an SVG. [`icon.ts`](cmd/icon.ts) holds the digest of
-  the drawing it was made from, and a test compares them.
+- **[`deploy/icon.png`](deploy/icon.png) is the one picture for every icon.** The Mac app takes it as it is, because macOS
+  wants the margin and the shadow. Windows and browsers want neither, so `bun run icon` cuts the body out: from the first
+  to the last opaque row and column, without the shadow beside the round corners. The soft edge of the body has the shadow
+  mixed in, which shows as a dark line on a light background, so it takes its colour from the opaque pixels it touches and
+  keeps only how much of the body is there. Dropping that edge instead would leave steps in the 256 px picture.
+  `deploy/icon.ico` and `app/web/icon-*.png` are tracked, because only a Mac draws them, while the page is built in Docker.
+  `bun run icon` writes the digest of the source and of each file it drew into [`icon.ts`](cmd/icon.ts), and a test on any
+  machine compares them all, so neither a new source nor a changed file goes unnoticed. There is no
+  `apple-touch-icon`: iOS paints black what is transparent, so it needs a full square, which nobody has drawn. Enforced by
+  [`icon.test.ts`](cmd/icon.test.ts).
 - **One run of the Windows job tells everything.** Few of us have a Windows machine, so a job that stops at its first
   failure costs a round for each fault. In [`build.yml`](.github/workflows/build.yml) every check runs whatever failed before
   it, unless it needs what a failed step makes: `pack:windows` needs the build. No step is excused, so the job still fails.
