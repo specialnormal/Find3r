@@ -2,7 +2,7 @@
 
 <img src="deploy/icon.svg" width="128" alt="The icon of Find3r: a 3 made of three folders">
 
-A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native macOS app.
+A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native app for macOS and Windows.
 The [specification](plan/spec/finder/spec.md) and its [views](plan/spec/finder/view.md) define the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
 [RULES.md](RULES.md) gives the reasons.
 
@@ -15,11 +15,12 @@ Add as many remotes as you like: Amazon S3, Cloudflare R2, Backblaze B2, Wasabi,
 ## Download
 
 The [latest release](https://github.com/specialnormal/Find3r/releases/latest) has these files. `SHA256SUMS` lists their
-sums: `shasum -a 256 --check --ignore-missing SHA256SUMS`.
+sums: `shasum -a 256 --check --ignore-missing SHA256SUMS`. On Windows, see below.
 
 | File | For |
 |---|---|
 | `Find3r-<version>-macos-arm64.zip` | Macs with Apple silicon, macOS 13 or later |
+| `Find3r-<version>-windows-x64.zip` | Windows 10 and 11 on x64 |
 | `find3r-server-<version>-linux-x64.tar.gz` | The web app on Linux, for processors with AVX2 |
 | `find3r-server-<version>-linux-arm64.tar.gz` | The web app on 64-bit ARM Linux |
 
@@ -36,19 +37,17 @@ because the servers need glibc.
 Or, in Terminal, remove the mark that the browser put on it: `xattr -dr com.apple.quarantine /Applications/Find3r.app`.
 A new version is a new app to macOS: it needs these steps again, and asks before it reads its key in the Keychain.
 
-**Open the Windows app.** Not in a release yet. Every pull request that can change it builds and checks
-`Find3r-<version>-windows-x64.zip`, for Windows 10 and 11 on x64. It has not been tried on a physical PC so far, only on
-GitHub's Windows Server.
+**Open the Windows app.** This version was checked on GitHub's Windows runner and has not been tried on a physical PC yet.
 
 1. In PowerShell, compare `(Get-FileHash .\Find3r-*-windows-x64.zip).Hash` with the line in `SHA256SUMS`. Capital
    letters make no difference.
-2. Unpack everything: right-click the zip and choose Extract All. `Find3r.exe` needs `find3r-service.exe` beside it, so
-   opening it inside the zip does not work.
+2. Unpack everything: right-click the zip and choose Extract All. Keep the files together, because `Find3r.exe` needs
+   `find3r-service.exe` beside it. Opening it inside the zip does not work.
 3. Open `Find3r.exe`. It is not signed, so Windows SmartScreen says "Windows protected your PC". Choose More info, then
    Run anyway.
 
-If Smart App Control is on, Windows 11 may block the app without that choice. It cannot be allowed for one app, and we
-do not recommend turning it off for this one.
+If Smart App Control is on, Windows 11 may block the app without that choice. It has no exception for a single app.
+Leave it on all the same, and use [the web app](#run-in-docker) if it blocks Find3r.
 
 **Start the server.** It answers on <http://127.0.0.1:8080>, and [these variables](#configure-the-server) change that.
 
@@ -205,6 +204,8 @@ the same fields in either direction. The three menus are in the toolbar, and in 
 (⌘J) has the rest. Info follows the selection. The Mac app and the browser remember this look for all folders.
 
 ![The Mac app in column view, grouped by kind, with the Group By menu](docs/screenshot/group.png)
+
+![The Windows app with a list of files, a menu button at the upper left and the window buttons of Windows](docs/screenshot/windows.png)
 
 ![The web app with icons grouped by kind](docs/screenshot/web.png)
 

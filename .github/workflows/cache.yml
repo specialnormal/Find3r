@@ -1,6 +1,6 @@
-# Fills the Cargo cache of the Windows job. A cache counts for every branch only when main saved it, and while
-# deploy/release.json leaves Windows out, no release runs that job on main. No other workflow waits for this one, so it
-# can hold up nothing. After a new Rust version in build.yml, start it by hand.
+# Fills the Cargo cache of the Windows job. A cache counts for every branch only when main saved it, and main runs that
+# job otherwise in a release alone. No other workflow waits for this one, so it can hold up nothing. After a new Rust
+# version in build.yml, start it by hand.
 name: Cache
 
 on:

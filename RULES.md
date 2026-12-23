@@ -614,15 +614,25 @@ only call them and the scripts in `deploy/`.
   `windows-picture` always holds the pictures, a log of each check, and `step.json` with how each one ended. Enforced by
   [`ci.test.ts`](cmd/ci.test.ts).
 - **[`cache.yml`](.github/workflows/cache.yml) fills the Cargo cache of the Windows job.** Branches read only what `main`
-  saved, and `main` runs that job in a release alone, which leaves Windows out for now. So it runs there when `Cargo.lock`
-  or `.cargo/config.toml` changes, and by hand after a new Rust version. Nothing waits for it. Enforced by
-  [`ci.test.ts`](cmd/ci.test.ts).
-- **[`deploy/release.json`](deploy/release.json) is the one switch for the Windows archive.** While `windows` is false, a
-  release neither builds nor waits for Windows, a version pull request leaves its job out, and `collect` refuses the
-  archive. Every other pull request still runs the job behind `Gate`. The switch is a file, because `release.bun.ts` must
-  read it from the commit it releases: a version that is published late is judged by its own files. To turn it on, set it
-  to true and move the Windows part of the README's download section into its table. Enforced by [`release.test.ts`](cmd/release.test.ts) and
-  [`ci.test.ts`](cmd/ci.test.ts).
+  saved, and `main` otherwise runs that job in a release alone, after the version pull request has already built without a
+  cache. So it runs there when `Cargo.lock` or `.cargo/config.toml` changes, and by hand after a new Rust version. Nothing
+  waits for it. Enforced by [`ci.test.ts`](cmd/ci.test.ts).
+- **[`deploy/release.json`](deploy/release.json) is the one switch for the Windows archive, and it is on.** A release and a
+  version pull request run the Windows job, and `collect` refuses to go on without `Find3r-<version>-windows-x64.zip`. When
+  `windows` is false, neither builds nor waits for Windows, and `collect` refuses the archive. Every other pull request
+  that can change the Windows app runs the job either way. The switch is a file, because `release.bun.ts` must read it from
+  the commit it releases: a version that is published late is judged by its own files. The README's download table follows
+  it. Enforced by [`release.test.ts`](cmd/release.test.ts) and [`ci.test.ts`](cmd/ci.test.ts).
+- **When the Windows job breaks a release,** run its failed jobs again first, because a runner can fail by itself. If the
+  fault is real and cannot wait for its repair, turn the switch off in a pull request: set `windows` to false, take the
+  file out of the README's table and write "Not in a release yet" in its section. That pull request still runs the Windows
+  job, so its `Gate` stays red for the fault you already know. Check that nothing else is red before you merge it. What
+  follows depends on where the version is:
+  - Still in its pull request: nothing more. The next release run makes that pull request again, without Windows.
+  - Already on `main`: its commit still has the switch on, so turning it off later changes nothing for it. Add a changeset
+    to the pull request, then start `release.yml` by hand with `skip_unpublished=true`. The next version takes over the
+    notes of the skipped one.
+  Once Windows is repaired, undo these edits in a pull request to turn it on again.
 - **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real
   bundle and from the crates linked for that system, and the build fails for a package without a text or with a licence
   that is not on its list. Only a licence file at the top of the package counts, since deeper ones and third-party
