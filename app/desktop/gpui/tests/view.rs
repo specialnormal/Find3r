@@ -68,7 +68,7 @@ fn the_place_and_the_look_are_saved_once_they_rest(cx: &mut TestAppContext) {
     assert_eq!(before["place"]["location"]["bucket"], "photo");
     assert_eq!(before["look"]["view"], "list");
     // Passing many views saves only the one that stays.
-    stage.key("cmd-1 cmd-3 cmd-4");
+    stage.key("secondary-1 secondary-3 secondary-4");
     assert_eq!(stage.steer("Desk", Value::Null), before, "not yet");
     rest(&mut stage, 1_000);
     assert_eq!(stage.steer("Desk", Value::Null)["look"]["view"], "gallery");
@@ -83,7 +83,7 @@ fn a_desk_with_values_nobody_knows_opens_as_if_for_the_first_time(cx: &mut TestA
     );
     let recall = stage.read(|finder| finder.client.desk_recall());
     assert!(common::wait(recall).is_err());
-    stage.key("cmd-1");
+    stage.key("secondary-1");
     stage.finder.update(stage.cx, Finder::restart);
     stage.until("a new start", |finder| {
         finder.pane().listing.row(0).is_some() && !finder.dead
@@ -103,7 +103,7 @@ fn groups_have_headers_in_every_view_and_no_offset(cx: &mut TestAppContext) {
     let all = stage.read(label);
     assert_eq!(all[..3], ["Folders", "Images", "Movies"]);
     assert_eq!(stage.read(|finder| finder.pane().listing.count()), count);
-    for key in ["cmd-1", "cmd-2", "cmd-4", "cmd-3"] {
+    for key in ["secondary-1", "secondary-2", "secondary-4", "secondary-3"] {
         view(&mut stage, key);
         stage.until("rows", |finder| finder.pane().listing.row(3).is_some());
         let at = stage.read(Finder::active);
@@ -141,7 +141,7 @@ fn a_header_is_passed_over_by_arrows_and_is_empty_space_to_a_click(cx: &mut Test
     let head = middle(&mut stage, "head-0-Images");
     stage.cx.simulate_click(head, Modifiers::default());
     assert!(stage.read(|finder| finder.selection.is_empty()));
-    stage.key("home cmd-a");
+    stage.key("home secondary-a");
     stage.until("all of it", |finder| {
         finder.selection.count() == finder.pane().listing.count() as u64
     });
@@ -182,7 +182,7 @@ fn a_paused_folder_has_its_groups_and_loses_them_when_it_goes_on(cx: &mut TestAp
 #[gpui::test]
 fn the_strip_of_a_huge_folder_holds_only_what_is_in_sight(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    view(&mut stage, "cmd-4");
+    view(&mut stage, "secondary-4");
     stage.go_huge();
     let cell = |at: usize| format!("row-0-{at}");
     let seen = stage.seen(&[cell(0), cell(1_000)]);
@@ -205,7 +205,7 @@ fn the_strip_of_a_huge_folder_holds_only_what_is_in_sight(cx: &mut TestAppContex
 #[gpui::test]
 fn the_gallery_reads_a_file_only_after_a_rest_and_lets_go_of_its_image(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    view(&mut stage, "cmd-4");
+    view(&mut stage, "secondary-4");
     assert!(stage.read(|finder| finder.large.is_none()), "nobody chose");
     click(&mut stage, "name-0-sunset.jpg");
     stage.until("the image", |finder| large(finder) == Some("image"));
@@ -234,14 +234,14 @@ fn the_gallery_reads_a_file_only_after_a_rest_and_lets_go_of_its_image(cx: &mut 
     stage.until("a reason", |finder| large(finder) == Some("plain"));
     assert!(stage.has("large-open") && stage.has("large-download"));
     assert_eq!(stage.steer("Done", Value::Null), json!([]));
-    view(&mut stage, "cmd-2");
+    view(&mut stage, "secondary-2");
     assert!(stage.read(|finder| finder.large.is_none()));
 }
 
 #[gpui::test]
 fn icons_come_in_three_sizes_and_keep_the_selected_row_in_sight(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    view(&mut stage, "cmd-1");
+    view(&mut stage, "secondary-1");
     stage.go_huge();
     stage.finder.update(stage.cx, |finder, cx| {
         finder.reach(50_000, false, cx);
@@ -266,12 +266,12 @@ fn view_options_show_only_what_changes_the_view(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     let option = ["size-large", "item-info", "detail", "group-kind", "sort-up"];
     let option = option.map(str::to_owned);
-    stage.key("cmd-j");
+    stage.key("secondary-j");
     for (key, own) in [
-        ("cmd-1", [true, true, false, true, true]),
-        ("cmd-2", [false, false, false, true, true]),
-        ("cmd-3", [false, false, true, true, true]),
-        ("cmd-4", [false, false, false, true, true]),
+        ("secondary-1", [true, true, false, true, true]),
+        ("secondary-2", [false, false, false, true, true]),
+        ("secondary-3", [false, false, true, true, true]),
+        ("secondary-4", [false, false, false, true, true]),
     ] {
         view(&mut stage, key);
         let seen: Vec<_> = stage.seen(&option).iter().map(Option::is_some).collect();
@@ -305,15 +305,15 @@ fn the_toolbar_keeps_every_button_inside_a_narrow_window(cx: &mut TestAppContext
         stage
             .finder
             .update(stage.cx, |finder, _| finder.sidebar = true);
-        stage.key("cmd-f");
+        stage.key("secondary-f");
     }
 }
 
 #[gpui::test]
 fn searches_every_folder_below_by_the_start_of_the_name(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    view(&mut stage, "cmd-3");
-    stage.key("cmd-f");
+    view(&mut stage, "secondary-3");
+    stage.key("secondary-f");
     stage.cx.simulate_input("2026/may");
     stage.until("no such name here", |finder| {
         finder.pane().listing.count() == 0
@@ -394,9 +394,9 @@ fn dragging_says_what_will_happen_before_it_asks(cx: &mut TestAppContext) {
 fn the_details_of_a_job_open_and_close(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.pick("sun", "sunset.jpg");
-    stage.key("cmd-c cmd-v");
+    stage.key("secondary-c secondary-v");
     stage.begin();
-    stage.key("cmd-alt-j cmd-alt-j");
+    stage.key("secondary-alt-j secondary-alt-j");
     assert!(stage.read(|finder| finder.panel));
     let id = stage.read(|finder| finder.board.job()[0].job_id.clone());
     stage
@@ -432,7 +432,7 @@ fn sorting_from_a_menu_starts_in_the_natural_direction_of_the_field(cx: &mut Tes
 #[gpui::test]
 fn a_narrow_window_keeps_room_for_the_rows_beside_both_panels(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    stage.key("cmd-i cmd-alt-j");
+    stage.key("secondary-i secondary-alt-j");
     let mut room = |wide: f32| {
         stage.cx.simulate_resize(size(px(wide), px(560.)));
         let name = ["row-0-0", "close-info", "close-job"].map(String::from);
@@ -449,7 +449,7 @@ fn a_narrow_window_keeps_room_for_the_rows_beside_both_panels(cx: &mut TestAppCo
 #[gpui::test]
 fn a_smaller_window_keeps_the_selected_icon_of_the_strip_in_sight(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    view(&mut stage, "cmd-4");
+    view(&mut stage, "secondary-4");
     click(&mut stage, "name-0-sunset.jpg");
     for wide in [1_300., 860.] {
         stage.cx.simulate_resize(size(px(wide), px(560.)));
@@ -497,7 +497,7 @@ fn a_file_that_changes_while_it_is_looked_at_is_described_again(cx: &mut TestApp
 #[gpui::test]
 fn the_gallery_does_not_load_a_file_that_grew_meanwhile(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
-    view(&mut stage, "cmd-4");
+    view(&mut stage, "secondary-4");
     stage.steer("Race", json!({"count":1,"size":900_000_000}));
     click(&mut stage, "name-0-sunset.jpg");
     stage.until("a reason", |finder| why(finder).is_some());
@@ -562,16 +562,13 @@ fn with_nothing_selected_an_arrow_enters_at_its_end(cx: &mut TestAppContext) {
     let name = stage.name();
     let (first, last) = (name.first().cloned(), name.last().cloned());
     let door = Some("photo".to_owned());
-    let held = Modifiers {
-        platform: true,
-        ..Modifiers::default()
-    };
+    let held = Modifiers::secondary_key();
     // Icons, list, columns and gallery. Beside a list there is nothing, and beside a column its parent.
     for (key, left, right) in [
-        ("cmd-1", &last, &first),
-        ("cmd-2", &None, &None),
-        ("cmd-3", &door, &first),
-        ("cmd-4", &last, &first),
+        ("secondary-1", &last, &first),
+        ("secondary-2", &None, &None),
+        ("secondary-3", &door, &first),
+        ("secondary-4", &last, &first),
     ] {
         for (arrow, end) in [
             ("down", &first),

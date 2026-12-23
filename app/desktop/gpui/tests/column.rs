@@ -33,7 +33,7 @@ impl Stage {
         let mut stage = Self::open(cx);
         stage.cx.simulate_resize(size(px(1_300.), px(700.)));
         stage.steer("Put", json!(key));
-        stage.key("cmd-3");
+        stage.key("secondary-3");
         stage.go(photo(prefix));
         stage.settled();
         stage.steer("Opened", Value::Null);
@@ -72,7 +72,7 @@ impl Stage {
 fn shows_every_level_side_by_side_and_goes_back_to_one(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.pick("2026", "2026");
-    stage.key("cmd-3");
+    stage.key("secondary-3");
     stage.until(
         "the bucket beside its remote, and the chosen folder",
         |finder| trail(finder) == ["/", "photo/", "2026/"] && ready(&finder.pane[2]),
@@ -89,7 +89,7 @@ fn shows_every_level_side_by_side_and_goes_back_to_one(cx: &mut TestAppContext) 
         "both, not only the active one"
     );
 
-    stage.key("cmd-2");
+    stage.key("secondary-2");
     assert_eq!(
         stage.read(|finder| (finder.style.view == ViewMode::List, finder.pane.len())),
         (true, 1)
@@ -143,7 +143,7 @@ fn arrows_walk_through_the_levels_and_the_way_there_stays_marked(cx: &mut TestAp
                 .only()
                 .is_some_and(|row| row.name() == "IMG_0001.jpg")
     });
-    stage.key("cmd-up cmd-up cmd-up");
+    stage.key("secondary-up secondary-up secondary-up");
     stage.until("the remote", |finder| {
         finder.active() == 0
             && finder
@@ -185,7 +185,7 @@ fn passing_over_folders_opens_only_the_one_the_keyboard_rests_on(cx: &mut TestAp
     // A click does not wait.
     stage.click(2, 1);
     assert_eq!(stage.opened(), json!(["m/b/"]));
-    stage.key("up cmd-down");
+    stage.key("up secondary-down");
     stage.until("the folder entered at once", |finder| finder.title() == "a");
     assert_eq!(stage.opened(), json!(["m/a/"]));
 }
@@ -193,16 +193,10 @@ fn passing_over_folders_opens_only_the_one_the_keyboard_rests_on(cx: &mut TestAp
 #[gpui::test]
 fn a_click_in_another_column_moves_the_one_selection_there(cx: &mut TestAppContext) {
     let mut stage = Stage::column(cx, &["m/a/1", "m/a/2", "m/b/1"], "m/a/");
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.until("both files", |finder| finder.selection.count() == 2);
     assert_eq!(stage.steer("Manifests", Value::Null), json!(1));
-    stage.press_at(
-        "row-2-1".into(),
-        Modifiers {
-            platform: true,
-            ..Default::default()
-        },
-    );
+    stage.press_at("row-2-1".into(), Modifiers::secondary_key());
     stage.until("the folder in the middle", |finder| {
         finder.active() == 2
             && finder
@@ -213,7 +207,7 @@ fn a_click_in_another_column_moves_the_one_selection_there(cx: &mut TestAppConte
     assert_eq!(stage.steer("Manifests", Value::Null), json!(0), "released");
     stage.settled();
     assert_eq!(stage.trail(), ["/", "photo/", "m/", "m/b/"]);
-    stage.key("cmd-[");
+    stage.key("secondary-[");
     stage.until("back", |finder| {
         finder.title() == "a" && finder.active() == 3
     });
@@ -245,7 +239,7 @@ fn late_answers_reach_their_own_column_or_none(cx: &mut TestAppContext) {
     assert_eq!(name.as_deref(), Some("2"));
 
     stage.steer("Stall", json!("SelectionFreeze"));
-    stage.key("cmd-a left");
+    stage.key("secondary-a left");
     stage.steer("Flush", Value::Null);
     stage.until("the bucket's row", |finder| {
         finder.active() == 1 && finder.selection.only().is_some_and(|row| row.key() == "m/")
@@ -307,7 +301,7 @@ fn a_deep_trail_keeps_eight_columns_live_and_wakes_the_others(cx: &mut TestAppCo
 fn the_window_shares_its_pages_between_the_columns(cx: &mut TestAppContext) {
     let mut stage = Stage::open(cx);
     stage.cx.simulate_resize(size(px(1_300.), px(700.)));
-    stage.key("cmd-3");
+    stage.key("secondary-3");
     stage.go_huge();
     let held = |finder: &Finder| -> usize {
         finder
@@ -402,14 +396,14 @@ fn an_empty_folder_keeps_the_keyboard_outside(cx: &mut TestAppContext) {
     stage.settled();
     stage.key("right");
     assert_eq!(stage.read(|finder| finder.active()), 2);
-    stage.key("cmd-down");
+    stage.key("secondary-down");
     assert_eq!(
         stage.read(|finder| finder.title()),
         "none",
         "but it can be opened"
     );
-    stage.key("cmd-shift-n");
-    stage.key("cmd-a");
+    stage.key("secondary-shift-n");
+    stage.key("secondary-a");
     stage.cx.simulate_input("new");
     stage.key("enter");
     stage.until("a folder in the active column", |finder| {
@@ -423,7 +417,7 @@ fn an_empty_folder_keeps_the_keyboard_outside(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_filter_belongs_to_one_column_and_a_sort_to_all(cx: &mut TestAppContext) {
     let mut stage = Stage::column(cx, &["m/a", "m/b", "m/c"], "m/");
-    stage.key("cmd-f");
+    stage.key("secondary-f");
     stage.cx.simulate_input("b");
     stage.until("one match", |finder| finder.pane[2].listing.count() == 1);
     assert_eq!(stage.read(|finder| finder.pane[1].listing.count()), 13);
@@ -560,7 +554,7 @@ fn types_ahead_and_deletes_in_the_active_column_only(cx: &mut TestAppContext) {
     stage.pick("pe", "pear");
     stage.settled();
     assert_eq!(stage.trail()[2..], ["m/", "m/pear/"]);
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.until("a question about one file", |finder| {
         matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.as_ref().is_some_and(|plan| plan.count == 1))
     });

@@ -5,6 +5,8 @@ use crate::{
     client::{self, Ask, Client},
     contract::*,
     gallery::Large,
+    host::Host,
+    native,
     pane::Pane,
     press::{Press, Spot},
     proof::{CHECKING, Freeze, Proof},
@@ -30,6 +32,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -84,12 +87,15 @@ pub enum Report {
     Failed,
 }
 
-/// What this window asks of macOS. A test answers instead.
+/// What this window asks of the system it runs on. A test answers instead.
 pub struct Outside {
+    pub host: Host,
     pub choose: Box<Choose>,
     pub open: Box<OpenFile>,
     /// The files in a drop.
     pub dropped: Box<Dropped>,
+    /// Moves the window with the current press.
+    pub drag: Rc<dyn Fn()>,
 }
 type Choose = dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>;
 type OpenFile = dyn Fn(&Path, &mut App);
@@ -97,12 +103,14 @@ type Dropped = dyn Fn(&ExternalPaths) -> Vec<PathBuf>;
 impl Default for Outside {
     fn default() -> Self {
         Self {
+            host: Host::OWN,
             choose: Box::new(|option, cx| {
                 let path = cx.prompt_for_paths(option);
                 cx.spawn(async move |_| path.await.ok()?.ok()?)
             }),
             open: Box::new(|path, cx| cx.open_with_system(path)),
             dropped: Box::new(|drop| drop.paths().to_vec()),
+            drag: Rc::new(native::drag_window),
         }
     }
 }
@@ -1257,7 +1265,7 @@ impl Finder {
             if self.pane().listing.current(index).is_some() {
                 self.extend(index, cx);
             }
-        } else if modifier.platform {
+        } else if modifier.secondary() {
             self.select(cx, |selection, listing| selection.toggle(listing, index));
         } else {
             self.select(cx, |selection, listing| selection.set(listing, index));

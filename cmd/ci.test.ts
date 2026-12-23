@@ -148,7 +148,7 @@ it("runs a desktop job alone for the packaging of that system", () => {
     expect(PlanScope({ changed: [path], baseVerified: true, graph }), path).toEqual({ ...noSlow, mac: true })
   }
   expect(PlanScope({ changed: ["deploy/window.ps1"], baseVerified: true, graph })).toEqual({ ...noSlow, windows: true })
-  for (const path of ["cmd/windows.ts", "cmd/windows.bun.ts", "deploy/icon.ico"]) {
+  for (const path of ["cmd/windows.ts", "cmd/windows.bun.ts", "cmd/icon.ts", "cmd/icon.bun.ts", "deploy/icon.ico"]) {
     expect(PlanScope({ changed: [path], baseVerified: true, graph }), path).toMatchObject({ windows: true, mac: false })
   }
   // A test compares the drawing with the one that the Windows icon was made from.

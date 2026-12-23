@@ -1,33 +1,49 @@
+import { join } from "node:path"
+
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Console, Effect, FileSystem, Path } from "effect"
+import { Console, Data, Effect, FileSystem } from "effect"
+import { ChildProcess } from "effect/process"
 
-import { Run } from "./git.bun"
-import { IconOf, IconSource, WindowsError } from "./windows"
+import { IconSize, IconSource, IcoOf } from "./icon"
 
-/** The sizes Windows shows at 100 to 400 percent, in lists, on the taskbar and on the desktop. */
-const Size = [16, 24, 32, 48, 64, 128, 256] as const
-const Icon = { SOURCE: "deploy/icon.svg", OUTPUT: "deploy/icon.ico" } as const
+/**
+ * Draws `deploy/icon.svg` again as `deploy/icon.ico`, for the Windows app. It needs a Mac, whose `sips` also draws the
+ * icon of the Mac app, so the file is kept in the repository.
+ */
 
-/** `bun cmd/icon.bun.ts` draws `deploy/icon.ico` from `deploy/icon.svg` with macOS's own tool, after a change to it. */
+const deploy = join(import.meta.dirname, "../deploy")
+/** A Mac wants an empty margin around the tile, and Windows wants none. */
+const Margin = { FROM: 'viewBox="0 0 1024 1024"', TO: 'viewBox="92 92 840 840"' } as const
+
+class IconError extends Data.TaggedError("IconError")<{ readonly message: string }> {}
+
+const sips = (...argument: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const child = yield* ChildProcess.make("sips", argument, { stdin: "ignore", stdout: "ignore" })
+    const code = yield* child.exitCode
+    if (code !== 0) return yield* new IconError({ message: `sips ended with ${code}` })
+  }).pipe(Effect.scoped)
+
 const program = Effect.gen(function* () {
-  if (process.platform !== "darwin") return yield* new WindowsError({ message: "Only macOS has sips." })
-  const file = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  const work = yield* file.makeTempDirectoryScoped({ prefix: "find3r-icon-" })
-  const large = path.join(work, "large.png")
-  yield* Run("sips", "-s", "format", "png", Icon.SOURCE, "--out", large)
-  const picture = yield* Effect.forEach(Size, (size) =>
+  const system = yield* FileSystem.FileSystem
+  const work = yield* system.makeTempDirectoryScoped()
+  const source = yield* system.readFileString(join(deploy, "icon.svg"))
+  if (!source.includes(Margin.FROM)) return yield* new IconError({ message: "icon.svg has another size now" })
+  const [svg, whole] = [join(work, "icon.svg"), join(work, "icon.png")]
+  yield* system.writeFileString(svg, source.replace(Margin.FROM, Margin.TO))
+  yield* sips("-s", "format", "png", svg, "--out", whole)
+  const picture = yield* Effect.forEach(IconSize, (size) =>
     Effect.gen(function* () {
-      const output = path.join(work, `${size}.png`)
-      yield* Run("sips", "-z", String(size), String(size), large, "--out", output)
-      return { size, body: yield* file.readFile(output) }
+      const file = join(work, `${size}.png`)
+      yield* sips("-z", `${size}`, `${size}`, whole, "--out", file)
+      return { size, png: yield* system.readFile(file) }
     })
   )
-  yield* file.writeFile(Icon.OUTPUT, IconOf(picture))
-  const digest = new Bun.CryptoHasher("sha256").update(yield* file.readFile(Icon.SOURCE)).digest("hex")
-  yield* Console.log(
-    digest === IconSource ? `${Icon.OUTPUT} is up to date.` : `Now set IconSource in cmd/windows.ts to ${digest}.`
-  )
+  const icon = IcoOf(picture)
+  yield* system.writeFile(join(deploy, "icon.ico"), icon)
+  yield* Console.log(`deploy/icon.ico ${icon.length} bytes`)
+  const digest = new Bun.CryptoHasher("sha256").update(source).digest("hex")
+  if (digest !== IconSource) yield* Console.log(`Set IconSource in cmd/icon.ts to ${digest}.`)
 }).pipe(Effect.scoped)
 
 BunRuntime.runMain(Effect.provide(program, BunServices.layer))

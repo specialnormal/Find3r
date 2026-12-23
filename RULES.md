@@ -255,7 +255,7 @@ groups.
 
 ## Views
 
-Settled in [view.md](plan/spec/finder/view.md); the Mac's own reasons are in its [RULES.md](app/desktop/gpui/RULES.md).
+Settled in [view.md](plan/spec/finder/view.md); the desktop window's own reasons are in its [RULES.md](app/desktop/gpui/RULES.md).
 
 - Each folder on screen is a pane with its own listing. The window has one selection, owned by the active pane, so an
   action can never reach rows of two folders. Entering another pane clears it and releases its manifest.
@@ -320,18 +320,23 @@ app may have them open.
 
 ## Parity
 
-Two apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person
-does and what is then seen, both real interfaces play it, and `bun run check:parity` alone judges. Orders and groups in it
-are recorded from the real `ListingUsecase`. In both apps every command must name its feature or the code does not
+Apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person
+does and what is then seen, every real interface plays it, and `bun run check:parity` alone judges. Orders and groups in it
+are recorded from the real `ListingUsecase`. In every app each command must name its feature or the code does not
 compile, and a feature without a scenario fails. A difference is declared in
 [`feature.config.ts`](shared/config/feature.config.ts) with a reason, and must fail in exactly the declared way: a gap
 that has been closed fails too.
 
-Each app is judged alone against the same expectation, so no job needs both. In
+`windows` is a platform of its own, with the gaps of `mac` from one shared list. The two are the same code, but keys, the
+upload dialog and the title bar differ, and a single "desktop" would pass after a run on either. A player reports the
+system it runs on, so `check:parity windows` fails on a Mac and `check:parity mac` on Windows.
+
+Each app is judged alone against the same expectation, so no job needs two. In
 [`build.yml`](.github/workflows/build.yml) a unit test job judges the web app (`check:parity web`) and the Mac job the Mac
 app (`check:parity mac`), with what its `cargo test` has just built. A change to the scenarios or to the check starts both
 ([`ci.ts`](cmd/ci.ts)). The players in Vitest and in `cargo test` only write down what they saw and pass whatever it is,
-so a green test run alone says nothing about parity. On a Mac, `bun run check:parity` judges both.
+so a green test run alone says nothing about parity. Without a name, `bun run check:parity` judges the web app and the
+desktop app of the computer it runs on.
 
 ## Secrets
 
@@ -513,8 +518,7 @@ only call them and the scripts in `deploy/`.
   and [`windows.ts`](cmd/windows.ts) compare them. The Rust crate stays at 0.0.0 because nothing shows it.
 - **The Windows app is built by a program, not by a shell script**, because Windows need not have bash.
   [`windows.ts`](cmd/windows.ts) holds what makes a package right and [`windows.bun.ts`](cmd/windows.bun.ts) builds, packs
-  and opens it. `Find3r.exe` gets its icon and version from a resource that is passed to the linker, so the crate needs no
-  build script. That resource must hold no manifest: GPUI links its own, and a second one ends the link. The C runtime is
+  and opens it. The window's icon and version come from the crate's own `build.rs`, the helper's from Bun. The C runtime is
   linked in ([`.cargo/config.toml`](.cargo/config.toml)), because not every Windows has it. The check unpacks the zip into
   a folder with a space and Thai letters, and wants exactly four files, the right version, no console, no import of the C
   runtime, and an answer from the helper. Enforced by [`windows.test.ts`](cmd/windows.test.ts) and `pack:windows`.
@@ -522,8 +526,8 @@ only call them and the scripts in `deploy/`.
   to draw itself ([`window.ps1`](deploy/window.ps1)), refuses a blank picture, and closes it. The app must end with 0 and
   take its helper with it. The helper's lock in the data folder proves that the window really started it, since a window
   that shows an error is not blank either.
-- `deploy/icon.ico` is tracked, because Windows has no tool that draws an SVG. `windows.ts` holds the digest of the
-  drawing it was made from, and a test compares them.
+- `deploy/icon.ico` is tracked, because Windows has no tool that draws an SVG. [`icon.ts`](cmd/icon.ts) holds the digest of
+  the drawing it was made from, and a test compares them.
 - **[`deploy/release.json`](deploy/release.json) is the one switch for the Windows archive.** While `windows` is false, a
   release neither builds nor waits for Windows, a version pull request leaves its job out, and `collect` refuses the
   archive. Every other pull request still runs the job behind `Gate`. The switch is a file, because `release.bun.ts` must

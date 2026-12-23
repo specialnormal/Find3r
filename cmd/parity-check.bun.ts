@@ -1,4 +1,5 @@
-import { join } from "node:path"
+import { homedir } from "node:os"
+import { delimiter, join } from "node:path"
 
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Console, Data, Duration, Effect, FileSystem, Schema, Stream } from "effect"
@@ -20,7 +21,8 @@ const root = join(import.meta.dirname, "..")
 /** Ignored by git, like all evidence. */
 const folder = join(root, ".eval/parity")
 const limit = Duration.minutes(20)
-const home = process.env["HOME"] ?? root
+/** Windows writes it `Path`. A child that got both spellings would take either. */
+const path = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
 /**
  * A target directory of this checkout's own. In a shared one, another checkout's build takes the place of this one
  * between building and running, and the check would then judge the wrong app. A CI job has only one checkout, and there
@@ -28,12 +30,23 @@ const home = process.env["HOME"] ?? root
  */
 const toolchain = {
   CARGO_TARGET_DIR: (process.env["CI"] && process.env["CARGO_TARGET_DIR"]) || join(root, ".build/gpui-target"),
-  PATH: `${process.env["PATH"] ?? ""}:${join(home, ".cargo/bin")}`
+  [path]: [process.env[path] ?? "", join(homedir(), ".cargo/bin")].join(delimiter)
 }
 
+/** The Mac and the Windows app have one player, which reports the system that it runs on. */
+const desktop = [
+  "cargo",
+  "test",
+  "--locked",
+  "--manifest-path",
+  "app/desktop/gpui/Cargo.toml",
+  "--test",
+  "parity"
+] as const
 const Player = {
   [Platform.WEB]: ["bunx", "vitest", "run", "cmd/parity-web.test.ts"],
-  [Platform.MAC]: ["cargo", "test", "--locked", "--manifest-path", "app/desktop/gpui/Cargo.toml", "--test", "parity"]
+  [Platform.MAC]: desktop,
+  [Platform.WINDOWS]: desktop
 } as const satisfies Record<Platform, readonly [string, ...string[]]>
 
 class ParityError extends Data.TaggedError("ParityError")<{ readonly message: string }> {}
@@ -72,13 +85,14 @@ const play = Effect.fnUntraced(function* (platform: Platform, scenario: Paramete
 })
 
 /**
- * `bun run check:parity` plays every scenario in both real interfaces and compares what could be seen. With `web` or
- * `mac` it judges that app alone, and only the Mac app needs a Mac. Both are judged against the same expectation, so an
- * app that passes alone agrees with the other one that does.
+ * `bun run check:parity` plays every scenario in the web app and in this computer's desktop app, and compares what could
+ * be seen. With `web`, `mac` or `windows` it judges that app alone. A desktop app is played on its own system: elsewhere
+ * its report is refused. All are judged against the same expectation, so an app that passes alone agrees with every
+ * other one that does.
  */
 const program = Effect.gen(function* () {
-  const chosen = PlayedBy(process.argv.slice(2))
-  if (!chosen) return yield* new ParityError({ message: "Name one app, web or mac, or none for both." })
+  const chosen = PlayedBy(process.argv.slice(2), process.platform)
+  if (!chosen) return yield* new ParityError({ message: "Name one app, web, mac or windows, or none for two." })
   const system = yield* FileSystem.FileSystem
   yield* system.makeDirectory(folder, { recursive: true })
   const text = yield* system.readFileString(join(ParityFolder, ParityFile.SCENARIO))

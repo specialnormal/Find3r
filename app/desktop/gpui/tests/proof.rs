@@ -29,12 +29,12 @@ fn phase(finder: &Finder) -> Option<ListingPhase> {
 /// Everything that acts asks this first.
 #[track_caller]
 fn refuses(stage: &mut Stage) {
-    stage.key("cmd-backspace cmd-c");
+    stage.key("secondary-backspace secondary-c");
     assert!(stage.read(|finder| finder.sheet.is_none() && finder.clip.is_none()));
 }
 #[track_caller]
 fn deletes(stage: &mut Stage, name: &str) {
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     let name = name.to_owned();
     stage.until("a plan of exactly that", move |finder| {
         matches!(&finder.sheet, Some(Sheet::Plan(plan))
@@ -124,7 +124,7 @@ fn another_choice_ends_the_news_of_a_check_that_was_given_up(cx: &mut TestAppCon
     });
     stage.key("home");
     assert!(stage.read(|finder| !finder.unsure() && finder.settled()));
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     assert!(stage.read(|finder| finder.sheet.is_some()));
 }
 
@@ -206,7 +206,7 @@ fn a_late_place_never_scrolls_away_from_a_newer_choice(cx: &mut TestAppContext) 
     });
     stage.steer("Stall", json!("ListingLocate"));
     let before = stage.read(|finder| finder.pane().listing.revision());
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.until("everything", |finder| finder.selection.count() == 100_000);
     stage
         .finder
@@ -257,7 +257,7 @@ fn a_question_describes_what_it_holds_and_not_what_is_selected_by_now(cx: &mut T
             finder.select(cx, |selection, listing| selection.toggle(listing, index));
         }
     });
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.until("the question", |finder| said(finder).is_some());
     let first = ["9.txt", "10.txt", "11.txt"].map(str::to_owned).to_vec();
     assert_eq!(stage.read(said), Some((4, first.clone(), 1)));
@@ -279,9 +279,9 @@ fn a_question_describes_what_it_holds_and_not_what_is_selected_by_now(cx: &mut T
 fn a_question_about_everything_names_the_first_rows(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     let first: Vec<_> = stage.name().into_iter().take(3).collect();
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.until("everything", |finder| finder.selection.count() == 12);
-    stage.key("cmd-c cmd-backspace");
+    stage.key("secondary-c secondary-backspace");
     stage.until("the question", |finder| said(finder).is_some());
     let (_, name, more) = stage.read(said).unwrap();
     assert_eq!((&name, more), (&first, 9));
@@ -303,12 +303,12 @@ fn a_question_names_nothing_that_is_gone(cx: &mut TestAppContext) {
     let name = stage.name();
     stage.steer("Put", json!(["0/only.txt"]));
     reload(&mut stage);
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.until("everything", |finder| finder.selection.count() == 13);
     assert_eq!(stage.name()[0], "0");
     // Somebody else deletes it, and nobody here knows.
     stage.steer("Drop", json!("0/only.txt"));
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     stage.until("the question", |finder| said(finder).is_some());
     let (_, root, more) = stage.read(said).unwrap();
     assert_eq!((root, more), (name[..3].to_vec(), 9));
@@ -319,7 +319,7 @@ fn a_select_all_nobody_answers_is_asked_again_and_then_the_user_can(cx: &mut Tes
     let mut stage = Stage::photo(cx);
     stage.key("home");
     stage.steer("Stall", json!("SelectionFreeze"));
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     refuses(&mut stage);
     stage.until("the end of the tries", Finder::unsure);
     refuses(&mut stage);
@@ -333,7 +333,7 @@ fn a_select_all_nobody_answers_is_asked_again_and_then_the_user_can(cx: &mut Tes
 fn a_select_all_nobody_answers_is_asked_again_with_the_button(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.steer("Stall", json!("SelectionFreeze"));
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     stage.until("the end of the tries", Finder::unsure);
     stage.press("check-again");
     assert!(stage.read(|finder| !finder.unsure() && !finder.settled()));
@@ -356,7 +356,7 @@ fn a_question_to_the_helper_ends_when_nobody_waits_for_it(cx: &mut TestAppContex
         stage.steer("Stall", json!(tag));
         match tag {
             CHECK => reload(&mut stage),
-            _ => stage.key("cmd-a"),
+            _ => stage.key("secondary-a"),
         }
         assert_eq!(open(&mut stage, tag), json!(1), "{tag}");
         stage.until("the end of the tries", Finder::unsure);
@@ -397,7 +397,7 @@ fn a_manifest_that_crosses_with_the_end_of_its_call_is_released(cx: &mut TestApp
     let mut stage = Stage::photo(cx);
     stage.steer("Stall", json!("SelectionFreeze"));
     stage.steer("Cross", json!(true));
-    stage.key("cmd-a");
+    stage.key("secondary-a");
     assert_eq!(open(&mut stage, "SelectionFreeze"), json!(1));
     assert_eq!(stage.steer("Manifests", Value::Null), json!(1));
     stage.key("home");

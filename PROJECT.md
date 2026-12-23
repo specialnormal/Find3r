@@ -1,7 +1,7 @@
 # Project
 
 Bun 1.5, Effect 4.2.1, TypeScript through `tsc-rs`, Vitest, Oxlint and Oxfmt, all pinned exactly.
-The macOS window is Rust with GPUI.
+The window for macOS and Windows is Rust with GPUI.
 
 ## Folders
 
@@ -10,9 +10,9 @@ app/
   api/main.bun.ts        Docker entrypoint: HTTP, WebSocket RPC, static files
   web/                   Browser UI in Effect UI
   desktop/main.bun.ts    Helper inside the Mac app: the same core over stdio
-  desktop/gpui/          Mac window, in Rust
+  desktop/gpui/          Desktop window, in Rust
   desktop/frame/         Golden RPC frames, written by `bun run frame`
-  parity/                What both apps must be able to do, played by `bun run check:parity`
+  parity/                What every app must be able to do, played by `bun run check:parity`
 client/                  Browser code without rendering: adapter, repository, usecase
 server/                  The core: controller/{http,rpc}, usecase, repository, adapter, entity, config
 shared/config            Constants

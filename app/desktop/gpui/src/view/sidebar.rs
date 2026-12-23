@@ -1,4 +1,4 @@
-//! Remotes and their buckets over the window's blur.
+//! Remotes and their buckets, over the window's blur where it has one.
 use super::{
     carry,
     tone::Tone,
@@ -17,7 +17,7 @@ use gpui_component::{
 };
 
 pub const WIDTH: Pixels = px(212.);
-/// Space beside the traffic lights.
+/// The height of the bar at the top. Beside the toolbar it holds the traffic lights or the menu button.
 pub const BAR: Pixels = px(52.);
 
 impl Finder {
@@ -43,7 +43,10 @@ impl Finder {
             .bg(tone.sidebar)
             .border_r_1()
             .border_color(tone.line)
-            .child(super::toolbar::handle(div().h(BAR).w_full().flex_none()))
+            .child(
+                self.handle(row().h(BAR).w_full().flex_none().pl(px(12.)), window)
+                    .children(self.view_main(tone, cx)),
+            )
             .child(
                 row()
                     .px(px(16.))

@@ -18,9 +18,6 @@ export type PackageFile = ValueOf<typeof PackageFile>
 
 export const ArchiveName = (version: string) => `Find3r-${version}-windows-x64.zip`
 
-/** SHA-256 of the `deploy/icon.svg` that `deploy/icon.ico` was made from. Windows cannot draw one from the other. */
-export const IconSource = "b96bc556b9587d470cd2ebdf373a796df4b55890736b282cea0c4e24ab8624d7"
-
 const Kit = /^10\.\d+\.\d+\.\d+$/
 
 /** The newest version folder of the Windows SDK that has what is wanted. */
@@ -32,39 +29,6 @@ export const NewestKit = (name: ReadonlyArray<string>, has: (version: string) =>
 
 /** Windows counts four parts. */
 export const FullVersion = (version: string) => `${version}.0`
-
-/**
- * The icon and the version of `Find3r.exe`, for the SDK's resource compiler. GPUI looks for the icon with the number 1,
- * and links a manifest of its own, so this must not bring a second one.
- */
-export const ResourceOf = (version: string): string => {
-  const number = FullVersion(version).replaceAll(".", ",")
-  return `1 ICON "icon.ico"
-1 VERSIONINFO
-FILEVERSION ${number}
-PRODUCTVERSION ${number}
-FILEOS 0x40004
-FILETYPE 1
-BEGIN
-  BLOCK "StringFileInfo"
-  BEGIN
-    BLOCK "040904B0"
-    BEGIN
-      VALUE "FileDescription", "Find3r"
-      VALUE "FileVersion", "${version}"
-      VALUE "InternalName", "Find3r"
-      VALUE "OriginalFilename", "${PackageFile.WINDOW}"
-      VALUE "ProductName", "Find3r"
-      VALUE "ProductVersion", "${version}"
-    END
-  END
-  BLOCK "VarFileInfo"
-  BEGIN
-    VALUE "Translation", 0x409, 1200
-  END
-END
-`
-}
 
 export interface Program {
   readonly subsystem: number
@@ -207,31 +171,4 @@ export const LookProblem = (look: Look, data: ReadonlyArray<string>): ReadonlyAr
   if (look.left > 0) problem.push("The helper kept running without its window.")
   if (!data.includes(DataPath.LOCK)) problem.push("The window's helper never opened its data folder.")
   return problem
-}
-
-const Icon = { HEAD: 6, ENTRY: 16, LARGE: 256 } as const
-
-/** An `.ico` file of PNG pictures, which Windows reads since Vista. */
-export const IconOf = (
-  picture: ReadonlyArray<{ readonly size: number; readonly body: Uint8Array }>
-): Uint8Array<ArrayBuffer> => {
-  const start = Icon.HEAD + Icon.ENTRY * picture.length
-  const icon = new Uint8Array(start + picture.reduce((sum, { body }) => sum + body.length, 0))
-  const view = new DataView(icon.buffer)
-  view.setUint16(2, 1, true)
-  view.setUint16(4, picture.length, true)
-  let offset = start
-  for (const [index, { body, size }] of picture.entries()) {
-    const at = Icon.HEAD + Icon.ENTRY * index
-    // One byte each, where 0 stands for 256.
-    view.setUint8(at, size % Icon.LARGE)
-    view.setUint8(at + 1, size % Icon.LARGE)
-    view.setUint16(at + 4, 1, true)
-    view.setUint16(at + 6, 32, true)
-    view.setUint32(at + 8, body.length, true)
-    view.setUint32(at + 12, offset, true)
-    icon.set(body, offset)
-    offset += body.length
-  }
-  return icon
 }

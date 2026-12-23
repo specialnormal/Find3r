@@ -353,7 +353,7 @@ fn files_go_to_the_folder_they_were_chosen_for(cx: &mut TestAppContext) {
             let wait = wait.borrow().clone();
             cx.spawn(async move |_| wait.recv().await.ok()?)
         });
-        finder.choose_upload(cx);
+        finder.choose_upload(false, cx);
     });
     stage.go(Place::bucket(NAS, "backup"));
     answer
@@ -369,15 +369,15 @@ fn a_row_hidden_by_a_filter_is_never_deleted(cx: &mut TestAppContext) {
     let mut stage = stage(cx, ViewMode::List, &["b.txt", "c.txt"]);
     let at = row(&mut stage, "b.txt");
     click(&mut stage, at);
-    stage.key("cmd-f");
+    stage.key("secondary-f");
     stage.cx.simulate_input("c");
     stage.until("the filter", |finder| {
         finder.pane().listing.count() == 1 && finder.pane().listing.current(0).is_some()
     });
-    stage.key("enter cmd-backspace");
+    stage.key("enter secondary-backspace");
     assert!(stage.read(|finder| !matches!(finder.sheet, Some(Sheet::Plan(_)))));
     stage.steer("Echo", Value::Null);
-    stage.key("cmd-backspace");
+    stage.key("secondary-backspace");
     assert!(stage.read(|finder| finder.sheet.is_none() && finder.selection.is_empty()));
 }
 

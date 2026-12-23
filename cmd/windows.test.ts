@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto"
-import { readFileSync } from "node:fs"
-
 import { expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 
@@ -8,16 +5,13 @@ import {
   AnswerProblem,
   ArchiveName,
   FileProblem,
-  IconOf,
-  IconSource,
   LookProblem,
   NewestKit,
   NoticeProblem,
   PackageFile,
   ProgramProblem,
   ReadLook,
-  ReadProgram,
-  ResourceOf
+  ReadProgram
 } from "./windows"
 
 /** The parts of a Windows program that the checks read: its headers, and its version somewhere behind them. */
@@ -48,16 +42,6 @@ it("takes the newest Windows SDK that has the tool", () => {
   expect(NewestKit(name, () => true)).toBe("10.0.26100.0")
   expect(NewestKit(name, (one) => one !== "10.0.26100.0")).toBe("10.0.17134.0")
   expect(NewestKit(["x64"], () => true)).toBeUndefined()
-})
-
-it("describes the window's program with its icon and version", () => {
-  const text = ResourceOf("1.20.3")
-  // GPUI loads the icon with the number 1. Its own resource brings the manifest, and a second one would not link.
-  expect(text).toContain('1 ICON "icon.ico"')
-  expect(text).toContain("FILEVERSION 1,20,3,0")
-  expect(text).toContain('VALUE "ProductVersion", "1.20.3"')
-  expect(text).toContain('VALUE "FileDescription", "Find3r"')
-  expect(text).not.toMatch(/MANIFEST/i)
 })
 
 it("reads the version and the kind of a program", () => {
@@ -147,22 +131,3 @@ it.effect("reads the report of the photographer", () =>
     expect((yield* Effect.flip(ReadLook("Exception"))).message).toContain("report")
   })
 )
-
-it("puts pictures of several sizes into one icon", () => {
-  const icon = IconOf([
-    { size: 16, body: Uint8Array.of(1, 2, 3) },
-    { size: 256, body: Uint8Array.of(4, 5) }
-  ])
-  expect(Array.from(icon.slice(0, 6))).toEqual([0, 0, 1, 0, 2, 0])
-  expect(Array.from(icon.slice(6, 22))).toEqual([16, 16, 0, 0, 1, 0, 32, 0, 3, 0, 0, 0, 38, 0, 0, 0])
-  // 0 stands for 256.
-  expect(Array.from(icon.slice(22, 38))).toEqual([0, 0, 0, 0, 1, 0, 32, 0, 2, 0, 0, 0, 41, 0, 0, 0])
-  expect(Array.from(icon.slice(38))).toEqual([1, 2, 3, 4, 5])
-})
-
-it("has an icon that was made from today's drawing", () => {
-  const drawing = readFileSync("deploy/icon.svg")
-  expect(createHash("sha256").update(drawing).digest("hex"), "run bun cmd/icon.bun.ts on a Mac").toBe(IconSource)
-  const icon = readFileSync("deploy/icon.ico")
-  expect([icon.readUInt16LE(2), icon.readUInt16LE(4)]).toEqual([1, 7])
-})

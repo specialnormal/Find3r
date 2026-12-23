@@ -1,11 +1,11 @@
 import { PreviewKind } from "./preview.config"
 import type { ValueOf } from "./value.config"
 
-export const Platform = { WEB: "web", MAC: "mac" } as const
+export const Platform = { WEB: "web", MAC: "mac", WINDOWS: "windows" } as const
 export type Platform = ValueOf<typeof Platform>
 
 /**
- * Everything a person can do in either app. Both apps map each of their commands to one of these, and
+ * Everything a person can do in any app. Each app maps each of its commands to one of these, and
  * `app/parity/scenario.json` plays at least one scenario for each.
  */
 export const Feature = {
@@ -98,7 +98,28 @@ interface Gap {
   readonly reason: string
 }
 
-/** The only differences that are allowed between the two apps. */
+/** The Mac and the Windows app are the same window, so they lack the same. */
+const DesktopGap = {
+  [Feature.LOOK_PDF]: {
+    miss: "preview",
+    instead: { kind: PreviewKind.NONE },
+    reason: "The window kit cannot draw a PDF."
+  },
+  [Feature.LOOK_AUDIO]: {
+    miss: "preview",
+    instead: { kind: PreviewKind.NONE },
+    reason: "The window kit cannot play sound."
+  },
+  [Feature.LOOK_VIDEO]: {
+    miss: "preview",
+    instead: { kind: PreviewKind.NONE },
+    reason: "The window kit cannot play a video."
+  },
+  [Feature.UPLOAD_RESELECT]: { miss: "reselect", reason: "The desktop app reads the file again by itself." },
+  [Feature.SIGN_IN]: { miss: "sign-in", reason: "Only the person at this computer can reach its helper." }
+} as const satisfies Partial<Record<Feature, Gap>>
+
+/** The only differences that are allowed between the apps. */
 export const FeatureGap = {
   [Platform.WEB]: {
     [Feature.OPEN_APP]: { miss: "open-app", reason: "A browser cannot start another app with a file." },
@@ -117,23 +138,6 @@ export const FeatureGap = {
     },
     [Feature.WINDOW]: { miss: "quit", reason: "The window belongs to the browser." }
   },
-  [Platform.MAC]: {
-    [Feature.LOOK_PDF]: {
-      miss: "preview",
-      instead: { kind: PreviewKind.NONE },
-      reason: "The window kit cannot draw a PDF."
-    },
-    [Feature.LOOK_AUDIO]: {
-      miss: "preview",
-      instead: { kind: PreviewKind.NONE },
-      reason: "The window kit cannot play sound."
-    },
-    [Feature.LOOK_VIDEO]: {
-      miss: "preview",
-      instead: { kind: PreviewKind.NONE },
-      reason: "The window kit cannot play a video."
-    },
-    [Feature.UPLOAD_RESELECT]: { miss: "reselect", reason: "The Mac app reads the file again by itself." },
-    [Feature.SIGN_IN]: { miss: "sign-in", reason: "Only the person at this Mac can reach its helper." }
-  }
+  [Platform.MAC]: DesktopGap,
+  [Platform.WINDOWS]: DesktopGap
 } as const satisfies Record<Platform, Partial<Record<Feature, Gap>>>

@@ -1,4 +1,5 @@
 //! Drawing. Each file adds one part of the window to `Finder`.
+pub mod caption;
 pub mod carry;
 pub mod column;
 pub mod content;
@@ -96,7 +97,7 @@ impl Render for Finder {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.press.reset()))
             // The first to hear of each move. A place under the pointer speaks after it.
             .on_drag_move(cx.listener(|this, _: &DragMoveEvent<Load>, _, cx| this.hover(None, cx)))
-            // Option turns a move into a copy.
+            // A key turns a move into a copy.
             .on_modifiers_changed(cx.listener(|this, _, _, cx| {
                 if this.carry.is_some() {
                     cx.notify()
@@ -152,7 +153,8 @@ impl Render for Finder {
             Info => |this, window, cx| this.toggle_info(cx),
             NewFolder => |this, window, cx| this.ask_folder(window, cx),
             NewRemote => |this, window, cx| this.new_remote(window, cx),
-            Upload => |this, window, cx| this.choose_upload(cx),
+            Upload => |this, window, cx| this.choose_upload(false, cx),
+            UploadFolder => |this, window, cx| this.choose_upload(true, cx),
             Download => |this, window, cx| this.choose_download(cx),
             Delete => |this, window, cx| this.delete(cx),
             Copy => |this, window, cx| this.copy(cx),
@@ -179,5 +181,6 @@ impl Render for Finder {
             .children(self.view_look(window, tone, cx))
             .children(self.view_form(tone, cx))
             .children(self.view_sheet(window, tone, cx))
+            .children(self.view_caption(window, tone))
     }
 }

@@ -3,6 +3,7 @@ use crate::{
     client::{self, Feed},
     contract::*,
     finder::{Finder, Report},
+    host::Host,
     picture,
     state::{job, text},
     view::{
@@ -294,16 +295,17 @@ impl Finder {
         );
     }
 
-    // Files on this Mac
+    // Files on this computer
 
-    pub fn choose_upload(&mut self, cx: &mut Context<Self>) {
+    /// Asks for files or for a folder, and on a Mac for both at once.
+    pub fn choose_upload(&mut self, folder: bool, cx: &mut Context<Self>) {
         // Another folder may be open by the time the files are chosen.
         let Some(target) = self.location() else {
             return;
         };
         let option = PathPromptOptions {
-            files: true,
-            directories: true,
+            files: !folder,
+            directories: folder || self.outside.host == Host::Mac,
             multiple: true,
             prompt: Some("Upload".into()),
         };
@@ -497,7 +499,8 @@ impl Finder {
             // The helper chose this path, so its name is checked again before anything runs.
             Ok(file) if look::safe_to_open(&file.path) => {
                 this.put_look(None, cx);
-                (this.outside.open)(file.path.as_ref(), cx);
+                let path = this.outside.host.path(&file.path);
+                (this.outside.open)(&path, cx);
             }
             Ok(_) => this.put_look(None, cx),
             Err(failure) => {

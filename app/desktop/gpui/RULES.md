@@ -1,4 +1,4 @@
-# Rules of the Mac window
+# Rules of the desktop window
 
 **Helper.** One process, many calls. A reader thread routes each frame by request id; a writer thread owns stdin. Every
 chunk is acknowledged when the window consumes it, so a slow window slows the helper. Dropping a stream sends
@@ -8,6 +8,28 @@ A call without a payload sends `null`; the server refuses `{}`.
 
 Helpers are started one at a time (`SPAWN` in `service.rs`). macOS opens a pipe and closes it to other children in two
 steps, so a helper started in between would hold the first one's output open, and its death would go unnoticed.
+
+**Host.** One window for macOS and Windows. What differs is asked of `Host` (`host.rs`), and the finder asks the one in
+`Outside`, so `tests/host.rs` plays both systems on either machine. Only what is fixed when the program is built takes
+`Host::OWN`: texts, fonts, colors. A key is written `secondary-…`, which GPUI turns into Command or Control. A key that
+belongs to one system stands in that system's part of `action::bind`, and a menu shows the later of two keys.
+
+**Bar on Windows.** The toolbar is the title bar, so there is one row of 52 px on both systems. GPUI Component's own
+title bar is a second row of 34 px. The system is told which place is what (`WindowControlArea`), and then moves,
+maximizes and closes by itself, with its choice of layouts over the middle button. That has these consequences:
+- GPUI answers with the first named place whose hitbox the pointer reaches (`gpui-0.2.2/src/window.rs`), and the bar lies
+  under everything in it. So each control in the bar must `occlude()` it. One that only stops the event looks right in a
+  test and moves the window in fact. `only_the_empty_bar_moves_the_window` presses each of them.
+- No control may stop a press on minimize, maximize or close: GPUI then forgets it, and nothing happens on release.
+- These three lie on the window itself and not in the bar, so a question that dims the window leaves them in reach, as
+  the traffic lights are.
+- The bar begins 4 px below the edge unless the window is maximized. Otherwise the upper edge could not be dragged.
+- The smallest window is 960 px wide there, 100 more than on a Mac, because the three buttons need the room.
+
+GPUI only stores the menu bar on Windows. The menu button opens the same list (`action::menu`). It leaves out Services
+and Cut, which act on what the system or a text field holds.
+
+The window is opaque on Windows. Its blur lags behind a window that is dragged.
 
 **Pane.** Each folder on screen is a `Pane` with its own listing. List and icon view have one, the column view has one
 for every level from the remote down. The window has one selection, clipboard and set of late-answer guards, and they
@@ -70,10 +92,17 @@ refused as large; the second time the window says that it changed.
 **Search.** The field narrows the loaded rows, or asks the provider for keys that begin with its text. Results of the
 latter lie in many folders, so the column view shows them as a list, and dragging one asks where it came from.
 
+**Upload.** The dialog of macOS takes files and folders at once. The one of Windows offers nothing but folders as soon as
+it may choose any (`FOS_PICKFOLDERS`), so there Upload Files and Upload Folder are two commands, and Upload never asks
+for folders. `Outside.host` decides that and not GPUI's `can_select_mixed_files_and_dirs`, which says yes in every test.
+
 **Drag.** A row drag carries nothing but a mark (`Load`); the finder knows the rows. `state/carry.rs` decides between
 move, copy and refusal, for the label under the pointer and for the drop alike, so the two cannot disagree. The window
 clears the target first on every move, and a place under the pointer then sets it: parents hear a move before their
 children. Rows drawn outside the part in sight do not count. A drop is planned like any other change.
+
+The key that makes a drag copy is Option on a Mac and Control on Windows, as in their file managers (`Host::copies`).
+Control also adds a row to the selection there.
 
 **Command.** One macro in `action.rs` makes the actions and gives each its `Feature`; a new command without one does not
 compile. What people do without a command stands in `GESTURE`, what this app lacks in `GAP`. The three menus (toolbar,
@@ -125,13 +154,15 @@ tells them apart, since the new file may have the same size and time.
 in the open form so the user can save next; closing the form drops them.
 
 **Untrusted name and content.** An image is refused by its header, also in Quick Look. Only the types in
-`look::safe_to_open` open in another app, because a preview copy has no quarantine flag. Everything else must be
-downloaded.
+`look::safe_to_open` open in another app, because a preview copy has no quarantine flag on a Mac, and on Windows its mark
+is only a second barrier. It lists what may be opened, never what may not: nobody can name everything that Windows runs.
+Everything else must be downloaded. The path is given to Windows with backslashes, which is all it opens files by.
 
 **Name.** Truncated in the middle on grapheme clusters, measured with the real font, so Thai vowels and tone marks stay
 with their consonant and the extension stays visible.
 
-**Color.** The sidebar is translucent but at least 85% opaque, so its text stays readable over any desktop picture.
+**Color.** On a Mac the sidebar is translucent but at least 85% opaque, so its text stays readable over any desktop
+picture. On Windows it is opaque.
 
 **Rename.** Leaving the field gives the new name, as in Finder and on the web; only Escape does not. The object is noted
 when the field opens, because another folder may be shown by the time the name is given.
@@ -139,6 +170,10 @@ when the field opens, because another folder may be shown by the time the name i
 **Keyboard.** With nothing selected, Down and Right enter at the first row, Up and Left at the last, whatever row the
 keyboard was on. Beside a list there is nothing, so Left and Right do nothing there; in a column Left leads to the
 parent.
+
+Return renames on Windows too, as in both other apps, although Explorer opens. F2, Delete, F5, Alt with the arrows and
+Ctrl+Shift+U come on top there. Delete is bound for the list only, or it would delete a file while someone corrects a
+name. GPUI takes AltGr for no modifier at all, so Ctrl+Alt+S does not take a letter from a Polish keyboard.
 
 A field that closes takes the focus along, so the window gives it back to the list on the next draw.
 Without that, every key and menu command goes nowhere.
@@ -149,7 +184,9 @@ be seen. It never judges and never reads the expectation; `cmd/parity-check.bun.
 GPUI never forgets where something was drawn once, so `Stage::seen` draws everything again in another place and believes
 only what moved with it. A row counts as selected only where its highlight is drawn (`Finder::highlight`, the one
 function for all views), and a sort or a group only where its tick is, in a menu that the player opens for that. While a
-field or a question has the keyboard, no menu can be opened and the report leaves both out.
+field or a question has the keyboard, no menu can be opened and the report leaves both out. The player reports the system
+it was built for and uses that system's own keys: Control for Command, Control for Option in a drag, F2, F5 and Delete.
+An upload counts only if the dialog that was asked for lets a file be chosen, and the same for a folder.
 
 **Driving.** `src/drive.rs` plays a script in the real window and photographs it, for `deploy/drive.sh`. Its commands
 can also set the window's size and its light or dark look, run a command by name, and press, drag or open a context
@@ -158,5 +195,10 @@ with Control. A press before the first draw of a folder hits nothing: rest first
 outside needs permissions only the user can grant. The `drive` feature is never in a release.
 
 **Native.** `src/native/` holds what GPUI lacks, one file for each system with the same names. Unsafe code is confined to
-it. The Windows file is a stand-in until the port. On Windows the helper is `find3r-service.exe` beside the window's
-program, and starts without a console of its own.
+it. On Windows nothing is needed to move a window, and no script can drive one yet: the runner photographs it from outside.
+There the helper is `find3r-service.exe` beside the window's program, and starts without a console of its own.
+
+**Program file.** `build.rs` gives the Windows program its icon, as number 1, which GPUI loads, and the version of
+`package.json`. It has no manifest: GPUI links its own, and two would not link. Only a Windows machine compiles
+resources; elsewhere the program is type-checked and never linked. `deploy/icon.ico` is drawn from `deploy/icon.svg` by
+`bun run icon`, on a Mac, without the margin that only macOS wants.

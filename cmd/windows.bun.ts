@@ -19,7 +19,6 @@ import {
   PackageFolder,
   ProgramProblem,
   ReadLook,
-  ResourceOf,
   WindowsError
 } from "./windows"
 
@@ -83,40 +82,26 @@ const plainEnv = (own: Readonly<Record<string, string>>) => ({
   ...own
 })
 
-const findKit = Effect.gen(function* () {
+/** The shader compiler of the newest Windows SDK. GPUI itself looks for one version only. */
+const findShaderCompiler = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
   const name = yield* file.readDirectory(Folder.KIT).pipe(Effect.orElseSucceed(() => []))
-  const has = (version: string) =>
-    ["fxc.exe", "rc.exe"].every((tool) => existsSync(join(Folder.KIT, version, "x64", tool)))
-  const version = NewestKit(name, has)
-  if (!version) return yield* new WindowsError({ message: `No Windows SDK with fxc.exe and rc.exe in ${Folder.KIT}.` })
-  return join(Folder.KIT, version, "x64")
+  const pathOf = (version: string) => join(Folder.KIT, version, "x64", "fxc.exe")
+  const version = NewestKit(name, (one) => existsSync(pathOf(one)))
+  if (!version) return yield* new WindowsError({ message: `No Windows SDK with fxc.exe in ${Folder.KIT}.` })
+  return pathOf(version)
 })
 
-/** Compiles the icon and the version. The file is named after what is in it, so Cargo links again when that changes. */
-const makeResource = Effect.fnUntraced(function* (kit: string, version: string) {
+/** The crate's `build.rs` puts the icon and the version of package.json into it. */
+const buildWindow = Effect.fnUntraced(function* (output: string) {
   const file = yield* FileSystem.FileSystem
-  const work = join(Folder.WORK, "resource")
-  yield* file.makeDirectory(work, { recursive: true })
-  const [icon, text] = [yield* file.readFile(join(root, Source.ICON)), ResourceOf(version)]
-  yield* file.writeFile(join(work, "icon.ico"), icon)
-  yield* file.writeFileString(join(work, "find3r.rc"), text)
-  const output = `${new Bun.CryptoHasher("sha256").update(icon).update(text).digest("hex").slice(0, 12)}.res`
-  yield* RunIn(work, join(kit, "rc.exe"), "/nologo", "/fo", output, "find3r.rc")
-  return join(work, output)
-})
-
-const buildWindow = Effect.fnUntraced(function* (version: string, output: string) {
-  const file = yield* FileSystem.FileSystem
-  const kit = yield* findKit
-  const resource = yield* makeResource(kit, version)
+  const shader = process.env["GPUI_FXC_PATH"] ?? (yield* findShaderCompiler)
   const target = process.env["CARGO_TARGET_DIR"] ?? join(homedir(), ".cache", "find3r-gpui-target")
-  const child = yield* ChildProcess.make("cargo", ["rustc", ...CargoFlag, "--", "-C", `link-arg=${resource}`], {
+  const child = yield* ChildProcess.make("cargo", ["build", ...CargoFlag], {
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
-    // GPUI compiles its shaders with it, and does not find a kit of another version by itself.
-    env: { CARGO_TARGET_DIR: target, GPUI_FXC_PATH: process.env["GPUI_FXC_PATH"] ?? join(kit, "fxc.exe") },
+    env: { CARGO_TARGET_DIR: target, GPUI_FXC_PATH: shader },
     extendEnv: true
   })
   const code = yield* child.exitCode
@@ -133,7 +118,7 @@ const build = Effect.gen(function* () {
   yield* file.makeDirectory(output, { recursive: true })
   yield* Effect.all(
     [
-      buildWindow(version, join(output, PackageFile.WINDOW)),
+      buildWindow(join(output, PackageFile.WINDOW)),
       RunInherit(
         "bun",
         "build",

@@ -112,6 +112,7 @@ export const BuildImportGraph = (readFile: (path: string) => string | undefined)
       "app/desktop/main.bun.ts",
       "cmd/notice.bun.ts",
       "cmd/windows.bun.ts",
+      "cmd/icon.bun.ts",
       "cmd/adapter.bun.test.ts",
       "cmd/gift.bun.test.ts"
     ],

@@ -250,7 +250,7 @@ impl Finder {
                     .bg(tone.field)
                     .overflow_hidden()
                     .py(px(8.))
-                    .child(list.flex_1().font_family("Menlo").text_size(px(12.)))
+                    .child(list.flex_1().font_family(widget::CODE).text_size(px(12.)))
                     .when(*cut, |d| {
                         d.child(
                             div()
