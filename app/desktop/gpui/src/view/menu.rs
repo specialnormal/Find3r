@@ -195,6 +195,7 @@ impl Finder {
 #[derive(IntoElement)]
 pub struct Trigger {
     base: Stateful<Div>,
+    hint: &'static str,
     open: bool,
     tone: Tone,
 }
@@ -222,11 +223,11 @@ impl Trigger {
             .w(px(40.))
             .h(px(28.))
             .rounded(px(7.))
-            .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
             .child(widget::icon(name, 17., color))
             .child(widget::icon("chevron-down", 8., color.opacity(0.7)));
         Self {
             base,
+            hint,
             open: false,
             tone,
         }
@@ -255,8 +256,13 @@ impl DropdownMenu for Trigger {}
 impl RenderOnce for Trigger {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let tone = self.tone;
-        self.base
-            .hover(move |d| d.bg(tone.hover))
-            .when(self.open, |d| d.bg(tone.idle))
+        self.base.hover(move |d| d.bg(tone.hover)).map(|d| {
+            if self.open {
+                return d.bg(tone.idle);
+            }
+            // It would cover the menu's first line.
+            let hint = self.hint;
+            d.tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+        })
     }
 }

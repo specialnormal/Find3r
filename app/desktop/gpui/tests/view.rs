@@ -6,7 +6,7 @@ use find3r_gpui::{
     finder::{Finder, Report},
     gallery,
     search::Scope,
-    state::{listing::Row as _, place::Place},
+    state::place::Place,
     view::sheet::Sheet,
 };
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};

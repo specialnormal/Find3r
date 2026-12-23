@@ -47,9 +47,11 @@ impl Finder {
         let taken = taken - if tight { px(24.) } else { px(0.) };
         let left = room - taken - if self.sidebar { px(0.) } else { px(72.) };
         // The path bar and the window's own title say it too.
-        let title = (left > px(44.))
-            .then(|| widget::fitted(&self.title(), px(15.), left, window))
-            .unwrap_or_default();
+        let title = if left > px(44.) {
+            widget::fitted(&self.title(), px(15.), left, window)
+        } else {
+            SharedString::default()
+        };
         let active = self.board.active();
         handle(row().h(BAR).w_full().flex_none())
             // Without the sidebar, the traffic lights are here.

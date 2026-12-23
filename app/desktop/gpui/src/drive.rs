@@ -4,7 +4,7 @@ use crate::{
     action,
     contract::{Job, JobState, Listing, ListingPhase, PRESET},
     finder::Finder,
-    mac,
+    mac::{self, Held, Pointer},
     pane::Pane,
     state::{job, place::Place},
     view::{sheet::Sheet, tone},
@@ -110,6 +110,24 @@ impl Stage<'_> {
         self.send(|window, cx| {
             window.dispatch_keystroke(key, cx);
         })
+    }
+    /// The pointer goes through AppKit, as a person's does.
+    async fn mouse(
+        &mut self,
+        kind: Pointer,
+        x: &str,
+        y: &str,
+        held: Held,
+    ) -> std::result::Result<(), String> {
+        let read = |text: &str| text.parse::<f64>().map_err(|_| "a bad place");
+        let (x, y) = (read(x)?, read(y)?);
+        let height = self.act(|_, window, _| f64::from(window.viewport_size().height))?;
+        mac::point(kind, x, height - y, held);
+        self.cx
+            .background_executor()
+            .timer(Duration::from_millis(60))
+            .await;
+        Ok(())
     }
     async fn shot(&mut self, path: &str) -> std::result::Result<(), String> {
         // Two frames, so that the picture shows the state just reached.
@@ -253,6 +271,37 @@ impl Stage<'_> {
                     finder.pane.iter().all(still)
                 })
                 .await
+            }
+            // A command by its name, as from the menu bar.
+            ["do", name] => self.send(|window, cx| {
+                if let Ok(action) = cx.build_action(&format!("find3r::{name}"), None) {
+                    window.dispatch_action(action, cx);
+                }
+            }),
+            ["press", x, y] => self.mouse(Pointer::Press, x, y, Held::Nothing).await,
+            ["release", x, y] => self.mouse(Pointer::Release, x, y, Held::Nothing).await,
+            ["menu", x, y] => {
+                self.mouse(Pointer::Press, x, y, Held::Control).await?;
+                self.mouse(Pointer::Release, x, y, Held::Control).await
+            }
+            ["move", x, y] => self.mouse(Pointer::Move, x, y, Held::Nothing).await,
+            ["drag", x, y] => self.mouse(Pointer::Drag, x, y, Held::Nothing).await,
+            ["drag", x, y, "option"] => self.mouse(Pointer::Drag, x, y, Held::Option).await,
+            // The gallery has an answer for the selected file.
+            ["large"] => {
+                self.until(|finder| {
+                    let large = finder.large.as_ref();
+                    large.is_some_and(|large| !matches!(large.stage, crate::gallery::Stage::Waiting))
+                })
+                .await
+            }
+            // Opens the details of the newest job.
+            ["detail"] => {
+                self.act(|finder, _, cx| {
+                    if let Some(id) = finder.board.job().first().map(|job| job.job_id.clone()) {
+                        finder.toggle_report(&id, cx);
+                    }
+                })
             }
             // Only the scripted helper understands these.
             ["steer", tag, payload] => {

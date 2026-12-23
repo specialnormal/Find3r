@@ -85,11 +85,14 @@ pub enum Report {
 
 /// What this window asks of macOS. A test answers instead.
 pub struct Outside {
-    pub choose: Box<dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>>,
-    pub open: Box<dyn Fn(&Path, &mut App)>,
+    pub choose: Box<Choose>,
+    pub open: Box<OpenFile>,
     /// The files in a drop.
-    pub dropped: Box<dyn Fn(&ExternalPaths) -> Vec<PathBuf>>,
+    pub dropped: Box<Dropped>,
 }
+type Choose = dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>;
+type OpenFile = dyn Fn(&Path, &mut App);
+type Dropped = dyn Fn(&ExternalPaths) -> Vec<PathBuf>;
 impl Default for Outside {
     fn default() -> Self {
         Self {
