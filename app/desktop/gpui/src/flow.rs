@@ -4,11 +4,11 @@ use crate::{
     contract::*,
     finder::{Finder, Report},
     picture,
-    state::{job, text},
+    state::{job, place, text},
     view::{
         form::{Form, Outcome},
         look::{self, Look, Scene},
-        sheet::{Plan, Sheet},
+        sheet::{Chosen, Plan, Sheet},
     },
     wire::Failure,
 };
@@ -38,8 +38,17 @@ impl Finder {
             JobRequest::Rename { .. } => JobKind::Rename,
             JobRequest::Delete { .. } => JobKind::Delete,
         };
+        let chosen = match &request {
+            JobRequest::Copy { source, .. }
+            | JobRequest::Move { source, .. }
+            | JobRequest::Delete { source } => self.chosen(source),
+            JobRequest::Rename { source, .. } => Chosen {
+                name: vec![place::name(&source.key)],
+                count: 1,
+            },
+        };
         let feed = self.client.job_plan(&id, &request);
-        self.prepare(id, kind, feed, cx);
+        self.prepare(id, kind, chosen, feed, cx);
     }
     pub fn plan_path(&mut self, request: PathRequest, cx: &mut Context<Self>) {
         let id = Uuid::new_v4().to_string();
@@ -47,8 +56,47 @@ impl Finder {
             PathRequest::UploadPath { .. } => JobKind::UploadPath,
             PathRequest::DownloadPath { .. } => JobKind::DownloadPath,
         };
+        let chosen = match &request {
+            PathRequest::UploadPath { path, .. } => Chosen {
+                name: (path.iter().take(Chosen::FIRST))
+                    .map(|path| path.rsplit('/').next().unwrap_or(path).to_owned())
+                    .collect(),
+                count: path.len() as u64,
+            },
+            PathRequest::DownloadPath { source, .. } => self.chosen(source),
+        };
         let feed = self.client.path_plan(&id, &request);
-        self.prepare(id, kind, feed, cx);
+        self.prepare(id, kind, chosen, feed, cx);
+    }
+    /// The names behind a source. A manifest has none of its own, so they are those of the rows it was made from.
+    fn chosen(&self, source: &JobSource) -> Chosen {
+        match &source.selection {
+            Picked::Pick { key } => Chosen {
+                name: (key.iter().take(Chosen::FIRST))
+                    .map(|key| place::name(key))
+                    .collect(),
+                count: key.len() as u64,
+            },
+            Picked::Manifest { .. } if self.source().as_ref() == Some(source) => {
+                self.selection_chosen()
+            }
+            Picked::Manifest { .. } => match &self.clip {
+                Some(clip) if clip.source == *source => clip.chosen.clone(),
+                _ => Chosen::default(),
+            },
+        }
+    }
+    /// The selection in words.
+    pub(crate) fn selection_chosen(&self) -> Chosen {
+        Chosen {
+            name: (self
+                .selection
+                .first(&self.pane().listing, Chosen::FIRST)
+                .iter())
+            .map(|row| row.name().to_owned())
+            .collect(),
+            count: self.selection.count(),
+        }
     }
 
     /// Counts, then asks or starts. Dropping the sheet drops the task, which drops the plan.
@@ -56,6 +104,7 @@ impl Finder {
         &mut self,
         id: String,
         kind: JobKind,
+        chosen: Chosen,
         mut feed: Feed<PlanEvent>,
         cx: &mut Context<Self>,
     ) {
@@ -96,6 +145,7 @@ impl Finder {
         self.sheet = Some(Sheet::Plan(Plan {
             id,
             kind,
+            chosen,
             count: 0,
             size: 0,
             ready: None,

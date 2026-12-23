@@ -1,10 +1,11 @@
 //! What is selected must be shown to be in the listing before anything acts on it, and is let go only when it is
 //! known to be gone.
 mod common;
-use common::stage::Stage;
+use common::stage::{NAS, Stage};
 use find3r_gpui::{
     contract::{ListingPhase, SortField},
     finder::Finder,
+    state::place::Place,
     view::sheet::Sheet,
 };
 use gpui::TestAppContext;
@@ -229,4 +230,68 @@ fn a_listing_that_stops_half_way_says_that_the_choice_is_unsure(cx: &mut TestApp
     stage.until("the news", Finder::unsure);
     assert_eq!(stage.chosen().as_deref(), Some("z.txt"));
     refuses(&mut stage);
+}
+
+/// What the open question says: how many objects it holds, and the names of what was chosen.
+fn said(finder: &Finder) -> Option<(u64, Vec<String>, u64)> {
+    let Some(Sheet::Plan(plan)) = &finder.sheet else {
+        return None;
+    };
+    let ready = plan.ready.as_ref()?;
+    Some((ready.count, plan.chosen.list(), plan.chosen.more()))
+}
+
+#[gpui::test]
+fn a_question_describes_what_it_holds_and_not_what_is_selected_by_now(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let key = ["b1.txt", "b2.txt", "b3.txt", "b4.txt"];
+    stage.steer("Put", json!(key));
+    reload(&mut stage);
+    stage.until("the rows", |finder| {
+        finder.pane().listing.current(0).is_some()
+    });
+    stage.finder.update(stage.cx, |finder, cx| {
+        for key in key {
+            let index = finder.pane().listing.find(key).unwrap();
+            finder.select(cx, |selection, listing| selection.toggle(listing, index));
+        }
+    });
+    stage.key("cmd-backspace");
+    stage.until("the question", |finder| said(finder).is_some());
+    let first = ["b1.txt", "b2.txt", "b3.txt"].map(str::to_owned).to_vec();
+    assert_eq!(stage.read(said), Some((4, first.clone(), 1)));
+
+    // One of them goes, and then something else is chosen.
+    stage.steer("Drop", json!("b1.txt"));
+    reload(&mut stage);
+    stage.until("the rest of the choice", |finder| {
+        finder.selection.count() == 3
+    });
+    assert_eq!(stage.read(said), Some((4, first.clone(), 1)));
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.select(cx, |selection, listing| selection.set(listing, 0));
+    });
+    assert_eq!(stage.read(said), Some((4, first, 1)));
+}
+
+#[gpui::test]
+fn a_question_about_everything_names_the_first_rows(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let first: Vec<_> = stage.name().into_iter().take(3).collect();
+    stage.key("cmd-a");
+    stage.until("everything", |finder| finder.selection.count() == 12);
+    stage.key("cmd-c cmd-backspace");
+    stage.until("the question", |finder| said(finder).is_some());
+    let (_, name, more) = stage.read(said).unwrap();
+    assert_eq!((&name, more), (&first, 9));
+    stage.key("escape");
+
+    // Copied, and pasted where none of them is.
+    stage.go(Place::bucket(NAS, "backup"));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.paste(true, cx));
+    stage.until("the question about a move", |finder| said(finder).is_some());
+    let (_, name, more) = stage.read(said).unwrap();
+    assert_eq!((name, more), (first, 9));
 }
