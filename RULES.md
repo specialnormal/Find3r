@@ -616,6 +616,17 @@ only call them and the scripts in `deploy/`.
   totals. `Gate` validates every plan output and allows a skipped `build` only when zero slow jobs were requested. Only
   `publish` and `version` in `release.yml` hold write permissions, and neither builds anything. Enforced by
   [`ci.test.ts`](cmd/ci.test.ts).
+- **The Mac job runs on our own Mac, except for forks.** GitHub cancels a Mac job that gets no runner within 15 minutes,
+  which failed about four in ten of them in December 2026. The repository variable `FIND3R_MAC_RUNNER` names our runner:
+  one new virtual machine for each job, with internet access only. A pull request from a fork uses `macos-15`, because
+  anybody can open one. That line alone is no protection, since a fork can edit the workflow: every workflow of an
+  outside contributor also waits for approval, and our runner starts no machine while a fork's job asks for it. Without
+  the variable every job uses `macos-15`. The Cargo cache key holds the Xcode version, because the two Macs differ.
+  Enforced by [`ci.test.ts`](cmd/ci.test.ts).
+- **The Mac window names SDK 15.5, whatever Xcode built it.** macOS draws a window by the SDK its app names. Built with
+  Xcode 27, GPUI's sidebar lost its blur and showed the desktop sharply. [`deploy/gpui.sh`](deploy/gpui.sh) sets the
+  number before signing. Remove it once GPUI's blur works with the newer SDK. Enforced by
+  [`deploy/mac.sh`](deploy/mac.sh).
 - `package.json` holds the only version. `Info.plist`, both Windows programs and `AppStatus` read it, and `deploy/mac.sh`
   and [`windows.ts`](cmd/windows.ts) compare them. The Rust crate stays at 0.0.0 because nothing shows it.
 - **The Windows app is built by a program, not by a shell script**, because Windows need not have bash.

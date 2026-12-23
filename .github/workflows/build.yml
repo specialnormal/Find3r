@@ -196,8 +196,13 @@ jobs:
 
   mac:
     if: inputs.mac
-    # Its Xcode 16.4 still contains the Metal compiler GPUI needs. Xcode 26 made that a separate download.
-    runs-on: macos-15
+    # Our own Mac, because GitHub often has none free and cancels the job after 15 minutes. The repository is public, so a
+    # pull request from a fork stays on GitHub's Mac. Delete the variable to send every job there.
+    # Both have the Metal compiler GPUI needs: Xcode 16.4 on macos-15 contains it, our Mac's image adds it to Xcode 27.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      vars.FIND3R_MAC_RUNNER || 'macos-15' }}
     timeout-minutes: 75
     env:
       CARGO_INCREMENTAL: "0"
@@ -237,6 +242,10 @@ jobs:
             rustup default "$RUST"
           fi
           echo "CARGO_TARGET_DIR=$HOME/.cache/find3r-gpui-target" >>"$GITHUB_ENV"
+      # The two Macs have different Xcodes, so each keeps its own cache.
+      - id: xcode
+        name: Xcode version
+        run: echo "version=$(xcodebuild -version | awk 'NR == 1 { print $2 }')" >>"$GITHUB_OUTPUT"
       - id: cargo
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -244,8 +253,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cache/find3r-gpui-target
-          key: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
-          restore-keys: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-
+          key: cargo-v3-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ env.RUST }}-
       - run: cargo fmt --check --manifest-path app/desktop/gpui/Cargo.toml
       - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path app/desktop/gpui/Cargo.toml
