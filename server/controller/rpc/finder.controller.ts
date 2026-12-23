@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 
+import { DeskUsecase } from "@/server/usecase/desk.usecase"
 import { JobUsecase } from "@/server/usecase/job.usecase"
 import { ListingUsecase } from "@/server/usecase/listing.usecase"
 import { ObjectUsecase } from "@/server/usecase/object.usecase"
@@ -63,9 +64,12 @@ export const NativeControllerLayer = NativeRpc.toLayer(
   Effect.gen(function* () {
     const job = yield* JobUsecase
     const preview = yield* PreviewUsecase
+    const desk = yield* DeskUsecase
     return NativeRpc.of({
       PathPlan: (payload) => job.planPath(payload),
-      PreviewFetch: (payload) => preview.fetch(payload)
+      PreviewFetch: (payload) => preview.fetch(payload),
+      DeskRecall: (payload) => desk.recall(payload),
+      DeskSave: (payload) => desk.save(payload)
     })
   })
 )

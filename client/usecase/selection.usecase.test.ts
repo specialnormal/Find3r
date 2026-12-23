@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest"
 
 import { FolderRow, ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapter"
-import { ListingLimit, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingLimit, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ListingId, ManifestId, Revision, type Listing } from "@/shared/dto/listing.dto"
 
 import { Adopt, FolderTarget, MakePane } from "./pane.usecase"
@@ -37,12 +37,13 @@ const listing = (rowCount: number, revision: number): Listing => ({
   listingId: ListingId.make("00000001-0000-4000-8000-000000000001"),
   revision: Revision.make(revision),
   target: FolderTarget(SampleLocation),
-  arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" },
+  arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE },
   phase: ListingPhase.LOADING,
   rowCount,
   loadedCount: rowCount,
   complete: false,
   sorted: false,
+  group: [],
   failure: null
 })
 

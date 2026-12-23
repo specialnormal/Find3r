@@ -1,7 +1,7 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
 
-import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
+import { PreviewBound, PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
@@ -40,7 +40,8 @@ const seed = (key: string, size: number, contentType?: string, contentEncoding?:
 }
 const ref = (key: string) => ({ remoteId, bucket, key: ObjectKey.make(key) })
 const describe = (key: string) => Effect.flatMap(PreviewUsecase, (preview) => preview.describe(ref(key)))
-const fetch = (key: string) => Effect.flatMap(PreviewUsecase, (preview) => preview.fetch(ref(key)))
+const fetch = (key: string) =>
+  Effect.flatMap(PreviewUsecase, (preview) => preview.fetch({ ...ref(key), bound: PreviewBound.NONE }))
 const reads = Effect.flatMap(S3Memory, (memory) =>
   Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "getObject").length)
 )

@@ -23,6 +23,13 @@ choice!(SortField {
     Modified,
     Kind
 });
+choice!(GroupField {
+    None,
+    Name,
+    Kind,
+    Modified,
+    Size
+});
 choice!(SortOrder {
     Ascending,
     Descending
@@ -364,6 +371,13 @@ pub struct Arrangement {
     pub field: SortField,
     pub order: SortOrder,
     pub filter: String,
+    pub group: GroupField,
+}
+/// Rows that follow each other under one header. The header has no offset.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ListingGroup {
+    pub label: String,
+    pub count: usize,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -376,6 +390,9 @@ pub struct Listing {
     pub loaded_count: u64,
     pub complete: bool,
     pub sorted: bool,
+    /// May change under the same revision, at midnight.
+    #[serde(default)]
+    pub group: Vec<ListingGroup>,
     pub failure: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug, Deserialize)]
@@ -518,6 +535,9 @@ pub struct Preview {
     pub kind: PreviewKind,
     pub size: u64,
     pub preview_size: u64,
+    /// The gallery may load it without being asked.
+    #[serde(default)]
+    pub automatic: bool,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct PreviewFile {

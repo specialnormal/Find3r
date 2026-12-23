@@ -254,6 +254,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       loadedCount: source.load.entry.length,
       complete: isComplete(source, source.load) && !source.settling,
       sorted: view.sorted,
+      group: [],
       failure: source.failure ?? null
     }
   }

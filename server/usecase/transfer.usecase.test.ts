@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing"
 
 import { ProviderReason, RemoteReason, UploadReason } from "@/shared/config/error.config"
 import { JobAction, JobKind, JobState } from "@/shared/config/job.config"
+import { PreviewBound } from "@/shared/config/preview.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { ConflictPolicy, ContentMode, TransferLimit } from "@/shared/config/transfer.config"
 import { ObjectConflict } from "@/shared/dto/error.dto"
@@ -931,7 +932,7 @@ check("an upload that the provider forgot starts from its first part", (store) =
 const open = (key: string, mode: ContentMode = ContentMode.ATTACHMENT, range?: string) =>
   Effect.gen(function* () {
     const transfer = yield* TransferUsecase
-    const query = { remote: remoteId, bucket, key: ObjectKey.make(key), mode }
+    const query = { remote: remoteId, bucket, key: ObjectKey.make(key), mode, bound: PreviewBound.NONE }
     const content = yield* transfer.open(query, Option.fromUndefinedOr(range))
     const body = yield* Stream.mkString(Stream.decodeText(content.body))
     return { ...content, body }

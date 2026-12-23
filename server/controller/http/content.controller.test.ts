@@ -82,7 +82,10 @@ it.effect("serves an object with its exact length behind a sandbox", () =>
         )
     })
     const response = yield* send(query(), { headers: { cookie } })
-    expect(asked).toEqual([{ remote: uuid, bucket: "photo", key: "a%20b%2Bc.png", mode: "inline" }, Option.none()])
+    expect(asked).toEqual([
+      { remote: uuid, bucket: "photo", key: "a%20b%2Bc.png", mode: "inline", bound: "none" },
+      Option.none()
+    ])
     expect([response.status, yield* text(response)]).toEqual([200, "hello"])
     expect(Object.fromEntries(response.headers)).toMatchObject({
       "content-type": "image/png",

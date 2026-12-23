@@ -16,11 +16,13 @@ import { VaultLayer } from "@/server/adapter/vault.adapter"
 import { EnvConfig } from "@/server/config/env.config"
 import { RuntimeConfig } from "@/server/config/runtime.config"
 import { FinderControllerLayer, NativeControllerLayer } from "@/server/controller/rpc/finder.controller"
+import { DeskLayer } from "@/server/repository/desk.repository"
 import { JobLayer } from "@/server/repository/job.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathLayer } from "@/server/repository/path.repository"
 import { RemoteLayer } from "@/server/repository/remote.repository"
 import { VaultRepositoryLayer } from "@/server/repository/vault.repository"
+import { DeskUsecaseLayer } from "@/server/usecase/desk.usecase"
 import { JobUsecaseLayer } from "@/server/usecase/job.usecase"
 import { ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { ObjectUsecaseLayer } from "@/server/usecase/object.usecase"
@@ -51,6 +53,7 @@ const MainLayer = Layer.unwrap(
       Layer.provideMerge(held)
     )
     const repository = Layer.mergeAll(
+      DeskLayer,
       RemoteLayer,
       JobLayer,
       ObjectLayer.pipe(Layer.provide(S3Layer), Layer.provide(S3HttpLayer)),
@@ -58,6 +61,7 @@ const MainLayer = Layer.unwrap(
     )
     const usecase = Layer.mergeAll(
       StatusUsecaseLayer,
+      DeskUsecaseLayer,
       RemoteUsecaseLayer,
       ObjectUsecaseLayer,
       PreviewUsecaseLayer,

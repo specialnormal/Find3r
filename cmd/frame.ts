@@ -8,7 +8,9 @@ import {
   SampleLocation,
   SampleRemoteId
 } from "@/client/adapter/finder.memory.adapter"
+import { LookDefault } from "@/shared/config/look.config"
 import { PreviewKind } from "@/shared/config/preview.config"
+import type { Desk } from "@/shared/dto/desk.dto"
 import { HelperRpc, NativeRpc } from "@/shared/dto/finder.dto"
 import { JobId, PlanEvent, type Job } from "@/shared/dto/job.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
@@ -21,7 +23,7 @@ const jobId = "3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
 const waitingId = "3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22"
 const questionId = "00000005-0000-4000-8000-000000000001"
 const ref = { remoteId: SampleRemoteId, bucket: SampleBucket, key: "a.txt" }
-const arrangement = { field: "name", order: "ascending", filter: "" }
+const arrangement = { field: "name", order: "ascending", filter: "", group: "none" }
 const source = { remoteId: SampleRemoteId, bucket: SampleBucket, selection: { _tag: "Pick", key: ["a.txt"] } }
 
 const request = (id: string, tag: string, payload?: unknown) => ({
@@ -66,6 +68,23 @@ export const FrameCase: Readonly<Record<string, ReadonlyArray<Step>>> = {
   ],
   "bucket-list": [{ send: request("1", "BucketList", { remoteId: SampleRemoteId }) }, { wait: 1 }],
   "listing-open": [{ send: open }, { wait: 1 }],
+  /** The same rows in groups. Their counts add up to the rows, and no offset changes its meaning. */
+  "listing-group": [
+    { send: open },
+    { wait: 1 },
+    { send: request("1", "ListingArrange", { listingId, arrangement: { ...arrangement, group: "kind" } }) },
+    { wait: 2 }
+  ],
+  /** From a client that knows nothing of groups. */
+  "listing-ungrouped": [
+    {
+      send: request("1", "ListingOpen", {
+        target: { _tag: "Folder", location: SampleLocation },
+        arrangement: { field: "name", order: "ascending", filter: "" }
+      })
+    },
+    { wait: 1 }
+  ],
   "listing-window": [
     { send: open },
     { wait: 1 },
@@ -136,7 +155,23 @@ export const FrameCase: Readonly<Record<string, ReadonlyArray<Step>>> = {
     { send: ack },
     { wait: 2 }
   ],
+  "preview-describe": [{ send: request("1", "PreviewDescribe", ref) }, { wait: 1 }],
   "preview-fetch": [{ send: request("1", "PreviewFetch", ref) }, { wait: 1 }],
+  "preview-fetch-gallery": [{ send: request("1", "PreviewFetch", { ...ref, bound: "gallery" }) }, { wait: 1 }],
+  "desk-recall": [{ send: request("1", "DeskRecall") }, { wait: 1 }],
+  "desk-save": [
+    {
+      send: request("1", "DeskSave", {
+        place: { _tag: "Folder", location: { ...SampleLocation, prefix: "trip/" } },
+        look: { ...LookDefault, view: "gallery", group: "modified" }
+      })
+    },
+    { wait: 1 },
+    { send: request("2", "DeskSave", { place: { _tag: "Remote", remoteId: SampleRemoteId }, look: LookDefault }) },
+    { wait: 2 },
+    { send: request("3", "DeskRecall") },
+    { wait: 3 }
+  ],
   /** The payload does not match its schema. */
   "bad-payload": [{ send: request("1", "BucketList", { remoteId: "x" }) }, { wait: 1 }],
   "unknown-call": [{ send: request("1", "Nothing") }, { wait: 1 }]
@@ -144,36 +179,44 @@ export const FrameCase: Readonly<Record<string, ReadonlyArray<Step>>> = {
 
 const moment = { epoch: 0, label: "1 Jan 1970, 00:00" }
 
-const NativeMemoryLayer = NativeRpc.toLayer({
-  PathPlan: ({ jobId: id }) =>
-    Stream.make(
-      PlanEvent.cases.Ready.make({
-        plan: {
-          jobId: id,
-          kind: "upload-path",
-          count: 1,
-          size: 12,
-          label: "a.txt",
-          conflictCount: 1,
-          conflict: [{ item: 0, name: "a.txt", sourceSize: 12, targetSize: 10, targetModified: moment }],
-          notice: ["race"],
-          expires: moment
-        }
-      })
-    ),
-  PreviewFetch: (target) =>
-    Effect.succeed({
-      path: "/private/tmp/find3r/a.txt",
-      preview: {
-        ref: target,
-        name: "a.txt",
-        kind: PreviewKind.TEXT,
-        contentType: "text/plain",
-        size: 12,
-        previewSize: 12
-      }
+const NativeMemoryLayer = NativeRpc.toLayer(
+  Effect.sync(() => {
+    let desk: Desk = { place: null, look: LookDefault }
+    return NativeRpc.of({
+      PathPlan: ({ jobId: id }) =>
+        Stream.make(
+          PlanEvent.cases.Ready.make({
+            plan: {
+              jobId: id,
+              kind: "upload-path",
+              count: 1,
+              size: 12,
+              label: "a.txt",
+              conflictCount: 1,
+              conflict: [{ item: 0, name: "a.txt", sourceSize: 12, targetSize: 10, targetModified: moment }],
+              notice: ["race"],
+              expires: moment
+            }
+          })
+        ),
+      PreviewFetch: ({ bucket, key, remoteId }) =>
+        Effect.succeed({
+          path: "/private/tmp/find3r/a.txt",
+          preview: {
+            ref: { remoteId, bucket, key },
+            name: "a.txt",
+            kind: PreviewKind.TEXT,
+            contentType: "text/plain",
+            size: 12,
+            previewSize: 12,
+            automatic: true
+          }
+        }),
+      DeskRecall: () => Effect.sync(() => desk),
+      DeskSave: (next) => Effect.sync(() => void (desk = next))
     })
-})
+  })
+)
 
 /**
  * The complete helper contract over stdio, answering from memory. `cmd/helper.bun.ts` runs it on real pipes.

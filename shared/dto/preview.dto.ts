@@ -1,9 +1,16 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 
-import { PreviewKind } from "@/shared/config/preview.config"
+import { PreviewBound, PreviewKind } from "@/shared/config/preview.config"
 
 import { Count } from "./number.dto"
 import { ObjectRef } from "./object.dto"
+
+export const PreviewRequest = Schema.Struct({
+  ...ObjectRef.fields,
+  /** Without one the whole object is copied, which Open in App needs. */
+  bound: Schema.Enum(PreviewBound).pipe(Schema.withDecodingDefaultKey(Effect.succeed(PreviewBound.NONE)))
+})
+export interface PreviewRequest extends Schema.Schema.Type<typeof PreviewRequest> {}
 
 export const Preview = Schema.Struct({
   ref: ObjectRef,
@@ -14,7 +21,9 @@ export const Preview = Schema.Struct({
   contentType: Schema.String,
   size: Count,
   /** Bytes to fetch. Smaller than `size` when a long text is cut. */
-  previewSize: Count
+  previewSize: Count,
+  /** The gallery may load it without being asked: an inline image or a text within the smaller limits. */
+  automatic: Schema.Boolean
 })
 export interface Preview extends Schema.Schema.Type<typeof Preview> {}
 

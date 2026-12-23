@@ -4,7 +4,7 @@ import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
-import { ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingLimit, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingId, ListingTarget, Revision, type Arrangement, type Listing } from "@/shared/dto/listing.dto"
@@ -41,7 +41,7 @@ const layer = ListingUsecaseLayer.pipe(Layer.provideMerge(base))
 const at = (prefix = "") => ({ remoteId, bucket, prefix: FolderPrefix.make(prefix) })
 const folder = (prefix = "") => ListingTarget.cases.Folder.make({ location: at(prefix) })
 const search = (start: string) => ListingTarget.cases.Search.make({ location: at(), start: KeyPrefix.make(start) })
-const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
 const unknown = ListingId.make("11111111-1111-4111-8111-111111111111")
 
 const seed = (object: ReadonlyArray<string | S3Seed>) =>
@@ -515,7 +515,7 @@ it.effect(
       const seen = yield* watch(listingId)
       yield* seen.phase(ListingPhase.COMPLETE)
       const by = (order: SortOrder) =>
-        listing.arrange({ listingId, arrangement: { field: SortField.SIZE, order, filter: "f1" } })
+        listing.arrange({ listingId, arrangement: { ...byName, field: SortField.SIZE, order, filter: "f1" } })
       const first = yield* Effect.forkChild(by(SortOrder.ASCENDING), { startImmediately: true })
       const last = yield* listing.arrange({ listingId, arrangement: { ...byName, order: SortOrder.DESCENDING } })
       yield* Fiber.join(first)

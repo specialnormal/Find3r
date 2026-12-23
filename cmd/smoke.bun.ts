@@ -6,7 +6,7 @@ import { ConnectionLayer } from "@/client/adapter/connection.adapter"
 import { FinderClient, FinderClientFrom } from "@/client/adapter/finder.adapter"
 import { ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobAction, JobNotice, JobPhase, JobState } from "@/shared/config/job.config"
-import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, GuardState, Provider } from "@/shared/config/remote.config"
 import {
   ConflictChoice,
@@ -114,7 +114,7 @@ const run = crypto.randomUUID().slice(0, 8)
 const photo = BucketName.make("photo")
 const many = BucketName.make("many")
 const archive = BucketName.make("archive")
-const arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" }
+const arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
 const newJob = () => JobId.make(crypto.randomUUID())
 const keyOf = (text: string) => ObjectKey.make(EncodeKey(text))
 const prefixOf = (text: string) => FolderPrefix.make(EncodeKey(text))

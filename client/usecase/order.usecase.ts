@@ -5,6 +5,7 @@ import { Toaster } from "effect/ui/kit"
 import { SearchMillis, TypeaheadMillis } from "@/client/config/finder.config"
 import { Desk, PlaceRepository } from "@/client/repository/place.repository"
 import { SessionRepository } from "@/client/repository/session.repository"
+import { PreviewBound } from "@/shared/config/preview.config"
 import { ConflictPolicy, ContentMode } from "@/shared/config/transfer.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
 import { Location, ObjectRef } from "@/shared/dto/object.dto"
@@ -51,7 +52,7 @@ export class SaveObject extends Command.Service<SaveObject>()("find3r/SaveObject
 }) {
   static readonly layer = this.toLayer(
     Effect.map(SessionRepository, ({ objectUrl }) => ({ ref: { bucket, key, remoteId } }) => {
-      const url = objectUrl({ remote: remoteId, bucket, key, mode: ContentMode.ATTACHMENT })
+      const url = objectUrl({ remote: remoteId, bucket, key, mode: ContentMode.ATTACHMENT, bound: PreviewBound.NONE })
       return Effect.succeed(FinderMessage.Downloaded({ url }))
     })
   )

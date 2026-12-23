@@ -35,9 +35,17 @@ const describe = (ref: ObjectRef, { header, size }: ObjectHead): Preview => {
   const hidden =
     (long && header.contentEncoding !== undefined) || (kind === PreviewKind.IMAGE && size > PreviewLimit.IMAGE_BYTE)
   if (contentType === undefined || hidden) {
-    return { ref, name, kind: PreviewKind.NONE, contentType: "application/octet-stream", size, previewSize: 0 }
+    return {
+      ref,
+      name,
+      kind: PreviewKind.NONE,
+      contentType: "application/octet-stream",
+      size,
+      previewSize: 0,
+      automatic: false
+    }
   }
-  return { ref, name, kind, contentType, size, previewSize: long ? PreviewLimit.TEXT_BYTE : size }
+  return { ref, name, kind, contentType, size, previewSize: long ? PreviewLimit.TEXT_BYTE : size, automatic: false }
 }
 
 const toStateError = ({ detail }: DiskError) => new StateError({ reason: StateReason.WRITE, detail })

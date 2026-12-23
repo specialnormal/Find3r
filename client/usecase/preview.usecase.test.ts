@@ -14,7 +14,8 @@ const preview: Preview = {
   kind: PreviewKind.TEXT,
   contentType: "text/plain",
   size: 600_000,
-  previewSize: 6_000
+  previewSize: 6_000,
+  automatic: false
 }
 
 it("says when only the start of a text is shown", () => {

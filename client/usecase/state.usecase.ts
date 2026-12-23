@@ -5,7 +5,7 @@ import { SearchScope, ViewMode } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
 import { Desk } from "@/client/repository/place.repository"
 import { JobAction } from "@/shared/config/job.config"
-import { SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
 import { Created, Job, JobId, JobPlan, JobRequest, PlanEvent } from "@/shared/dto/job.dto"
 import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
@@ -228,7 +228,7 @@ export const StartModel: FinderModel = {
   pane: [],
   active: 0,
   serial: 0,
-  arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "" },
+  arrangement: { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE },
   search: { text: "", scope: SearchScope.FILTER },
   choice: NoChoice,
   quest: null,

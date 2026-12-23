@@ -4,8 +4,9 @@ import { RpcTest } from "effect/rpc"
 import { AppHost, AppWarning, KeySourceName } from "@/shared/config/app.config"
 import { JobReason, ProviderReason } from "@/shared/config/error.config"
 import { JobAction, JobKind, JobPhase, JobState } from "@/shared/config/job.config"
-import { ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
-import { PreviewKind } from "@/shared/config/preview.config"
+import { GroupField, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
+import { DefaultOrder } from "@/shared/config/look.config"
+import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, GuardState, Provider, RemoteState } from "@/shared/config/remote.config"
 import { ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
 import {
@@ -46,6 +47,20 @@ const moment = { epoch: 0, label: "1 Jan 1970, 00:00" }
 const identifier = (kind: number, serial: number) =>
   `${String(kind).padStart(8, "0")}-0000-4000-8000-${String(serial).padStart(12, "0")}`
 
+/** The Kind column and its group for the endings that tests use. The server's table knows many more. */
+export const SampleKind = {
+  jpg: ["JPEG image", "Images"],
+  mov: ["QuickTime movie", "Movies"],
+  mp3: ["MP3 audio", "Audio"],
+  pdf: ["PDF document", "PDF Documents"],
+  txt: ["Plain text", "Documents"],
+  json: ["JSON document", "Code and Data"],
+  gz: ["Gzip archive", "Archives"],
+  bin: ["BIN file", "Other"]
+} as const satisfies Record<string, readonly [string, string]>
+const known: ReadonlyMap<string, readonly [string, string]> = new Map(Object.entries(SampleKind))
+const kindOf = (key: string) => known.get(key.slice(key.lastIndexOf(".") + 1)) ?? (["Document", "Documents"] as const)
+
 export const FolderRow = (key: string): Row => ({
   kind: RowKind.FOLDER,
   key: ObjectKey.make(key),
@@ -59,7 +74,7 @@ export const ObjectRow = (key: string, size: number): Row => ({
   addressable: true,
   size,
   modified: moment,
-  label: "Document"
+  label: kindOf(key)[0]
 })
 
 const longThai = "รายงานสรุปผลการดำเนินงานประจำปีงบประมาณฉบับสมบูรณ์พร้อมภาคผนวก".repeat(3)
@@ -113,20 +128,66 @@ const jobOf = (plan: JobPlan, state: JobState, target: string | null): Job => ({
   updated: moment
 })
 
-const arrange = (row: ReadonlyArray<Row>, { field, filter, order }: Arrangement) => {
-  const rank = (item: Row) => {
-    if (item.kind === RowKind.FOLDER) return 0
-    if (field === SortField.SIZE) return item.size
-    return field === SortField.MODIFIED ? item.modified.epoch : 0
-  }
+type ObjectRow = Extract<Row, { readonly kind: typeof RowKind.OBJECT }>
+const latin = Array.from({ length: 26 }, (_, index) => String.fromCharCode(65 + index))
+const size = [
+  [1_000_000_000, "1 GB or more"],
+  [100_000_000, "100 MB to 1 GB"],
+  [10_000_000, "10 to 100 MB"],
+  [1_000_000, "1 to 10 MB"],
+  [100_000, "100 KB to 1 MB"],
+  [1, "under 100 KB"],
+  [0, "Zero bytes"]
+] as const
+const groupOrder: Readonly<Record<GroupField, ReadonlyArray<string>>> = {
+  [GroupField.NONE]: [],
+  [GroupField.NAME]: ["0-9", ...latin, "Other"],
+  [GroupField.KIND]: ["Images", "Movies", "Audio", "PDF Documents", "Documents", "Code and Data", "Archives", "Other"],
+  [GroupField.MODIFIED]: ["Earlier"],
+  [GroupField.SIZE]: size.map(([, label]) => label)
+}
+/** Enough of the server's groups for the sample rows. Every sample is from 1970, which is "Earlier" on any day. */
+const labelOf = (group: GroupField): ((item: ObjectRow) => string) | undefined =>
+  ({
+    [GroupField.NONE]: undefined,
+    [GroupField.NAME]: ({ name }: ObjectRow) => {
+      const first = name.charAt(0).toUpperCase()
+      if (/\d/.test(first)) return "0-9"
+      return latin.includes(first) ? first : "Other"
+    },
+    [GroupField.KIND]: ({ key }: ObjectRow) => kindOf(key)[1],
+    [GroupField.MODIFIED]: () => "Earlier",
+    [GroupField.SIZE]: (item: ObjectRow) => size.find(([least]) => item.size >= least)?.[1] ?? ""
+  })[group]
+
+const arrange = (all: ReadonlyArray<Row>, { field, filter, group, order }: Arrangement) => {
   const sign = order === SortOrder.ASCENDING ? 1 : -1
   const collator = new Intl.Collator("en", { numeric: true })
-  return row
-    .filter(({ name }) => name.toLowerCase().includes(filter.toLowerCase()))
-    .sort((left, right) => {
-      if (left.kind !== right.kind) return left.kind === RowKind.FOLDER ? -1 : 1
-      return sign * (rank(left) - rank(right) || collator.compare(left.name, right.name))
-    })
+  const compare = (left: Row, right: Row) => {
+    if (left.kind !== right.kind) return left.kind === RowKind.FOLDER ? -1 : 1
+    const byName = collator.compare(left.name, right.name)
+    if (field === SortField.NAME) return sign * byName
+    // Folders have no size, date or kind, so they keep their names in order. So do equal files.
+    if (left.kind === RowKind.FOLDER || right.kind === RowKind.FOLDER) return byName
+    const by = {
+      [SortField.SIZE]: left.size - right.size,
+      [SortField.MODIFIED]: left.modified.epoch - right.modified.epoch,
+      [SortField.KIND]: left.label < right.label ? -1 : left.label > right.label ? 1 : 0
+    }[field]
+    return sign * by || byName
+  }
+  const sorted = all.filter(({ name }) => name.toLowerCase().includes(filter.toLowerCase())).sort(compare)
+  const label = labelOf(group)
+  if (label === undefined) return { row: sorted, group: [] }
+  const listed = group === field && order !== DefaultOrder[field] ? groupOrder[group].toReversed() : groupOrder[group]
+  const part = ["Folders", ...listed].map((name) => {
+    const inside = sorted.filter((item) => (item.kind === RowKind.FOLDER ? "Folders" : label(item)) === name)
+    return { row: inside, label: name, count: inside.length }
+  })
+  return {
+    row: part.flatMap((one) => one.row),
+    group: part.filter(({ count }) => count > 0).map(({ count, label }) => ({ label, count }))
+  }
 }
 
 const kind = {
@@ -199,12 +260,14 @@ const makeHandler = Effect.gen(function* () {
   const show = (found: Opened, arrangement: Arrangement) =>
     SubscriptionRef.updateAndGet(found.state, (listing) => {
       const all = read(listing.target)
-      found.row = arrange(all, arrangement)
+      const { group, row } = arrange(all, arrangement)
+      found.row = row
       return {
         ...listing,
         arrangement,
         revision: Revision.make(listing.revision + 1),
-        rowCount: found.row.length,
+        rowCount: row.length,
+        group,
         loadedCount: all.length
       }
     })
@@ -284,7 +347,7 @@ const makeHandler = Effect.gen(function* () {
         yield* known(target.location.remoteId)
         yield* down
         const all = read(target)
-        const row = arrange(all, arrangement)
+        const { group, row } = arrange(all, arrangement)
         const listing: Listing = {
           listingId: ListingId.make(identifier(1, ++serial)),
           revision: Revision.make(1),
@@ -295,6 +358,7 @@ const makeHandler = Effect.gen(function* () {
           loadedCount: all.length,
           complete: true,
           sorted: true,
+          group,
           failure: null
         }
         opened.set(listing.listingId, { state: yield* SubscriptionRef.make(listing), row })
@@ -400,7 +464,8 @@ const makeHandler = Effect.gen(function* () {
             kind: text ? PreviewKind.TEXT : PreviewKind.NONE,
             contentType: text ? "text/plain" : "application/octet-stream",
             size,
-            previewSize: text ? size : 0
+            previewSize: text ? size : 0,
+            automatic: text && size <= PreviewLimit.AUTOMATIC_TEXT_BYTE
           }
         })
       ),

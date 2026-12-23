@@ -45,8 +45,8 @@ export const ContentMemoryFrom = (password?: string) =>
             const buffer = yield* Effect.promise(() => body.arrayBuffer())
             part.set(name(uploadId, number), new Uint8Array(buffer))
           }),
-        objectUrl: ({ bucket, key, mode, remote }) =>
-          `${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode })}`
+        objectUrl: ({ bound, bucket, key, mode, remote }) =>
+          `${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode, bound })}`
       })
       const memory = ContentMemory.of({
         part: Effect.sync(() => new Map(part)),

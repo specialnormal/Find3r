@@ -58,6 +58,7 @@ fn arrangement() -> Arrangement {
         field: SortField::Name,
         order: SortOrder::Ascending,
         filter: String::new(),
+        group: GroupField::None,
     }
 }
 fn object(key: &str) -> ObjectRef {

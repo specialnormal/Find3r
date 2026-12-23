@@ -100,8 +100,8 @@ export const ContentLayer = Layer.effect(
             HttpClientRequest.setBody(HttpBody.raw(body, { contentType: "application/octet-stream" }))
           )
         ).pipe(Effect.catchTag(["LoginRefused", "LoginLimited"], other), Effect.asVoid),
-      objectUrl: ({ bucket, key, mode, remote }: ObjectQuery) =>
-        `${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode })}`
+      objectUrl: ({ bound, bucket, key, mode, remote }: ObjectQuery) =>
+        `${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode, bound })}`
     })
   })
 )

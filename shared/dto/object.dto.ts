@@ -1,6 +1,7 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 
 import { ListingLimit, RowKind } from "@/shared/config/listing.config"
+import { PreviewBound } from "@/shared/config/preview.config"
 import { ContentMode } from "@/shared/config/transfer.config"
 
 import { BucketName, FolderPrefix, ObjectKey } from "./key.dto"
@@ -87,6 +88,8 @@ export const ObjectQuery = Schema.Struct({
   remote: RemoteId,
   bucket: BucketName,
   key: ObjectKey,
-  mode: Schema.Enum(ContentMode)
+  mode: Schema.Enum(ContentMode),
+  /** With a bound, the object is as if it ended there: sizes and ranges count up to it and not to the real end. */
+  bound: Schema.Enum(PreviewBound).pipe(Schema.withDecodingDefaultKey(Effect.succeed(PreviewBound.NONE)))
 })
 export interface ObjectQuery extends Schema.Schema.Type<typeof ObjectQuery> {}

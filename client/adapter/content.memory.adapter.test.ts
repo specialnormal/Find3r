@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Redacted } from "effect"
 
+import { PreviewBound } from "@/shared/config/preview.config"
 import { ContentMode } from "@/shared/config/transfer.config"
 import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
@@ -37,7 +38,8 @@ it.effect("keeps parts, drops connections on request and escapes a key once more
       remote: RemoteId.make(uploadId),
       bucket: BucketName.make("photo"),
       key: ObjectKey.make("a%20b/%FF"),
-      mode: ContentMode.INLINE
+      mode: ContentMode.INLINE,
+      bound: PreviewBound.NONE
     })
     expect(new URL(url, "http://a.test").searchParams.get("key")).toBe("a%20b/%FF")
   }).pipe(Effect.provide(ContentMemoryLayer))

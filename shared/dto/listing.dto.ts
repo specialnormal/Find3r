@@ -1,6 +1,6 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 
-import { ListingLimit, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { GroupField, ListingLimit, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 
 import { ProviderError } from "./error.dto"
 import { KeyPrefix } from "./key.dto"
@@ -19,7 +19,9 @@ export const Arrangement = Schema.Struct({
   field: Schema.Enum(SortField),
   order: Schema.Enum(SortOrder),
   /** Case-insensitive text a name must contain. Empty shows every row. It covers loaded rows only. */
-  filter: Schema.String.check(Schema.isMaxLength(200))
+  filter: Schema.String.check(Schema.isMaxLength(200)),
+  /** Rows are put together by this first, then sorted inside each group. A client from before groups sends none. */
+  group: Schema.Enum(GroupField).pipe(Schema.withDecodingDefaultKey(Effect.succeed(GroupField.NONE)))
 })
 export interface Arrangement extends Schema.Schema.Type<typeof Arrangement> {}
 
@@ -30,6 +32,13 @@ export const ListingTarget = Schema.TaggedUnion({
   Search: { location: Location, start: KeyPrefix }
 })
 export type ListingTarget = typeof ListingTarget.Type
+
+/** Rows that follow each other under one header. A header is not a row and has no offset. */
+export const ListingGroup = Schema.Struct({
+  label: Schema.String,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+export interface ListingGroup extends Schema.Schema.Type<typeof ListingGroup> {}
 
 export const Listing = Schema.Struct({
   listingId: ListingId,
@@ -45,6 +54,11 @@ export const Listing = Schema.Struct({
   complete: Schema.Boolean,
   /** Rows follow `arrangement`. False means provider order. */
   sorted: Schema.Boolean,
+  /**
+   * The groups in row order. Their counts add up to `rowCount`. Empty when nothing is grouped or rows are not sorted.
+   * At midnight labels may change under the SAME revision, so never keep them by revision alone.
+   */
+  group: Schema.Array(ListingGroup).check(Schema.isMaxLength(ListingLimit.GROUP)),
   /** Present only in the failed phase. */
   failure: Schema.NullOr(ProviderError)
 })
