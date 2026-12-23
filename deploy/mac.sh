@@ -24,6 +24,8 @@ for part in "JAVASCRIPT PACKAGES" "RUST CRATES" "RUST STANDARD LIBRARY" "BUN RUN
   grep -qx "$part" "$contents/Resources/THIRD-PARTY-NOTICES.txt" || { echo "The app has no notices for: $part" >&2; exit 1; }
 done
 
+sdk=$(xcrun vtool -show-build "$contents/MacOS/Find3r" | awk '$1 == "sdk" { print $2 }')
+[[ $sdk == 15.5 ]] || { echo "The window names SDK $sdk, not 15.5, so its sidebar would lose the blur." >&2; exit 1; }
 shown=$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")
 [[ $shown == "$version" ]] || { echo "The app says $shown, package.json says $version. Build it again." >&2; exit 1; }
 answer=$(FIND3R_DATA_DIR="$work/data" FIND3R_MASTER_KEY=$(printf '0%.0s' {1..64}) \

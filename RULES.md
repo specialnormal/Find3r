@@ -519,6 +519,10 @@ only call them and the scripts in `deploy/`.
   outside contributor also waits for approval, and our runner starts no machine while a fork's job asks for it. Without
   the variable every job uses `macos-15`. The Cargo cache key holds the Xcode version, because the two Macs differ.
   Enforced by [`ci.test.ts`](cmd/ci.test.ts).
+- **The Mac window names SDK 15.5, whatever Xcode built it.** macOS draws a window by the SDK its app names. Built with
+  Xcode 27, GPUI's sidebar lost its blur and showed the desktop sharply. [`deploy/gpui.sh`](deploy/gpui.sh) sets the
+  number before signing. Remove it once GPUI's blur works with the newer SDK. Enforced by
+  [`deploy/mac.sh`](deploy/mac.sh).
 - `package.json` holds the only version. `Info.plist` and `AppStatus` read it, and `deploy/mac.sh` compares them. The Rust
   crate stays at 0.0.0 because nothing shows it.
 - **Every download names what is inside it.** [`notice.ts`](cmd/notice.ts) collects the texts at build time from the real
