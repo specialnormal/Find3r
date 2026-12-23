@@ -36,6 +36,16 @@ export const DescribePreview = (ref: ObjectRef, head: ObjectHead): Preview => {
   return { ref, name, size: head.size, ...shape, version }
 }
 
+const meaningOf = ({ header, key }: ObjectHead) =>
+  `${InlineTypeOf(DisplayName(key), header.contentType)} ${CompressionOf(header.contentEncoding)?.toLowerCase()}`
+
+/**
+ * Fails when a body is not what the HEAD before it said, before any of it is read. Both may be the same version all the
+ * same: a weak ETag, the length and the second of the time can stay while an image takes the place of a text.
+ */
+export const SameMeaning = <A extends { readonly head: ObjectHead }>(head: ObjectHead, found: A) =>
+  meaningOf(head) === meaningOf(found.head) ? Effect.succeed(found) : Effect.fail(new ObjectChanged({ key: head.key }))
+
 interface BoundRequest {
   readonly bound: PreviewBound
   readonly version?: string

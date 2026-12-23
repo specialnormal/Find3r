@@ -13,7 +13,7 @@ import { IsStrongEtag } from "../entity/object.entity"
 import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
-import { BoundSize, DescribePreview } from "./bound.usecase"
+import { BoundSize, DescribePreview, SameMeaning } from "./bound.usecase"
 import { MakeGiver } from "./gift.usecase"
 import { SafeName } from "./media.usecase"
 import { MakeMutex } from "./signal.usecase"
@@ -145,9 +145,9 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     /** Whether a copy of `known` still has the bytes of the object. */
     const isCurrent = (known: string | undefined) => known === version && IsStrongEtag(head.etag)
     const range = cut ? { range: { start: 0, end: size - 1 } } : {}
-    const read = Effect.map(
-      object.read(connection, { bucket, key, version: head, show: true, ...range }),
-      ({ body }) => body
+    const read = object.read(connection, { bucket, key, version: head, show: true, ...range }).pipe(
+      Effect.flatMap((found) => SameMeaning(head, found)),
+      Effect.map(({ body }) => body)
     )
     const fileIn = (directory: string) => Effect.map(path.exist(directory, [name]), ([found]) => found)
 

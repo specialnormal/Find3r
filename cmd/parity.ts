@@ -23,6 +23,13 @@ export const ParityFile = { SCENARIO: "scenario.json", LISTING: "listing.json", 
 /** A player writes its report to the first path and repeats the second in it. */
 export const ParityEnvironment = { REPORT: "FIND3R_PARITY_REPORT", RUN: "FIND3R_PARITY_RUN" } as const
 
+/** The apps that `check:parity` plays: the named one, or all of them without a name. Undefined for anything else. */
+export const PlayedBy = (argument: ReadonlyArray<string>): ReadonlyArray<Platform> | undefined => {
+  if (argument.length === 0) return Object.values(Platform)
+  const named = Object.values(Platform).filter((platform) => argument.length === 1 && platform === argument[0])
+  return named.length === 1 ? named : undefined
+}
+
 // ---- What a person does
 
 /** What a button, a menu item or a key asks for, whatever each app calls it. */

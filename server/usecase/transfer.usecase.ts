@@ -26,10 +26,17 @@ import type { Call } from "../entity/call.entity"
 import type { Connection } from "../entity/connection.entity"
 import { JournalEntry, Place } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
-import { IsVersion, type ByteRange, type ObjectHead, type ObjectHeader, type Version } from "../entity/object.entity"
+import {
+  IsStrongEtag,
+  IsVersion,
+  type ByteRange,
+  type ObjectHead,
+  type ObjectHeader,
+  type Version
+} from "../entity/object.entity"
 import { Expectation, ObjectRepository, type Attempt, type Receipt } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
-import { BoundSize, DescribePreview } from "./bound.usecase"
+import { BoundSize, DescribePreview, SameMeaning } from "./bound.usecase"
 import { ByteBudget, ByteBudgetLayer } from "./budget.usecase"
 import { IsPlanned, type OpenUpload } from "./journal.usecase"
 import { ListingUsecase } from "./listing.usecase"
@@ -66,6 +73,12 @@ export interface Content {
   readonly length: number
   readonly body: Stream.Stream<Uint8Array, ProviderError>
 }
+
+/**
+ * Whether a client that has the start of an object with the ETag `known` may be sent the rest of this one. Only a strong
+ * ETag proves that both are the same bytes (RFC 9110 13.1.5). It would otherwise join two versions into one file.
+ */
+export const MayResume = ({ etag }: Pick<Content, "etag">, known: string) => IsStrongEtag(etag) && etag === known
 
 export interface TransferUsecaseInterface {
   readonly startUpload: Call<"UploadStart">
@@ -766,13 +779,15 @@ const make = Effect.gen(function* () {
       body,
       head: sent,
       length
-    } = yield* object.read(connection, {
-      bucket,
-      key,
-      version: head.value,
-      show: true,
-      ...(asked ? { range: asked } : {})
-    })
+    } = yield* object
+      .read(connection, {
+        bucket,
+        key,
+        version: head.value,
+        show: true,
+        ...(asked ? { range: asked } : {})
+      })
+      .pipe(Effect.flatMap((found) => SameMeaning(head.value, found)))
     // The headers announce what HEAD said, so an answer about anything else would be cut short or joined wrongly.
     if (sent.size !== head.value.size || length !== (asked ? RangeSize(asked) : size)) {
       const detail = "The provider sent another range than it was asked for."

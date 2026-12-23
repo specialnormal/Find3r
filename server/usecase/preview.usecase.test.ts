@@ -16,6 +16,7 @@ import { GiftAbsentLayer, GiftFrom } from "../repository/gift.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { PathAbsentLayer, PathLayer, PathRepository } from "../repository/path.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
+import { PreviewKindOf } from "./media.usecase"
 import { PreviewUsecase, PreviewUsecaseFrom, PreviewUsecaseLayer } from "./preview.usecase"
 
 const endpoint = "https://one.test"
@@ -279,6 +280,38 @@ it.effect("shows an object whose ETag is weak, also from a server that never mat
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("shows nothing whose type or encoding is another one than the look before the read said", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const text = { contentType: "text/plain" }
+    const put = (header: { readonly contentType: string; readonly contentEncoding?: string }) => {
+      const object = { key: ObjectKey.make("a.txt"), size: 5, etag: 'W/"same"', modifiedEpoch: 1_000 }
+      return memory.seed(endpoint, bucket, [{ ...object, header: { ...header, metadata: {} } }])
+    }
+    // Written within one second, as long as before and with the same weak ETag, so no version tells them apart.
+    for (const other of [
+      { contentType: "image/png" },
+      { contentType: "application/zip" },
+      { ...text, contentEncoding: "gzip" }
+    ]) {
+      for (const bound of [PreviewBound.LOOK, PreviewBound.GALLERY]) {
+        yield* put(text)
+        yield* memory.before("getObject", put(other))
+        const error = yield* Effect.flip(fetch("a.txt", bound))
+        // The second look saw the new one, which may no longer be what the client was shown.
+        expect(error, `${bound} ${JSON.stringify(other)}`).toMatchObject({ _tag: "ObjectChanged" })
+      }
+      yield* put(text)
+      yield* memory.before("getObject", put(other))
+      expect((yield* fetch("a.txt")).preview.kind).toBe(PreviewKindOf(other.contentType) ?? PreviewKind.NONE)
+    }
+    // Only what it means counts, not how it is written.
+    yield* put(text)
+    yield* memory.before("getObject", put({ contentType: "Text/Plain; charset=utf-8", contentEncoding: "aws-chunked" }))
+    expect((yield* fetch("a.txt", PreviewBound.LOOK)).preview.kind).toBe(PreviewKind.TEXT)
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("never deletes a copy that was shown again while the disk was busy with others", () =>
   Effect.gen(function* () {
     const gate = yield* Latch.make(true)
@@ -376,7 +409,7 @@ it.effect("gives no file that would fill the disk, and keeps those it gave", () 
     // Nothing was asked for, and the file from before is still there.
     expect([yield* reads, yield* disk.path]).toEqual([1, [first.path]])
 
-    // One that is still arriving needs its room too, but only for what has not arrived.
+    // One that is still arriving needs its room too.
     yield* disk.limit(PreviewLimit.RESERVE_BYTE + 9)
     const [arrived, wait] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
     yield* memory.before("getObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(wait)))

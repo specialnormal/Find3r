@@ -6,7 +6,15 @@ import { ChildProcess } from "effect/process"
 
 import { Platform } from "@/shared/config/feature.config"
 
-import { FileProblem, ParityEnvironment, ParityFile, ParityFolder, ScenarioFile, ScenarioProblem } from "./parity"
+import {
+  FileProblem,
+  ParityEnvironment,
+  ParityFile,
+  ParityFolder,
+  PlayedBy,
+  ScenarioFile,
+  ScenarioProblem
+} from "./parity"
 
 const root = join(import.meta.dirname, "..")
 /** Ignored by git, like all evidence. */
@@ -15,10 +23,11 @@ const limit = Duration.minutes(20)
 const home = process.env["HOME"] ?? root
 /**
  * A target directory of this checkout's own. In a shared one, another checkout's build takes the place of this one
- * between building and running, and the check would then judge the wrong app.
+ * between building and running, and the check would then judge the wrong app. A CI job has only one checkout, and there
+ * the check takes what `cargo test` has just built.
  */
 const toolchain = {
-  CARGO_TARGET_DIR: join(root, ".build/gpui-target"),
+  CARGO_TARGET_DIR: (process.env["CI"] && process.env["CARGO_TARGET_DIR"]) || join(root, ".build/gpui-target"),
   PATH: `${process.env["PATH"] ?? ""}:${join(home, ".cargo/bin")}`
 }
 
@@ -41,7 +50,11 @@ const run = Effect.fnUntraced(function* (platform: Platform, report: string, non
     extendEnv: true
   })
   const [code] = yield* Effect.all([child.exitCode, Stream.run(child.all, system.sink(log))], { concurrency: 2 })
-  if (code !== 0) return yield* new ParityError({ message: `the player ended with ${code}, see ${log}` })
+  if (code !== 0) {
+    // Nobody can open the file on a CI machine.
+    const end = (yield* system.readFileString(log)).split("\n").slice(-40).join("\n")
+    return yield* new ParityError({ message: `the player ended with ${code}, see ${log}\n${end}` })
+  }
 }, Effect.scoped)
 
 /** Judges what a player left. How the player ended can only make things worse. */
@@ -58,14 +71,20 @@ const play = Effect.fnUntraced(function* (platform: Platform, scenario: Paramete
   return [...ended, ...FileProblem(scenario, text, { platform, run: nonce })]
 })
 
-/** `bun run check:parity` plays every scenario in both real interfaces and compares what could be seen. */
+/**
+ * `bun run check:parity` plays every scenario in both real interfaces and compares what could be seen. With `web` or
+ * `mac` it judges that app alone, and only the Mac app needs a Mac. Both are judged against the same expectation, so an
+ * app that passes alone agrees with the other one that does.
+ */
 const program = Effect.gen(function* () {
+  const chosen = PlayedBy(process.argv.slice(2))
+  if (!chosen) return yield* new ParityError({ message: "Name one app, web or mac, or none for both." })
   const system = yield* FileSystem.FileSystem
   yield* system.makeDirectory(folder, { recursive: true })
   const text = yield* system.readFileString(join(ParityFolder, ParityFile.SCENARIO))
   const { scenario } = yield* Schema.decodeEffect(Schema.fromJsonString(ScenarioFile))(text)
   const own = ScenarioProblem(scenario)
-  const played = yield* Effect.forEach(Object.values(Platform), (platform) => play(platform, scenario), {
+  const played = yield* Effect.forEach(chosen, (platform) => play(platform, scenario), {
     concurrency: 2
   })
   const problem = [...own, ...played.flat()]
@@ -73,7 +92,7 @@ const program = Effect.gen(function* () {
     yield* Console.error(problem.join("\n"))
     return yield* new ParityError({ message: `${problem.length} problems in ${scenario.length} scenarios.` })
   }
-  yield* Console.log(`Both apps pass ${scenario.length} scenarios, apart from the declared gaps.`)
+  yield* Console.log(`${chosen.join(" and ")}: all ${scenario.length} scenarios pass, apart from the declared gaps.`)
 })
 
 BunRuntime.runMain(Effect.provide(program, BunServices.layer))

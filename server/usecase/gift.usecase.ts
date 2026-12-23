@@ -1,4 +1,4 @@
-import { Effect, Option, Semaphore, Stream, type Scope } from "effect"
+import { Effect, Option, Semaphore, type Scope, type Stream } from "effect"
 
 import { AppConfig, DataPath } from "@/shared/config/app.config"
 import { StateReason } from "@/shared/config/error.config"
@@ -71,22 +71,22 @@ export const MakeGiver = Effect.gen(function* () {
   const gift = yield* GiftRepository
   yield* CareForGift
   const gate = Semaphore.makeUnsafe(1)
-  /** Files on their way, each with what has not arrived. The disk does not know of that yet. */
-  const coming = new Set<{ byte: number }>()
+  /**
+   * Bytes of the files that are not whole yet. What has arrived counts as well: it may still wait to be written, and
+   * nobody knows when the disk begins to count it. Rather one file too few than a full disk.
+   */
+  let coming = 0
 
   const claim = Effect.fnUntraced(function* (name: string, size: number) {
     // A disk that does not tell is not known to be full, and a write that does not fit fails safely.
     const free = yield* Effect.orElseSucceed(gift.free, () => Number.POSITIVE_INFINITY)
-    const promised = Array.from(coming).reduce((sum, { byte }) => sum + byte, 0)
-    if (free - promised - size < PreviewLimit.RESERVE_BYTE) {
+    if (free - coming - size < PreviewLimit.RESERVE_BYTE) {
       return yield* new StateError({
         reason: StateReason.FULL,
         detail: `“${name}” was not opened, because less than ${reserve} would stay free on this disk. Quitting ${AppConfig.NAME} deletes the files it gave to other apps, except changed ones.`
       })
     }
-    const own = { byte: size }
-    coming.add(own)
-    return own
+    coming += size
   })
 
   return <E1, E2, R>(
@@ -96,16 +96,7 @@ export const MakeGiver = Effect.gen(function* () {
   ) =>
     Effect.acquireUseRelease(
       gate.withPermit(claim(name, size)),
-      (own) =>
-        Effect.scoped(
-          Effect.flatMap(read, (body) =>
-            gift.create(
-              name,
-              size,
-              Stream.tap(body, ({ length }) => Effect.sync(() => void (own.byte -= length)))
-            )
-          )
-        ),
-      (own) => Effect.sync(() => coming.delete(own))
+      () => Effect.scoped(Effect.flatMap(read, (body) => gift.create(name, size, body))),
+      () => Effect.sync(() => void (coming -= size))
     )
 })

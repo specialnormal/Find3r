@@ -4,7 +4,7 @@ import { TestClock } from "effect/testing"
 
 import { JobPhase, JobState } from "@/shared/config/job.config"
 
-import { UntilCopied, type CopyProgress } from "./wait"
+import { AskTwice, MakeStage, UntilCopied, UntilJob, UntilSettled, type CopyProgress } from "./wait"
 
 const job = (state: JobState, change: Partial<CopyProgress> = {}): CopyProgress => ({
   state,
@@ -87,5 +87,72 @@ it.effect("passes on a failure of the look and of the watch", () =>
     const running = saying(job(JobState.RUNNING))
     expect(yield* problem(running, Effect.fail("no server"))).toContain("no server")
     expect(yield* problem(Stream.fail("socket closed"), Effect.succeed(false))).toContain("socket closed")
+  })
+)
+
+it.effect("follows a job to the state it is waited for", () =>
+  Effect.gen(function* () {
+    const [first, second] = [job(JobState.RUNNING, { doneCount: 1 }), job(JobState.RUNNING, { doneCount: 20 })]
+    const reached = UntilJob(saying(first, second), "copying", ({ doneCount }) => doneCount >= 20)
+    expect(yield* run(reached)).toMatchObject({ _tag: "Success", success: second })
+    for (const state of [JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED, JobState.INTERRUPTED]) {
+      const ended = yield* run(UntilSettled(saying(first, job(state))))
+      expect(ended).toMatchObject({ _tag: "Success", success: { state } })
+    }
+  })
+)
+
+it.effect("fails at once when a job asks a question that nobody answers, or stops too early", () =>
+  Effect.gen(function* () {
+    const never = (watch: Stream.Stream<CopyProgress>) => UntilJob(watch, "deleting", () => false)
+    const waiting = saying(job(JobState.RUNNING), job(JobState.WAITING))
+    for (const [work, text] of [
+      [UntilSettled(waiting), "not settled, and the job is waiting"],
+      [never(waiting), "not deleting, and the job is waiting"],
+      [never(saying(job(JobState.FAILED, { detail: "No server." }))), "the job is failed in phase transfer"],
+      [never(Stream.make(job(JobState.RUNNING))), "not deleting, and the job is running"],
+      [never(Stream.empty), "nothing heard of the job"]
+    ] as const) {
+      const fiber = yield* Effect.forkChild(Effect.flip(work))
+      yield* TestClock.adjust("100 millis")
+      expect(String(fiber.pollUnsafe() === undefined ? "still waiting" : yield* Fiber.join(fiber))).toContain(text)
+    }
+  })
+)
+
+it.effect("names what was still going on when the time was over", () =>
+  Effect.gen(function* () {
+    const stage = MakeStage()
+    const work = Effect.gen(function* () {
+      yield* stage.during("the first", Effect.void)
+      yield* Effect.ignore(stage.during("the second", Effect.fail("no")))
+      const job = UntilSettled(saying(job_), stage)
+      yield* Effect.all([stage.during("the upload", Effect.never), job], { concurrency: 2 })
+    })
+    const job_ = job(JobState.RUNNING, { doneCount: 7 })
+    expect(stage.open()).toBe("nothing it told of")
+    yield* run(Effect.timeout(work, "1 minute"))
+    expect(stage.open()).toBe(
+      "the upload; settled: the job is running in phase transfer, 7 of 401 done, 0 failed, 0 skipped."
+    )
+  })
+)
+
+it.effect("asks a silent server once more, and says so", () =>
+  Effect.gen(function* () {
+    const said: string[] = []
+    const say = (text: string) => Effect.sync(() => void said.push(text))
+    let round = 0
+    const second = Effect.suspend(() => (++round === 1 ? Effect.never : Effect.succeed("stored")))
+    const ask = <A, E>(work: Effect.Effect<A, E>) => run(AskTwice("big.bin", work, "30 seconds", say))
+    expect(yield* ask(second)).toMatchObject({ success: "stored" })
+    expect(said).toEqual(["big.bin got no answer in 30s. This request is the test's own. It is sent once more."])
+    expect(yield* ask(Effect.never)).toMatchObject({
+      failure: { message: "big.bin got no answer in 30s, twice. This request is the test's own, not one of Find3r." }
+    })
+    // An answer is an answer.
+    said.length = 0
+    expect(yield* ask(Effect.fail("403"))).toMatchObject({ failure: "403" })
+    expect(said).toEqual([])
   })
 )

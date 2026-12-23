@@ -1,4 +1,4 @@
-import { Data, Effect, Stream, type Duration } from "effect"
+import { Data, Duration, Effect, Exit, Option, Stream } from "effect"
 
 import { JobState } from "@/shared/config/job.config"
 import type { Job } from "@/shared/dto/job.dto"
@@ -17,6 +17,78 @@ const describe = (job: CopyProgress | undefined) =>
   job
     ? `the job is ${job.state} in phase ${job.phase}, ${job.doneCount} of ${job.count} done, ${job.failedCount} failed, ${job.skippedCount} skipped. ${job.detail ?? ""}`.trim()
     : "nothing heard of the job"
+
+/** Knows what is going on, so that a test which stands still can say where. */
+export const MakeStage = () => {
+  const going = new Set<string | (() => string)>()
+  return {
+    /** What was cut off stays, because the end of the time is what cuts it off. */
+    during: <A, E, R>(name: string | (() => string), work: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        going.add(name)
+        return Effect.onExit(work, (exit) =>
+          Effect.sync(() => {
+            if (Exit.isSuccess(exit) || !Exit.hasInterrupts(exit)) going.delete(name)
+          })
+        )
+      }),
+    open: () =>
+      going.size === 0
+        ? "nothing it told of"
+        : Array.from(going, (name) => (typeof name === "string" ? name : name())).join("; ")
+  }
+}
+export type Stage = ReturnType<typeof MakeStage>
+
+/**
+ * Follows a job until it is as wanted. A job that asks a question waits for a person, and one that has ended does
+ * nothing more, so both fail at once instead of using up the time of the test.
+ */
+export const UntilJob = <J extends CopyProgress, E, R>(
+  watch: Stream.Stream<J, E, R>,
+  what: string,
+  isReached: (job: J) => boolean,
+  stage: Stage = MakeStage()
+) =>
+  Effect.suspend(() => {
+    let last: J | undefined
+    const stop = Effect.suspend(() => new WaitError({ message: `not ${what}, and ${describe(last)}` }))
+    const follow = watch.pipe(
+      Stream.mapEffect((job) => {
+        last = job
+        if (isReached(job)) return Effect.succeedSome(job)
+        return moving.has(job.state) ? Effect.succeedNone : stop
+      }),
+      Stream.filter(Option.isSome),
+      Stream.runHead,
+      Effect.flatMap((found) => (Option.isSome(found) ? Effect.succeed(found.value.value) : stop))
+    )
+    return stage.during(() => `${what}: ${describe(last)}`, follow)
+  })
+
+/** The end of a job, however it ends. */
+export const UntilSettled = <J extends CopyProgress, E, R>(watch: Stream.Stream<J, E, R>, stage?: Stage) =>
+  UntilJob(watch, "settled", ({ state }) => !moving.has(state) && state !== JobState.WAITING, stage)
+
+/**
+ * Sends a request of the test's own that may be repeated, once more when nothing answers. A large upload to a server
+ * in Docker was once lost without a trace on a busy Mac, and the test then blamed the app for its own silence.
+ */
+export const AskTwice = <A, E, R, E2, R2>(
+  name: string,
+  request: Effect.Effect<A, E, R>,
+  limit: Duration.Input,
+  say: (text: string) => Effect.Effect<void, E2, R2>
+) => {
+  const silence = `${name} got no answer in ${Duration.format(Duration.fromInputUnsafe(limit))}`
+  const orElse = () =>
+    new WaitError({ message: `${silence}, twice. This request is the test's own, not one of Find3r.` })
+  const again = Effect.andThen(
+    say(`${silence}. This request is the test's own. It is sent once more.`),
+    Effect.timeoutOrElse(request, { duration: limit, orElse })
+  )
+  return Effect.timeoutOrElse(request, { duration: limit, orElse: () => again })
+}
 
 /**
  * Waits until `look` finds the copy of one file, while the job still copies others. A job may be queued for as long as

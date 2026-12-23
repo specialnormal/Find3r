@@ -111,7 +111,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 |---|---|
 | `bun run frame` | Rewrites the golden RPC frames after an intended contract change. Review the diff. |
 | `bun run parity` | Records the parity scenarios again after an intended change. Review the diff. |
-| `bun run check:parity` | Plays every feature in the web app and in the Mac app, and compares what is seen. Needs macOS and Rust. |
+| `bun run check:parity` | Plays every feature in the web app and in the Mac app, and compares what is seen. Add `web` or `mac` for one app. Only the Mac app needs macOS and Rust. Every pull request runs the half it can break. |
 | `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
@@ -236,6 +236,7 @@ Drop files on the window or on a folder to upload them. The Mac app also takes f
 
 Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.
 **This key is stored beside the data it protects. Anyone who copies this volume can read the credentials.**
+When the file belongs to another user and others can read it, the log says how to close it.
 Supply the key from another place to avoid that. Once a directory has a key source, Find3r keeps using it and
 refuses to start if the key is missing or different.
 
