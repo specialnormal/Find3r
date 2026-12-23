@@ -12,6 +12,7 @@ app/
   desktop/main.bun.ts    Helper inside the Mac app: the same core over stdio
   desktop/gpui/          Mac window, in Rust
   desktop/frame/         Golden RPC frames, written by `bun run frame`
+  parity/                What both apps must be able to do, played by `bun run check:parity`
 client/                  Browser code without rendering: adapter, repository, usecase
 server/                  The core: controller/{http,rpc}, usecase, repository, adapter, entity, config
 shared/config            Constants
