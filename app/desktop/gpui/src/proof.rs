@@ -1,6 +1,6 @@
 //! Shows that what is selected is still in the listing. Until then nothing may act on it, and an answer that did not
 //! come is never taken for a "not there".
-use crate::{contract::ListingCheck, finder::Finder, wire::Failure};
+use crate::{contract::ListingPhase, finder::Finder, wire::Failure};
 use gpui::{FutureExt as _, *};
 use std::time::Duration;
 
@@ -21,9 +21,13 @@ pub(crate) enum Proof {
     Idle,
     Asked {
         tried: usize,
+        /// More rows have come since, so a "not there" is already out of date.
+        again: bool,
         _task: Task<()>,
     },
-    /// No answer came. The next news of the listing or the user starts another try.
+    /// Some rows are not there yet, and more are on their way.
+    Waiting,
+    /// No answer came, or none that says enough. The next news of the listing or the user starts another try.
     Lost,
 }
 
@@ -35,7 +39,7 @@ impl Finder {
     /// Whether the user was told that the selection could not be checked.
     pub fn unsure(&self) -> bool {
         match self.proof {
-            Proof::Idle => false,
+            Proof::Idle | Proof::Waiting => false,
             Proof::Asked { tried, .. } => tried >= TRY,
             Proof::Lost => true,
         }
@@ -47,8 +51,11 @@ impl Finder {
     }
     /// The listing has news, but its order is the same.
     pub(crate) fn hear(&mut self, cx: &mut Context<Self>) {
-        if let Proof::Lost = self.proof {
-            self.check(TRY, cx);
+        match &mut self.proof {
+            Proof::Idle => {}
+            Proof::Asked { again, .. } => *again = true,
+            Proof::Waiting => self.check(0, cx),
+            Proof::Lost => self.check(TRY, cx),
         }
     }
 
@@ -66,7 +73,7 @@ impl Finder {
         let Some(id) = self.pane().listing_id().map(str::to_owned) else {
             // A remote's buckets are all held here.
             let offset = key.iter().map(|key| listing.find(key)).collect();
-            return self.settle(key, offset, cx);
+            return self.settle(key, offset, true, cx);
         };
         let client = self.client.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -77,24 +84,33 @@ impl Finder {
             let reply = ask.with_timeout(LIMIT, cx.background_executor()).await;
             let _ = this.update(cx, |this, cx| {
                 match reply {
-                    Ok(Ok(ListingCheck { offset, .. })) => this.settle(key, offset, cx),
+                    Ok(Ok(check)) if this.shows(&check.listing_id, check.revision) => {
+                        this.settle(key, check.offset, check.finished, cx)
+                    }
                     Ok(Err(failure)) if this.outdated(&id, &failure, cx) => {}
                     // Nothing is asked again of a helper that stopped.
                     Ok(Err(Failure::Dead)) => this.proof = Proof::Idle,
                     _ if tried + 1 < TRY => this.check(tried + 1, cx),
-                    _ => {
-                        this.proof = Proof::Lost;
-                        this.note.take_if(|note| note == CHECKING);
-                    }
+                    _ => this.lose(),
                 }
                 cx.notify();
             });
         });
-        self.proof = Proof::Asked { tried, _task: task };
+        self.proof = Proof::Asked {
+            tried,
+            again: false,
+            _task: task,
+        };
     }
 
-    /// Takes in where the rows are, and lets go of those that are gone.
-    fn settle(&mut self, key: Vec<String>, offset: Vec<Option<usize>>, cx: &mut Context<Self>) {
+    /// Takes in where the rows are. Those that are not there are let go of only if the listing had finished.
+    fn settle(
+        &mut self,
+        key: Vec<String>,
+        offset: Vec<Option<usize>>,
+        finished: bool,
+        cx: &mut Context<Self>,
+    ) {
         let stay = self.stay.take();
         let stay = stay.filter(|key| self.selection.cursor() == Some(key));
         let listing = &self.pane[self.active].listing;
@@ -113,10 +129,30 @@ impl Finder {
         if gone.is_empty() {
             return self.prove(cx);
         }
-        self.select(cx, |selection, _| {
-            for key in &gone {
-                selection.forget(key);
-            }
-        });
+        if finished {
+            return self.select(cx, |selection, _| {
+                for key in &gone {
+                    selection.forget(key);
+                }
+            });
+        }
+        match &self.proof {
+            Proof::Asked { again: true, .. } => self.check(0, cx),
+            _ if self.halted() => self.lose(),
+            _ => self.proof = Proof::Waiting,
+        }
+    }
+    /// Whether the listing stopped before its end, so that no row comes by itself.
+    fn halted(&self) -> bool {
+        self.pane().meta.as_ref().is_some_and(|meta| {
+            matches!(
+                meta.phase,
+                ListingPhase::Failed | ListingPhase::Crowded | ListingPhase::Idle
+            )
+        })
+    }
+    fn lose(&mut self) {
+        self.proof = Proof::Lost;
+        self.note.take_if(|note| note == CHECKING);
     }
 }

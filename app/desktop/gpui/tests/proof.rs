@@ -2,7 +2,11 @@
 //! known to be gone.
 mod common;
 use common::stage::Stage;
-use find3r_gpui::{finder::Finder, view::sheet::Sheet};
+use find3r_gpui::{
+    contract::{ListingPhase, SortField},
+    finder::Finder,
+    view::sheet::Sheet,
+};
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 
@@ -17,6 +21,9 @@ fn reload(stage: &mut Stage) {
     stage.until("the new order", |finder| {
         finder.pane().listing.revision() > before
     });
+}
+fn phase(finder: &Finder) -> Option<ListingPhase> {
+    Some(finder.pane().meta.as_ref()?.phase)
 }
 /// Everything that acts asks this first.
 #[track_caller]
@@ -33,6 +40,18 @@ fn deletes(stage: &mut Stage, name: &str) {
             if plan.ready.as_ref().is_some_and(|plan| plan.count == 1 && plan.label == name))
     });
 }
+/// `z.txt` is selected, and then many keys come before it: a refresh has only the first page of them.
+fn buried(cx: &mut TestAppContext, count: usize) -> Stage {
+    let mut stage = Stage::photo(cx);
+    stage.steer("Put", json!("z.txt"));
+    reload(&mut stage);
+    stage.pick("z.", "z.txt");
+    let key: Vec<_> = (0..count).map(|at| format!("a-{at:05}.txt")).collect();
+    stage.steer("Put", json!(key));
+    stage.steer("Freeze", json!(true));
+    stage
+}
+
 #[gpui::test]
 fn a_check_nobody_answers_is_tried_again_and_then_the_user_can(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
@@ -74,6 +93,25 @@ fn a_check_that_failed_is_no_proof_that_a_row_is_gone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_check_that_was_given_up_is_tried_again_with_the_next_news(cx: &mut TestAppContext) {
+    let mut stage = buried(cx, 12_000);
+    stage.steer("Fault", json!({"tag":CHECK,"count":1_000}));
+    reload(&mut stage);
+    stage.until("the end of the tries", Finder::unsure);
+    assert_eq!(stage.chosen().as_deref(), Some("z.txt"));
+    stage.steer("Fault", json!({"tag":CHECK,"count":0}));
+    let before = stage.read(|finder| finder.pane().listing.revision());
+    stage.steer("Page", Value::Null);
+    stage.until("the answer", |finder| !finder.unsure());
+    assert_eq!(
+        stage.read(|finder| finder.pane().listing.revision()),
+        before,
+        "more rows, the same order"
+    );
+    assert_eq!(stage.chosen().as_deref(), Some("z.txt"));
+}
+
+#[gpui::test]
 fn another_choice_ends_the_news_of_a_check_that_was_given_up(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.pick("sun", "sunset.jpg");
@@ -87,4 +125,108 @@ fn another_choice_ends_the_news_of_a_check_that_was_given_up(cx: &mut TestAppCon
     assert!(stage.read(|finder| !finder.unsure() && finder.settled()));
     stage.key("cmd-backspace");
     assert!(stage.read(|finder| finder.sheet.is_some()));
+}
+
+#[gpui::test]
+fn a_row_the_first_page_lacks_stays_selected_until_the_listing_has_it(cx: &mut TestAppContext) {
+    let mut stage = buried(cx, 1_500);
+    reload(&mut stage);
+    stage.steer("Echo", Value::Null);
+    assert_eq!(stage.read(phase), Some(ListingPhase::Loading));
+    assert_eq!(stage.read(|finder| finder.pane().listing.count()), 1_000);
+    assert_eq!(stage.chosen().as_deref(), Some("z.txt"));
+    refuses(&mut stage);
+    stage.steer("Freeze", json!(false));
+    stage.until("the row", |finder| finder.settled());
+    assert_eq!(stage.read(phase), Some(ListingPhase::Complete));
+    let at = stage.read(|finder| finder.selection.at(&finder.pane().listing));
+    assert_eq!(at, Some(1_511), "one name comes after it");
+    deletes(&mut stage, "z.txt");
+}
+
+#[gpui::test]
+fn a_row_that_is_gone_is_let_go_when_everything_was_read(cx: &mut TestAppContext) {
+    let mut stage = buried(cx, 1_500);
+    stage.steer("Drop", json!("z.txt"));
+    reload(&mut stage);
+    stage.steer("Echo", Value::Null);
+    assert_eq!(stage.chosen().as_deref(), Some("z.txt"), "nobody knows yet");
+    stage.steer("Freeze", json!(false));
+    stage.until("the end of the selection", |finder| {
+        finder.selection.is_empty()
+    });
+    assert_eq!(stage.read(phase), Some(ListingPhase::Complete));
+    refuses(&mut stage);
+}
+
+/// The first page does not have it. That answer comes only after the next page brought it and it was chosen again,
+/// all in the same order of the rows.
+#[gpui::test]
+fn an_answer_from_before_a_choice_never_touches_it(cx: &mut TestAppContext) {
+    let mut stage = buried(cx, 4_000);
+    let key: Vec<_> = (0..12_000).map(|at| format!("zz-{at:05}.txt")).collect();
+    stage.steer("Put", json!(key));
+    stage.steer("Stall", json!(CHECK));
+    reload(&mut stage);
+    let order = stage.read(|finder| finder.pane().listing.revision());
+    stage.steer("Page", Value::Null);
+    stage.until("another page", |finder| {
+        finder.pane().listing.count() == 6_000
+    });
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.need(0, 3_990..4_020, cx));
+    stage.until("its row", |finder| {
+        finder.pane().listing.find("z.txt").is_some()
+    });
+    stage.finder.update(stage.cx, |finder, cx| {
+        let index = finder.pane().listing.find("z.txt").unwrap();
+        finder.reach(index, false, cx);
+    });
+    assert!(stage.read(Finder::settled), "it was seen");
+    stage.steer("Flush", Value::Null);
+    assert_eq!(stage.chosen().as_deref(), Some("z.txt"));
+    assert!(stage.read(Finder::settled));
+    let now = stage.read(|finder| finder.pane().listing.revision());
+    assert_eq!(now, order);
+}
+
+/// To keep a row in its place, the window asks where it went. By then the user may be somewhere else.
+#[gpui::test]
+fn a_late_place_never_scrolls_away_from_a_newer_choice(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.go_huge();
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.show(0, 50_000);
+        cx.notify();
+    });
+    stage.until("the rows there", |finder| {
+        finder.pane().listing.current(50_000).is_some()
+    });
+    stage.steer("Stall", json!("ListingLocate"));
+    let before = stage.read(|finder| finder.pane().listing.revision());
+    stage.key("cmd-a");
+    stage.until("everything", |finder| finder.selection.count() == 100_000);
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.sort(SortField::Size, cx));
+    stage.until("another order", |finder| {
+        finder.pane().listing.revision() > before
+    });
+    stage.key("home");
+    stage.steer("Flush", Value::Null);
+    let shown = stage.read(|finder| finder.pane().view().0);
+    assert_eq!(shown, 0.);
+}
+
+#[gpui::test]
+fn a_listing_that_stops_half_way_says_that_the_choice_is_unsure(cx: &mut TestAppContext) {
+    let mut stage = buried(cx, 1_500);
+    reload(&mut stage);
+    stage.steer("Echo", Value::Null);
+    let id = stage.read(|finder| finder.pane().listing_id().unwrap().to_owned());
+    stage.steer("Crowd", json!(id));
+    stage.until("the news", Finder::unsure);
+    assert_eq!(stage.chosen().as_deref(), Some("z.txt"));
+    refuses(&mut stage);
 }

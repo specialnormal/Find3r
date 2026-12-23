@@ -847,7 +847,9 @@ impl Finder {
                 self.pane[at].shift(moved);
             }
             if at == self.active {
-                self.hear(cx);
+                if same {
+                    self.hear(cx);
+                }
                 self.locate(cx);
                 self.make_room(cx);
             } else {
@@ -889,10 +891,15 @@ impl Finder {
         }
         if let Some((key, id)) = stay.zip(id) {
             let ask = self.client.locate_key(&id, revision, &key);
+            let aim = self.aim;
             self.ask(ask, cx, move |this, reply, _| {
                 let Some((at, place)) = this.placed(reply) else {
                     return;
                 };
+                // The user has gone somewhere else since.
+                if at == this.active && this.aim != aim {
+                    return;
+                }
                 if let Some(index) = place.offset {
                     if at == this.active {
                         this.selection.moved(&this.pane[at].listing, &key, index);
@@ -906,7 +913,7 @@ impl Finder {
 
     /// The listing and revision the selection is about. Revisions count from one in every listing, so the number
     /// alone proves nothing.
-    fn shows(&self, id: &str, revision: u64) -> bool {
+    pub(crate) fn shows(&self, id: &str, revision: u64) -> bool {
         self.pane().listing.revision() == revision && self.pane().listing_id() == Some(id)
     }
     /// A position and its pane, if it is one in what is on screen.
