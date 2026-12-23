@@ -36,15 +36,21 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 interface RunOption {
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly quiet?: boolean
+  /** Starts from this instead of our own environment. */
+  readonly base?: Readonly<Record<string, string | undefined>>
   /** Ends the program after so many seconds. */
   readonly limit?: number
 }
 /** Runs a program to its end. Its output goes to the log of the step and to `<log>.log`. */
-const run = async (log: string, command: string[], { env = {}, limit = 5_400, quiet = false }: RunOption = {}) => {
+const run = async (
+  log: string,
+  command: string[],
+  { base = process.env, env = {}, limit = 5_400, quiet = false }: RunOption = {}
+) => {
   const start = performance.now()
   const text: string[] = []
   const child = Bun.spawn(command, {
-    env: { ...process.env, ...env },
+    env: { ...base, ...env },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -99,6 +105,9 @@ const diskLine = async () => {
 }
 const target = () => process.env["CARGO_TARGET_DIR"] ?? join(homedir(), ".cache", "find3r-gpui-target")
 const releaseOf = (folder: string, name: string) => join(folder, "release", `${name}.exe`)
+/** PowerShell 7 names its own modules in `PSModulePath`. Windows PowerShell 5.1 would inherit them and load none of its own. */
+const cleanEnv = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "psmodulepath"))
 const powershell = (...argument: string[]) => [
   "powershell.exe",
   "-NoProfile",
@@ -173,6 +182,10 @@ const build = async () => {
   if (!made) return say(false, "P2-build", `exit ${done.code} after ${done.took}: ${errorOf(done.text)}`)
   await fs.mkdir(packed, { recursive: true })
   await fs.copyFile(exe, join(packed, "find3r-gpui.exe"))
+  await compile("p2-compile-memory", "cmd/helper.bun.ts", join(packed, "find3r-service.exe"), [
+    "--aot",
+    "--windows-hide-console"
+  ])
   const size = `target folder ${megabyte(await sizeOf(target()))}, exe ${megabyte(await sizeOf(exe))}`
   await say(true, "P2-build", `cold release build in ${done.took}, ${size}`)
   await say((await subsystemOf(exe)) === 2, "P2-subsystem", `subsystem ${await subsystemOf(exe)} (2 opens no console)`)
@@ -185,94 +198,154 @@ const errorOf = (text: string) => {
   return found.length > 0 ? found.slice(0, 6).join("\n") : tail(text)
 }
 
-const buildStatic = async () => {
-  const folder = `${target()}s`
-  const done = await run(
-    "p2-static",
-    [
-      "cargo",
-      "build",
-      "--release",
-      "--locked",
-      "--manifest-path",
-      manifest,
-      "--bin",
-      "find3r-gpui",
-      "--bin",
-      "find3r-fake"
-    ],
-    { env: { CARGO_TARGET_DIR: folder, RUSTFLAGS: "-C target-feature=+crt-static" } }
-  )
-  const exe = releaseOf(folder, "find3r-gpui")
-  if (done.code !== 0) return say(false, "P2-static-crt", `exit ${done.code} after ${done.took}: ${errorOf(done.text)}`)
-  const imported = await importOf("p2-static-import", exe)
-  const runtime = imported.filter((name) => /^(?:vcruntime|msvcp|ucrtbase|api-ms-win-crt)/i.test(name))
-  const detail = `links in ${done.took}, exe ${megabyte(await sizeOf(exe))}, C runtime imports [${runtime.join(", ")}]`
-  await say(runtime.length === 0, "P2-static-crt", `${detail}, all imports ${imported.join(", ")}`)
-  await stage()
-  await show("P6-static-crt", exe, { FIND3R_SERVICE: releaseOf(folder, "find3r-fake") })
-}
-
-const test = async () => {
-  const done = await run("p3-cargo-test", ["cargo", "test", "--locked", "--no-fail-fast", "--manifest-path", manifest])
-  const total = [...done.text.matchAll(/test result: \w+\. (\d+) passed; (\d+) failed/g)]
-  const sum = (index: number) => total.reduce((all, one) => all + Number(one[index]), 0)
-  const failed = [...done.text.matchAll(/^test (\S+) \.\.\. FAILED/gm)].map((one) => one[1])
-  const reason = done.code === 0 ? "" : total.length === 0 ? errorOf(done.text) : `failed: ${failed.join(", ")}`
-  await say(
-    done.code === 0,
-    "P3-cargo-test",
-    `exit ${done.code} after ${done.took} with the build, ${sum(1)} passed, ${sum(2)} failed. ${reason}`
-  )
-  // One line for the reason of each, from the section Rust prints at the end.
-  for (const [, name, text = ""] of done.text.matchAll(
-    /^---- (\S+) stdout ----\r?\n([\s\S]*?)(?=^---- |^failures:)/gm
-  )) {
-    await say(false, `P3-reason-${name}`, text.trim().slice(0, 500))
-  }
-}
-
-/** The suites of the TypeScript part. Nothing in the trial waits for them; they show what the port must change. */
-const suite = async () => {
-  for (const [name, command] of [
-    ["X1-vitest", ["bun", "run", "test"]],
-    ["X2-live-adapter", ["bun", "run", "test:live"]]
-  ] as const) {
-    const done = await run(name.toLowerCase(), [...command], { env: { NO_COLOR: "1", CI: "1" }, limit: 900 })
-    const text = Bun.stripANSI(done.text)
-    const count = [...text.matchAll(/^\s*(?:Test Files|Tests)\s+.*$/gm)].map((one) =>
-      one[0].trim().replaceAll(/\s+/g, " ")
-    )
-    const failed = [...new Set([...text.matchAll(/^\s*FAIL\s+(.*)$/gm)].map((one) => one[1]?.trim()))]
-    const detail = `exit ${done.code} after ${done.took}. ${count.join("; ") || tail(text)}`
-    await say(done.code === 0, name, detail)
-    await fs.writeFile(join(out, `${name.toLowerCase()}-failed.txt`), failed.join("\n"))
-    console.log(failed.join("\n"))
-  }
-}
-
 const compileFlag = ["--minify", "--keep-names", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig"]
 const compile = (log: string, from: string, to: string, flag: string[]) =>
   run(log, ["bun", "build", "--compile", ...flag, ...compileFlag, from, "--outfile", to])
 
-const wanted = '{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success"'
-/** Asks a helper for its status over stdio, as `deploy/gpui.sh` does, and says what it wrote and how it ended. */
-const talk = async (log: string, exe: string, endAtOnce: boolean) => {
-  const data = await fs.mkdtemp(join(tmpdir(), "find3r-trial-data-"))
+/** What each traced copy of the helper wrote, for the engineer who changes the real one. */
+const finding = join(out, "p4-finding.md")
+
+/** Each step is one line. A step that comes back 300 times will come back for ever, so the program ends with 99. */
+const traceModule = (path: string) => `import { appendFileSync } from "node:fs"
+const seen = new Map<string, number>()
+const describe = (value: unknown): unknown =>
+  value instanceof Error ? { ...value, name: value.name, message: value.message, stack: value.stack } : value
+export const Trace = (step: string, value: Record<string, unknown> = {}) => {
+  const count = (seen.get(step) ?? 0) + 1
+  seen.set(step, count)
+  const text = JSON.stringify(Object.fromEntries(Object.entries(value).map(([name, one]) => [name, describe(one)])))
+  if (count <= 8 || count === 300) appendFileSync(${JSON.stringify(path)}, \`\${step} #\${count} \${text}\\n\`)
+  if (count === 300 && step === "ensureFolder") process.exit(99)
+}
+`
+type Edit = readonly [file: string, from: string, to: string]
+const durable = "server/adapter/durable.bun.adapter.ts"
+const fileAdapter = "server/adapter/file.bun.adapter.ts"
+const diskAdapter = "server/adapter/disk.bun.adapter.ts"
+const keyAdapter = "server/adapter/key.bun.adapter.ts"
+const tracing: ReadonlyArray<Edit> = [
+  [durable, "import { dlopen, FFIType }", 'import { Trace } from "./trace.trial"\nimport { dlopen, FFIType }'],
+  [
+    durable,
+    "  try {\n    await SyncHandle(handle)\n  } finally {",
+    '  try {\n    await SyncHandle(handle)\n  } catch (error) {\n    Trace("SyncFolder failed", { path, error })\n    throw error\n  } finally {'
+  ],
+  [
+    fileAdapter,
+    "import { Database, SQLiteError }",
+    'import { Trace } from "./trace.trial"\nimport { Database, SQLiteError }'
+  ],
+  [
+    fileAdapter,
+    "  if (first === undefined) return\n",
+    '  Trace("mkdir", { asked: folder, returned: first ?? null, same: first === folder })\n  if (first === undefined) return\n'
+  ],
+  [
+    fileAdapter,
+    "  for (let path = dirname(folder); ; path = dirname(path)) {\n",
+    '  for (let path = dirname(folder); ; path = dirname(path)) {\n    Trace("ensureFolder", { path, until: top })\n'
+  ],
+  [
+    fileAdapter,
+    "  new FileError({ reason: reasonOf(",
+    '  new (Trace("failure", { reason, name, error }), FileError)({ reason: reasonOf('
+  ],
+  [
+    fileAdapter,
+    "  if (held.has(real)) return undefined\n",
+    '  Trace("realpath", { directory, real })\n  if (held.has(real)) return undefined\n'
+  ],
+  [
+    fileAdapter,
+    "    const left = await close(real)\n",
+    '    Trace("lock file made")\n    const left = await close(real)\n    Trace("modes closed", { left })\n'
+  ],
+  [fileAdapter, '    database.run("BEGIN EXCLUSIVE")\n', '    database.run("BEGIN EXCLUSIVE")\n    Trace("locked")\n'],
+  [
+    fileAdapter,
+    "    return { real, database, keyIsOpen: ",
+    '    Trace("swept")\n    return { real, database, keyIsOpen: '
+  ],
+  [
+    diskAdapter,
+    'import { createHash } from "node:crypto"',
+    'import { Trace } from "./trace.trial"\nimport { createHash } from "node:crypto"'
+  ],
+  [
+    diskAdapter,
+    "      const code = CodeOf(error)\n",
+    '      const code = CodeOf(error)\n      Trace("disk failure", { path, error })\n'
+  ],
+  [
+    keyAdapter,
+    'import fs from "node:fs/promises"',
+    'import { Trace } from "./trace.trial"\nimport fs from "node:fs/promises"'
+  ],
+  [
+    keyAdapter,
+    "      const read = (source: KeySourceName) =>\n        Effect.flatMap(text[source], (found) => parse(source, label[source], found))\n",
+    '      const read = (source: KeySourceName) =>\n        Effect.flatMap(text[source], (found) => {\n          Trace("key read", { source, found: Option.isSome(found) })\n          return parse(source, label[source], found)\n        })\n'
+  ]
+]
+const withoutSync: ReadonlyArray<Edit> = [
+  [
+    durable,
+    '  const handle = await fs.open(path, "r")\n',
+    '  if (path !== "") return\n  const handle = await fs.open(path, "r")\n'
+  ]
+]
+/** The smallest change that could work, to see what comes after it. It is no proposal for the code itself. */
+const past = (service: string): ReadonlyArray<Edit> => [
+  [
+    durable,
+    '  const handle = await fs.open(path, "r")\n',
+    '  const handle = await fs.open(path, process.platform === "win32" ? "r+" : "r")\n'
+  ],
+  [fileAdapter, "    if (path === top) return\n", "    if (path === top || path !== folder) return\n"],
+  // Never the app's own item in the Credential Manager.
+  ["shared/config/app.config.ts", 'KEYCHAIN_SERVICE: "homelab.find3r"', `KEYCHAIN_SERVICE: ${JSON.stringify(service)}`]
+]
+/** Works on changed sources, and puts them back whatever happens. */
+const changed = async <A>(edit: ReadonlyArray<Edit>, trace: string, work: () => Promise<A>): Promise<A> => {
+  const before = new Map<string, string>()
+  const module = "server/adapter/trace.trial.ts"
+  try {
+    await fs.rm(trace, { force: true })
+    await fs.writeFile(module, traceModule(trace))
+    for (const [file, from, to] of edit) {
+      const text = await fs.readFile(file, "utf8")
+      if (!before.has(file)) before.set(file, text)
+      if (text.split(from).length !== 2) throw new Error(`${file} no longer has exactly one ${JSON.stringify(from)}`)
+      await fs.writeFile(
+        file,
+        text.replace(from, () => to)
+      )
+    }
+    return await work()
+  } finally {
+    for (const [file, text] of before) await fs.writeFile(file, text)
+    await fs.rm(module, { force: true })
+  }
+}
+
+interface Talk {
+  readonly data: string
+  /** Of requests without an answer that matters, only whether there is one. */
+  readonly ask: ReadonlyArray<readonly [tag: string, payload: unknown]>
+  readonly env?: Record<string, string>
+}
+/** Asks a helper over stdio, as the window does, then closes stdin. */
+const talk = async (log: string, exe: string, { ask: list, data, env = {} }: Talk) => {
   const start = performance.now()
+  const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("FIND3R_")))
   const child = Bun.spawn([exe], {
-    env: {
-      ...process.env,
-      FIND3R_DATA_DIR: join(data, "own"),
-      FIND3R_MASTER_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex")
-    },
+    env: { ...own, FIND3R_DATA_DIR: data, ...env },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 40_000
+    timeout: 30_000
   })
   const error = new Response(child.stderr).text()
-  const frame = await Bun.file("app/desktop/frame/app-status.in.ndjson").text()
   /** A program that has already ended takes nothing. What it left behind tells more than that. */
   const feed = async (work: () => unknown) => {
     try {
@@ -282,85 +355,133 @@ const talk = async (log: string, exe: string, endAtOnce: boolean) => {
     }
   }
   await feed(async () => {
-    child.stdin.write(frame)
+    for (const [index, [tag, payload]] of list.entries()) {
+      child.stdin.write(`${JSON.stringify({ _tag: "Request", id: String(index + 1), tag, payload, headers: [] })}\n`)
+    }
     await child.stdin.flush()
   })
-  if (endAtOnce) await feed(() => child.stdin.end())
-  let answer = ""
+  let output = ""
   const decoder = new TextDecoder()
   const reader = child.stdout.getReader()
-  const late = Bun.sleep(20_000).then(() => undefined)
-  while (!answer.includes("\n")) {
+  const late = Bun.sleep(12_000).then(() => undefined)
+  while (output.split("\n").length <= list.length) {
     const piece = await Promise.race([reader.read(), late])
     if (piece === undefined || piece.done) break
-    answer += decoder.decode(piece.value, { stream: true })
+    output += decoder.decode(piece.value, { stream: true })
   }
   const took = seconds(start)
-  if (!endAtOnce) await feed(() => child.stdin.end())
-  const ended = await Promise.race([child.exited, Bun.sleep(12_000).then(() => "not within 12 s")])
+  await feed(() => child.stdin.end())
+  const ended = await Promise.race([child.exited, Bun.sleep(10_000).then(() => "not within 10 s")])
   child.kill()
   const written = await error
-  await fs.writeFile(join(out, `${log}.log`), `answer: ${answer}\nexit: ${ended}\nstderr:\n${written}`)
-  const name = await fs.readdir(join(data, "own")).catch(() => [])
-  await fs.rm(data, { recursive: true, force: true }).catch(() => undefined)
-  const ok = answer.startsWith(wanted)
-  const detail = `answer ${ok ? "right" : JSON.stringify(answer.slice(0, 300))} in ${took}, exit after stdin closed: ${ended}, data folder [${name.join(", ")}]`
-  return { ok, detail, error: tail(written, 6) }
+  await fs.writeFile(join(out, `${log}.log`), `answer:\n${output}\nexit: ${ended}\nstderr:\n${written}`)
+  const answer = output.split("\n").filter(Boolean)
+  const ok = answer.length === list.length && answer.every((line) => line.includes('"exit":{"_tag":"Success"'))
+  const name = await fs.readdir(data).catch(() => [])
+  const detail = `${answer.length} of ${list.length} answers in ${took}, exit ${ended}, data folder [${name.join(", ")}]`
+  return { ok, detail, output, ended }
 }
 
 const real = "app/desktop/main.bun.ts"
+const look = {
+  view: "gallery",
+  field: "name",
+  order: "ascending",
+  group: "modified",
+  iconSize: "medium",
+  itemInfo: true,
+  detail: true
+}
 const helper = async () => {
   await fs.mkdir(packed, { recursive: true })
-  const own = join(packed, "real-service.exe")
-  const variant = [
-    ["aot-hidden", ["--aot", "--windows-hide-console"]],
-    ["hidden", ["--windows-hide-console"]],
-    ["aot", ["--aot"]]
-  ] as const
-  let chosen: readonly string[] | undefined
-  for (const [name, flag] of variant) {
+  await fs.writeFile(finding, "# What the real helper does on Windows\n")
+  const base = await fs.mkdtemp(join(tmpdir(), "find3r-trial-data-"))
+  const key = { FIND3R_MASTER_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex") }
+  const flag = ["--aot", ...(process.platform === "win32" ? ["--windows-hide-console"] : [])]
+  /** Compiles a changed copy, asks it something and keeps its trace. */
+  const play = async (
+    name: string,
+    edit: ReadonlyArray<Edit>,
+    use: (exe: string, trace: () => Promise<string>) => Promise<void>
+  ) => {
+    const trace = join(out, `p4-${name}.trace.txt`)
     const exe = join(packed, `${name}.exe`)
-    const done = await compile(`p4-compile-${name}`, real, exe, [...flag])
-    const made = done.code === 0 && existsSync(exe)
-    const detail = made
-      ? `${megabyte(await sizeOf(exe))} in ${done.took}, subsystem ${await subsystemOf(exe)}`
-      : `exit ${done.code}: ${tail(done.text)}`
-    await say(made, `P4-compile-${name}`, detail)
-    if (!made || chosen) continue
-    chosen = flag
-    await fs.copyFile(exe, own)
+    const read = async () => fs.readFile(trace, "utf8").catch(() => "")
+    await changed([...tracing, ...edit], trace, async () => {
+      const made = await compile(`p4-compile-${name}`, real, exe, flag)
+      if (made.code !== 0) return say(false, `P4-${name}`, `exit ${made.code}: ${tail(made.text)}`)
+      await use(exe, read)
+    })
+    await append(finding, `\n## ${name}\n\n\`\`\`\n${(await read()) || "no trace"}\`\`\`\n`)
   }
-  if (!chosen) return say(false, "P4-stdio", "no variant compiled")
-  const flag = [...chosen]
+  const status = ["AppStatus", null] as const
 
-  const first = await talk("p4-stdio", own, true)
-  await say(first.ok, "P4-stdio", first.detail)
-  if (!first.ok) await say(first.error !== "", "P4-diagnosis", first.error || "nothing on stderr")
-  const open = await talk("p4-stdio-open", own, false)
-  await say(open.ok, "P4-stdio-kept-open", `${open.detail}${open.ok ? "" : `; ${open.error}`}`)
+  await play("cause", [], async (exe, trace) => {
+    const seen = await talk("p4-cause", exe, { data: join(base, "cause"), ask: [status], env: key })
+    const line = (await trace()).split("\n").filter((one) => /^(?:SyncFolder failed|failure) /.test(one))
+    const short = line.map((one) => one.replace(/,"stack":".*?(?<!\\)"/, "")).join(" | ")
+    await say(seen.ok || line.length > 0, "P4-cause", `${seen.detail}. ${short || "nothing failed"}`)
+  })
+  await play("hang", withoutSync, async (exe, trace) => {
+    const seen = await talk("p4-hang", exe, { data: join(base, "hang"), ask: [status], env: key })
+    const line = (await trace()).split("\n").filter(Boolean)
+    const where = [...line.filter((one) => one.startsWith("mkdir")).slice(0, 1), ...line.slice(-2)].join(" | ")
+    await say(true, "P4-hang", `without SyncFolder: ${seen.detail} (99 is an endless loop). ${where}`)
+  })
+  const service = `find3r-trial-${crypto.randomUUID()}`
+  await play("past", past(service), async (exe, trace) => {
+    const data = join(base, "past")
+    const ask = [status, ["RemoteList", null], ["JobList", null], ["DeskSave", { place: null, look }]] as const
+    const first = await talk("p4-past-first", exe, { data, ask, env: key })
+    await say(first.ok, "P4-past-first", `${first.detail}. ${first.ok ? "" : tail(await trace(), 3)}`)
+    const second = await talk("p4-past-second", exe, { data, ask: [["DeskRecall", null]], env: key })
+    const kept = second.ok && second.output.includes('"view":"gallery"')
+    await say(kept, "P4-past-restart", `the second start finds what the first saved: ${kept}; ${second.detail}`)
+    // On a Mac the item would belong to the compiled program, and nothing else may delete it.
+    if (process.platform !== "win32") return
+    try {
+      const vault = join(base, "vault")
+      for (const name of ["P4-credential-first", "P4-credential-restart"]) {
+        const seen = await talk(name.toLowerCase(), exe, { data: vault, ask: [status] })
+        const good = seen.ok && seen.output.includes('"keySource":"keychain"') && seen.output.includes('"warning":[]')
+        await say(good, name, `${seen.detail}. ${seen.output.trim().slice(0, 300)}`)
+      }
+    } finally {
+      const gone = await Bun.secrets.delete({ service, name: "master-key" }).catch(messageOf)
+      await say(gone === true, "P4-credential-removed", `the trial's own item was there and is deleted: ${gone}`)
+    }
+  })
+  await fs.rm(base, { recursive: true, force: true }).catch(() => undefined)
+}
 
-  // The same way of talking without a disk or a key, so that a failure above can be told from one of stdio.
-  const memory = join(packed, "find3r-service.exe")
-  const done = await compile("p4-compile-memory", "cmd/helper.bun.ts", memory, flag)
-  if (done.code !== 0) return say(false, "P4-memory-helper", `exit ${done.code}: ${tail(done.text)}`)
-  const other = await talk("p4-memory", memory, false)
-  await say(other.ok, "P4-memory-helper", `${other.detail}${other.ok ? "" : `; ${other.error}`}`)
-
-  // Past the first expected obstacle: a folder cannot be flushed through a handle opened for reading.
-  const file = "server/adapter/durable.bun.adapter.ts"
-  const before = await fs.readFile(file, "utf8")
-  const line = "export const SyncFolder = async (path: string) => {"
-  if (!before.includes(line)) return say(false, "P4-patched", "SyncFolder has changed, so the patch does not fit")
-  try {
-    await fs.writeFile(file, before.replace(line, `${line}\n  if (process.platform === "win32") return`))
-    const exe = join(packed, "patched-service.exe")
-    const made = await compile("p4-compile-patched", real, exe, flag)
-    if (made.code !== 0) return await say(false, "P4-patched", `exit ${made.code}: ${tail(made.text)}`)
-    const past = await talk("p4-patched", exe, false)
-    await say(past.ok, "P4-patched", `without SyncFolder: ${past.detail}; stderr ${past.error || "empty"}`)
-  } finally {
-    await fs.writeFile(file, before)
-  }
+/** The live suites over the same changed copy: what still fails is what comes after the folder flush. */
+const suite = async () => {
+  const trace = join(out, "x2-live.trace.txt")
+  await changed([...tracing, ...past(`find3r-trial-${crypto.randomUUID()}`)], trace, async () => {
+    const done = await run("x2-live", ["bun", "run", "test:live"], {
+      env: { NO_COLOR: "1", CI: "1" },
+      limit: 300,
+      quiet: true
+    })
+    const text = Bun.stripANSI(done.text)
+    const count = [...text.matchAll(/^\s*Tests\s+.*$/gm)].map((one) => one[0].trim().replaceAll(/\s+/g, " "))
+    await say(
+      done.code === 0,
+      "X2-live-past",
+      `exit ${done.code} after ${done.took}. ${count.join("; ") || tail(text)}`
+    )
+    // The report ends with each failed test and its reason. Before that, Effect prints the same at length.
+    const report = text.slice(Math.max(0, text.indexOf("Failed Tests")))
+    for (const [, name = "", reason = ""] of report.matchAll(
+      /^\s*FAIL\s+(.*)\r?\n([\s\S]*?)(?=^\s*FAIL\s|^⎯|\s*Test Files)/gm
+    )) {
+      const line = reason
+        .split(/\r?\n/)
+        .filter((one) => /Error|reason:|detail:|code:|Expected|Received|❯ (?:cmd|server)/.test(one))
+      const word = line.filter((one) => !/^\s+'/.test(one)).map((one) => one.trim())
+      await say(false, `X2 ${name.trim()}`, word.slice(0, 7).join(" ") || "the same reason as the next one")
+    }
+  })
 }
 
 const system = async () => {
@@ -394,19 +515,66 @@ const system = async () => {
   await setEnv("TRIAL_FOLDER", base)
 }
 
+/** The names and rights `icacls` prints. It is a program of Windows and needs no module. */
+const icacls = async (path: string) => {
+  const child = Bun.spawn(["icacls.exe", path], { stdout: "pipe", stderr: "pipe", stdin: "ignore" })
+  const text = await new Response(child.stdout).text()
+  return text.split(/\r?\n/).flatMap((line) => {
+    const [, who, right] =
+      /((?:NT AUTHORITY|BUILTIN)\\[\w ]+|[\w.-]+\\[\w.$-]+):((?:\([A-Z0-9,]+\))+)\s*$/i.exec(line) ?? []
+    return who && right ? [{ who: who.toLowerCase(), right }] : []
+  })
+}
 const access = async () => {
+  const load =
+    "try { Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; 'loads' } catch { $_.Exception.Message }"
+  const seen: string[] = []
+  for (const [name, base] of [
+    ["inherited", process.env],
+    ["clean", cleanEnv()]
+  ] as const) {
+    const ran = await run(`p5-module-${name}`, ["powershell.exe", "-NoProfile", "-Command", load], {
+      base,
+      quiet: true,
+      limit: 60
+    })
+    seen.push(`${name} environment: ${tail(ran.text, 3)}`)
+  }
+  await say(
+    seen[1]?.includes("loads") ?? false,
+    "P5b-module",
+    `${seen.join("; ")}; PSModulePath is ${process.env["PSModulePath"]}`
+  )
+
+  const me = (await ask("whoami.exe")).toLowerCase()
   for (const name of ["bun", "exe"]) {
-    const ran = await run(
-      `p5-getacl-${name}`,
-      powershell("-Mode", "access", "-Folder", join(process.env["TRIAL_FOLDER"] ?? "", name))
-    )
+    const folder = join(process.env["TRIAL_FOLDER"] ?? "", name)
+    const ran = await run(`p5-getacl-${name}`, powershell("-Mode", "access", "-Folder", folder), { base: cleanEnv() })
     const line = ran.text.split(/\r?\n/).flatMap((one) => {
       const [, word, what, detail] = /^(PASS|FAIL) (\S+): (.*)$/.exec(one) ?? []
       return word && what ? [{ ok: word === "PASS", what, detail: detail ?? "" }] : []
     })
     for (const { detail, ok, what } of line) await say(ok, `${what} (${name})`, detail)
-    if (ran.code !== 0 || line.length < 2)
+    if (ran.code !== 0 || line.length < 2) {
       await say(false, `P5b-getacl-run (${name})`, `exit ${ran.code}: ${tail(ran.text)}`)
+    }
+
+    const told: { readonly seen: ReadonlyArray<{ readonly path: string; readonly expect: string }> } = await Bun.file(
+      join(folder, "access.json")
+    ).json()
+    for (const { expect, path } of told.seen) {
+      const list = await icacls(path)
+      const only = list.length > 0 && list.every(({ who }) => who === me || who === "nt authority\\system")
+      const full = list.length === 2 && list.every(({ right }) => right.endsWith("(F)"))
+      const inherited = list.filter(({ right }) => right.includes("(I)")).length
+      const good = expect === "open" ? !only : only && full && inherited === (expect === "closed" ? 0 : 2)
+      const text = list.map(({ right, who }) => `${who === me ? "<user>" : who}:${right}`).join(" ")
+      await say(
+        good,
+        `P5b-icacls-${path.slice(folder.length + 1).replaceAll("\\", "/")} (${name})`,
+        `expected ${expect}; ${text}`
+      )
+    }
   }
 }
 
@@ -501,12 +669,8 @@ const stage = async () => {
 const windows = async () => {
   const [exe, fake] = [releaseOf(target(), "find3r-gpui"), releaseOf(target(), "find3r-fake")]
   await stage()
-  const composed = await show("P6-window", exe, { FIND3R_SERVICE: fake })
-  const plain = await show("P6-window-no-composition", exe, {
-    FIND3R_SERVICE: fake,
-    GPUI_DISABLE_DIRECT_COMPOSITION: "1"
-  })
-  await say(composed || plain, "P6-picture", `not blank: with Direct Composition ${composed}, without ${plain}`)
+  const good = await show("P6-window", exe, { FIND3R_SERVICE: fake })
+  await say(good, "P6-picture", `not blank: ${good}`)
   // As a download would lie on the disk: the window finds the compiled helper beside itself.
   if (existsSync(join(packed, "find3r-service.exe")) && existsSync(join(packed, "find3r-gpui.exe"))) {
     await show("P6-beside-compiled-helper", join(packed, "find3r-gpui.exe"), {})
@@ -530,7 +694,7 @@ const size = async () => {
     ["index", "cache", "src"].map(async (name) => `${name} ${megabyte(await sizeOf(join(registry, name)))}`)
   )
   await say(true, "P7-registry", part.join(", "))
-  const folder = [target(), `${target()}s`].filter((path) => existsSync(path))
+  const folder = [target()].filter((path) => existsSync(path))
   for (const path of folder) {
     const profile = await fs.readdir(path)
     const each = await Promise.all(profile.map(async (name) => `${name} ${megabyte(await sizeOf(join(path, name)))}`))
@@ -548,7 +712,7 @@ const size = async () => {
   await say(start > 0, "P7-time", `${Math.round((Date.now() - start) / 60_000)} min since the toolchain step`)
 }
 
-/** Fails when the port may not go on. Everything else is for reading. */
+/** Fails when a proof this job exists for is missing. Run 51290572561 settled the ones that no job here repeats. */
 const judge = async () => {
   const line = (await fs.readFile(resultFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
   const has = (text: string) => line.some((one) => one.startsWith(text))
@@ -556,21 +720,26 @@ const judge = async () => {
   const need = (what: string, good: boolean) => {
     if (!good) problem.push(what)
   }
-  need("P2: the release build", has("PASS P2-build:"))
-  need("P4: the compiled helper, or why it does not answer", has("PASS P4-stdio:") || has("PASS P4-diagnosis:"))
-  for (const [what, first] of [
-    ["P5a: Credential Manager with Bun", "P5a-bun-"],
-    ["P5a: Credential Manager in a compiled program", "P5a-exe-"],
-    ["P5b: access lists with Bun", "P5b-bun-"],
-    ["P5b: access lists in a compiled program", "P5b-exe-"],
-    ["P5b: access lists as Get-Acl sees them", "P5b-getacl-"]
-  ] as const) {
-    // Notes about how it works are not part of the proof.
-    const fault = line.filter((one) => one.startsWith(`FAIL ${first}`) && !one.startsWith(`FAIL ${first}info-`))
-    need(`${what} (${fault.length} faults)`, has(`PASS ${first}`) && fault.length === 0)
+  if (process.argv[3] === "window") {
+    need("P2: the release build", has("PASS P2-build:"))
+    need("P6: a picture of the window that is not blank", has("PASS P6-picture:"))
+  } else {
+    need("P4: why the helper does not answer", has("PASS P4-cause:"))
+    for (const [what, first] of [
+      ["P5a: Credential Manager with Bun", "P5a-bun-"],
+      ["P5a: Credential Manager in a compiled program", "P5a-exe-"],
+      ["P5b: access lists with Bun", "P5b-bun-"],
+      ["P5b: access lists in a compiled program", "P5b-exe-"],
+      ["P5b: access lists as Get-Acl sees them", "P5b-getacl-"],
+      ["P5b: access lists as icacls sees them", "P5b-icacls-"]
+    ] as const) {
+      // Notes about how it works are not part of the proof.
+      const fault = line.filter((one) => one.startsWith(`FAIL ${first}`) && !one.startsWith(`FAIL ${first}info-`))
+      need(`${what} (${fault.length} faults)`, has(`PASS ${first}`) && fault.length === 0)
+    }
   }
-  need("P6: a picture of the window that is not blank", has("PASS P6-picture:"))
   console.log(`\n==== every result ====\n${line.join("\n")}\n`)
+  console.log(await fs.readFile(finding, "utf8").catch(() => ""))
   const verdict = problem.length === 0 ? "every required proof passed" : `not proven: ${problem.join("; ")}`
   await append(process.env["GITHUB_STEP_SUMMARY"], `\n**${verdict}**\n`)
   console.log(verdict)
@@ -580,8 +749,6 @@ const judge = async () => {
 const step: Readonly<Record<string, () => Promise<unknown>>> = {
   toolchain,
   build,
-  "build-static": buildStatic,
-  test,
   suite,
   helper,
   system,

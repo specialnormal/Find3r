@@ -54,7 +54,7 @@ const secret = async () => {
       await check("P5a-secret-persist", async () => {
         // Its output names every credential of this user, so only the lines about this one are kept.
         const text = await Bun.$`cmdkey /list`.quiet().text()
-        const block = text.split(/\r?\n\r?\n/).filter((one) => one.includes(item.service))
+        const block = text.split(/(?=Target:)/).filter((one) => one.includes(item.service))
         const seen = block.join(" ").replaceAll(/\s+/g, " ").trim()
         return [/local machine/i.test(seen), `cmdkey says: ${seen || "nothing about the item"}`]
       })
