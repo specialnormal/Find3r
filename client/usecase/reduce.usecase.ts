@@ -67,6 +67,7 @@ import {
   RowsBetween,
   SearchTarget,
   Sleep,
+  SoughtBy,
   type Pane
 } from "./pane.usecase"
 import { Above, CurrentPlace, Forget, Go, Inside, SamePlace, Trail, Visit } from "./place.usecase"
@@ -168,19 +169,30 @@ const openAt = (model: FinderModel, at: number): Order[] => {
   ]
 }
 
-/** Brings listings in line with the arrangement their pane should have now. */
-const conform = (model: FinderModel, only?: number): Order[] =>
-  model.pane.flatMap((pane, at) => {
-    const listing = LiveListing(pane)
+/**
+ * Brings listings in line with the arrangement their pane should have now. What counts is what each was last asked for:
+ * its rows may still be on their way to another arrangement than the one they have.
+ */
+const conform = (model: FinderModel, only?: number): Next => {
+  const work: Order[] = []
+  const pane = model.pane.map((one, at) => {
+    const listing = LiveListing(one)
     const wanted = arrangementAt(model, at)
-    if (!listing || (only !== undefined && at !== only) || Equal.equals(listing.arrangement, wanted)) return []
+    if (!listing || (only !== undefined && at !== only) || Equal.equals(SoughtBy(one), wanted)) return one
     const { listingId } = listing
-    return Command.match(ArrangeListing.make({ listingId, arrangement: wanted }), {
-      onSuccess: (changed) => FinderMessage.ChangedListing({ listing: changed }),
-      onFailure: (failure) =>
-        failure._tag === "ListingExpired" ? FinderMessage.LostListing({ listingId }) : complain(failure)
-    })
+    work.push(
+      Command.match(ArrangeListing.make({ listingId, arrangement: wanted }), {
+        onSuccess: (changed) => FinderMessage.ChangedListing({ listing: changed }),
+        onFailure: (failure) =>
+          failure._tag === "ListingExpired"
+            ? FinderMessage.LostListing({ listingId })
+            : failed(failure, (trouble) => FinderMessage.MissedArrangement({ listingId, ...trouble }))
+      })
+    )
+    return { ...one, sought: wanted }
   })
+  return work.length === 0 ? stay(model) : [{ ...model, pane }, work]
+}
 
 /** Shows these targets, keeping panes that are already there so that columns do not blink. `tidy` opens the new ones. */
 const show = (model: FinderModel, target: ReadonlyArray<ListingTarget>, active: number): FinderModel => {
@@ -385,7 +397,7 @@ const enter = (model: FinderModel, at: number): Next => {
     search: { ...model.search, text: "" },
     arrangement: { ...model.arrangement, filter: "" }
   }
-  return [next, model.arrangement.filter === "" ? [] : conform(next)]
+  return model.arrangement.filter === "" ? stay(next) : conform(next)
 }
 
 /** Right goes into the selected folder, which opens at once for that. */
@@ -550,7 +562,7 @@ const arrange = (model: FinderModel, change: Partial<Arrangement>): Next => {
     arrangement,
     pane: model.pane.map((pane, at) => (at === model.active ? { ...pane, first: 0 } : pane))
   }
-  return [ChoiceCount(model.choice) === 0 ? reveal(next, 0, true) : next, conform(next)]
+  return conform(ChoiceCount(model.choice) === 0 ? reveal(next, 0, true) : next)
 }
 
 const filterOf = (model: FinderModel) =>
@@ -882,7 +894,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       }
       const next = edit(model, at, (old) => ({ ...Adopt(old, listing), state: PaneState.LIVE }))
       // Another sort or group may have been chosen while this was on its way.
-      const news: Next = [next, conform(next, at)]
+      const news = conform(next, at)
       if (at !== model.active) return news
       return then(news, (open) => then(resume({ ...open, choice: Resettle(model.choice, pane, listing) }), seekWanted))
     }
@@ -902,6 +914,16 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       // A row being looked for comes into view by itself.
       if (model.quest?.seek) return resume(settled)
       return also(resume(settled), ...(anchor ? [locate(listing, anchor.key)] : []))
+    }
+    case "MissedArrangement": {
+      const { detail, listingId, text } = message
+      const at = paneOf(model, listingId)
+      const listing = model.pane[at]?.listing
+      if (!listing) return stay(model)
+      // The menus say again how the rows are, and the other columns follow.
+      const next = edit(model, at, (old) => ({ ...old, sought: null }))
+      const back = at === model.active ? { ...next, arrangement: listing.arrangement } : next
+      return also(at === model.active ? conform(back) : stay(back), Notify.make({ title: text, detail }))
     }
     case "LostListing":
       return stay(edit(model, paneOf(model, message.listingId), Sleep))

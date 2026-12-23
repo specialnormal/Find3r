@@ -26,7 +26,7 @@ import { AppStatus } from "@/shared/dto/status.dto"
 import { UploadId, UploadRequest } from "@/shared/dto/upload.dto"
 
 import { Clipboard } from "./job.usecase"
-import { Pane } from "./pane.usecase"
+import { IsMoving, Pane } from "./pane.usecase"
 import { EmptyHistory, History } from "./place.usecase"
 import { Choice, IsSeen, NoChoice } from "./selection.usecase"
 import { UploadEvent } from "./upload.usecase"
@@ -180,6 +180,7 @@ export const FinderMessage = UiSchema.TaggedEnum({
   OpenedListing: { serial: Schema.Int, listing: Listing },
   FailedListing: { serial: Schema.Int, ...Trouble },
   ChangedListing: { listing: Listing },
+  MissedArrangement: { listingId: ListingId, ...Trouble },
   LostListing: { listingId: ListingId },
   LoadedWindow: { window: ListingWindow },
   MissedWindow: { listingId: ListingId, revision: Revision, offset: Schema.Int },
@@ -308,12 +309,15 @@ export const ActivePlace = (model: FinderModel): Place | undefined => ActivePane
 export const IsSearching = (model: FinderModel) => ActivePane(model)?.target._tag === "Search"
 
 /**
- * Whether the selection is final. It is not while the server freezes one, looks for a row to select, or has not said
- * yet which of the selected rows are still there. No action may use it before that, because it could touch something
+ * Whether the selection is final. It is not while the server moves or filters the rows, freezes a selection, looks for
+ * a row to select, or has not said yet which of the selected rows are still there. No action may use it before that, because it could touch something
  * else than what is highlighted a moment later.
  */
-export const IsSettled = (model: FinderModel) =>
-  model.quest === null && model.awaited === null && IsSeen(model.choice, ActivePane(model)?.listing)
+export const IsSettled = (model: FinderModel) => {
+  const pane = ActivePane(model)
+  if (model.quest !== null || model.awaited !== null || (pane && IsMoving(pane))) return false
+  return IsSeen(model.choice, pane?.listing)
+}
 
 export const LookOf = ({ arrangement, detail, iconSize, itemInfo, mode }: FinderModel): Look => ({
   view: mode,

@@ -22,7 +22,7 @@ import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { SortField } from "@/shared/config/listing.config"
-import { ManifestId, type Listing } from "@/shared/dto/listing.dto"
+import { ListingId, ManifestId, type Listing } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
 
 import { CanDo } from "./action.usecase"
@@ -400,6 +400,40 @@ test("answers that arrive late", (it) => {
     })
   )
 
+  it.effect("shows the order the toolbar names when it was changed and changed back at once", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.click(7)
+      yield* race.send(M.PickedSort({ field: SortField.KIND }))
+      // The rows are about to move, so nothing acts on them yet.
+      expect(CanDo(race.model, Action.DELETE)).toBe(false)
+      yield* race.send(M.PickedSort({ field: SortField.NAME }))
+      yield* race.settle
+      expect(race.model.arrangement.field).toBe(SortField.NAME)
+      expect(ActivePane(race.model)?.listing?.arrangement).toEqual(race.model.arrangement)
+      expect(CanDo(race.model, Action.DELETE)).toBe(true)
+    })
+  )
+
+  it.effect("goes back to the order of the rows when another one was refused", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      const { listing } = ActivePane(race.model) ?? {}
+      if (!listing) throw new Error("not open")
+      const { listingId } = listing
+      yield* race.click(7)
+      const [asked] = Reduce(race.model, M.PickedSort({ field: SortField.SIZE }))
+      const [next] = Reduce(asked, M.MissedArrangement({ listingId, text: "No.", detail: null }))
+      expect(next.arrangement).toEqual(listing.arrangement)
+      expect(CanDo(next, Action.DELETE)).toBe(true)
+      const [, again] = Reduce(next, M.PickedSort({ field: SortField.SIZE }))
+      expect(again.map(({ name }) => name)).toContain("find3r/ArrangeListing")
+      // A listing that is gone by now changes nothing.
+      const gone = ListingId.make("00000001-0000-4000-8000-999999999999")
+      expect(Reduce(asked, M.MissedArrangement({ listingId: gone, text: "No.", detail: null }))[0]).toBe(asked)
+    })
+  )
+
   it.effect("keeps what is still listed of several rows, wherever it is now", () =>
     Effect.gen(function* () {
       const race = yield* makeRace
@@ -542,6 +576,7 @@ test("answers that arrive late", (it) => {
         yield* race.settle
         yield* race.send(M.ClosedSheet())
         expectTruth(race)
+        expect(ActivePane(race.model)?.listing?.arrangement).toEqual(race.model.arrangement)
         // Once every answer is in, whatever is highlighted can be deleted.
         expect((yield* deleted(race))?.size ?? 0).toBe(ChoiceCount(race.model.choice))
         yield* race.settle

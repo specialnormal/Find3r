@@ -1,10 +1,10 @@
-import { Schema } from "effect"
+import { Equal, Schema } from "effect"
 
 import { PaneConfig } from "@/client/config/finder.config"
 import { ListingPhase } from "@/shared/config/listing.config"
 import type { ValueOf } from "@/shared/config/value.config"
 import { EncodeKey, KeyPrefix } from "@/shared/dto/key.dto"
-import { Listing, ListingId, ListingTarget, Revision, type ListingWindow } from "@/shared/dto/listing.dto"
+import { Arrangement, Listing, ListingId, ListingTarget, Revision, type ListingWindow } from "@/shared/dto/listing.dto"
 import { type Location, Row } from "@/shared/dto/object.dto"
 
 const Page = Schema.Struct({
@@ -37,6 +37,8 @@ export const Pane = Schema.Struct({
   state: Schema.Enum(PaneState),
   /** Null until the first page has arrived. The server knows it only while the pane is live. */
   listing: Schema.NullOr(Listing),
+  /** The arrangement last asked for. Null when nothing was asked since the listing was opened. */
+  sought: Schema.NullOr(Arrangement),
   /** Why it could not be opened. */
   problem: Schema.NullOr(Schema.String),
   /** Rows by window. Only the ones near the visible part are kept. */
@@ -63,6 +65,7 @@ export const MakePane = (serial: number, target: ListingTarget): Pane => ({
   target,
   state: PaneState.ASLEEP,
   listing: null,
+  sought: null,
   problem: null,
   page: [],
   asked: [],
@@ -71,10 +74,23 @@ export const MakePane = (serial: number, target: ListingTarget): Pane => ({
 })
 
 /** Lets go of the listing. Whoever closes it on the server must do so before the pane forgets which one it was. */
-export const Sleep = (pane: Pane): Pane => ({ ...pane, state: PaneState.ASLEEP, problem: null, asked: [] })
+export const Sleep = (pane: Pane): Pane => ({
+  ...pane,
+  state: PaneState.ASLEEP,
+  sought: null,
+  problem: null,
+  asked: []
+})
 
 /** The listing, while questions about it can be answered. */
 export const LiveListing = ({ listing, state }: Pane): Listing | null => (state === PaneState.LIVE ? listing : null)
+
+/** The arrangement the rows have, or will have once the server has answered. */
+export const SoughtBy = ({ listing, sought }: Pane): Arrangement | undefined => sought ?? listing?.arrangement
+
+/** Whether the rows are about to change places because the user asked for that. */
+export const IsMoving = (pane: Pane) =>
+  LiveListing(pane) !== null && !Equal.equals(SoughtBy(pane), pane.listing?.arrangement)
 
 export const FolderTarget = (location: Location) => ListingTarget.cases.Folder.make({ location })
 
