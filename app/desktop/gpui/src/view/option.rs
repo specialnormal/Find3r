@@ -112,7 +112,7 @@ impl Finder {
                 .absolute()
                 .top(px(10.))
                 .right(px(18.))
-                .w(px(276.))
+                .w(px(312.))
                 .p(px(14.))
                 .gap(px(12.))
                 .rounded(px(10.))

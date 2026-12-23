@@ -44,13 +44,8 @@ impl Render for Finder {
         }
         let whole =
             window.viewport_size().width - if self.sidebar { sidebar::WIDTH } else { px(0.) };
-        let mut room = whole;
-        if self.inspecting {
-            room -= panel::INFO;
-        }
-        if self.panel {
-            room -= panel::JOB;
-        }
+        let (side, taken) = self.view_side(whole, window, tone, cx);
+        let room = whole - taken;
         let context = if self.busy() {
             action::BUSY
         } else {
@@ -80,10 +75,7 @@ impl Render for Finder {
                             .child(self.view_status(room, window, tone, cx))
                             .children(self.view_option(tone, cx)),
                     )
-                    .when(self.inspecting, |d| {
-                        d.child(self.view_info(window, tone, cx))
-                    })
-                    .when(self.panel, |d| d.child(self.view_job(window, tone, cx))),
+                    .children(side),
             );
         // Commands go through this one place, so a question or an inline rename blocks them all.
         macro_rules! on {

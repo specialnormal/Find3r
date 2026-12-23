@@ -213,7 +213,9 @@ fn the_gallery_reads_a_file_only_after_a_rest_and_lets_go_of_its_image(cx: &mut 
         gallery::Stage::Image(image) => Arc::downgrade(image),
         _ => unreachable!(),
     });
-    assert!(stage.has("large-image"));
+    let part = stage.seen(&["large-image".into(), "large-caption".into()]);
+    let (shown, caption) = (part[0].expect("image"), part[1].expect("caption"));
+    assert!(shown.bottom() <= caption.top(), "{shown:?} {caption:?}");
     click(&mut stage, "name-0-notes.txt");
     stage.until("the text", |finder| large(finder) == Some("text"));
     // Both frames that GPUI keeps have to be drawn without it.
@@ -424,5 +426,35 @@ fn sorting_from_a_menu_starts_in_the_natural_direction_of_the_field(cx: &mut Tes
             .finder
             .update(stage.cx, |finder, cx| finder.sort_by(field, cx));
         assert_eq!(stage.read(|finder| finder.style.order), order, "{field:?}");
+    }
+}
+
+#[gpui::test]
+fn a_narrow_window_keeps_room_for_the_rows_beside_both_panels(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.key("cmd-i cmd-alt-j");
+    let mut room = |wide: f32| {
+        stage.cx.simulate_resize(size(px(wide), px(560.)));
+        let name = ["row-0-0", "close-info", "close-job"].map(String::from);
+        let part = stage.seen(&name);
+        let [row, info, job] = [0, 1, 2].map(|at| part[at].expect("all three"));
+        (row.size.width, info.top() == job.top())
+    };
+    let (row, beside) = room(860.);
+    assert!(row >= px(300.) && !beside, "one above the other: {row:?}");
+    let (row, beside) = room(1_300.);
+    assert!(row >= px(300.) && beside, "side by side: {row:?}");
+}
+
+#[gpui::test]
+fn a_smaller_window_keeps_the_selected_icon_of_the_strip_in_sight(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    view(&mut stage, "cmd-4");
+    click(&mut stage, "name-0-sunset.jpg");
+    for wide in [1_300., 860.] {
+        stage.cx.simulate_resize(size(px(wide), px(560.)));
+        let part = stage.seen(&["name-0-sunset.jpg".into(), "strip".into()]);
+        let (icon, strip) = (part[0].expect("the icon"), part[1].expect("the strip"));
+        assert!(icon.right() <= strip.right(), "{wide}: {icon:?} {strip:?}");
     }
 }

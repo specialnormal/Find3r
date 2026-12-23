@@ -516,7 +516,7 @@ impl Player {
         self.key("enter");
         Ok(())
     }
-    fn from_toolbar(&mut self, kind: Kind, word: &str) -> Done {
+    fn by_toolbar(&mut self, kind: Kind, word: &str) -> Done {
         let list = self.stage.read(|finder| finder.menu(kind));
         self.press(match kind {
             Kind::View => "view-menu",
@@ -526,7 +526,7 @@ impl Player {
         self.take(&list, word)
     }
     /// From the menu of a row, or of the empty space. `sub` names the menu inside it.
-    fn from_context(&mut self, on: Option<&str>, sub: Option<&str>, word: &str) -> Done {
+    fn by_context(&mut self, on: Option<&str>, sub: Option<&str>, word: &str) -> Done {
         let at = match on {
             Some(name) => self.row(name)?,
             None => self.empty(None)?,
@@ -552,7 +552,7 @@ impl Player {
         Ok(())
     }
     /// Edit, Reload Buckets and Remove, in this order.
-    fn from_remote(&mut self, on: Option<&str>, at: usize) -> Done {
+    fn by_remote(&mut self, on: Option<&str>, at: usize) -> Done {
         let spot = self.center(&format!("remote-{}", on.ok_or(Missing)?))?;
         self.right_click(spot);
         self.key(&["down"].repeat(at).join(" "));
@@ -601,9 +601,9 @@ impl Player {
             Command::OpenRemote => {
                 return self.press(&format!("remote-{}", on.ok_or(Missing)?));
             }
-            Command::RemoteEdit => return self.from_remote(on, 1),
-            Command::ReloadBucket => return self.from_remote(on, 2),
-            Command::RemoteRemove => return self.from_remote(on, 3),
+            Command::RemoteEdit => return self.by_remote(on, 1),
+            Command::ReloadBucket => return self.by_remote(on, 2),
+            Command::RemoteRemove => return self.by_remote(on, 3),
             Command::Cancel => return self.on_job(on, "Cancel"),
             Command::Resume => return self.on_job(on, "Resume"),
             Command::Dismiss => return self.on_job(on, "Dismiss"),
@@ -621,14 +621,14 @@ impl Player {
             _ => {}
         }
         if by == Some(Route::Context) || (by.is_none() && on.is_some()) {
-            return self.from_context(on, None, word(command).ok_or(Missing)?);
+            return self.by_context(on, None, word(command).ok_or(Missing)?);
         }
         let named = button(command).filter(|_| by != Some(Route::Key));
         let keyed = key(command).filter(|_| by != Some(Route::Toolbar));
         match (keyed, named) {
             (Some(key), _) => self.key(key),
             (None, Some(name)) => self.press(name)?,
-            (None, None) => self.from_toolbar(Kind::View, word(command).ok_or(Missing)?)?,
+            (None, None) => self.by_toolbar(Kind::View, word(command).ok_or(Missing)?)?,
         }
         // The same button chooses files and folders. It counts for folders only if the panel lets them be chosen.
         if command == Command::UploadFolder && !self.chooser.borrow().folder {
@@ -656,9 +656,9 @@ impl Player {
             }
         };
         if by == Some(Route::Context) {
-            self.from_context(None, Some(sub), chosen(item))
+            self.by_context(None, Some(sub), chosen(item))
         } else {
-            self.from_toolbar(kind, chosen(item))
+            self.by_toolbar(kind, chosen(item))
         }
     }
     fn fill(&mut self, field: Field, text: &str) -> Done {
@@ -1030,11 +1030,11 @@ impl Player {
         if has("message") && self.stage.read(|finder| finder.pane().empty()) {
             note.push("empty");
         }
-        let (status, _) = self.stage.read(Finder::status);
+        let status = self.stage.read(Finder::status).0.to_lowercase();
         if status.contains("so far") || status.contains("the first") {
             note.push("partial");
         }
-        if status.contains("Groups appear") {
+        if status.contains("groups appear") {
             note.push("group-later");
         }
         if has("restart") {

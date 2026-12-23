@@ -13,8 +13,10 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_component::checkbox::Checkbox;
 
-pub const INFO: Pixels = px(272.);
-pub const JOB: Pixels = px(320.);
+const INFO: Pixels = px(272.);
+const JOB: Pixels = px(320.);
+/// With less than this left for the rows, the panels stand one above the other.
+const ROOM: Pixels = px(360.);
 
 fn state(job: &Job) -> String {
     match job.state {
@@ -49,7 +51,7 @@ fn exception(job: &Job) -> Option<String> {
 }
 
 impl Finder {
-    pub fn view_info(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
+    fn view_info(&self, width: Pixels, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
         let fact = |name: &'static str, value: String| {
             col()
                 .gap(px(1.))
@@ -145,16 +147,48 @@ impl Finder {
                     widget::size(self.selection.size(Row::size)),
                 ));
         }
-        self.side(INFO, "Info", body.into_any_element(), tone)
+        self.side(width, "Info", body.into_any_element(), tone)
             .child(self.close_side("close-info", tone, cx, |this, cx| this.toggle_info(cx)))
+    }
+
+    /// The panels beside the rows, and their width.
+    pub fn view_side(
+        &self,
+        whole: Pixels,
+        window: &Window,
+        tone: Tone,
+        cx: &mut Context<Self>,
+    ) -> (Option<Div>, Pixels) {
+        let stacked = self.inspecting && self.panel && whole - INFO - JOB < ROOM;
+        let width = match (self.inspecting, self.panel) {
+            (false, false) => return (None, px(0.)),
+            (true, false) => INFO,
+            (true, true) if !stacked => INFO + JOB,
+            _ => JOB,
+        };
+        let info = self
+            .inspecting
+            .then(|| self.view_info(if stacked { JOB } else { INFO }, window, tone, cx));
+        let job = self.panel.then(|| self.view_job(window, tone, cx));
+        let base = div().flex().flex_none().h_full().w(width);
+        let base = if stacked {
+            base.flex_col()
+                .children(info.map(|info| info.border_b_1()))
+                .children(job)
+        } else {
+            base.children(info).children(job)
+        };
+        (Some(base), width)
     }
 
     fn side(&self, width: Pixels, title: &'static str, body: AnyElement, tone: Tone) -> Div {
         col()
             .relative()
             .w(width)
+            // Side by side both are as high as the window, and stacked they share its height.
+            .flex_shrink()
+            .min_h_0()
             .h_full()
-            .flex_none()
             .bg(tone.bar)
             .border_l_1()
             .border_color(tone.line)
@@ -198,7 +232,7 @@ impl Finder {
             }))
     }
 
-    pub fn view_job(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
+    fn view_job(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
         let list = self.board.job();
         let body = if list.is_empty() {
             div()
@@ -532,6 +566,11 @@ impl Finder {
                 count(meta.row_count as u64, "match").replace("matchs", "matches")
             )
         });
+        let first = if match_.is_some() {
+            "the first"
+        } else {
+            "The first"
+        };
         let lead = match_.unwrap_or_default();
         match meta.phase {
             ListingPhase::Complete => (format!("{lead}{}", count(meta.loaded_count, "item")), None),
@@ -541,17 +580,17 @@ impl Finder {
             ),
             ListingPhase::Idle => (format!("{lead}{loaded} items so far.{later}"), None),
             ListingPhase::Paused => (
-                format!("{lead}the first {loaded} items. More exist."),
+                format!("{lead}{first} {loaded} items. More exist."),
                 Some("Load More"),
             ),
             ListingPhase::Full => (
                 format!(
-                    "{lead}the first {loaded} items, the most Find3r lists. Search by prefix to find the rest."
+                    "{lead}{first} {loaded} items, the most Find3r lists. Search by prefix to find the rest."
                 ),
                 None,
             ),
             ListingPhase::Crowded => (
-                format!("{lead}the first {loaded} items. Close other folders to load more."),
+                format!("{lead}{first} {loaded} items. Close other folders to load more."),
                 None,
             ),
             ListingPhase::Failed => (

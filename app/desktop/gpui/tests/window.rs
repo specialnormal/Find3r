@@ -118,7 +118,7 @@ fn a_huge_folder_loads_in_windows_and_pauses(cx: &mut TestAppContext) {
     assert_eq!(
         stage.read(|finder| finder.status()),
         (
-            "the first 100,000 items. More exist.".into(),
+            "The first 100,000 items. More exist.".into(),
             Some("Load More")
         )
     );

@@ -27,7 +27,13 @@ impl Finder {
     ) -> AnyElement {
         let at = self.active();
         let strip = self.strip();
-        // `keep` waits for a width, and this is it.
+        // `keep` waits for a width, and this is it. A new width keeps the selected icon in sight.
+        let (offset, before) = self.pane[at].sight();
+        let resized = before > 0. && (before - f32::from(room)).abs() > 0.5;
+        if resized && let Some(index) = self.selection.at(&self.pane[at].listing) {
+            let next = strip.reveal(index, offset, room.into());
+            self.pane[at].strip.set_offset(point(px(-next), px(0.)));
+        }
         if let Some(index) = self.pane[at].keep.take() {
             let next = strip.reveal(index, 0., room.into());
             self.pane[at].strip.set_offset(point(px(-next), px(0.)));
@@ -191,6 +197,7 @@ impl Finder {
         };
         let caption = col()
             .flex_none()
+            .debug_selector(|| "large-caption".into())
             .w_full()
             .items_center()
             .gap(px(2.))
@@ -212,11 +219,15 @@ impl Finder {
                     .child(widget::fitted(&fact, SMALL, wide, window)),
             );
         let body = match stage {
+            // Placed by its edges: from a share of the height it would take its own shape and cover the caption.
             Stage::Image(image) => div()
-                .debug_selector(|| "large-image".into())
+                .relative()
                 .size_full()
                 .child(
                     img(image.clone())
+                        .debug_selector(|| "large-image".into())
+                        .absolute()
+                        .inset_0()
                         .size_full()
                         .object_fit(ObjectFit::ScaleDown),
                 )
