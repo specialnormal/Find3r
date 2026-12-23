@@ -1,0 +1,128 @@
+/// `find3r-service` of the Edge app: what the window starts and talks to over stdio.
+namespace service
+
+const DATA_DIRECTORY: str = "FIND3R_DATA_DIR"
+/// Replaces the bundled backend during development and in tests.
+const BACKEND: str = "FIND3R_BACKEND"
+const BUNDLED: str = "find3r-backend"
+/// Beside the data of the main line and never the same, so that an Edge build cannot harm it.
+const FOLDER: str = "Library/Application Support/Find3r Edge"
+const KEYCHAIN: str = "FIND3R_KEYCHAIN_SERVICE"
+/// Its own key, for the same reason.
+const KEYCHAIN_ITEM: str = "homelab.find3r.edge"
+/// No window uses such an id: theirs are numbers.
+const PROBE: str = "edge:ready"
+
+/// Calls that came before the backend held the data directory.
+struct Gate {
+    open: bool,
+    /// The window has gone, so the end of the backend is no accident.
+    closing: bool,
+    waiting: Vec<Vec<u8>>,
+}
+
+fn chosen_or(name: str, otherwise: str) -> str needs { std.sys.Env } {
+    let found = std.sys.Env.var(name) ?? ""
+    if found.is_empty() { otherwise.clone() } else { found }
+}
+
+/// Two tasks write frames, and a frame must stay whole.
+fn send(out: view std.sync.Mutex<u64>, frame: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    out.with_try { mut count =>
+        std.sys.Stdio.write_out(frame)?
+        count += 1
+    }
+}
+
+/// Window to backend, until the window closes our input. Closing the backend's input then ends it in order.
+fn read_window(mut input: std.sys.PipeChild, gate: view std.sync.Mutex<Gate>, out: view std.sync.Mutex<u64>) needs { DeskRepository, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let held = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut held)? > 0 {
+        for line in drain_lines(mut held) {
+            if needs_lock(line) && !gate.with({ mut now =>
+                if !now.open { now.waiting.push(line.clone()) }
+                now.open
+            }) { continue }
+            match answer(line) {
+                .Some(reply) => send(out, reply)?,
+                .None => input.write_all(line)?,
+            }
+        }
+    }
+}
+
+/// Backend to window, until the backend ends.
+fn read_backend(output: std.os.Fd, gate: view std.sync.Mutex<Gate>, out: view std.sync.Mutex<u64>) needs { DeskRepository, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let held = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(output, mut held)? > 0 {
+        for line in drain_lines(mut held) {
+            if !ends(line, PROBE) {
+                send(out, line)?
+                continue
+            }
+            let waiting = gate.with { mut now =>
+                now.open = true
+                std.mem.take(mut now.waiting)
+            }
+            for early in waiting {
+                if answer(early) is .Some(reply) { send(out, reply)? }
+            }
+        }
+    }
+}
+
+/// The window hears of the backend's death by ours. The other task waits for the window, so only an exit ends it.
+fn follow(output: std.os.Fd, gate: view std.sync.Mutex<Gate>, out: view std.sync.Mutex<u64>) needs { DeskRepository, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { read_backend(output, gate, out)? } catch {
+        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("find3r-service: $path: $kind"),
+    }
+    if !gate.with({ mut now => now.closing }) { std.sys.Process.exit(1) }
+}
+
+fn serve(move backend: Backend) needs { DeskRepository, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let Backend { input, output } = move backend
+    let gate = std.sync.Mutex.new(Gate { open: false, closing: false, waiting: [] })
+    let out = std.sync.Mutex.new(0u64)
+    scope {
+        let reader = fork { follow(output, gate, out) }
+        try {
+            input.write_all(request(PROBE, "AppStatus"))?
+            read_window(mut input, gate, out)?
+        } catch {
+            std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("find3r-service: $path: $kind"),
+        }
+        gate.with { mut now => now.closing = true }
+        input.close_stdin()
+        std.tasks.Task.join_ok(move reader)
+    }
+    let _ = std.sync.Mutex.into_inner(move gate)
+    let _ = std.sync.Mutex.into_inner(move out)
+    std.sys.Fs.close_quiet(move output)
+    let _ = std.sys.PipeChild.close_exit(move input)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, PipeSys, std.tasks.PoolTasks } {
+        try {
+            let home = std.sys.Env.var("HOME") ?? ""
+            let directory = chosen_or(DATA_DIRECTORY, "$home/$FOLDER")
+            let bundled = std.path.join(std.path.parent(std.sys.Process.self_path()?)?, BUNDLED)
+            let backend = start_backend(chosen_or(BACKEND, bundled), [
+                (DATA_DIRECTORY, directory.clone()),
+                (KEYCHAIN, chosen_or(KEYCHAIN, KEYCHAIN_ITEM)),
+            ])?
+            provide { DeskRepository.Disk(directory) } { serve(move backend)? }
+            0u8
+        } catch {
+            std.sys.IoError { kind, path } => failed("$path: $kind"),
+            std.os.Errno { code } => failed("error $code"),
+            std.Malformed { .. } => failed("the environment is malformed"),
+            NotFound { .. } => failed("no folder holds this program"),
+        }
+    }
+}
+
+fn failed(reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("find3r-service: $reason")
+    1u8
+}

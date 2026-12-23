@@ -1,6 +1,0 @@
-Package {
-    name: "server"
-    deps: [
-        Dep { name: "shared", source: .Path { path: "../shared" } }
-    ]
-}

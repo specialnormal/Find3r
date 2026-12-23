@@ -1,5 +1,19 @@
 # @homelab/find3r
 
+## 0.3.0
+
+### Minor Changes
+
+- 4cd02eb: On Windows, a download changes names that a Windows disk cannot hold, such as `10:00:00.log` or `CON`, and says so before it starts. Uploads and downloads work with Windows drives and network shares.
+- 872bb69: On Windows, Find3r keeps its data in `%LOCALAPPDATA%\Find3r` and the key to your credentials in the Windows Credential Manager, on this computer only.
+- 925cf48: On Windows, other accounts on the PC cannot open the files that Find3r keeps for itself. Files for Open in App carry the mark that they came from the internet, so Office opens them in Protected View. Replacing a file waits a moment when another program, such as a virus scanner, has it open.
+- 98b367a: Find3r now runs on Windows 10 and 11. Download `Find3r-<version>-windows-x64.zip`, unpack everything and open `Find3r.exe`. It has the window buttons of Windows, a menu button for what the Mac app has in its menu bar, and the keys of Explorer beside those of Finder. The README says what Windows asks the first time.
+
+### Patch Changes
+
+- 2986421: When the desktop app's helper cannot start, it writes the reason to stderr. Before, the reason went where the window expects its data and was lost.
+- 2a0ba4b: The log now also warns when `master.key` is a link to a file that other users can read.
+
 ## 0.2.0
 
 ### Minor Changes

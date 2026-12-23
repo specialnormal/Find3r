@@ -1,0 +1,54 @@
+# LOCAL TEST ONLY. The two test servers again, with their data on disk, for deploy/large.sh.
+# Every credential below is public. The script gives each run a project name of its own, and with it containers, volumes,
+# a network and free ports that belong to that run alone. It removes them by that name.
+
+services:
+  garage:
+    image: dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
+    command: [/garage, server, --single-node, --default-access-key]
+    environment:
+      GARAGE_DEFAULT_ACCESS_KEY: GKf1ad3ef1ad3ef1ad3ef1ad3e
+      GARAGE_DEFAULT_SECRET_KEY: f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00
+      RUST_LOG: garage=warn
+    configs:
+      - source: garage
+        target: /etc/garage.toml
+    volumes: ["garage:/var/lib/garage"]
+    ports: ["127.0.0.1::3900"]
+
+  versity:
+    image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    command: [--port, ":7070", --quiet, posix, /data]
+    environment:
+      ROOT_ACCESS_KEY: find3r-local-test
+      ROOT_SECRET_KEY: find3r-local-test-secret
+    volumes: ["versity:/data"]
+    ports: ["127.0.0.1::7070"]
+
+  # Tells how much room is left where Docker keeps volumes. On a Mac that is not the disk of the Mac.
+  space:
+    image: oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645
+    init: true
+    network_mode: none
+    entrypoint: [sleep, infinity]
+    volumes: ["space:/space"]
+
+volumes:
+  garage:
+  versity:
+  space:
+
+configs:
+  garage:
+    content: |
+      metadata_dir = "/var/lib/garage/meta"
+      data_dir = "/var/lib/garage/data"
+      db_engine = "sqlite"
+      replication_factor = 1
+      rpc_bind_addr = "127.0.0.1:3901"
+      # Local test only. RPC listens inside the container alone.
+      rpc_secret = "f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00"
+
+      [s3_api]
+      s3_region = "garage"
+      api_bind_addr = "[::]:3900"

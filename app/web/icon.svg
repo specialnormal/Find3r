@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="100 100 824 824">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.25" y2="1">
+      <stop offset="0" stop-color="#22776a"/>
+      <stop offset="1" stop-color="#0b312e"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0.08" y1="0" x2="0.85" y2="0.82">
+      <stop offset="0" stop-color="#ffe270"/>
+      <stop offset="1" stop-color="#f39f24"/>
+    </linearGradient>
+    <linearGradient id="middle" x1="0.08" y1="0" x2="0.85" y2="0.82">
+      <stop offset="0" stop-color="#fff09a"/>
+      <stop offset="1" stop-color="#fba725"/>
+    </linearGradient>
+    <linearGradient id="bottom" x1="0.08" y1="0" x2="0.85" y2="0.82">
+      <stop offset="0" stop-color="#fff9b8"/>
+      <stop offset="1" stop-color="#ffbf45"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#70bda7"/>
+      <stop offset="0.38" stop-color="#388979"/>
+      <stop offset="1" stop-color="#367969"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#edge)"
+        d="M358 100H666C759 100 804 109 842 136C861 149 875 163 888 182C915 220 924 265 924 358V666C924 759 915 804 888 842C875 861 861 875 842 888C804 915 759 924 666 924H358C265 924 220 915 182 888C163 875 149 861 136 842C109 804 100 759 100 666V358C100 265 109 220 136 182C149 163 163 149 182 136C220 109 265 100 358 100Z"/>
+  <path transform="translate(4 4) scale(0.9921875)" fill="url(#tile)"
+        d="M358 100H666C759 100 804 109 842 136C861 149 875 163 888 182C915 220 924 265 924 358V666C924 759 915 804 888 842C875 861 861 875 842 888C804 915 759 924 666 924H358C265 924 220 915 182 888C163 875 149 861 136 842C109 804 100 759 100 666V358C100 265 109 220 136 182C149 163 163 149 182 136C220 109 265 100 358 100Z"/>
+  <path transform="translate(8 -7)" fill="url(#top)"
+        d="M248 314V251Q248 211 288 211H393Q407 211 417 221L449 253Q459 263 473 263H553C671 263 742 320 742 413C742 466 716 504 667 529L538 514V486C583 486 609 462 609 420C609 378 584 354 542 354H288Q248 354 248 314Z"/>
+  <path transform="translate(8 -7)" fill="url(#middle)"
+        d="M332 537V474Q332 434 372 434H463Q477 434 487 444L519 476Q529 486 543 486H549C676 486 760 540 760 642C760 694 738 737 700 766L548 752V709C596 709 625 683 625 642C625 601 598 577 556 577H372Q332 577 332 537Z"/>
+  <path transform="translate(8 -7)" fill="url(#bottom)"
+        d="M248 760V697Q248 657 288 657H393Q407 657 417 667L449 699Q459 709 473 709H548C613 709 665 727 700 766C664 793 613 800 553 800H288Q248 800 248 760Z"/>
+</svg>

@@ -1,0 +1,56 @@
+{
+  "name": "@homelab/find3r",
+  "version": "0.3.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint && oxfmt --check",
+    "format": "oxfmt",
+    "typecheck": "tsc --noEmit --skipLibCheck",
+    "test": "vitest run",
+    "test:live": "bunx --bun vitest run --config vitest.live.config.ts",
+    "frame": "bun cmd/frame.bun.ts",
+    "parity": "bun cmd/parity.bun.ts",
+    "icon": "bun cmd/icon.bun.ts",
+    "build:web": "bun cmd/build-web.bun.ts",
+    "build:gpui": "bash deploy/gpui.sh",
+    "build:edge": "bash deploy/edge-mac.sh",
+    "build:windows": "bun cmd/windows.bun.ts build",
+    "pack:mac": "bash deploy/mac.sh",
+    "pack:windows": "bun cmd/windows.bun.ts pack",
+    "pack:server": "bash deploy/server.sh",
+    "build:docker": "docker build --file deploy/Dockerfile --tag find3r:local .",
+    "smoke": "bash deploy/smoke.sh",
+    "smoke:page": "bash deploy/page.sh",
+    "smoke:gpui": "bash deploy/drive.sh",
+    "smoke:windows": "bun cmd/windows.bun.ts look",
+    "scene:windows": "bun cmd/windows.bun.ts scene",
+    "check:parity": "bun cmd/parity-check.bun.ts",
+    "check:large": "bash deploy/large.sh",
+    "check:live": "bash deploy/live.sh"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.2.1",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.2.0",
+    "@effect/language-service": "0.87.5",
+    "@effect/vitest": "4.2.1",
+    "@oxlint/plugins": "1.98.0",
+    "@types/bun": "1.5.0",
+    "@types/node": "26.6.12",
+    "@vitest/coverage-v8": "5.1.2",
+    "happy-dom": "21.0.4",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "tsc-rs": "0.8.0",
+    "typescript": "npm:@tsc-rs/typescript@0.8.0",
+    "vitest": "5.1.2"
+  },
+  "trustedDependencies": [
+    "@tsc-rs/typescript",
+    "tsc-rs"
+  ]
+}

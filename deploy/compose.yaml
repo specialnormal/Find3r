@@ -1,0 +1,35 @@
+# Find3r for one machine.
+#
+#   echo "FIND3R_PASSWORD=<your own password>" > deploy/.env && chmod 600 deploy/.env
+#   docker compose --file deploy/compose.yaml up --detach --build
+#
+# It listens on http://127.0.0.1:8080. To reach it from other machines, put it behind an HTTPS proxy and set
+# FIND3R_ORIGIN, or set FIND3R_BIND=0.0.0.0:8080 on a network you trust.
+name: find3r
+
+services:
+  find3r:
+    container_name: find3r-app
+    image: find3r:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${FIND3R_BIND:-127.0.0.1:8080}:8080"
+    environment:
+      FIND3R_PASSWORD: "${FIND3R_PASSWORD:?Set FIND3R_PASSWORD in deploy/.env}"
+      FIND3R_ORIGIN:
+      # Without one, a key is created in the volume beside the credentials it protects. See README.md.
+      FIND3R_MASTER_KEY:
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:

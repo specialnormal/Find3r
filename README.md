@@ -1,60 +1,325 @@
-# Find3r Edge (Blood 0.0.19)
+# Find3r
 
-<img src="deploy/edge-icon.png" width="128" alt="The icon of Find3r Edge">
+<img src="deploy/icon.svg" width="128" alt="The icon of Find3r: a 3 made of three folders">
 
-> **Edge / Pre-alpha release line (`0.3.0-edge.1`)**: A full-stack rewrite of Find3r in **Blood 0.0.19** — one pure-Blood domain contract (`shared/`), one Clean Architecture core (`server/`), a single-process native Metal GPU desktop app (`app/desktop/` using `pkg/ui`), and a native HTTP server (`app/server/` using `pkg/http`).
->
-> For the stable TypeScript + Rust/GPUI release line, see branch `main`. The [specification](plan/spec/finder/spec.md), [views spec](plan/spec/finder/view.md), and [RULES.md](RULES.md) remain the behavioural reference.
+A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native app for macOS and Windows.
+The [specification](plan/spec/finder/spec.md) and its [views](plan/spec/finder/view.md) define the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
+[RULES.md](RULES.md) gives the reasons.
 
-## Workspace Layout
+![A bucket in column view, with a folder, its files and the details of the selected one](docs/screenshot/column.png)
 
-| Member | Role | Capabilities |
-|---|---|---|
-| [`shared/`](shared/package.blood) | Domain DTOs (`ViewMode`, `GroupField`, `SortField`, `SortDir`, `MediaKind`, `Remote`, `Bucket`, `ObjectEntry`, `GroupSpan`, `Listing`, `AppStatus`) and Finder media/size formatting | `caps: []` (zero host I/O) |
-| [`server/`](server/package.blood) | Clean Architecture (`S3Adapter` service + `S3Adapter.Memory`, `repository`, `ListingUsecase` natural sorting & Finder grouping, `StatusUsecase`) | Pure Blood services via `needs` / `provide` |
-| [`app/desktop/`](app/desktop/package.blood) | Native macOS/Linux GPU Finder app (`pkg/ui` + `ui.app.run`) linking `server` directly in-process — zero stdio helper | `ui` + `ui.app` (`allow_ffi: true`) |
-| [`app/server/`](app/server/package.blood) | Native HTTP server (`pkg/http`) serving `/`, `/health`, `/api/status`, `/api/remotes`, `/api/listing` | `http` (`Clock`, `Fs`, `Net`, `Process`, `Random`, `Scheduler`) |
+Add as many remotes as you like: Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO, Garage or any other S3 server.
 
-## Requirements
+<img src="docs/screenshot/remote.png" width="606" alt="The Add Remote dialog with its list of providers">
 
-- **Blood `0.0.19`** on `PATH` (`export PATH="$HOME/.blood/bin:$PATH"` and `blood --version` -> `blood 0.0.19`)
-- **macOS 15+** on Apple Silicon (`arm64`) with Xcode Command Line Tools for `Find3r-Edge.app` Metal rendering and `codesign`
-- **Clang + LLD** on Linux x64 (`ubuntu-24.04`) for `check`, `test`, and `find3r-edge-server`
+## Download
 
-## Build, Test & Run
+The [latest release](https://github.com/specialnormal/Find3r/releases/latest) has these files. `SHA256SUMS` lists their
+sums: `shasum -a 256 --check --ignore-missing SHA256SUMS`. On Windows, see below.
 
-Run from the repository root (`workspace.blood`):
+| File | For |
+|---|---|
+| `Find3r-<version>-macos-arm64.zip` | Macs with Apple silicon, macOS 13 or later |
+| `Find3r-<version>-windows-x64.zip` | Windows 10 (version 1809 or later) and 11 on x64 |
+| `find3r-server-<version>-linux-x64.tar.gz` | The web app on Linux, for processors with AVX2 |
+| `find3r-server-<version>-linux-arm64.tar.gz` | The web app on 64-bit ARM Linux |
+
+There is no Intel Mac build and no image in a registry. [Build the image](#run-in-docker) instead, also for Alpine,
+because the servers need glibc.
+
+**Open the Mac app.** It is not notarized by Apple, so macOS refuses a downloaded copy the first time.
+
+1. Unpack the zip and move Find3r to Applications.
+2. Open Find3r. macOS says that it cannot verify the app. Choose Done, not Move to Trash.
+3. Open System Settings, then Privacy & Security, and scroll down to Security.
+4. Choose Open Anyway beside Find3r and enter your password. The button is there for about an hour after step 2.
+
+Or, in Terminal, remove the mark that the browser put on it: `xattr -dr com.apple.quarantine /Applications/Find3r.app`.
+A new version is a new app to macOS: it needs these steps again, and asks before it reads its key in the Keychain.
+
+**Open the Windows app.** This version was checked on GitHub's Windows runner and has not been tried on a physical PC yet.
+
+1. In PowerShell, compare `(Get-FileHash .\Find3r-*-windows-x64.zip).Hash` with the line in `SHA256SUMS`. Capital
+   letters make no difference.
+2. Unpack everything: right-click the zip and choose Extract All. Keep the files together, because `Find3r.exe` needs
+   `find3r-service.exe` beside it. Opening it inside the zip does not work.
+3. Open `Find3r.exe`. It is not signed, so Windows SmartScreen says "Windows protected your PC". Choose More info, then
+   Run anyway.
+
+If Smart App Control is on, Windows 11 may block the app without that choice. It has no exception for a single app.
+Leave it on all the same, and use [the web app](#run-in-docker) if it blocks Find3r.
+
+**Start the server.** It answers on <http://127.0.0.1:8080>, and [these variables](#configure-the-server) change that.
 
 ```sh
-export PATH="$HOME/.blood/bin:$PATH"
-
-# Typecheck and run all workspace tests (shared, server, desktop, web_server)
-blood check
-blood test
-
-# Run the native desktop app interactively
-blood run desktop.main
-
-# Render a headless Metal GPU screenshot (1200x760)
-blood run desktop.main -- --headless-render .eval/edge-preview.png --frames 2
-
-# Build, ad-hoc sign, and pack Find3r-Edge.app (macOS arm64)
-bash deploy/edge-mac.sh
-
-# Run the native HTTP server (defaults to http://127.0.0.1:8080, override with FIND3R_PORT)
-blood run web_server.main
+tar -xzf find3r-server-*-linux-*.tar.gz
+cd find3r-server-*/
+FIND3R_DATA_DIR="$HOME/.find3r" ./find3r-server
 ```
 
-## Known Pre-Alpha Caveats
+Keep the `web` folder beside `find3r-server`.
 
-- **In-memory S3 sample remotes (`S3Adapter.Memory`)**: Blood's `tls` and `std.crypto` packages are early pre-alpha and unaudited, so `edge` ships pre-seeded with Find3r's Garage and Versity sample remotes rather than production SigV4/TLS connections.
-- **IPv4 loopback listener**: `pkg/http` listens on IPv4 `127.0.0.1:<port>`.
-- **Browser WebAssembly (`pkg/ui/web`)**: Compiling `pkg/ui/web` to WebAssembly requires `wasm-ld` on the host; when `wasm-ld` is absent, `app/server` compiles and runs natively as the HTTP API + landing server.
-- **Ad-hoc macOS signing**: `Find3r-Edge.app` is ad-hoc signed (`dev.snco.find3r.edge`) and not notarized. If downloaded from GitHub Releases, clear quarantine with:
-  ```sh
-  xattr -dr com.apple.quarantine /Applications/Find3r-Edge.app
-  ```
+## Try it
+
+Run these from this folder. Docker must be running.
+
+**1. Two S3 servers with sample data.** They live in memory and listen on this machine only.
+
+```sh
+docker compose --file deploy/remote.compose.yaml up --detach
+```
+
+**2. The web app.** The password is made up for you and kept in `deploy/.env`.
+
+```sh
+echo "FIND3R_PASSWORD=$(openssl rand -hex 12)" > deploy/.env && chmod 600 deploy/.env
+docker compose --file deploy/compose.yaml up --detach --build --wait
+docker network connect find3r-remote find3r-app
+cat deploy/.env
+```
+
+Open <http://127.0.0.1:8080>, sign in, and choose **+** beside Remotes.
+
+**3. The Mac app.** Needs Bun 1.5, Rust and Xcode, and no Docker of its own.
+
+```sh
+bun install --frozen-lockfile
+bun run build:gpui
+open .build/gpui/Find3r.app
+```
+
+macOS keeps the key to your credentials in the Keychain. After a rebuild it asks once whether the new app may read it.
+
+**Remotes to add.** These credentials are public and only good for the two test servers.
+
+| | Garage | Versity |
+|---|---|---|
+| Provider | Garage | Other S3 |
+| Endpoint, web app | `http://find3r-garage:3900` | `http://find3r-versity:7070` |
+| Endpoint, Mac app | `http://127.0.0.1:3900` | `http://127.0.0.1:7070` |
+| Region | `garage` | `us-east-1` |
+| Access key | `GKf1ad3ef1ad3ef1ad3ef1ad3e` | `find3r-local-test` |
+| Secret key | `f1ad3e00` eight times: `f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00f1ad3e00` | `find3r-local-test-secret` |
+
+**To stop.** `--volumes` also deletes the web app's saved remotes.
+
+```sh
+docker compose --file deploy/compose.yaml down --volumes
+docker compose --file deploy/remote.compose.yaml down
+```
+
+## Develop
+
+Needs Bun 1.5. The Mac app also needs Rust and Xcode.
+
+```sh
+bun install --frozen-lockfile
+bun run lint          # oxlint with the project plugin, then the format check
+bun run format        # oxfmt
+bun run typecheck
+bun run test --coverage   # at least 90%; the report goes to .eval/coverage
+```
+
+| Script | Does |
+|---|---|
+| `bun run frame` | Rewrites the golden RPC frames after an intended contract change. Review the diff. |
+| `bun run parity` | Records the parity scenarios again after an intended change. Review the diff. |
+| `bun run check:parity` | Plays every feature in the web app and in this computer's desktop app, and compares what is seen. Add `web`, `mac` or `windows` for one app. `mac` needs macOS and Rust, `windows` needs Windows and Rust. Every pull request runs the part it can break. |
+| `bun run icon` | On a Mac, draws the icon of the Windows app again after a change to `deploy/icon.svg`. |
+| `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
+| `bun run build:web` | Bundles the web app into `.build/web`. |
+| `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
+| `bun run pack:mac` | Packs that app into `.build/release` and checks the unpacked copy. |
+| `bun run build:windows` | On Windows, builds `.build/windows/Find3r`. Needs Rust and the Visual Studio C++ tools with a Windows SDK. |
+| `bun run pack:windows` | Packs that folder into `.build/release` and checks the unpacked copy, with a download by its helper. |
+| `bun run smoke:windows` | On Windows, opens the unpacked app and takes its picture. Evidence goes to `.eval/windows`. |
+| `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions and two previews. It moves the real pointer and presses real keys. |
+| `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
+| `bun run build:docker` | Builds the image `find3r:local`. |
+| `bun run test:live` | Runs the shared suites against the real disk and password store, under Bun, on macOS, Linux and Windows. It also compiles the desktop helper and downloads with it; `FIND3R_HELPER` names a helper that is built already. |
+| `bun run smoke` | Checks a real image against Garage and Versity in about a minute. Needs Docker. Evidence goes to `.eval/smoke`. |
+| `bun run smoke:page` | Uses the image's page in WebKit and takes pictures. Needs the image and the test servers. |
+| `bun run smoke:gpui` | Plays a script in the real Mac app and takes pictures in `.eval/gpui`. Needs `build:gpui` and the test servers. |
+| `bun run check:large` | Takes a 6 GiB file through every kind of transfer on Garage and Versity, with the Mac helper. Needs macOS, Docker, ten minutes, 55 GB free on the Mac and 45 GB inside Docker. Evidence goes to `.eval/large`. |
+| `bun run check:live` | Checks real accounts at Amazon S3 and Cloudflare R2. See [below](#check-a-real-provider). |
+
+Every pull request needs a changeset, or its check fails: `bun changeset add`, `minor` for a feature and `patch` for a
+fix. A change that no user can notice takes an empty one, `bun changeset add --empty`. Its text becomes the release notes.
+
+### Check a real provider
+
+```sh
+FIND3R_LIVE_AWS=~/aws.txt FIND3R_LIVE_R2=~/r2.txt bun run check:live   # or only one of them
+```
+
+Each file holds `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key` and, if there is one,
+`session_token`, one `name=value` to a line. Run `chmod 600` on it. Copy the endpoint without the bucket that
+Cloudflare's dashboard adds to it. The file for R2 must name a host of `r2.cloudflarestorage.com`. The bucket must
+exist and must never have kept versions. [live.sh](deploy/live.sh) lists the permissions the key needs. The check
+works below a new random prefix, touches nothing outside it, and removes what it made, also after a failure or Ctrl+C.
+It writes nothing until the provider has said that the bucket keeps no versions and has listed the objects and open
+uploads below the prefix. Only `kill -9` leaves something behind, below the prefix that the first line names. It ends
+with what did not pass, and lists checks that the provider did not answer apart from failed ones. The exit code is 1 for
+both. A table shows which conditions the provider enforces.
+
+### Release
+
+Merge to `main`. If a changeset is waiting, [release.yml](.github/workflows/release.yml) raises the version in
+`package.json`, writes `CHANGELOG.md` on the branch `release/version`, and opens or updates a version pull request to
+`main` so the version commit reaches `main` through the merge queue. Once that version pull request merges to `main`,
+[release.yml](.github/workflows/release.yml) locates the exact first-parent commit that introduced the unpublished
+version, builds and checks every file from that commit, tags it, and publishes the release. Do not edit a version by
+hand.
+
+- **Automatic version pull requests** require **Settings → Actions → General → Workflow permissions → Allow GitHub
+  Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
+  link to open the pull request).
+- **Enforcing CI in the merge queue** is optional and controlled by the repository ruleset: under **Settings → Rules →
+  Rulesets → `main` → Require status checks to pass**, add the check **`Gate`** (from workflow `CI`). Bot-made pull
+  requests get workflow runs that wait for approval; the maintainer presses **"Approve workflows to run"**, waits for
+  the checks to pass, and then adds the pull request to the merge queue. Without `Gate` required on `main`, `ci.yml`
+  still runs and reports `Gate`, and conservatively runs every slow check whenever the event's base commit has no
+  successful `ci.yml` run.
+- **Recovering a failed release.** Open the failed run under Actions and choose "Re-run failed jobs" (safe at any point,
+  including after the tag exists). If a fix PR merges on top of an unpublished release commit `A`, the next run builds
+  and publishes `A` first and then opens the next version pull request from current `main`. If an unpublished version
+  commit does not match `changeset version` on its first parent (for example, a feature PR merged ahead of a version PR
+  when `Gate` was not enforced), it is never published; when pending changesets exist, `release.yml` moves on
+  automatically and opens the next version pull request. If a pure release commit `A` itself is broken and cannot pass
+  the build, merge a fix with a changeset and manually dispatch [release.yml](.github/workflows/release.yml) on `main`
+  with **`skip_unpublished = true`**. Never make a version commit with plain `changeset version`: it lists notes in an
+  order that differs between machines, and the check would refuse it. The workflow's own version pull request sorts them.
+
+## Find3r Edge
+
+<img src="deploy/edge-icon.png" width="96" alt="The icon of Find3r Edge">
+
+The `edge` branch builds a second Mac app, `Find3r-Edge.app`. It has the same window and the same features. Its service
+is being rewritten in [Blood](https://github.com/anomalyco/blood), part by part, in [`edge/service`](edge/service).
+[RULES.md](RULES.md#edge) says which part is where.
+
+Edge keeps its data in `~/Library/Application Support/Find3r Edge` and its key in the Keychain item
+`homelab.find3r.edge`. You can use it beside Find3r, but you must add your remotes again.
+
+It needs macOS 15 on Apple silicon. Every push to `edge` publishes a prerelease. To build it yourself, install Blood
+0.0.19 and what the Mac app needs, then run:
+
+```sh
+blood check && blood test
+bun run build:edge
+```
+
+With the test servers running, this plays a script in the real window and leaves pictures in `.eval/gpui/`:
+
+```sh
+APP=.build/edge/Find3r-Edge.app KEYCHAIN_SERVICE=homelab.find3r.edge bash deploy/drive.sh
+```
+
+## Run in Docker
+
+[Try it](#try-it) shows the commands. Leave out the network line when your S3 servers are elsewhere.
+
+Find3r then answers on <http://127.0.0.1:8080>. `FIND3R_BIND=0.0.0.0:8080` opens it to the network; use an HTTPS proxy
+and `FIND3R_ORIGIN` for anything but a trusted one. The proxy must keep the `Host` header when no origin is set.
+All state is in the volume at `/data`, which must belong to uid 1000 when it is a bind mount.
+
+## Use Find3r
+
+Both apps show a folder as icons, list, columns or gallery, grouped by name, kind, date modified or size, and sorted by
+the same fields in either direction. The three menus are in the toolbar, and in the menu of an empty spot. View Options
+(⌘J) has the rest. Info follows the selection. The Mac app and the browser remember this look for all folders.
+
+![The Mac app in column view, grouped by kind, with the Group By menu](docs/screenshot/group.png)
+
+![The Windows app with a list of files, a menu button at the upper left and the window buttons of Windows](docs/screenshot/windows.png)
+
+![The web app with icons grouped by kind](docs/screenshot/web.png)
+
+Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
+your provider. The other views read a file only when you ask.
+
+On the Mac, Open in App gives the other app a fresh read-only copy each time, so save your changes elsewhere and upload
+them. If an app changes the copy all the same, Find3r keeps it in `~/Library/Application Support/Find3r/kept` when it
+quits. It refuses a copy that would leave less than 1 GB free on your disk.
+
+Drag rows onto a folder, a column, a bucket or a step of the path. Within a bucket this moves them, to another bucket it
+copies them, and ⌥ (Ctrl in the Windows app) always copies. Find3r says which before you let go, and asks first when a
+name is already taken or there is something you should know.
+
+The apps do the same things apart from [a short list](shared/config/feature.config.ts), with a reason for each.
+
+The keys are Finder's, and the same in the Mac app and the web app. In a browser on Windows and Linux, Control stands in
+for ⌘. A browser
+keeps some shortcuts for itself, so there each one also works with ⌥ (Alt) in place of ⌘.
+
+| Keys | Or, in a browser | Does |
+|---|---|---|
+| Arrows, Home, End, Page Up, Page Down | | Move the selection; with ⇧ extend it |
+| Letters | | Jump to a name |
+| Space | | Quick Look |
+| Return, F2 | | Rename |
+| ⌘↓, ⌘O | ⌥↓, ⌥O | Open |
+| ⌘↑ | ⌥↑ | Enclosing folder |
+| ⌘[ and ⌘] | ⌥← and ⌥→ | Back and forward |
+| ⌘1, ⌘2, ⌘3, ⌘4 | ⌥1, ⌥2, ⌥3, ⌥4 | Icons, list, columns, gallery |
+| ← and → | | In columns, between folders |
+| ⌘J | ⌥J | View Options |
+| ⌘I | ⌥I | Get Info |
+| ⇧⌘N | ⌥N | New folder |
+| ⌘C, ⌘V | ⌥C, ⌥V | Copy, paste |
+| ⌥⌘V | ⌥M | Move here |
+| ⌘⌫, Delete | ⌥⌫ | Delete, after asking |
+| ⌘A, ⌘F, ⌘R | ⌥A, ⌥F, ⌥R | Select all, search, refresh |
+| Escape | | Clear the selection or close |
+
+In the Windows app, Ctrl stands in for ⌘ and Alt for ⌥, and Explorer's own keys work as well. The button at the upper left
+opens the menu that a Mac has at the top of the screen.
+
+| Keys on Windows | Does |
+|---|---|
+| Enter, F2 | Rename |
+| Ctrl+↓, Ctrl+O | Open |
+| Alt+↑, Ctrl+↑ | Enclosing folder |
+| Alt+← and Alt+→, Ctrl+[ and Ctrl+] | Back and forward |
+| Delete, Ctrl+Backspace | Delete, after asking |
+| F5, Ctrl+R | Refresh |
+| Ctrl+U, Ctrl+Shift+U | Upload files, upload a folder |
+| Ctrl+Shift+N | New folder |
+| Ctrl+C, Ctrl+V, Ctrl+Alt+V | Copy, paste, move here |
+| Ctrl and a click | Add a row to the selection or take it out |
+| Ctrl while dragging | Copy instead of move |
+
+Drop files on the window or on a folder to upload them. The desktop apps also take folders; browsers hand over files only.
+
+## Configure the server
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FIND3R_HOST`, `FIND3R_PORT` | `127.0.0.1`, `8080` | Address to listen on. |
+| `FIND3R_ORIGIN` | none | Public origin, such as `https://files.example.com`. HTTPS makes the cookie Secure. |
+| `FIND3R_DATA_DIR` | required | Remotes, job journals and the vault record. One process at a time. |
+| `FIND3R_PASSWORD_FILE` or `FIND3R_PASSWORD` | none | Operator password. Required unless the host is loopback. |
+| `FIND3R_MASTER_KEY_FILE` or `FIND3R_MASTER_KEY` | generated | 32-byte key, in base64 or hex, that seals S3 credentials. |
+| `TZ` | this machine's zone, `UTC` in Docker | The one time zone every date is shown in. |
+
+Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.
+**This key is stored beside the data it protects. Anyone who copies this volume can read the credentials.**
+When the file belongs to another user and others can read it, the log says how to close it.
+Supply the key from another place to avoid that. Once a directory has a key source, Find3r keeps using it and
+refuses to start if the key is missing or different.
 
 ## License
 
-Find3r is under the [MIT License](LICENSE).
+Find3r is under the [MIT License](LICENSE). You may use, change, share and sell it, also at work and in closed
+products. There is no warranty.
+
+- **If you share it**, changed or not, keep the copyright line and the license text. Copying the `LICENSE` file along is
+  enough. Every download already holds it: beside `find3r-server`, in `Find3r.app/Contents/Resources`, and in the image
+  at `/opt/find3r`.
+- **If you contribute**, your change is under the same license.
+- **Libraries keep their own licenses.** `THIRD-PARTY-NOTICES.txt`, beside `LICENSE` in every download, holds their texts.
+  Keep it along too. The build fails when one is missing or not allowed. Two parts of Bun, WebKit and TinyCC, are under
+  the LGPL; the file says how to put in your own version of them.
+  Before adding one,
+  check that it allows use in an MIT program: MIT, Apache-2.0, BSD, ISC and Zlib do, GPL and AGPL do not fit the
+  downloads.

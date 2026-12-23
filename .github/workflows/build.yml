@@ -1,0 +1,479 @@
+# Shared checks and archive builds. ci.yml calls it for affected slow jobs (and archive collection trials when release
+# inputs change); release.yml calls it on the exact introducing commit on main before tagging and publishing.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Optional git ref or commit SHA to check out (defaults to the triggering commit)
+        type: string
+        default: ""
+      lint:
+        description: Run oxlint, oxfmt --check and tsc --noEmit
+        type: boolean
+        default: true
+      test:
+        description: Run sharded unit tests and merge coverage through Vitest's own threshold gate
+        type: boolean
+        default: true
+      smoke:
+        description: Build the Docker image and run live adapter suites and smoke tests
+        type: boolean
+        default: true
+      server:
+        description: Build and verify the Linux x64 and arm64 server archives
+        type: boolean
+        default: true
+      mac:
+        description: Run Rust checks, build and verify the macOS arm64 app archive
+        type: boolean
+        default: true
+      windows:
+        description: Run the live suites and Rust checks, build, verify and photograph the Windows x64 app
+        type: boolean
+        default: true
+      windows_archive:
+        description: Collect the Windows archive too, and refuse to collect without it (deploy/release.json decides)
+        type: boolean
+        default: false
+      collect:
+        description: Assemble SHA256SUMS, NOTES.md and the verified release artifact
+        type: boolean
+        default: false
+      trial_version:
+        description: Run `changeset version` before packing and collecting to verify archives and notes for a pending bump
+        type: boolean
+        default: false
+      save_cache:
+        description: Save Cargo, Rustup and Docker layer caches (only enabled on refs/heads/main)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUST: 1.100.1
+
+jobs:
+  lint:
+    if: inputs.lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - run: bun run lint
+      - run: bun run typecheck
+
+  test:
+    if: inputs.test
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - run: bun cmd/ci.bun.ts shard ${{ matrix.shard }} 3
+      # Outside the shards, because Vitest only plays the scenarios. This judges what was seen.
+      - if: matrix.shard == 1
+        name: Judge the web half of the parity check
+        run: bun run check:parity web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blob-${{ matrix.shard }}
+          path: .eval/blob/shard-${{ matrix.shard }}.json
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
+  coverage:
+    needs: test
+    if: inputs.test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: blob-*
+          merge-multiple: true
+          path: .eval/blob
+      - run: bun cmd/ci.bun.ts coverage .eval/blob 3
+
+  smoke:
+    if: inputs.smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - id: docker_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/find3r-docker-cache
+          key: docker-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'deploy/Dockerfile') }}
+          restore-keys: docker-${{ runner.os }}-${{ runner.arch }}-
+      - name: Prepare BuildKit builder
+        run: docker buildx create --name find3r-builder --driver docker-container --use
+      - name: Run smoke suite
+        env:
+          SAVE_CACHE: ${{ inputs.save_cache && github.ref == 'refs/heads/main' && steps.docker_cache.outputs.cache-hit != 'true' }}
+        run: |
+          if [[ -f /tmp/find3r-docker-cache/index.json ]]; then
+            export SMOKE_BUILD_CACHE_FROM=/tmp/find3r-docker-cache
+          fi
+          if [[ "$SAVE_CACHE" == "true" ]]; then
+            export SMOKE_BUILD_CACHE_TO=/tmp/find3r-docker-cache-next
+          fi
+          bun run smoke
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.docker_cache.outputs.cache-hit != 'true'
+        run: |
+          rm -rf /tmp/find3r-docker-cache
+          mv /tmp/find3r-docker-cache-next /tmp/find3r-docker-cache
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.docker_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/find3r-docker-cache
+          key: ${{ steps.docker_cache.outputs.cache-primary-key }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-evidence
+          path: .eval/smoke
+          include-hidden-files: true
+          overwrite: true
+
+  server:
+    if: inputs.server
+    strategy:
+      matrix:
+        # Each processor builds and runs its own archive.
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - if: inputs.trial_version
+        run: bun ./node_modules/.bin/changeset version
+      - run: bun run pack:server
+      - if: inputs.collect
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-server-${{ matrix.arch }}
+          path: .build/release/*.tar.gz
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  mac:
+    if: inputs.mac
+    # Our own Mac, because GitHub often has none free and cancels the job after 15 minutes. The repository is public, so a
+    # pull request from a fork stays on GitHub's Mac. Delete the variable to send every job there.
+    # Both have the Metal compiler GPUI needs: Xcode 16.4 on macos-15 contains it, our Mac's image adds it to Xcode 27.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      vars.FIND3R_MAC_RUNNER || 'macos-15' }}
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+      # Drops ~3 GB of DWARF debug info from test/clippy builds and speeds up linking and cache restore.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Metal compiler
+        run: xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; }
+      - id: rust_check
+        name: Check preinstalled Rust
+        run: |
+          if rustc --version 2>/dev/null | grep -q " $RUST "; then
+            echo "preinstalled=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "preinstalled=false" >>"$GITHUB_OUTPUT"
+          fi
+      - id: rust_cache
+        if: steps.rust_check.outputs.preinstalled != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ env.RUST }}-aarch64-apple-darwin
+          key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}
+      - name: Rust
+        env:
+          PREINSTALLED: ${{ steps.rust_check.outputs.preinstalled }}
+        run: |
+          if [[ "$PREINSTALLED" != "true" ]]; then
+            if ! rustup toolchain list | grep -q "^${RUST}-"; then
+              rustup toolchain install "$RUST" --profile minimal --component clippy --component rustfmt --no-self-update
+            fi
+            rustup default "$RUST"
+          fi
+          echo "CARGO_TARGET_DIR=$HOME/.cache/find3r-gpui-target" >>"$GITHUB_ENV"
+      # The two Macs have different Xcodes, so each keeps its own cache.
+      - id: xcode
+        name: Xcode version
+        run: echo "version=$(xcodebuild -version | awk 'NR == 1 { print $2 }')" >>"$GITHUB_OUTPUT"
+      - id: cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cache/find3r-gpui-target
+          key: cargo-v3-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
+          restore-keys: cargo-v3-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.xcode.outputs.version }}-${{ env.RUST }}-
+      - run: cargo fmt --check --manifest-path app/desktop/gpui/Cargo.toml
+      - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
+      - run: cargo test --locked --manifest-path app/desktop/gpui/Cargo.toml
+      - run: bun run check:parity mac
+      - if: inputs.trial_version
+        run: bun ./node_modules/.bin/changeset version
+      - run: bun run build:gpui
+      - run: bun run pack:mac
+      - if: inputs.collect
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-mac
+          path: .build/release/*.zip
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      # Saved on main only: pull requests read that copy without poisoning it or filling the 10 GB cache quota.
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        name: Prune workspace artifacts before caching
+        run: |
+          rm -rf \
+            "$CARGO_TARGET_DIR/tmp" \
+            "$CARGO_TARGET_DIR"/debug/incremental \
+            "$CARGO_TARGET_DIR"/release/incremental \
+            "$CARGO_TARGET_DIR"/debug/build/find3r-gpui \
+            "$CARGO_TARGET_DIR"/release/build/find3r-gpui \
+            "$CARGO_TARGET_DIR"/debug/find3r-* \
+            "$CARGO_TARGET_DIR"/release/find3r-* \
+            "$CARGO_TARGET_DIR"/debug/libfind3r_* \
+            "$CARGO_TARGET_DIR"/release/libfind3r_*
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cache/find3r-gpui-target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+      - if: >-
+          inputs.save_cache &&
+          github.ref == 'refs/heads/main' &&
+          steps.rust_check.outputs.preinstalled != 'true' &&
+          steps.rust_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ env.RUST }}-aarch64-apple-darwin
+          key: ${{ steps.rust_cache.outputs.cache-primary-key }}
+
+  windows:
+    if: inputs.windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # The drive with room, and a short path, because Cargo nests its folders deeply.
+      CARGO_TARGET_DIR: D:\t
+    # One run tells everything: a step runs after others failed, unless it needs what they make. Nothing is excused, so
+    # any failed step still fails the job. The shell has pipefail, so `tee` hides no failure.
+    steps:
+      # .gitattributes says the same. This also covers commits from before that file.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - run: mkdir -p .eval/windows/log
+      - id: prepare
+        uses: ./.github/actions/prepare
+      # First, because they take seconds and tell the most.
+      - name: Live suites of the helper (disk, files, access lists, key, gift, stop, compiled)
+        id: live
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bun run test:live 2>&1 | tee .eval/windows/log/live.log
+      - name: Rust
+        id: rust
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          if ! rustc --version 2>/dev/null | grep -q " $RUST "; then
+            rustup toolchain install "$RUST" --profile minimal --component clippy --component rustfmt --no-self-update
+            rustup default "$RUST"
+          fi
+      - id: cargo
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            D:\t
+          key: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-
+      - name: Rust format
+        id: fmt
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        timeout-minutes: 5
+        run: cargo fmt --check --manifest-path app/desktop/gpui/Cargo.toml 2>&1 | tee .eval/windows/log/fmt.log
+      - name: Clippy
+        id: clippy
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        timeout-minutes: 20
+        run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings 2>&1 | tee .eval/windows/log/clippy.log
+      - name: Rust tests
+        id: test
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        timeout-minutes: 30
+        run: cargo test --locked --no-fail-fast --manifest-path app/desktop/gpui/Cargo.toml 2>&1 | tee .eval/windows/log/test.log
+      - name: Judge the Windows app's part of the parity check
+        id: parity
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        timeout-minutes: 5
+        run: bun run check:parity windows 2>&1 | tee .eval/windows/log/parity.log
+      - if: ${{ !cancelled() && inputs.trial_version && steps.prepare.outcome == 'success' }}
+        run: bun ./node_modules/.bin/changeset version
+      - name: Build the app
+        id: build
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        timeout-minutes: 30
+        run: bun run build:windows 2>&1 | tee .eval/windows/log/build.log
+      - name: Pack, and check what a person unpacks
+        id: pack
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bun run pack:windows 2>&1 | tee .eval/windows/log/pack.log
+      # The runner starts with 1024x768, which is smaller than the window.
+      - name: Enlarge the screen
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: powershell
+        run: try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Not enlarged. $_" }
+      - name: Take a picture of the unpacked app
+        id: look
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: bun run smoke:windows 2>&1 | tee .eval/windows/log/look.log
+      # A picture that seems wrong is a warning and not a failure, until real keys have proven steady on these runners.
+      - name: Take pictures of the app in use, with the scripted helper
+        id: scene
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bun run scene:windows 2>&1 | tee .eval/windows/log/scene.log
+      - if: always()
+        name: Say how each step ended
+        env:
+          STEP: ${{ toJSON(steps) }}
+        run: mkdir -p .eval/windows/log && printf '%s\n' "$STEP" | tee .eval/windows/log/step.json
+      # With the log of every step above.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-picture
+          path: .eval/windows
+          include-hidden-files: true
+          overwrite: true
+      # Under another name until it is released, because `collect` takes every archive-*.
+      - if: inputs.collect && steps.pack.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.windows_archive && 'archive-windows' || 'windows-package' }}
+          path: .build/release/*.zip
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      # As on the Mac, saved on main only. Our own crate is built anew every time and would only fill the cache.
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        name: Prune workspace artifacts before caching
+        run: |
+          cargo clean --locked --package find3r-gpui --manifest-path app/desktop/gpui/Cargo.toml
+          cargo clean --locked --release --package find3r-gpui --manifest-path app/desktop/gpui/Cargo.toml
+      - if: inputs.save_cache && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            D:\t
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  # Fails unless every check and every archive succeeded. Publishing takes what this job leaves and builds nothing itself.
+  collect:
+    needs: [lint, coverage, smoke, server, mac, windows]
+    if: >-
+      always() &&
+      inputs.collect &&
+      (needs.lint.result == 'success' || (!inputs.lint && needs.lint.result == 'skipped')) &&
+      needs.coverage.result == 'success' &&
+      needs.smoke.result == 'success' &&
+      needs.server.result == 'success' &&
+      needs.mac.result == 'success' &&
+      (needs.windows.result == 'success' || !inputs.windows_archive)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - if: inputs.trial_version
+        run: bun ./node_modules/.bin/changeset version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: .build/release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bun cmd/release.bun.ts collect
+      - run: sha256sum --check SHA256SUMS
+        working-directory: .build/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: .build/release
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

@@ -1,0 +1,1 @@
+{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{"state":"ready","id":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","setting":{"id":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","name":"NAS","provider":"minio","endpoint":"http://nas.local:9000","region":"us-east-1","addressing":"path","bucket":["photo"]},"hasSecret":true,"warning":[]}}}
