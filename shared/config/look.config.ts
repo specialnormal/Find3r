@@ -14,8 +14,8 @@ export const LookDefault = {
   order: SortOrder.ASCENDING,
   group: GroupField.NONE,
   iconSize: IconSize.MEDIUM,
-  /** A line under each icon, such as a file's size. */
-  itemInfo: false,
+  /** A line under each icon, such as a file's size. The Mac app had it before it was an option. */
+  itemInfo: true,
   /** The details of the selected file after the last column. */
   detail: true
 } as const

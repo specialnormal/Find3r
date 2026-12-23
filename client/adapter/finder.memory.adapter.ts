@@ -3,7 +3,7 @@ import { RpcTest } from "effect/rpc"
 
 import { AppHost, AppWarning, KeySourceName } from "@/shared/config/app.config"
 import { JobReason, ProviderReason } from "@/shared/config/error.config"
-import { JobAction, JobKind, JobPhase, JobState } from "@/shared/config/job.config"
+import { ItemOutcome, JobAction, JobKind, JobPhase, JobState } from "@/shared/config/job.config"
 import { GroupField, ListingPhase, RowKind, SortField, SortOrder } from "@/shared/config/listing.config"
 import { DefaultOrder } from "@/shared/config/look.config"
 import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
@@ -28,11 +28,12 @@ import {
   ListingId,
   ManifestId,
   Revision,
+  ListingTarget,
   type Arrangement,
-  type Listing,
-  type ListingTarget
+  type Listing
 } from "@/shared/dto/listing.dto"
 import { ObjectDetail, type Location, type Row, type Selection } from "@/shared/dto/object.dto"
+import type { Preview } from "@/shared/dto/preview.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId, type Remote } from "@/shared/dto/remote.dto"
 import type { UploadRequest } from "@/shared/dto/upload.dto"
@@ -50,7 +51,9 @@ const identifier = (kind: number, serial: number) =>
 /** The Kind column and its group for the endings that tests use. The server's table knows many more. */
 export const SampleKind = {
   jpg: ["JPEG image", "Images"],
+  png: ["PNG image", "Images"],
   mov: ["QuickTime movie", "Movies"],
+  mp4: ["MPEG-4 movie", "Movies"],
   mp3: ["MP3 audio", "Audio"],
   pdf: ["PDF document", "PDF Documents"],
   txt: ["Plain text", "Documents"],
@@ -91,6 +94,28 @@ const sample: ReadonlyArray<Row> = [
   ObjectRow(EncodeKey(`${longLatin}.tar.gz`), 7_516_192_768)
 ]
 
+interface RecordedStage {
+  readonly phase: ListingPhase
+  /** In the provider's order. */
+  readonly row: ReadonlyArray<Row>
+  readonly arrangement: ReadonlyArray<
+    Omit<Arrangement, "filter"> & {
+      /** Positions in `row`. */
+      readonly offset: ReadonlyArray<number>
+      readonly span: Listing["group"]
+    }
+  >
+}
+
+/** Answers of the real server, which `cmd/parity-world.ts` recorded. */
+export interface Recorded {
+  readonly remote: ReadonlyArray<{ readonly remote: Remote; readonly bucket: ReadonlyArray<BucketName> }>
+  readonly listing: ReadonlyArray<{ readonly target: ListingTarget; readonly stage: ReadonlyArray<RecordedStage> }>
+  readonly object: ReadonlyArray<{ readonly preview: Preview }>
+  /** Items that a job's details list, by the label of the job. */
+  readonly report: ReadonlyArray<{ readonly job: string; readonly item: ReadonlyArray<string> }>
+}
+
 export interface FinderMemoryInterface {
   /** Tags called so far, in order. */
   readonly call: Effect.Effect<ReadonlyArray<string>>
@@ -102,6 +127,10 @@ export interface FinderMemoryInterface {
   readonly breakProvider: Effect.Effect<void>
   /** Puts a job in the panel, in whatever state a view needs to show. */
   readonly plantJob: (job: Job) => Effect.Effect<void>
+  /** From now on answers what was recorded: remotes, buckets, every order and group, previews and job details. */
+  readonly follow: (recorded: Recorded) => Effect.Effect<void>
+  /** The provider sends the rest of every recorded listing that still loads. */
+  readonly arrive: Effect.Effect<void>
 }
 
 export class FinderMemory extends Context.Service<FinderMemory, FinderMemoryInterface>()("find3r/FinderMemory") {}
@@ -190,6 +219,25 @@ const arrange = (all: ReadonlyArray<Row>, { field, filter, group, order }: Arran
   }
 }
 
+/** The rows and groups of a recorded stage. A filter leaves rows out and moves none. */
+const replay = ({ arrangement, phase, row }: RecordedStage, wanted: Arrangement) => {
+  const matches = (item: Row | undefined): item is Row =>
+    item !== undefined && item.name.toLowerCase().includes(wanted.filter.toLowerCase())
+  if (phase === ListingPhase.LOADING) return { row: row.filter(matches), group: [] }
+  const { field, group, order } = wanted
+  const found = arrangement.find((one) => one.field === field && one.order === order && one.group === group)
+  // Something was added since the recording.
+  if (!found) return arrange(row, wanted)
+  let start = 0
+  const part = found.span.map(({ count, label }) => {
+    const end = start + count
+    const inside = found.offset.slice(start, end).map((at) => row[at])
+    start = end
+    return { label, count: inside.filter(matches).length }
+  })
+  return { row: found.offset.map((at) => row[at]).filter(matches), group: part.filter(({ count }) => count > 0) }
+}
+
 const kind = {
   Copy: JobKind.COPY,
   Move: JobKind.MOVE,
@@ -212,6 +260,11 @@ const makeHandler = Effect.gen(function* () {
   /** The open question about each taken key. */
   const asked = new Map<string, QuestionId>()
   const job = yield* SubscriptionRef.make<ReadonlyArray<Job>>([])
+  /** What is left of each recorded listing, its present stage first. Empty when nothing was recorded. */
+  const stage = new Map<string, ReadonlyArray<RecordedStage>>()
+  const bucket = new Map<RemoteId, ReadonlyArray<BucketName>>()
+  const preview = new Map<ObjectKey, Preview>()
+  const report = new Map<string, ReadonlyArray<string>>()
   let object = sample
   let broken = false
   let serial = 0
@@ -239,12 +292,32 @@ const makeHandler = Effect.gen(function* () {
   })
   const known = (remoteId: RemoteId) =>
     Effect.suspend(() => (remote.has(remoteId) ? Effect.void : new RemoteNotFound({ remoteId })))
+  const placeOf = ({ location, ...target }: ListingTarget) =>
+    [target._tag, location.remoteId, location.bucket, "start" in target ? target.start : location.prefix].join(" ")
   const read = (target: ListingTarget) => {
     if (target._tag === "Search") {
       return object.filter((row) => row.kind === RowKind.OBJECT && row.key.startsWith(target.start))
     }
     const { prefix } = target.location
     return object.filter(({ key }) => key.startsWith(prefix) && /^[^/]+\/?$/.test(key.slice(prefix.length)))
+  }
+  /** Everything a listing says of its rows, and the rows. */
+  const lay = (target: ListingTarget, arrangement: Arrangement) => {
+    const now = stage.get(placeOf(target))?.[0]
+    // In a recorded world, a folder that was not recorded is empty.
+    const all = now?.row ?? (stage.size > 0 ? [] : read(target))
+    const { group, row } = now ? replay(now, arrangement) : arrange(all, arrangement)
+    const phase = now?.phase ?? ListingPhase.COMPLETE
+    const told = {
+      arrangement,
+      phase,
+      rowCount: row.length,
+      loadedCount: all.length,
+      complete: phase === ListingPhase.COMPLETE,
+      sorted: phase !== ListingPhase.LOADING,
+      group
+    }
+    return { row, told }
   }
   const find = (listingId: ListingId) =>
     Effect.suspend(() => {
@@ -259,18 +332,21 @@ const makeHandler = Effect.gen(function* () {
   })
   const show = (found: Opened, arrangement: Arrangement) =>
     SubscriptionRef.updateAndGet(found.state, (listing) => {
-      const all = read(listing.target)
-      const { group, row } = arrange(all, arrangement)
+      const { row, told } = lay(listing.target, arrangement)
       found.row = row
-      return {
-        ...listing,
-        arrangement,
-        revision: Revision.make(listing.revision + 1),
-        rowCount: row.length,
-        group,
-        loadedCount: all.length
-      }
+      return { ...listing, ...told, revision: Revision.make(listing.revision + 1) }
     })
+  /** Takes the recorded listings in this phase to their next stage. */
+  const advance = Effect.fnUntraced(function* (phase: ListingPhase, only?: ListingTarget) {
+    for (const [place, [now, ...later]] of stage) {
+      if (now?.phase !== phase || later.length === 0 || (only && placeOf(only) !== place)) continue
+      stage.set(place, later)
+      for (const found of opened.values()) {
+        const { arrangement, target } = yield* SubscriptionRef.get(found.state)
+        if (placeOf(target) === place) yield* show(found, arrangement)
+      }
+    }
+  })
   const pick = (selection: Selection) =>
     Effect.suspend(() => {
       if (selection._tag === "Pick") return Effect.succeed(object.filter(({ key }) => selection.key.includes(key)))
@@ -288,6 +364,9 @@ const makeHandler = Effect.gen(function* () {
     const next = row(`${location.prefix}${EncodeKey(name)}`)
     if (object.some(({ key }) => key === next.key)) return yield* new ObjectConflict({ key: next.key })
     object = [...object, next]
+    const place = placeOf(ListingTarget.cases.Folder.make({ location }))
+    const now = stage.get(place)?.[0]
+    if (now) stage.set(place, [{ phase: now.phase, row: [...now.row, next], arrangement: [] }])
     return { key: next.key, name: next.name }
   })
   const findJob = Effect.fnUntraced(function* (jobId: JobId) {
@@ -338,7 +417,10 @@ const makeHandler = Effect.gen(function* () {
     BucketList: ({ remoteId }) =>
       Effect.andThen(
         note("BucketList"),
-        Effect.as(known(remoteId), { bucket: [{ name: SampleBucket, created: moment }], pinned: false })
+        Effect.map(known(remoteId), () => ({
+          bucket: (bucket.get(remoteId) ?? [SampleBucket]).map((name) => ({ name, created: moment })),
+          pinned: false
+        }))
       ),
 
     ListingOpen: ({ arrangement, target }) =>
@@ -346,19 +428,12 @@ const makeHandler = Effect.gen(function* () {
         yield* note("ListingOpen")
         yield* known(target.location.remoteId)
         yield* down
-        const all = read(target)
-        const { group, row } = arrange(all, arrangement)
+        const { row, told } = lay(target, arrangement)
         const listing: Listing = {
           listingId: ListingId.make(identifier(1, ++serial)),
           revision: Revision.make(1),
           target,
-          arrangement,
-          phase: ListingPhase.COMPLETE,
-          rowCount: row.length,
-          loadedCount: all.length,
-          complete: true,
-          sorted: true,
-          group,
+          ...told,
           failure: null
         }
         opened.set(listing.listingId, { state: yield* SubscriptionRef.make(listing), row })
@@ -399,7 +474,11 @@ const makeHandler = Effect.gen(function* () {
     ListingMore: ({ listingId }) =>
       Effect.andThen(
         note("ListingMore"),
-        Effect.flatMap(find(listingId), ({ state }) => SubscriptionRef.get(state))
+        Effect.gen(function* () {
+          const { state } = yield* find(listingId)
+          yield* advance(ListingPhase.PAUSED, (yield* SubscriptionRef.get(state)).target)
+          return yield* SubscriptionRef.get(state)
+        })
       ),
     ListingRefresh: ({ listingId }) =>
       Effect.gen(function* () {
@@ -456,6 +535,8 @@ const makeHandler = Effect.gen(function* () {
       Effect.andThen(
         note("PreviewDescribe"),
         Effect.map(locate(ref.key), (row) => {
+          const recorded = preview.get(ref.key)
+          if (recorded) return recorded
           const size = row.kind === RowKind.OBJECT ? row.size : 0
           const text = row.name.endsWith(".txt")
           return {
@@ -546,7 +627,16 @@ const makeHandler = Effect.gen(function* () {
         note("JobDismiss"),
         SubscriptionRef.update(job, (all) => all.filter((item) => item.jobId !== jobId))
       ),
-    JobReport: ({ jobId }) => Effect.andThen(note("JobReport"), Effect.as(findJob(jobId), { total: 0, item: [] })),
+    JobReport: ({ jobId }) =>
+      Effect.andThen(
+        note("JobReport"),
+        Effect.map(findJob(jobId), ({ label }) => {
+          const name = report.get(label) ?? []
+          const detail = "It could not be copied."
+          const item = name.map((one, index) => ({ item: index, name: one, outcome: ItemOutcome.FAILED, detail }))
+          return { total: name.length, item }
+        })
+      ),
 
     UploadStart: (request) =>
       Effect.gen(function* () {
@@ -620,7 +710,22 @@ const makeHandler = Effect.gen(function* () {
     breakProvider: Effect.sync(() => {
       broken = true
     }),
-    plantJob: (next) => Effect.asVoid(put(next))
+    plantJob: (next) => Effect.asVoid(put(next)),
+    follow: (recorded) =>
+      Effect.sync(() => {
+        remote.clear()
+        for (const one of recorded.remote) {
+          remote.set(one.remote.id, one.remote)
+          bucket.set(one.remote.id, one.bucket)
+        }
+        for (const one of recorded.listing) stage.set(placeOf(one.target), one.stage)
+        for (const one of recorded.object) preview.set(one.preview.ref.key, one.preview)
+        for (const one of recorded.report) report.set(one.job, one.item)
+        // No two recorded buckets hold the same key.
+        const row = recorded.listing.flatMap((one) => one.stage.flatMap((part) => part.row))
+        object = Array.from(new Map(row.map((one) => [one.key, one])).values())
+      }),
+    arrive: advance(ListingPhase.LOADING)
   })
   return { handler, memory }
 })
