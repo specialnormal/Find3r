@@ -24,14 +24,14 @@ blood build desktop.main --release -o "$contents/MacOS/Find3r-Edge"
 chmod 755 "$contents/MacOS/Find3r-Edge"
 
 set_icon() {
-  local icon="$work/Find3r.iconset" size
+  local icon="$work/Find3r-Edge.iconset" size
   mkdir -p "$icon"
-  sips -s format png deploy/icon.svg --out "$work/icon.png"
+  [[ -f deploy/edge-icon.png ]] || { echo "deploy/edge-icon.png not found." >&2; exit 1; }
   for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$work/icon.png" --out "$icon/icon_${size}x${size}.png"
-    sips -z "$((size * 2))" "$((size * 2))" "$work/icon.png" --out "$icon/icon_${size}x${size}@2x.png"
+    sips -z "$size" "$size" deploy/edge-icon.png --out "$icon/icon_${size}x${size}.png"
+    sips -z "$((size * 2))" "$((size * 2))" deploy/edge-icon.png --out "$icon/icon_${size}x${size}@2x.png"
   done
-  iconutil --convert icns --output "$contents/Resources/Find3r.icns" "$icon"
+  iconutil --convert icns --output "$contents/Resources/Find3r-Edge.icns" "$icon"
 }
 set_icon >/dev/null
 
@@ -44,7 +44,7 @@ cat >"$contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Find3r Edge</string>
   <key>CFBundleDisplayName</key><string>Find3r Edge</string>
   <key>CFBundleExecutable</key><string>Find3r-Edge</string>
-  <key>CFBundleIconFile</key><string>Find3r</string>
+  <key>CFBundleIconFile</key><string>Find3r-Edge</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
