@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:live": "bunx --bun vitest run --config vitest.live.config.ts",
     "frame": "bun cmd/frame.bun.ts",
+    "parity": "bun cmd/parity.bun.ts && oxfmt app/parity",
     "build:web": "bun cmd/build-web.bun.ts",
     "build:gpui": "bash deploy/gpui.sh",
     "pack:mac": "bash deploy/mac.sh",
@@ -19,6 +20,7 @@
     "smoke": "bash deploy/smoke.sh",
     "smoke:page": "bash deploy/page.sh",
     "smoke:gpui": "bash deploy/drive.sh",
+    "check:parity": "bun cmd/parity-check.bun.ts",
     "check:large": "bash deploy/large.sh",
     "check:live": "bash deploy/live.sh"
   },
