@@ -10,6 +10,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
+/// Said in the same words by both apps.
+const LOST: &str = "The selection changed during the drag. Nothing was moved or copied.";
+
 /// What a drag of rows carries for GPUI. The finder knows the rest.
 pub struct Load;
 
@@ -79,14 +82,14 @@ impl Finder {
         let Some((carry, target)) = self.carry.take().zip(Location::of(to)) else {
             return;
         };
-        if verb.is_some() && !self.ready(cx) {
-            return;
-        }
-        let same = carry.over.as_ref() == Some(to) && self.source().as_ref() == Some(&carry.source);
-        if verb.is_some() && !same {
-            self.note = Some(CHANGED.into());
-            cx.notify();
-            return;
+        if verb.is_some() {
+            let held = self.settled() && self.source().as_ref() == Some(&carry.source);
+            if !held || carry.over.as_ref() != Some(to) {
+                self.note = Some(if held { CHANGED } else { LOST }.into());
+                cx.notify();
+                return;
+            }
+            self.intend();
         }
         let source = carry.source;
         match verb {

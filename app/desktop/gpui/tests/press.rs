@@ -207,7 +207,10 @@ fn letting_go_of_rows_that_are_not_selected_any_more_does_nothing(cx: &mut TestA
     up(&mut stage, to, 1);
     stage.steer("Echo", Value::Null);
     let note = stage.read(|finder| finder.note.clone()).unwrap();
-    assert!(note.starts_with("The listing changed"), "{note}");
+    assert_eq!(
+        note,
+        "The selection changed during the drag. Nothing was moved or copied."
+    );
     assert!(stage.read(|finder| finder.sheet.is_none()));
 }
 
@@ -376,4 +379,21 @@ fn a_row_hidden_by_a_filter_is_never_deleted(cx: &mut TestAppContext) {
     stage.steer("Echo", Value::Null);
     stage.key("cmd-backspace");
     assert!(stage.read(|finder| finder.sheet.is_none() && finder.selection.is_empty()));
+}
+
+#[gpui::test]
+fn letting_go_of_rows_nobody_has_checked_says_the_same(cx: &mut TestAppContext) {
+    let mut stage = stage(cx, ViewMode::List, &["n/1", "z.txt"]);
+    let none = Modifiers::default();
+    let (from, to) = (row(&mut stage, "z.txt"), row(&mut stage, "n"));
+    down(&mut stage, from, 1);
+    let near = from + point(px(8.), px(2.));
+    stage.cx.simulate_mouse_move(near, MouseButton::Left, none);
+    stage.cx.simulate_mouse_move(to, MouseButton::Left, none);
+    stage.steer("Stall", json!("ListingCheck"));
+    refresh(&mut stage, &["n", "z.txt"]);
+    up(&mut stage, to, 1);
+    let note = stage.read(|finder| finder.note.clone()).unwrap();
+    assert!(note.starts_with("The selection changed"), "{note}");
+    assert!(stage.read(|finder| finder.sheet.is_none()));
 }
