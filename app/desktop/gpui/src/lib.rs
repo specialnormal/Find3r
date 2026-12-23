@@ -3,6 +3,7 @@
 pub mod action;
 pub mod asset;
 pub mod client;
+pub mod column;
 pub mod contract;
 #[cfg(feature = "drive")]
 pub mod drive;

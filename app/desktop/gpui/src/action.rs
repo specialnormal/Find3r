@@ -16,6 +16,8 @@ actions!(
         Reload,
         ListView,
         IconView,
+        ColumnView,
+        Sidebar,
         Find,
         Leave,
         Rename,
@@ -68,7 +70,7 @@ pub fn bind(cx: &mut App) {
     key! {
         WINDOW {
             "cmd-[" => Back, "cmd-]" => Forward, "cmd-r" => Reload, "cmd-1" => IconView,
-            "cmd-2" => ListView, "cmd-f" => Find, "cmd-shift-n" => NewFolder, "cmd-i" => Info,
+            "cmd-2" => ListView, "cmd-3" => ColumnView, "cmd-alt-s" => Sidebar, "cmd-f" => Find, "cmd-shift-n" => NewFolder, "cmd-i" => Info,
             "cmd-u" => Upload, "cmd-alt-j" => JobPanel, "escape" => Leave,
         }
         CONTENT {
@@ -134,7 +136,9 @@ pub fn menu(cx: &mut App) {
             vec![
                 MenuItem::action("as Icons", IconView),
                 MenuItem::action("as List", ListView),
+                MenuItem::action("as Columns", ColumnView),
                 MenuItem::separator(),
+                MenuItem::action("Show or Hide Sidebar", Sidebar),
                 MenuItem::action("Reload", Reload),
                 MenuItem::action("Show or Hide Jobs", JobPanel),
             ],

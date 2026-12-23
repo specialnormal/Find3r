@@ -37,6 +37,28 @@ impl Place {
             self.folder(parent(&self.prefix))
         })
     }
+    /// Every place from the remote down to here, as columns show them.
+    pub fn chain(&self) -> Vec<Self> {
+        let mut chain: Vec<_> = std::iter::successors(Some(self.clone()), Self::parent).collect();
+        chain.reverse();
+        chain
+    }
+    /// The key of the row that leads here, in the place above.
+    pub fn door(&self) -> Option<String> {
+        let bucket = self.bucket.as_ref()?;
+        Some(if self.prefix.is_empty() {
+            format!("{bucket}/")
+        } else {
+            self.prefix.clone()
+        })
+    }
+    /// The place behind a folder's or a bucket's row.
+    pub fn inside(&self, key: &str) -> Self {
+        match self.bucket {
+            Some(_) => self.folder(key),
+            None => Self::bucket(&self.remote, key.strip_suffix('/').unwrap_or(key)),
+        }
+    }
     /// The bucket, then each folder down to here.
     pub fn trail(&self) -> Vec<(String, Self)> {
         let Some(bucket) = &self.bucket else {
@@ -115,6 +137,29 @@ mod test {
         assert_eq!(root, Place::bucket("r", "photo"));
         assert_eq!(root.parent(), Some(Place::remote("r")));
         assert_eq!(Place::remote("r").parent(), None);
+    }
+
+    #[test]
+    fn the_columns_of_a_place_lead_from_the_remote_through_each_door() {
+        let deep = Place::bucket("r", "photo").folder("2026/may/");
+        let chain = deep.chain();
+        assert_eq!(
+            chain,
+            [
+                Place::remote("r"),
+                Place::bucket("r", "photo"),
+                Place::bucket("r", "photo").folder("2026/"),
+                deep.clone(),
+            ]
+        );
+        let door: Vec<_> = chain.iter().map(Place::door).collect();
+        assert_eq!(
+            door,
+            [None, Some("photo/"), Some("2026/"), Some("2026/may/")]
+                .map(|key| key.map(String::from))
+        );
+        assert_eq!(chain[0].inside("photo/"), chain[1]);
+        assert_eq!(chain[2].inside("2026/may/"), deep);
     }
 
     #[test]

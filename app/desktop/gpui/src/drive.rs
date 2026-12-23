@@ -5,11 +5,12 @@ use crate::{
     contract::{Job, JobState, PRESET, Remote},
     finder::Finder,
     mac,
+    pane::Pane,
     state::{job, place::Place},
-    view::sheet::Sheet,
+    view::{sheet::Sheet, tone},
 };
 use gpui::{prelude::*, *};
-use gpui_component::Root;
+use gpui_component::{Root, Theme, ThemeMode};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -216,6 +217,36 @@ impl Stage<'_> {
                 Ok(())
             }
             ["shot", path] => self.shot(path).await,
+            ["size", wide, high] => {
+                let read = |text: &str| text.parse::<f32>().map_err(|_| "a bad size");
+                let size = size(px(read(wide)?), px(read(high)?));
+                self.send(|window, _| window.resize(size))
+            }
+            ["look", look] => {
+                let mode = if *look == "dark" { ThemeMode::Dark } else { ThemeMode::Light };
+                self.send(|window, cx| {
+                    Theme::change(mode, Some(window), cx);
+                    tone::apply(cx);
+                    window.refresh();
+                })
+            }
+            // Every column has its rows, or a reason for having none.
+            ["still"] => {
+                self.until(|finder| {
+                    let still = |pane: &Pane| {
+                        let held = pane.listing.count() == 0 || pane.listing.row(0).is_some();
+                        !pane.opening && held
+                    };
+                    finder.pane.iter().all(still)
+                })
+                .await
+            }
+            // Only the scripted helper understands these.
+            ["steer", tag, payload] => {
+                let payload = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+                let call = self.act(|finder, _, _| finder.client.service().call(tag, payload))?;
+                call.await.map(drop).map_err(|failure| format!("{failure:?}"))
+            }
             _ => Err("unknown command or argument".into()),
         }
     }

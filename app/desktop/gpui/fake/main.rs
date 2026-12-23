@@ -76,6 +76,11 @@ impl Helper {
                 self.advance(id);
             }
             "Sent" => succeed(id, json!(self.sent)),
+            "Watched" => {
+                let watch = self.open.values();
+                let count = watch.filter(|open| matches!(open.flow, Flow::Watch(_)));
+                succeed(id, json!(count.count()))
+            }
             "Interrupted" => succeed(id, json!(self.interrupted)),
             "Fail" => fail(id, json!({"_tag":"Fail","error":payload})),
             "Die" => fail(id, json!({"_tag":"Die","defect":"boom"})),

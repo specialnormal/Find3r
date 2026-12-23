@@ -1,4 +1,5 @@
 //! Drawing. Each file adds one part of the window to `Finder`.
+pub mod column;
 pub mod content;
 pub mod form;
 pub mod look;
@@ -35,14 +36,15 @@ impl Render for Finder {
         if window.window_title() != title {
             window.set_window_title(&title);
         }
-        let mut room = window.viewport_size().width - sidebar::WIDTH;
+        let whole =
+            window.viewport_size().width - if self.sidebar { sidebar::WIDTH } else { px(0.) };
+        let mut room = whole;
         if self.inspecting {
             room -= panel::INFO;
         }
         if self.panel {
             room -= panel::JOB;
         }
-        let whole = window.viewport_size().width - sidebar::WIDTH;
         let context = if self.busy() {
             action::BUSY
         } else {
@@ -115,6 +117,8 @@ impl Render for Finder {
             Reload => |this, window, cx| this.reload(cx),
             ListView => |this, window, cx| this.set_mode(Mode::List, cx),
             IconView => |this, window, cx| this.set_mode(Mode::Icon, cx),
+            ColumnView => |this, window, cx| this.set_mode(Mode::Column, cx),
+            Sidebar => |this, window, cx| this.toggle_sidebar(cx),
             Find => |this, window, cx| this.find(window, cx),
             Rename => |this, window, cx| this.start_rename(window, cx),
             QuickLook => |this, window, cx| this.toggle_look(cx),
@@ -142,7 +146,8 @@ impl Render for Finder {
             PageDown => |this, window, cx| this.step(Step::PageDown, false, cx),
             JobPanel => |this, window, cx| { this.panel = !this.panel; cx.notify() },
         );
-        root.child(self.view_sidebar(window, tone, cx))
+        let side = self.sidebar.then(|| self.view_sidebar(window, tone, cx));
+        root.children(side)
             .child(main)
             .children(self.view_look(window, tone, cx))
             .children(self.view_form(tone, cx))

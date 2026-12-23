@@ -39,6 +39,8 @@ struct Listing {
     arrangement: Value,
     sent: u64,
     change: u64,
+    /// No room for more rows, until another listing closes.
+    crowded: bool,
 }
 
 struct Work {
@@ -56,6 +58,9 @@ pub struct Demo {
     work: Vec<Work>,
     /// Every answer to a conflict, for tests.
     answer: Vec<Value>,
+    /// Every folder opened, and those that cannot be, for tests.
+    opened: Vec<Value>,
+    refused: Vec<Value>,
     change: u64,
     next: u64,
 }
@@ -105,6 +110,8 @@ impl Demo {
             manifest: HashMap::new(),
             work: Vec::new(),
             answer: Vec::new(),
+            opened: Vec::new(),
+            refused: Vec::new(),
             change: 1,
             next: 0,
         };
@@ -193,6 +200,7 @@ impl Demo {
             arrangement,
             sent: 0,
             change: 1,
+            crowded: false,
         };
         listing.arrange();
         let value = listing.value(&id);
@@ -389,12 +397,36 @@ impl Demo {
                 }
             }
         }
+        self.reload();
         let job = &mut self.work[at].job;
         job["state"] = json!("succeeded");
         job["doneCount"] = job["count"].clone();
         job["doneSize"] = job["size"].clone();
         job["current"] = Value::Null;
         job["action"] = json!(["dismiss"]);
+    }
+
+    /// After a change of its own, the helper reads every folder on screen again.
+    fn reload(&mut self) {
+        let id: Vec<_> = self.listing.keys().cloned().collect();
+        for id in id {
+            let Some((bucket, prefix)) = self
+                .listing
+                .get(&id)
+                .map(|listing| (listing.bucket.clone(), listing.prefix.clone()))
+            else {
+                continue;
+            };
+            let source = self.read(&bucket, &prefix);
+            if let Some(listing) = self.listing.get_mut(&id)
+                && listing.complete()
+                && listing.source != source
+            {
+                listing.loaded = source.len();
+                listing.source = source;
+                listing.arrange();
+            }
+        }
     }
 
     /// Work that happens by itself.
@@ -537,6 +569,13 @@ impl Demo {
                 now(json!({"bucket":bucket,"pinned":false}))
             }
             "ListingOpen" => {
+                let prefix = payload["target"]["location"]["prefix"].clone();
+                self.opened.push(prefix.clone());
+                if self.refused.contains(&prefix) {
+                    return Some(Answer::Fail(
+                        json!({"_tag":"ProviderError","reason":"unreachable","detail":"","status":null}),
+                    ));
+                }
                 let value = self.open(
                     &payload["target"]["location"],
                     payload["arrangement"].clone(),
@@ -545,6 +584,10 @@ impl Demo {
             }
             "ListingClose" => {
                 self.listing.remove(&id);
+                for listing in self.listing.values_mut().filter(|listing| listing.crowded) {
+                    listing.crowded = false;
+                    listing.change += 1;
+                }
                 now(Value::Null)
             }
             "ListingWatch" => {
@@ -676,10 +719,32 @@ impl Demo {
             }
             // Controls for tests: someone else changes the bucket, or a job asks again.
             "Put" => {
-                self.object
-                    .insert(("photo".into(), text(&payload)), (5, 1_795_000_000_000));
+                let key = match payload.as_array() {
+                    Some(key) => key.iter().map(text).collect(),
+                    None => vec![text(&payload)],
+                };
+                for key in key {
+                    self.object
+                        .insert(("photo".into(), key), (5, 1_795_000_000_000));
+                }
                 now(Value::Null)
             }
+            "Refuse" => {
+                self.refused = payload.as_array().cloned().unwrap_or_default();
+                now(Value::Null)
+            }
+            "Expire" => {
+                self.listing.remove(&text(&payload));
+                now(Value::Null)
+            }
+            "Crowd" => {
+                let listing = self.listing.get_mut(&text(&payload))?;
+                listing.crowded = true;
+                listing.change += 1;
+                now(Value::Null)
+            }
+            "Opened" => now(json!(std::mem::take(&mut self.opened))),
+            "Live" => now(json!(self.listing.len())),
             "Drop" => {
                 self.object.remove(&("photo".into(), text(&payload)));
                 now(Value::Null)
@@ -735,7 +800,7 @@ impl Listing {
         self.loaded == self.source.len()
     }
     fn load(&mut self) {
-        if self.complete() || self.loaded >= self.limit {
+        if self.complete() || self.crowded || self.loaded >= self.limit {
             return;
         }
         self.loaded = (self.loaded + STEP).min(self.source.len()).min(self.limit);
@@ -794,7 +859,9 @@ impl Listing {
         self.change += 1;
     }
     fn value(&self, id: &str) -> Value {
-        let phase = if self.complete() {
+        let phase = if self.crowded {
+            "crowded"
+        } else if self.complete() {
             "complete"
         } else if self.loaded >= self.limit {
             "paused"

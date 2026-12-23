@@ -43,16 +43,27 @@ impl Finder {
         let title = widget::fitted(
             &self.title(),
             px(15.),
-            (room - px(430.)).max(px(60.)),
+            (room - px(536.) - if self.sidebar { px(0.) } else { px(72.) }).max(px(48.)),
             window,
         );
         let active = self.board.active();
         handle(row().h(BAR).w_full().flex_none())
-            .px(px(12.))
+            // Without the sidebar, the traffic lights are here.
+            .pl(if self.sidebar { px(12.) } else { px(84.) })
+            .pr(px(12.))
             .gap(px(10.))
             .bg(tone.bar)
             .border_b_1()
             .border_color(tone.line)
+            .child(tool(
+                "sidebar",
+                "sidebar",
+                "Show or Hide Sidebar (⌥⌘S)",
+                true,
+                false,
+                tone,
+                cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)),
+            ))
             .child(
                 group(row())
                     .child(tool(
@@ -101,6 +112,15 @@ impl Finder {
                         self.mode == Mode::List,
                         tone,
                         cx.listener(|this, _, _, cx| this.set_mode(Mode::List, cx)),
+                    ))
+                    .child(tool(
+                        "columns",
+                        "columns",
+                        "Columns (⌘3)",
+                        true,
+                        self.mode == Mode::Column,
+                        tone,
+                        cx.listener(|this, _, _, cx| this.set_mode(Mode::Column, cx)),
                     )),
             )
             .child(
@@ -131,6 +151,15 @@ impl Finder {
                         false,
                         tone,
                         cx.listener(|this, _, _, cx| this.choose_download(cx)),
+                    ))
+                    .child(tool(
+                        "delete",
+                        "trash",
+                        "Delete… (⌘⌫)",
+                        bucket && some && !self.busy(),
+                        false,
+                        tone,
+                        cx.listener(|this, _, _, cx| this.delete(cx)),
                     ))
                     .child(tool(
                         "info",
@@ -205,12 +234,22 @@ impl Finder {
         if self.mode == mode {
             return;
         }
+        let split = [self.mode, mode].contains(&Mode::Column);
         self.mode = mode;
+        if let Some(place) = self.place().cloned().filter(|_| split) {
+            self.lay(&place, cx);
+        }
         let active = self.active();
         let pane = &mut self.pane[active];
         pane.scroll = UniformListScrollHandle::new();
         // Turned into a line once the new view knows how many icons fit across.
         pane.keep = self.selection.at(&pane.listing);
+        self.unfold(cx);
+        cx.notify();
+    }
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar = !self.sidebar;
+        self.follow = true;
         cx.notify();
     }
 

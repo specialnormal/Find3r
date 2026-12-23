@@ -539,7 +539,7 @@ impl Finder {
                     .child(label)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if matches!(&this.pane().meta, Some(meta) if meta.phase == ListingPhase::Paused) {
-                            this.more(cx)
+                            this.more(this.active(), cx)
                         } else {
                             this.reload(cx)
                         }

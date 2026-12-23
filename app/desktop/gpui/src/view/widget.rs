@@ -43,6 +43,7 @@ pub fn tool(
 ) -> Stateful<Div> {
     row()
         .id(id)
+        .debug_selector(|| id.into())
         .flex_none()
         .justify_center()
         .w(px(32.))

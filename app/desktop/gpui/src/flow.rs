@@ -3,6 +3,7 @@ use crate::{
     client::{self, Feed},
     contract::*,
     finder::Finder,
+    pane::Pane,
     state::{job, text},
     view::{
         form::{Form, Outcome},
@@ -271,8 +272,12 @@ impl Finder {
         .detach();
     }
     pub fn upload(&mut self, path: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.upload_into(self.active(), path, cx)
+    }
+    /// Uploads into the folder of one pane, which files dropped on it are meant for.
+    pub fn upload_into(&mut self, at: usize, path: Vec<PathBuf>, cx: &mut Context<Self>) {
         cx.notify();
-        let Some(target) = self.location() else {
+        let Some(target) = self.pane.get(at).and_then(Pane::location) else {
             self.note = Some("Open a bucket to upload into.".into());
             return;
         };

@@ -1,183 +1,19 @@
 //! The whole window against the scripted service: real process, real frames, real keys.
 mod common;
-use common::wait;
+use common::stage::{NAS, Stage};
 use find3r_gpui::{
     action,
-    asset::Asset,
     contract::{
         ConflictChoice, JobRequest, JobSource, JobState, ListingPhase, Location, PathRequest,
         Picked, Row, SortField, SortOrder,
     },
     finder::{Finder, Mode},
     state::{listing::Row as _, place::Place},
-    view::{look::Scene, sheet::Sheet, tone},
+    view::{look::Scene, sheet::Sheet},
 };
-use gpui::{Entity, TestAppContext, VisualTestContext, prelude::*, px, size};
-use gpui_component::Root;
+use gpui::{TestAppContext, px, size};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
-
-const NAS: &str = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11";
-
-struct Stage {
-    finder: Entity<Finder>,
-    cx: &'static mut VisualTestContext,
-}
-
-impl Stage {
-    fn open(cx: &mut TestAppContext) -> Self {
-        let _ = Asset;
-        cx.executor().allow_parking();
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            tone::apply(cx);
-            action::bind(cx);
-        });
-        let mut made = None;
-        let window = cx.add_window(|window, cx| {
-            let finder =
-                cx.new(|cx| Finder::new(env!("CARGO_BIN_EXE_find3r-fake").into(), window, cx));
-            made = Some(finder.clone());
-            Root::new(finder, window, cx)
-        });
-        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-        let mut stage = Self {
-            finder: made.unwrap(),
-            cx,
-        };
-        stage.until("the first remote's buckets", |finder| {
-            finder.pane().listing.count() == 3 && finder.pane().listing.row(0).is_some()
-        });
-        stage
-    }
-    /// The helper is another process, so replies arrive in real time.
-    #[track_caller]
-    fn until(&mut self, what: &str, done: impl Fn(&Finder) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
-        loop {
-            // Pauses before a request run on the test clock.
-            self.cx.executor().advance_clock(Duration::from_millis(200));
-            self.cx.run_until_parked();
-            if self.finder.read_with(self.cx, |finder, _| done(finder)) {
-                return;
-            }
-            if Instant::now() > end {
-                let seen = self.finder.read_with(self.cx, |finder, _| {
-                    format!(
-                        "{:?} {:?} {:?}",
-                        finder.status(),
-                        finder.note,
-                        finder.place()
-                    )
-                });
-                panic!("waited for {what}; saw {seen}");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    /// Steers the helper. Every reply it sent before this one has been applied on return.
-    fn steer(&mut self, tag: &str, payload: Value) -> Value {
-        let call = self.read(|finder| finder.client.service().call(tag, payload));
-        let reply = wait(call).unwrap();
-        self.cx.run_until_parked();
-        reply
-    }
-    /// Draws, so that rows are asked for and buttons can be pressed.
-    fn press(&mut self, name: &'static str) {
-        self.cx.run_until_parked();
-        let at = self.cx.debug_bounds(name).expect(name).center();
-        self.cx.simulate_click(at, Default::default());
-    }
-    fn job(&mut self, request: JobRequest) -> String {
-        self.finder
-            .update(self.cx, |finder, cx| finder.plan(request, cx));
-        self.begin()
-    }
-    /// Starts the plan on screen and returns its job once it waits for an answer.
-    fn begin(&mut self) -> String {
-        self.until(
-            "a plan",
-            |finder| matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.is_some()),
-        );
-        let id = self.read(|finder| match &finder.sheet {
-            Some(Sheet::Plan(plan)) => plan.id.clone(),
-            _ => unreachable!(),
-        });
-        self.finder.update(self.cx, |finder, cx| finder.confirm(cx));
-        self.asking(&id);
-        id
-    }
-    fn asking(&mut self, id: &str) {
-        let id = id.to_owned();
-        self.until("a question", move |finder| {
-            finder.sheet.is_none()
-                && finder
-                    .board
-                    .job()
-                    .iter()
-                    .any(|job| job.job_id == id && job.state == JobState::Waiting)
-        });
-    }
-    fn key(&mut self, key: &str) {
-        self.cx.simulate_keystrokes(key);
-    }
-    fn read<T>(&mut self, read: impl FnOnce(&Finder) -> T) -> T {
-        self.finder.read_with(self.cx, |finder, _| read(finder))
-    }
-    fn go(&mut self, place: Place) {
-        self.finder
-            .update(self.cx, |finder, cx| finder.go(place, cx));
-        self.until("a complete listing", |finder| {
-            finder
-                .pane()
-                .meta
-                .as_ref()
-                .is_some_and(|meta| meta.complete)
-                && finder.pane().listing.row(0).is_some()
-        });
-    }
-    fn photo(cx: &mut TestAppContext) -> Self {
-        let mut stage = Self::open(cx);
-        stage.go(Place::bucket(NAS, "photo"));
-        stage
-    }
-    /// A folder of 120,000 rows, loaded up to its pause.
-    fn go_huge(&mut self) {
-        self.finder.update(self.cx, |finder, cx| {
-            finder.go(Place::bucket(NAS, "huge"), cx)
-        });
-        self.until("the pause", |finder| {
-            finder
-                .pane()
-                .meta
-                .as_ref()
-                .is_some_and(|meta| meta.phase == ListingPhase::Paused)
-                && finder.pane().listing.row(0).is_some()
-        });
-    }
-    fn name(&mut self) -> Vec<String> {
-        self.read(|finder| {
-            (0..finder.pane().listing.count())
-                .filter_map(|index| finder.pane().listing.row(index))
-                .map(|row| row.name().to_owned())
-                .collect()
-        })
-    }
-    fn chosen(&mut self) -> Option<String> {
-        self.read(|finder| finder.selection.only().map(|row| row.name().to_owned()))
-    }
-    /// Selects by typing the start of a name.
-    fn pick(&mut self, text: &str, name: &str) {
-        self.cx.simulate_input(text);
-        let name = name.to_owned();
-        self.until("the typed name", move |finder| {
-            finder
-                .selection
-                .only()
-                .is_some_and(|row| row.name() == name)
-        });
-    }
-}
+use std::time::Duration;
 
 #[gpui::test]
 fn walks_in_and_out_of_folders_with_the_keyboard(cx: &mut TestAppContext) {
@@ -305,7 +141,9 @@ fn a_huge_folder_loads_in_windows_and_pauses(cx: &mut TestAppContext) {
             .ends_with(", more exist")
     );
 
-    stage.finder.update(stage.cx, |finder, cx| finder.more(cx));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.more(0, cx));
     stage.until("the rest", |finder| {
         finder
             .pane()
@@ -382,6 +220,58 @@ fn renames_in_place(cx: &mut TestAppContext) {
         })
     });
     assert!(!stage.name().contains(&"notes.txt".to_owned()));
+}
+
+#[gpui::test]
+fn leaving_the_name_field_keeps_the_new_name_and_escape_does_not(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.pick("notes", "notes.txt");
+    stage.key("enter cmd-a");
+    stage.cx.simulate_input("given up");
+    stage.key("escape");
+    assert!(stage.read(|finder| finder.rename.is_none() && finder.sheet.is_none()));
+
+    // Nothing is asked of the helper for a name that did not change.
+    stage.key("enter");
+    stage.press("find");
+    assert!(stage.read(|finder| finder.rename.is_none() && finder.sheet.is_none()));
+    stage.key("escape");
+
+    stage.key("enter cmd-a");
+    stage.cx.simulate_input("kept.txt");
+    // A click elsewhere, even one that shows another folder at once.
+    let away = Place::bucket(NAS, "photo").folder("2026/");
+    stage.go(away);
+    stage.until("the job", |finder| {
+        let job = finder.board.job().first();
+        job.is_some_and(|job| job.state == JobState::Succeeded)
+    });
+    stage.go(Place::bucket(NAS, "photo"));
+    let name = stage.name();
+    assert!(name.contains(&"kept.txt".to_owned()), "{name:?}");
+    assert!(!name.contains(&"notes.txt".to_owned()));
+}
+
+#[gpui::test]
+fn the_toolbar_deletes_what_is_selected_and_hides_the_sidebar(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.press("delete");
+    assert!(
+        stage.read(|finder| finder.sheet.is_none()),
+        "nothing is selected"
+    );
+    stage.pick("notes", "notes.txt");
+    stage.press("delete");
+    stage.until(
+        "the question",
+        |finder| matches!(&finder.sheet, Some(Sheet::Plan(plan)) if plan.ready.is_some()),
+    );
+    stage.key("escape");
+    stage.press("sidebar");
+    assert!(stage.read(|finder| !finder.sidebar));
+    assert_eq!(stage.chosen().as_deref(), Some("notes.txt"));
+    stage.key("cmd-alt-s");
+    assert!(stage.read(|finder| finder.sidebar));
 }
 
 #[gpui::test]

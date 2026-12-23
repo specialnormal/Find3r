@@ -1,4 +1,5 @@
 //! What the window knows, without any rendering.
+pub mod column;
 pub mod draft;
 pub mod history;
 pub mod job;

@@ -48,10 +48,11 @@ impl Finder {
         let count = self.pane().listing.count();
         let root = self.location().is_none();
         self.pane[at].across = match self.mode {
-            Mode::List => 1,
+            Mode::List | Mode::Column => 1,
             Mode::Icon => ((f32::from(room) - 16.) / CELL).max(1.) as usize,
         };
-        if let Some(index) = self.pane[at].keep.take() {
+        let split = self.mode == Mode::Column && self.place().is_some();
+        if let Some(index) = self.pane[at].keep.take_if(|_| !split) {
             self.show(at, index);
         }
         let column: Rc<[Column]> = column(room, root).into();
@@ -76,6 +77,8 @@ impl Finder {
                     cx.listener(|this, _, window, cx| this.new_remote(window, cx)),
                 ))
                 .into_any_element()
+        } else if split {
+            self.view_all_column(room, window, tone, cx)
         } else if let Some(fault) = self.pane().fault.clone() {
             message(fault)
                 .child(button(
@@ -122,9 +125,7 @@ impl Finder {
                 .into_any_element()
         };
         let focus = self.focus.clone();
-        let one = self.selection.only().is_some();
-        let some = !self.selection.is_empty();
-        let clip = self.clip.as_ref().map(|clip| clip.count);
+        let this = cx.entity();
         let context = if self.busy() {
             action::BUSY
         } else {
@@ -143,11 +144,14 @@ impl Finder {
                 cx.listener(|this, _, window, _| window.focus(&this.focus)),
             )
             // Rows stop their clicks, so this one landed on empty space.
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.select(cx, |selection, _| selection.clear());
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !split {
+                    this.select(cx, |selection, _| selection.clear());
+                }
             }))
             .on_key_down(cx.listener(Self::key))
-            .can_drop(|value, _, _| value.is::<ExternalPaths>())
+            // Each column takes its own.
+            .can_drop(move |value, _, _| !split && value.is::<ExternalPaths>())
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_2().border_color(tone.accent)
             })
@@ -157,7 +161,13 @@ impl Finder {
                 }
             }))
             .child(body)
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, _, cx| {
+                // Asked now, because the click that opens the menu may first have moved the selection.
+                let this = this.read(cx);
+                let root = this.location().is_none();
+                let one = this.selection.only().is_some();
+                let some = !this.selection.is_empty();
+                let clip = this.clip.as_ref().map(|clip| clip.count);
                 let menu = menu.action_context(focus.clone()).min_w(px(190.));
                 let menu = if some {
                     menu.menu_with_disabled("Open", Box::new(action::Open), !one)
@@ -253,7 +263,7 @@ impl Finder {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.mode {
-            Mode::List => self.view_line(index.start, column, window, tone, cx),
+            Mode::List | Mode::Column => self.view_line(index.start, column, window, tone, cx),
             Mode::Icon => row()
                 .h(px(ICON_METRIC.line))
                 .px(px(8.))
@@ -311,7 +321,7 @@ impl Finder {
         }
     }
 
-    fn rename_field(&self, row: &Row, tone: Tone) -> Option<Div> {
+    pub(super) fn rename_field(&self, row: &Row, tone: Tone) -> Option<Div> {
         let rename = self
             .rename
             .as_ref()
@@ -411,11 +421,11 @@ impl Finder {
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.click(index, event, cx)
+                this.click(this.active(), index, event, cx)
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, cx| this.point(index, cx)),
+                cx.listener(move |this, _, _, cx| this.point(this.active(), index, cx)),
             )
             .into_any_element()
     }
@@ -471,11 +481,11 @@ impl Finder {
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            this.click(index, event, cx)
+            this.click(this.active(), index, event, cx)
         }))
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |this, _, _, cx| this.point(index, cx)),
+            cx.listener(move |this, _, _, cx| this.point(this.active(), index, cx)),
         )
         .into_any_element()
     }
