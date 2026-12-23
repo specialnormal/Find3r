@@ -41,8 +41,12 @@ const seed = (key: string, size: number, contentType?: string, contentEncoding?:
 }
 const ref = (key: string) => ({ remoteId, bucket, key: ObjectKey.make(key) })
 const describe = (key: string) => Effect.flatMap(PreviewUsecase, (preview) => preview.describe(ref(key)))
-const fetch = (key: string, bound: PreviewBound = PreviewBound.NONE) =>
-  Effect.flatMap(PreviewUsecase, (preview) => preview.fetch({ ...ref(key), bound }))
+const fetch = Effect.fnUntraced(function* (key: string, bound: PreviewBound = PreviewBound.NONE) {
+  const preview = yield* PreviewUsecase
+  if (bound === PreviewBound.NONE) return yield* preview.fetch({ ...ref(key), bound })
+  const { version } = yield* preview.describe(ref(key))
+  return yield* preview.fetch({ ...ref(key), bound, version })
+})
 const reads = Effect.flatMap(S3Memory, (memory) =>
   Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "getObject").length)
 )
@@ -118,6 +122,37 @@ it.effect("reads no byte more than the bound, also from a server that ignores ra
     expect(yield* disk.byte((yield* fetch("big.png", PreviewBound.LOOK)).path)).toHaveLength(
       PreviewLimit.AUTOMATIC_IMAGE_BYTE + 1
     )
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("copies nothing of an object that is not the one that was shown", () =>
+  Effect.gen(function* () {
+    const preview = yield* PreviewUsecase
+    yield* seed("a.bin", 12, "text/plain")
+    const { version } = yield* describe("a.bin")
+    const look = { ...ref("a.bin"), bound: PreviewBound.LOOK }
+    expect(yield* Effect.flip(preview.fetch(look))).toMatchObject({ _tag: "ObjectChanged" })
+    // A long video in its place, and then the same bytes with another type, which keep their ETag.
+    for (const size of [5_000_000, 12]) {
+      yield* seed("a.bin", size, "video/mp4")
+      expect(yield* Effect.flip(preview.fetch({ ...look, version }))).toMatchObject({ _tag: "ObjectChanged" })
+    }
+    expect(yield* reads).toBe(0)
+    yield* fetch("a.bin", PreviewBound.LOOK)
+    expect(yield* reads).toBe(1)
+    // Replaced after it was looked at and before it was read.
+    const memory = yield* S3Memory
+    yield* seed("b.bin", 12, "text/plain")
+    const other = yield* describe("b.bin")
+    yield* memory.before(
+      "getObject",
+      memory.seed(endpoint, bucket, [
+        { key: ObjectKey.make("b.bin"), size: 5_000_000, header: { metadata: {}, contentType: "video/mp4" } }
+      ])
+    )
+    expect(
+      yield* Effect.flip(preview.fetch({ ...ref("b.bin"), bound: PreviewBound.LOOK, version: other.version }))
+    ).toMatchObject({ _tag: "ObjectChanged" })
   }).pipe(Effect.provide(layer))
 )
 

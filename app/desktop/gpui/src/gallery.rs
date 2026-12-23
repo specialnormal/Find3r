@@ -95,7 +95,9 @@ impl Finder {
                         }
                     });
                 }
-                let file = client.fetch(&object, PreviewBound::Gallery).await?;
+                let file = client
+                    .fetch_shown(&object, &preview, PreviewBound::Gallery)
+                    .await?;
                 let path = PathBuf::from(file.path);
                 let read = cx.background_executor();
                 if preview.kind == PreviewKind::Image {

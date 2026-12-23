@@ -57,13 +57,14 @@ export class PreviewBodyQuery extends Query.Service<PreviewBodyQuery>()("find3r/
       const content = yield* Content
       const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
       return ({ bound, preview }) => {
-        const { kind, ref, size } = preview
+        const { kind, ref, size, version } = preview
         const url = content.objectUrl({
           remote: ref.remoteId,
           bucket: ref.bucket,
           key: ref.key,
           mode: ContentMode.INLINE,
-          bound
+          bound,
+          version
         })
         const unreadable = Effect.mapError(() => new PreviewUnreadable())
         if (kind === PreviewKind.TEXT) {

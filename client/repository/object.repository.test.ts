@@ -34,7 +34,8 @@ const preview = (kind: PreviewKind, previewSize = 5, size = 5): Preview => ({
   contentType: "text/plain",
   size,
   previewSize,
-  automatic: false
+  automatic: false,
+  version: '"v1" 5'
 })
 const first = (one: Preview, bound: PreviewBound = PreviewBound.LOOK, status?: number) =>
   Effect.gen(function* () {
@@ -55,6 +56,8 @@ it.effect("asks for no more of a text than the bound allows", () =>
     expect(yield* first(preview(PreviewKind.TEXT))).toMatchObject({ _tag: "Text", text })
     yield* first(preview(PreviewKind.TEXT), PreviewBound.GALLERY)
     expect(seen.map(({ url }) => new URL(url, "http://x").searchParams.get("bound"))).toEqual(["look", "gallery"])
+    // The server refuses to answer about another object than the one described.
+    expect(seen.map(({ url }) => new URL(url, "http://x").searchParams.get("version"))).toEqual(['"v1" 5', '"v1" 5'])
     // There is nothing to read of an empty object.
     expect(yield* first(preview(PreviewKind.TEXT, 0, 0))).toMatchObject({ text: "" })
     expect(seen).toHaveLength(2)

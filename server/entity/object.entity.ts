@@ -28,6 +28,9 @@ export const IsVersion = (left: Version, right: Version): boolean =>
     ? left.modifiedEpoch === right.modifiedEpoch
     : second(left.modifiedEpoch) === second(right.modifiedEpoch))
 
+/** A version as text, for a client to send back. Two of them are equal exactly when `IsVersion` holds. */
+export const VersionText = ({ etag, modifiedEpoch, size }: ObjectEntry) => `${etag} ${size} ${second(modifiedEpoch)}`
+
 /** What a listing says about an object. */
 export interface ObjectEntry {
   readonly key: ObjectKey

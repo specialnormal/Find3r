@@ -431,8 +431,14 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
     HttpClient.HttpClient,
     HttpClient.make((request, url) =>
       Effect.sync(() => {
-        const text = world.object.find(({ key }) => key === url.searchParams.get("key"))?.text
-        const answer = text === undefined ? new Response(null, { status: 404 }) : new Response(text)
+        const found = world.object.find(({ key }) => key === url.searchParams.get("key"))
+        const shown = found?.preview.version === url.searchParams.get("version")
+        const answer =
+          found?.text === undefined
+            ? new Response(null, { status: 404 })
+            : shown
+              ? new Response(found.text)
+              : new Response(null, { status: 409 })
         return HttpClientResponse.fromWeb(request, answer)
       })
     )

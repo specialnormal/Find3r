@@ -1,10 +1,9 @@
 import { Context, Effect, Layer, Redacted } from "effect"
 
-import { HttpRoute } from "@/shared/config/transfer.config"
 import { LoginRefused, SessionExpired } from "@/shared/dto/error.dto"
 import type { UploadId } from "@/shared/dto/upload.dto"
 
-import { Content, ContentError, ContentReason } from "./content.adapter"
+import { Content, ContentError, ContentReason, ObjectUrl } from "./content.adapter"
 
 export interface ContentMemoryInterface {
   /** Bytes received so far, keyed by `<upload id>/<part>`. */
@@ -45,8 +44,7 @@ export const ContentMemoryFrom = (password?: string) =>
             const buffer = yield* Effect.promise(() => body.arrayBuffer())
             part.set(name(uploadId, number), new Uint8Array(buffer))
           }),
-        objectUrl: ({ bound, bucket, key, mode, remote }) =>
-          `${HttpRoute.OBJECT}?${new URLSearchParams({ remote, bucket, key, mode, bound })}`
+        objectUrl: ObjectUrl
       })
       const memory = ContentMemory.of({
         part: Effect.sync(() => new Map(part)),
