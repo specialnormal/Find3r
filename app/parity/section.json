@@ -1,71 +1,11 @@
 {
   "vector": [
-    {
-      "name": "list: no rows",
-      "view": "list",
-      "lane": 1,
-      "rowCount": 0,
-      "group": [],
-      "line": 0,
-      "header": [],
-      "cell": [],
-      "visible": []
-    },
-    {
-      "name": "icon: no rows, 1 in a line",
-      "view": "icon",
-      "lane": 1,
-      "rowCount": 0,
-      "group": [],
-      "line": 0,
-      "header": [],
-      "cell": [],
-      "visible": []
-    },
-    {
-      "name": "icon: no rows, 3 in a line",
-      "view": "icon",
-      "lane": 3,
-      "rowCount": 0,
-      "group": [],
-      "line": 0,
-      "header": [],
-      "cell": [],
-      "visible": []
-    },
-    {
-      "name": "icon: no rows, 4 in a line",
-      "view": "icon",
-      "lane": 4,
-      "rowCount": 0,
-      "group": [],
-      "line": 0,
-      "header": [],
-      "cell": [],
-      "visible": []
-    },
-    {
-      "name": "icon: no rows, 7 in a line",
-      "view": "icon",
-      "lane": 7,
-      "rowCount": 0,
-      "group": [],
-      "line": 0,
-      "header": [],
-      "cell": [],
-      "visible": []
-    },
-    {
-      "name": "gallery: no rows",
-      "view": "gallery",
-      "lane": null,
-      "rowCount": 0,
-      "group": [],
-      "line": 0,
-      "header": [],
-      "cell": [],
-      "visible": []
-    },
+    {"name":"list: no rows","view":"list","lane":1,"rowCount":0,"group":[],"line":0,"header":[],"cell":[],"visible":[]},
+    {"name":"icon: no rows, 1 in a line","view":"icon","lane":1,"rowCount":0,"group":[],"line":0,"header":[],"cell":[],"visible":[]},
+    {"name":"icon: no rows, 3 in a line","view":"icon","lane":3,"rowCount":0,"group":[],"line":0,"header":[],"cell":[],"visible":[]},
+    {"name":"icon: no rows, 4 in a line","view":"icon","lane":4,"rowCount":0,"group":[],"line":0,"header":[],"cell":[],"visible":[]},
+    {"name":"icon: no rows, 7 in a line","view":"icon","lane":7,"rowCount":0,"group":[],"line":0,"header":[],"cell":[],"visible":[]},
+    {"name":"gallery: no rows","view":"gallery","lane":null,"rowCount":0,"group":[],"line":0,"header":[],"cell":[],"visible":[]},
     {
       "name": "list: without groups",
       "view": "list",
@@ -75,82 +15,19 @@
       "line": 11,
       "header": [],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 2,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 4,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 5,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 6,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 9,
-          "column": 0
-        },
-        {
-          "offset": 10,
-          "line": 10,
-          "column": 0
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":1,"column":0},
+        {"offset":2,"line":2,"column":0},
+        {"offset":3,"line":3,"column":0},
+        {"offset":4,"line":4,"column":0},
+        {"offset":5,"line":5,"column":0},
+        {"offset":6,"line":6,"column":0},
+        {"offset":7,"line":7,"column":0},
+        {"offset":8,"line":8,"column":0},
+        {"offset":9,"line":9,"column":0},
+        {"offset":10,"line":10,"column":0}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 3
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 2,
-          "end": 5
-        },
-        {
-          "first": 5,
-          "last": 14,
-          "start": 5,
-          "end": 11
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":3},{"first":2,"last":4,"start":2,"end":5},{"first":5,"last":14,"start":5,"end":11}]
     },
     {
       "name": "icon: without groups, 1 in a line",
@@ -161,82 +38,19 @@
       "line": 11,
       "header": [],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 2,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 4,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 5,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 6,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 9,
-          "column": 0
-        },
-        {
-          "offset": 10,
-          "line": 10,
-          "column": 0
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":1,"column":0},
+        {"offset":2,"line":2,"column":0},
+        {"offset":3,"line":3,"column":0},
+        {"offset":4,"line":4,"column":0},
+        {"offset":5,"line":5,"column":0},
+        {"offset":6,"line":6,"column":0},
+        {"offset":7,"line":7,"column":0},
+        {"offset":8,"line":8,"column":0},
+        {"offset":9,"line":9,"column":0},
+        {"offset":10,"line":10,"column":0}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 3
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 2,
-          "end": 5
-        },
-        {
-          "first": 5,
-          "last": 14,
-          "start": 5,
-          "end": 11
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":3},{"first":2,"last":4,"start":2,"end":5},{"first":5,"last":14,"start":5,"end":11}]
     },
     {
       "name": "icon: without groups, 3 in a line",
@@ -247,82 +61,19 @@
       "line": 4,
       "header": [],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 0,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 0,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 4,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 5,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 6,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 2,
-          "column": 1
-        },
-        {
-          "offset": 8,
-          "line": 2,
-          "column": 2
-        },
-        {
-          "offset": 9,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 10,
-          "line": 3,
-          "column": 1
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":0,"column":1},
+        {"offset":2,"line":0,"column":2},
+        {"offset":3,"line":1,"column":0},
+        {"offset":4,"line":1,"column":1},
+        {"offset":5,"line":1,"column":2},
+        {"offset":6,"line":2,"column":0},
+        {"offset":7,"line":2,"column":1},
+        {"offset":8,"line":2,"column":2},
+        {"offset":9,"line":3,"column":0},
+        {"offset":10,"line":3,"column":1}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 9
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 6,
-          "end": 11
-        },
-        {
-          "first": 2,
-          "last": 11,
-          "start": 6,
-          "end": 11
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":9},{"first":2,"last":4,"start":6,"end":11},{"first":2,"last":11,"start":6,"end":11}]
     },
     {
       "name": "icon: without groups, 4 in a line",
@@ -333,82 +84,19 @@
       "line": 3,
       "header": [],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 0,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 0,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 0,
-          "column": 3
-        },
-        {
-          "offset": 4,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 5,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 6,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 7,
-          "line": 1,
-          "column": 3
-        },
-        {
-          "offset": 8,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 2,
-          "column": 1
-        },
-        {
-          "offset": 10,
-          "line": 2,
-          "column": 2
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":0,"column":1},
+        {"offset":2,"line":0,"column":2},
+        {"offset":3,"line":0,"column":3},
+        {"offset":4,"line":1,"column":0},
+        {"offset":5,"line":1,"column":1},
+        {"offset":6,"line":1,"column":2},
+        {"offset":7,"line":1,"column":3},
+        {"offset":8,"line":2,"column":0},
+        {"offset":9,"line":2,"column":1},
+        {"offset":10,"line":2,"column":2}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 11
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 8,
-          "end": 11
-        },
-        {
-          "first": 1,
-          "last": 10,
-          "start": 4,
-          "end": 11
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":11},{"first":2,"last":4,"start":8,"end":11},{"first":1,"last":10,"start":4,"end":11}]
     },
     {
       "name": "icon: without groups, 7 in a line",
@@ -419,76 +107,19 @@
       "line": 2,
       "header": [],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 0,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 0,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 0,
-          "column": 3
-        },
-        {
-          "offset": 4,
-          "line": 0,
-          "column": 4
-        },
-        {
-          "offset": 5,
-          "line": 0,
-          "column": 5
-        },
-        {
-          "offset": 6,
-          "line": 0,
-          "column": 6
-        },
-        {
-          "offset": 7,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 9,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 10,
-          "line": 1,
-          "column": 3
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":0,"column":1},
+        {"offset":2,"line":0,"column":2},
+        {"offset":3,"line":0,"column":3},
+        {"offset":4,"line":0,"column":4},
+        {"offset":5,"line":0,"column":5},
+        {"offset":6,"line":0,"column":6},
+        {"offset":7,"line":1,"column":0},
+        {"offset":8,"line":1,"column":1},
+        {"offset":9,"line":1,"column":2},
+        {"offset":10,"line":1,"column":3}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 11
-        },
-        {
-          "first": 1,
-          "last": 10,
-          "start": 7,
-          "end": 11
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":11},{"first":1,"last":10,"start":7,"end":11}]
     },
     {
       "name": "gallery: without groups",
@@ -499,61 +130,17 @@
       "line": 1,
       "header": [],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 0,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 0,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 0,
-          "column": 3
-        },
-        {
-          "offset": 4,
-          "line": 0,
-          "column": 4
-        },
-        {
-          "offset": 5,
-          "line": 0,
-          "column": 5
-        },
-        {
-          "offset": 6,
-          "line": 0,
-          "column": 6
-        },
-        {
-          "offset": 7,
-          "line": 0,
-          "column": 7
-        },
-        {
-          "offset": 8,
-          "line": 0,
-          "column": 8
-        },
-        {
-          "offset": 9,
-          "line": 0,
-          "column": 9
-        },
-        {
-          "offset": 10,
-          "line": 0,
-          "column": 10
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":0,"column":1},
+        {"offset":2,"line":0,"column":2},
+        {"offset":3,"line":0,"column":3},
+        {"offset":4,"line":0,"column":4},
+        {"offset":5,"line":0,"column":5},
+        {"offset":6,"line":0,"column":6},
+        {"offset":7,"line":0,"column":7},
+        {"offset":8,"line":0,"column":8},
+        {"offset":9,"line":0,"column":9},
+        {"offset":10,"line":0,"column":10}
       ],
       "visible": []
     },
@@ -562,340 +149,65 @@
       "view": "list",
       "lane": 1,
       "rowCount": 4,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 4
-        }
-      ],
+      "group": [{"label":"Folders","count":4}],
       "line": 5,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        }
-      ],
-      "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 2,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 4,
-          "column": 0
-        }
-      ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 1,
-          "end": 4
-        },
-        {
-          "first": 2,
-          "last": 11,
-          "start": 1,
-          "end": 4
-        }
-      ]
+      "header": [{"label":"Folders","line":0,"column":0}],
+      "cell": [{"offset":0,"line":1,"column":0},{"offset":1,"line":2,"column":0},{"offset":2,"line":3,"column":0},{"offset":3,"line":4,"column":0}],
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":1,"end":4},{"first":2,"last":11,"start":1,"end":4}]
     },
     {
       "name": "icon: one group, 1 in a line",
       "view": "icon",
       "lane": 1,
       "rowCount": 4,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 4
-        }
-      ],
+      "group": [{"label":"Folders","count":4}],
       "line": 5,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        }
-      ],
-      "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 2,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 4,
-          "column": 0
-        }
-      ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 1,
-          "end": 4
-        },
-        {
-          "first": 2,
-          "last": 11,
-          "start": 1,
-          "end": 4
-        }
-      ]
+      "header": [{"label":"Folders","line":0,"column":0}],
+      "cell": [{"offset":0,"line":1,"column":0},{"offset":1,"line":2,"column":0},{"offset":2,"line":3,"column":0},{"offset":3,"line":4,"column":0}],
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":1,"end":4},{"first":2,"last":11,"start":1,"end":4}]
     },
     {
       "name": "icon: one group, 3 in a line",
       "view": "icon",
       "lane": 3,
       "rowCount": 4,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 4
-        }
-      ],
+      "group": [{"label":"Folders","count":4}],
       "line": 3,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        }
-      ],
-      "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 2,
-          "column": 0
-        }
-      ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 4
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 3,
-          "end": 4
-        },
-        {
-          "first": 1,
-          "last": 10,
-          "start": 0,
-          "end": 4
-        }
-      ]
+      "header": [{"label":"Folders","line":0,"column":0}],
+      "cell": [{"offset":0,"line":1,"column":0},{"offset":1,"line":1,"column":1},{"offset":2,"line":1,"column":2},{"offset":3,"line":2,"column":0}],
+      "visible": [{"first":0,"last":2,"start":0,"end":4},{"first":2,"last":4,"start":3,"end":4},{"first":1,"last":10,"start":0,"end":4}]
     },
     {
       "name": "icon: one group, 4 in a line",
       "view": "icon",
       "lane": 4,
       "rowCount": 4,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 4
-        }
-      ],
+      "group": [{"label":"Folders","count":4}],
       "line": 2,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        }
-      ],
-      "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 1,
-          "column": 3
-        }
-      ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 4
-        },
-        {
-          "first": 1,
-          "last": 10,
-          "start": 0,
-          "end": 4
-        }
-      ]
+      "header": [{"label":"Folders","line":0,"column":0}],
+      "cell": [{"offset":0,"line":1,"column":0},{"offset":1,"line":1,"column":1},{"offset":2,"line":1,"column":2},{"offset":3,"line":1,"column":3}],
+      "visible": [{"first":0,"last":2,"start":0,"end":4},{"first":1,"last":10,"start":0,"end":4}]
     },
     {
       "name": "icon: one group, 7 in a line",
       "view": "icon",
       "lane": 7,
       "rowCount": 4,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 4
-        }
-      ],
+      "group": [{"label":"Folders","count":4}],
       "line": 2,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        }
-      ],
-      "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 1,
-          "column": 3
-        }
-      ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 4
-        },
-        {
-          "first": 1,
-          "last": 10,
-          "start": 0,
-          "end": 4
-        }
-      ]
+      "header": [{"label":"Folders","line":0,"column":0}],
+      "cell": [{"offset":0,"line":1,"column":0},{"offset":1,"line":1,"column":1},{"offset":2,"line":1,"column":2},{"offset":3,"line":1,"column":3}],
+      "visible": [{"first":0,"last":2,"start":0,"end":4},{"first":1,"last":10,"start":0,"end":4}]
     },
     {
       "name": "gallery: one group",
       "view": "gallery",
       "lane": null,
       "rowCount": 4,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 4
-        }
-      ],
+      "group": [{"label":"Folders","count":4}],
       "line": 1,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        }
-      ],
-      "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 0,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 0,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 0,
-          "column": 3
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0}],
+      "cell": [{"offset":0,"line":0,"column":0},{"offset":1,"line":0,"column":1},{"offset":2,"line":0,"column":2},{"offset":3,"line":0,"column":3}],
       "visible": []
     },
     {
@@ -903,813 +215,154 @@
       "view": "list",
       "lane": 1,
       "rowCount": 14,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 2
-        },
-        {
-          "label": "Images",
-          "count": 5
-        },
-        {
-          "label": "Documents",
-          "count": 1
-        },
-        {
-          "label": "Other",
-          "count": 6
-        }
-      ],
+      "group": [{"label":"Folders","count":2},{"label":"Images","count":5},{"label":"Documents","count":1},{"label":"Other","count":6}],
       "line": 18,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 3,
-          "column": 0
-        },
-        {
-          "label": "Documents",
-          "line": 9,
-          "column": 0
-        },
-        {
-          "label": "Other",
-          "line": 11,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":3,"column":0},{"label":"Documents","line":9,"column":0},{"label":"Other","line":11,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 2,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 4,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 5,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 6,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 10,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 12,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 13,
-          "column": 0
-        },
-        {
-          "offset": 10,
-          "line": 14,
-          "column": 0
-        },
-        {
-          "offset": 11,
-          "line": 15,
-          "column": 0
-        },
-        {
-          "offset": 12,
-          "line": 16,
-          "column": 0
-        },
-        {
-          "offset": 13,
-          "line": 17,
-          "column": 0
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":2,"column":0},
+        {"offset":2,"line":4,"column":0},
+        {"offset":3,"line":5,"column":0},
+        {"offset":4,"line":6,"column":0},
+        {"offset":5,"line":7,"column":0},
+        {"offset":6,"line":8,"column":0},
+        {"offset":7,"line":10,"column":0},
+        {"offset":8,"line":12,"column":0},
+        {"offset":9,"line":13,"column":0},
+        {"offset":10,"line":14,"column":0},
+        {"offset":11,"line":15,"column":0},
+        {"offset":12,"line":16,"column":0},
+        {"offset":13,"line":17,"column":0}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 1,
-          "end": 3
-        },
-        {
-          "first": 9,
-          "last": 18,
-          "start": 7,
-          "end": 14
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":1,"end":3},{"first":9,"last":18,"start":7,"end":14}]
     },
     {
       "name": "icon: groups that end inside a line, 1 in a line",
       "view": "icon",
       "lane": 1,
       "rowCount": 14,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 2
-        },
-        {
-          "label": "Images",
-          "count": 5
-        },
-        {
-          "label": "Documents",
-          "count": 1
-        },
-        {
-          "label": "Other",
-          "count": 6
-        }
-      ],
+      "group": [{"label":"Folders","count":2},{"label":"Images","count":5},{"label":"Documents","count":1},{"label":"Other","count":6}],
       "line": 18,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 3,
-          "column": 0
-        },
-        {
-          "label": "Documents",
-          "line": 9,
-          "column": 0
-        },
-        {
-          "label": "Other",
-          "line": 11,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":3,"column":0},{"label":"Documents","line":9,"column":0},{"label":"Other","line":11,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 2,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 4,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 5,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 6,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 10,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 12,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 13,
-          "column": 0
-        },
-        {
-          "offset": 10,
-          "line": 14,
-          "column": 0
-        },
-        {
-          "offset": 11,
-          "line": 15,
-          "column": 0
-        },
-        {
-          "offset": 12,
-          "line": 16,
-          "column": 0
-        },
-        {
-          "offset": 13,
-          "line": 17,
-          "column": 0
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":2,"column":0},
+        {"offset":2,"line":4,"column":0},
+        {"offset":3,"line":5,"column":0},
+        {"offset":4,"line":6,"column":0},
+        {"offset":5,"line":7,"column":0},
+        {"offset":6,"line":8,"column":0},
+        {"offset":7,"line":10,"column":0},
+        {"offset":8,"line":12,"column":0},
+        {"offset":9,"line":13,"column":0},
+        {"offset":10,"line":14,"column":0},
+        {"offset":11,"line":15,"column":0},
+        {"offset":12,"line":16,"column":0},
+        {"offset":13,"line":17,"column":0}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 1,
-          "end": 3
-        },
-        {
-          "first": 9,
-          "last": 18,
-          "start": 7,
-          "end": 14
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":1,"end":3},{"first":9,"last":18,"start":7,"end":14}]
     },
     {
       "name": "icon: groups that end inside a line, 3 in a line",
       "view": "icon",
       "lane": 3,
       "rowCount": 14,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 2
-        },
-        {
-          "label": "Images",
-          "count": 5
-        },
-        {
-          "label": "Documents",
-          "count": 1
-        },
-        {
-          "label": "Other",
-          "count": 6
-        }
-      ],
+      "group": [{"label":"Folders","count":2},{"label":"Images","count":5},{"label":"Documents","count":1},{"label":"Other","count":6}],
       "line": 10,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 2,
-          "column": 0
-        },
-        {
-          "label": "Documents",
-          "line": 5,
-          "column": 0
-        },
-        {
-          "label": "Other",
-          "line": 7,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":2,"column":0},{"label":"Documents","line":5,"column":0},{"label":"Other","line":7,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 3,
-          "column": 1
-        },
-        {
-          "offset": 4,
-          "line": 3,
-          "column": 2
-        },
-        {
-          "offset": 5,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 6,
-          "line": 4,
-          "column": 1
-        },
-        {
-          "offset": 7,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 8,
-          "column": 1
-        },
-        {
-          "offset": 10,
-          "line": 8,
-          "column": 2
-        },
-        {
-          "offset": 11,
-          "line": 9,
-          "column": 0
-        },
-        {
-          "offset": 12,
-          "line": 9,
-          "column": 1
-        },
-        {
-          "offset": 13,
-          "line": 9,
-          "column": 2
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2,"line":3,"column":0},
+        {"offset":3,"line":3,"column":1},
+        {"offset":4,"line":3,"column":2},
+        {"offset":5,"line":4,"column":0},
+        {"offset":6,"line":4,"column":1},
+        {"offset":7,"line":6,"column":0},
+        {"offset":8,"line":8,"column":0},
+        {"offset":9,"line":8,"column":1},
+        {"offset":10,"line":8,"column":2},
+        {"offset":11,"line":9,"column":0},
+        {"offset":12,"line":9,"column":1},
+        {"offset":13,"line":9,"column":2}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 2,
-          "end": 7
-        },
-        {
-          "first": 5,
-          "last": 14,
-          "start": 7,
-          "end": 14
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":2,"end":7},{"first":5,"last":14,"start":7,"end":14}]
     },
     {
       "name": "icon: groups that end inside a line, 4 in a line",
       "view": "icon",
       "lane": 4,
       "rowCount": 14,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 2
-        },
-        {
-          "label": "Images",
-          "count": 5
-        },
-        {
-          "label": "Documents",
-          "count": 1
-        },
-        {
-          "label": "Other",
-          "count": 6
-        }
-      ],
+      "group": [{"label":"Folders","count":2},{"label":"Images","count":5},{"label":"Documents","count":1},{"label":"Other","count":6}],
       "line": 10,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 2,
-          "column": 0
-        },
-        {
-          "label": "Documents",
-          "line": 5,
-          "column": 0
-        },
-        {
-          "label": "Other",
-          "line": 7,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":2,"column":0},{"label":"Documents","line":5,"column":0},{"label":"Other","line":7,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 3,
-          "column": 1
-        },
-        {
-          "offset": 4,
-          "line": 3,
-          "column": 2
-        },
-        {
-          "offset": 5,
-          "line": 3,
-          "column": 3
-        },
-        {
-          "offset": 6,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 8,
-          "column": 1
-        },
-        {
-          "offset": 10,
-          "line": 8,
-          "column": 2
-        },
-        {
-          "offset": 11,
-          "line": 8,
-          "column": 3
-        },
-        {
-          "offset": 12,
-          "line": 9,
-          "column": 0
-        },
-        {
-          "offset": 13,
-          "line": 9,
-          "column": 1
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2,"line":3,"column":0},
+        {"offset":3,"line":3,"column":1},
+        {"offset":4,"line":3,"column":2},
+        {"offset":5,"line":3,"column":3},
+        {"offset":6,"line":4,"column":0},
+        {"offset":7,"line":6,"column":0},
+        {"offset":8,"line":8,"column":0},
+        {"offset":9,"line":8,"column":1},
+        {"offset":10,"line":8,"column":2},
+        {"offset":11,"line":8,"column":3},
+        {"offset":12,"line":9,"column":0},
+        {"offset":13,"line":9,"column":1}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 2,
-          "end": 7
-        },
-        {
-          "first": 5,
-          "last": 14,
-          "start": 7,
-          "end": 14
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":2,"end":7},{"first":5,"last":14,"start":7,"end":14}]
     },
     {
       "name": "icon: groups that end inside a line, 7 in a line",
       "view": "icon",
       "lane": 7,
       "rowCount": 14,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 2
-        },
-        {
-          "label": "Images",
-          "count": 5
-        },
-        {
-          "label": "Documents",
-          "count": 1
-        },
-        {
-          "label": "Other",
-          "count": 6
-        }
-      ],
+      "group": [{"label":"Folders","count":2},{"label":"Images","count":5},{"label":"Documents","count":1},{"label":"Other","count":6}],
       "line": 8,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 2,
-          "column": 0
-        },
-        {
-          "label": "Documents",
-          "line": 4,
-          "column": 0
-        },
-        {
-          "label": "Other",
-          "line": 6,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":2,"column":0},{"label":"Documents","line":4,"column":0},{"label":"Other","line":6,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 3,
-          "column": 1
-        },
-        {
-          "offset": 4,
-          "line": 3,
-          "column": 2
-        },
-        {
-          "offset": 5,
-          "line": 3,
-          "column": 3
-        },
-        {
-          "offset": 6,
-          "line": 3,
-          "column": 4
-        },
-        {
-          "offset": 7,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 7,
-          "column": 1
-        },
-        {
-          "offset": 10,
-          "line": 7,
-          "column": 2
-        },
-        {
-          "offset": 11,
-          "line": 7,
-          "column": 3
-        },
-        {
-          "offset": 12,
-          "line": 7,
-          "column": 4
-        },
-        {
-          "offset": 13,
-          "line": 7,
-          "column": 5
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2,"line":3,"column":0},
+        {"offset":3,"line":3,"column":1},
+        {"offset":4,"line":3,"column":2},
+        {"offset":5,"line":3,"column":3},
+        {"offset":6,"line":3,"column":4},
+        {"offset":7,"line":5,"column":0},
+        {"offset":8,"line":7,"column":0},
+        {"offset":9,"line":7,"column":1},
+        {"offset":10,"line":7,"column":2},
+        {"offset":11,"line":7,"column":3},
+        {"offset":12,"line":7,"column":4},
+        {"offset":13,"line":7,"column":5}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 2,
-          "end": 7
-        },
-        {
-          "first": 4,
-          "last": 13,
-          "start": 7,
-          "end": 14
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":2,"end":7},{"first":4,"last":13,"start":7,"end":14}]
     },
     {
       "name": "gallery: groups that end inside a line",
       "view": "gallery",
       "lane": null,
       "rowCount": 14,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 2
-        },
-        {
-          "label": "Images",
-          "count": 5
-        },
-        {
-          "label": "Documents",
-          "count": 1
-        },
-        {
-          "label": "Other",
-          "count": 6
-        }
-      ],
+      "group": [{"label":"Folders","count":2},{"label":"Images","count":5},{"label":"Documents","count":1},{"label":"Other","count":6}],
       "line": 1,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 0,
-          "column": 2
-        },
-        {
-          "label": "Documents",
-          "line": 0,
-          "column": 7
-        },
-        {
-          "label": "Other",
-          "line": 0,
-          "column": 8
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":0,"column":2},{"label":"Documents","line":0,"column":7},{"label":"Other","line":0,"column":8}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 0,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 0,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 0,
-          "column": 3
-        },
-        {
-          "offset": 4,
-          "line": 0,
-          "column": 4
-        },
-        {
-          "offset": 5,
-          "line": 0,
-          "column": 5
-        },
-        {
-          "offset": 6,
-          "line": 0,
-          "column": 6
-        },
-        {
-          "offset": 7,
-          "line": 0,
-          "column": 7
-        },
-        {
-          "offset": 8,
-          "line": 0,
-          "column": 8
-        },
-        {
-          "offset": 9,
-          "line": 0,
-          "column": 9
-        },
-        {
-          "offset": 10,
-          "line": 0,
-          "column": 10
-        },
-        {
-          "offset": 11,
-          "line": 0,
-          "column": 11
-        },
-        {
-          "offset": 12,
-          "line": 0,
-          "column": 12
-        },
-        {
-          "offset": 13,
-          "line": 0,
-          "column": 13
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":0,"column":1},
+        {"offset":2,"line":0,"column":2},
+        {"offset":3,"line":0,"column":3},
+        {"offset":4,"line":0,"column":4},
+        {"offset":5,"line":0,"column":5},
+        {"offset":6,"line":0,"column":6},
+        {"offset":7,"line":0,"column":7},
+        {"offset":8,"line":0,"column":8},
+        {"offset":9,"line":0,"column":9},
+        {"offset":10,"line":0,"column":10},
+        {"offset":11,"line":0,"column":11},
+        {"offset":12,"line":0,"column":12},
+        {"offset":13,"line":0,"column":13}
       ],
       "visible": []
     },
@@ -1718,1005 +371,214 @@
       "view": "list",
       "lane": 1,
       "rowCount": 24,
-      "group": [
-        {
-          "label": "Today",
-          "count": 12
-        },
-        {
-          "label": "Yesterday",
-          "count": 12
-        }
-      ],
+      "group": [{"label":"Today","count":12},{"label":"Yesterday","count":12}],
       "line": 26,
-      "header": [
-        {
-          "label": "Today",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Yesterday",
-          "line": 13,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Today","line":0,"column":0},{"label":"Yesterday","line":13,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 2,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 4,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 5,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 6,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 9,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 10,
-          "column": 0
-        },
-        {
-          "offset": 10,
-          "line": 11,
-          "column": 0
-        },
-        {
-          "offset": 11,
-          "line": 12,
-          "column": 0
-        },
-        {
-          "offset": 12,
-          "line": 14,
-          "column": 0
-        },
-        {
-          "offset": 13,
-          "line": 15,
-          "column": 0
-        },
-        {
-          "offset": 14,
-          "line": 16,
-          "column": 0
-        },
-        {
-          "offset": 15,
-          "line": 17,
-          "column": 0
-        },
-        {
-          "offset": 16,
-          "line": 18,
-          "column": 0
-        },
-        {
-          "offset": 17,
-          "line": 19,
-          "column": 0
-        },
-        {
-          "offset": 18,
-          "line": 20,
-          "column": 0
-        },
-        {
-          "offset": 19,
-          "line": 21,
-          "column": 0
-        },
-        {
-          "offset": 20,
-          "line": 22,
-          "column": 0
-        },
-        {
-          "offset": 21,
-          "line": 23,
-          "column": 0
-        },
-        {
-          "offset": 22,
-          "line": 24,
-          "column": 0
-        },
-        {
-          "offset": 23,
-          "line": 25,
-          "column": 0
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":2,"column":0},
+        {"offset":2,"line":3,"column":0},
+        {"offset":3,"line":4,"column":0},
+        {"offset":4,"line":5,"column":0},
+        {"offset":5,"line":6,"column":0},
+        {"offset":6,"line":7,"column":0},
+        {"offset":7,"line":8,"column":0},
+        {"offset":8,"line":9,"column":0},
+        {"offset":9,"line":10,"column":0},
+        {"offset":10,"line":11,"column":0},
+        {"offset":11,"line":12,"column":0},
+        {"offset":12,"line":14,"column":0},
+        {"offset":13,"line":15,"column":0},
+        {"offset":14,"line":16,"column":0},
+        {"offset":15,"line":17,"column":0},
+        {"offset":16,"line":18,"column":0},
+        {"offset":17,"line":19,"column":0},
+        {"offset":18,"line":20,"column":0},
+        {"offset":19,"line":21,"column":0},
+        {"offset":20,"line":22,"column":0},
+        {"offset":21,"line":23,"column":0},
+        {"offset":22,"line":24,"column":0},
+        {"offset":23,"line":25,"column":0}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 1,
-          "end": 4
-        },
-        {
-          "first": 13,
-          "last": 22,
-          "start": 12,
-          "end": 21
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":1,"end":4},{"first":13,"last":22,"start":12,"end":21}]
     },
     {
       "name": "icon: groups that fill their lines, 1 in a line",
       "view": "icon",
       "lane": 1,
       "rowCount": 24,
-      "group": [
-        {
-          "label": "Today",
-          "count": 12
-        },
-        {
-          "label": "Yesterday",
-          "count": 12
-        }
-      ],
+      "group": [{"label":"Today","count":12},{"label":"Yesterday","count":12}],
       "line": 26,
-      "header": [
-        {
-          "label": "Today",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Yesterday",
-          "line": 13,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Today","line":0,"column":0},{"label":"Yesterday","line":13,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 2,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 3,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 4,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 5,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 6,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 9,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 10,
-          "column": 0
-        },
-        {
-          "offset": 10,
-          "line": 11,
-          "column": 0
-        },
-        {
-          "offset": 11,
-          "line": 12,
-          "column": 0
-        },
-        {
-          "offset": 12,
-          "line": 14,
-          "column": 0
-        },
-        {
-          "offset": 13,
-          "line": 15,
-          "column": 0
-        },
-        {
-          "offset": 14,
-          "line": 16,
-          "column": 0
-        },
-        {
-          "offset": 15,
-          "line": 17,
-          "column": 0
-        },
-        {
-          "offset": 16,
-          "line": 18,
-          "column": 0
-        },
-        {
-          "offset": 17,
-          "line": 19,
-          "column": 0
-        },
-        {
-          "offset": 18,
-          "line": 20,
-          "column": 0
-        },
-        {
-          "offset": 19,
-          "line": 21,
-          "column": 0
-        },
-        {
-          "offset": 20,
-          "line": 22,
-          "column": 0
-        },
-        {
-          "offset": 21,
-          "line": 23,
-          "column": 0
-        },
-        {
-          "offset": 22,
-          "line": 24,
-          "column": 0
-        },
-        {
-          "offset": 23,
-          "line": 25,
-          "column": 0
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":2,"column":0},
+        {"offset":2,"line":3,"column":0},
+        {"offset":3,"line":4,"column":0},
+        {"offset":4,"line":5,"column":0},
+        {"offset":5,"line":6,"column":0},
+        {"offset":6,"line":7,"column":0},
+        {"offset":7,"line":8,"column":0},
+        {"offset":8,"line":9,"column":0},
+        {"offset":9,"line":10,"column":0},
+        {"offset":10,"line":11,"column":0},
+        {"offset":11,"line":12,"column":0},
+        {"offset":12,"line":14,"column":0},
+        {"offset":13,"line":15,"column":0},
+        {"offset":14,"line":16,"column":0},
+        {"offset":15,"line":17,"column":0},
+        {"offset":16,"line":18,"column":0},
+        {"offset":17,"line":19,"column":0},
+        {"offset":18,"line":20,"column":0},
+        {"offset":19,"line":21,"column":0},
+        {"offset":20,"line":22,"column":0},
+        {"offset":21,"line":23,"column":0},
+        {"offset":22,"line":24,"column":0},
+        {"offset":23,"line":25,"column":0}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 1,
-          "end": 4
-        },
-        {
-          "first": 13,
-          "last": 22,
-          "start": 12,
-          "end": 21
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":1,"end":4},{"first":13,"last":22,"start":12,"end":21}]
     },
     {
       "name": "icon: groups that fill their lines, 3 in a line",
       "view": "icon",
       "lane": 3,
       "rowCount": 24,
-      "group": [
-        {
-          "label": "Today",
-          "count": 12
-        },
-        {
-          "label": "Yesterday",
-          "count": 12
-        }
-      ],
+      "group": [{"label":"Today","count":12},{"label":"Yesterday","count":12}],
       "line": 10,
-      "header": [
-        {
-          "label": "Today",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Yesterday",
-          "line": 5,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Today","line":0,"column":0},{"label":"Yesterday","line":5,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 4,
-          "line": 2,
-          "column": 1
-        },
-        {
-          "offset": 5,
-          "line": 2,
-          "column": 2
-        },
-        {
-          "offset": 6,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 7,
-          "line": 3,
-          "column": 1
-        },
-        {
-          "offset": 8,
-          "line": 3,
-          "column": 2
-        },
-        {
-          "offset": 9,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 10,
-          "line": 4,
-          "column": 1
-        },
-        {
-          "offset": 11,
-          "line": 4,
-          "column": 2
-        },
-        {
-          "offset": 12,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 13,
-          "line": 6,
-          "column": 1
-        },
-        {
-          "offset": 14,
-          "line": 6,
-          "column": 2
-        },
-        {
-          "offset": 15,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 16,
-          "line": 7,
-          "column": 1
-        },
-        {
-          "offset": 17,
-          "line": 7,
-          "column": 2
-        },
-        {
-          "offset": 18,
-          "line": 8,
-          "column": 0
-        },
-        {
-          "offset": 19,
-          "line": 8,
-          "column": 1
-        },
-        {
-          "offset": 20,
-          "line": 8,
-          "column": 2
-        },
-        {
-          "offset": 21,
-          "line": 9,
-          "column": 0
-        },
-        {
-          "offset": 22,
-          "line": 9,
-          "column": 1
-        },
-        {
-          "offset": 23,
-          "line": 9,
-          "column": 2
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2,"line":1,"column":2},
+        {"offset":3,"line":2,"column":0},
+        {"offset":4,"line":2,"column":1},
+        {"offset":5,"line":2,"column":2},
+        {"offset":6,"line":3,"column":0},
+        {"offset":7,"line":3,"column":1},
+        {"offset":8,"line":3,"column":2},
+        {"offset":9,"line":4,"column":0},
+        {"offset":10,"line":4,"column":1},
+        {"offset":11,"line":4,"column":2},
+        {"offset":12,"line":6,"column":0},
+        {"offset":13,"line":6,"column":1},
+        {"offset":14,"line":6,"column":2},
+        {"offset":15,"line":7,"column":0},
+        {"offset":16,"line":7,"column":1},
+        {"offset":17,"line":7,"column":2},
+        {"offset":18,"line":8,"column":0},
+        {"offset":19,"line":8,"column":1},
+        {"offset":20,"line":8,"column":2},
+        {"offset":21,"line":9,"column":0},
+        {"offset":22,"line":9,"column":1},
+        {"offset":23,"line":9,"column":2}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 6
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 3,
-          "end": 12
-        },
-        {
-          "first": 5,
-          "last": 14,
-          "start": 12,
-          "end": 24
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":6},{"first":2,"last":4,"start":3,"end":12},{"first":5,"last":14,"start":12,"end":24}]
     },
     {
       "name": "icon: groups that fill their lines, 4 in a line",
       "view": "icon",
       "lane": 4,
       "rowCount": 24,
-      "group": [
-        {
-          "label": "Today",
-          "count": 12
-        },
-        {
-          "label": "Yesterday",
-          "count": 12
-        }
-      ],
+      "group": [{"label":"Today","count":12},{"label":"Yesterday","count":12}],
       "line": 8,
-      "header": [
-        {
-          "label": "Today",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Yesterday",
-          "line": 4,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Today","line":0,"column":0},{"label":"Yesterday","line":4,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 1,
-          "column": 3
-        },
-        {
-          "offset": 4,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 5,
-          "line": 2,
-          "column": 1
-        },
-        {
-          "offset": 6,
-          "line": 2,
-          "column": 2
-        },
-        {
-          "offset": 7,
-          "line": 2,
-          "column": 3
-        },
-        {
-          "offset": 8,
-          "line": 3,
-          "column": 0
-        },
-        {
-          "offset": 9,
-          "line": 3,
-          "column": 1
-        },
-        {
-          "offset": 10,
-          "line": 3,
-          "column": 2
-        },
-        {
-          "offset": 11,
-          "line": 3,
-          "column": 3
-        },
-        {
-          "offset": 12,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 13,
-          "line": 5,
-          "column": 1
-        },
-        {
-          "offset": 14,
-          "line": 5,
-          "column": 2
-        },
-        {
-          "offset": 15,
-          "line": 5,
-          "column": 3
-        },
-        {
-          "offset": 16,
-          "line": 6,
-          "column": 0
-        },
-        {
-          "offset": 17,
-          "line": 6,
-          "column": 1
-        },
-        {
-          "offset": 18,
-          "line": 6,
-          "column": 2
-        },
-        {
-          "offset": 19,
-          "line": 6,
-          "column": 3
-        },
-        {
-          "offset": 20,
-          "line": 7,
-          "column": 0
-        },
-        {
-          "offset": 21,
-          "line": 7,
-          "column": 1
-        },
-        {
-          "offset": 22,
-          "line": 7,
-          "column": 2
-        },
-        {
-          "offset": 23,
-          "line": 7,
-          "column": 3
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2,"line":1,"column":2},
+        {"offset":3,"line":1,"column":3},
+        {"offset":4,"line":2,"column":0},
+        {"offset":5,"line":2,"column":1},
+        {"offset":6,"line":2,"column":2},
+        {"offset":7,"line":2,"column":3},
+        {"offset":8,"line":3,"column":0},
+        {"offset":9,"line":3,"column":1},
+        {"offset":10,"line":3,"column":2},
+        {"offset":11,"line":3,"column":3},
+        {"offset":12,"line":5,"column":0},
+        {"offset":13,"line":5,"column":1},
+        {"offset":14,"line":5,"column":2},
+        {"offset":15,"line":5,"column":3},
+        {"offset":16,"line":6,"column":0},
+        {"offset":17,"line":6,"column":1},
+        {"offset":18,"line":6,"column":2},
+        {"offset":19,"line":6,"column":3},
+        {"offset":20,"line":7,"column":0},
+        {"offset":21,"line":7,"column":1},
+        {"offset":22,"line":7,"column":2},
+        {"offset":23,"line":7,"column":3}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 8
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 4,
-          "end": 12
-        },
-        {
-          "first": 4,
-          "last": 13,
-          "start": 12,
-          "end": 24
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":8},{"first":2,"last":4,"start":4,"end":12},{"first":4,"last":13,"start":12,"end":24}]
     },
     {
       "name": "icon: groups that fill their lines, 7 in a line",
       "view": "icon",
       "lane": 7,
       "rowCount": 24,
-      "group": [
-        {
-          "label": "Today",
-          "count": 12
-        },
-        {
-          "label": "Yesterday",
-          "count": 12
-        }
-      ],
+      "group": [{"label":"Today","count":12},{"label":"Yesterday","count":12}],
       "line": 6,
-      "header": [
-        {
-          "label": "Today",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Yesterday",
-          "line": 3,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Today","line":0,"column":0},{"label":"Yesterday","line":3,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 1,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 1,
-          "column": 3
-        },
-        {
-          "offset": 4,
-          "line": 1,
-          "column": 4
-        },
-        {
-          "offset": 5,
-          "line": 1,
-          "column": 5
-        },
-        {
-          "offset": 6,
-          "line": 1,
-          "column": 6
-        },
-        {
-          "offset": 7,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 8,
-          "line": 2,
-          "column": 1
-        },
-        {
-          "offset": 9,
-          "line": 2,
-          "column": 2
-        },
-        {
-          "offset": 10,
-          "line": 2,
-          "column": 3
-        },
-        {
-          "offset": 11,
-          "line": 2,
-          "column": 4
-        },
-        {
-          "offset": 12,
-          "line": 4,
-          "column": 0
-        },
-        {
-          "offset": 13,
-          "line": 4,
-          "column": 1
-        },
-        {
-          "offset": 14,
-          "line": 4,
-          "column": 2
-        },
-        {
-          "offset": 15,
-          "line": 4,
-          "column": 3
-        },
-        {
-          "offset": 16,
-          "line": 4,
-          "column": 4
-        },
-        {
-          "offset": 17,
-          "line": 4,
-          "column": 5
-        },
-        {
-          "offset": 18,
-          "line": 4,
-          "column": 6
-        },
-        {
-          "offset": 19,
-          "line": 5,
-          "column": 0
-        },
-        {
-          "offset": 20,
-          "line": 5,
-          "column": 1
-        },
-        {
-          "offset": 21,
-          "line": 5,
-          "column": 2
-        },
-        {
-          "offset": 22,
-          "line": 5,
-          "column": 3
-        },
-        {
-          "offset": 23,
-          "line": 5,
-          "column": 4
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2,"line":1,"column":2},
+        {"offset":3,"line":1,"column":3},
+        {"offset":4,"line":1,"column":4},
+        {"offset":5,"line":1,"column":5},
+        {"offset":6,"line":1,"column":6},
+        {"offset":7,"line":2,"column":0},
+        {"offset":8,"line":2,"column":1},
+        {"offset":9,"line":2,"column":2},
+        {"offset":10,"line":2,"column":3},
+        {"offset":11,"line":2,"column":4},
+        {"offset":12,"line":4,"column":0},
+        {"offset":13,"line":4,"column":1},
+        {"offset":14,"line":4,"column":2},
+        {"offset":15,"line":4,"column":3},
+        {"offset":16,"line":4,"column":4},
+        {"offset":17,"line":4,"column":5},
+        {"offset":18,"line":4,"column":6},
+        {"offset":19,"line":5,"column":0},
+        {"offset":20,"line":5,"column":1},
+        {"offset":21,"line":5,"column":2},
+        {"offset":22,"line":5,"column":3},
+        {"offset":23,"line":5,"column":4}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 12
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 7,
-          "end": 19
-        },
-        {
-          "first": 3,
-          "last": 12,
-          "start": 12,
-          "end": 24
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":12},{"first":2,"last":4,"start":7,"end":19},{"first":3,"last":12,"start":12,"end":24}]
     },
     {
       "name": "gallery: groups that fill their lines",
       "view": "gallery",
       "lane": null,
       "rowCount": 24,
-      "group": [
-        {
-          "label": "Today",
-          "count": 12
-        },
-        {
-          "label": "Yesterday",
-          "count": 12
-        }
-      ],
+      "group": [{"label":"Today","count":12},{"label":"Yesterday","count":12}],
       "line": 1,
-      "header": [
-        {
-          "label": "Today",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Yesterday",
-          "line": 0,
-          "column": 12
-        }
-      ],
+      "header": [{"label":"Today","line":0,"column":0},{"label":"Yesterday","line":0,"column":12}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 0,
-          "column": 1
-        },
-        {
-          "offset": 2,
-          "line": 0,
-          "column": 2
-        },
-        {
-          "offset": 3,
-          "line": 0,
-          "column": 3
-        },
-        {
-          "offset": 4,
-          "line": 0,
-          "column": 4
-        },
-        {
-          "offset": 5,
-          "line": 0,
-          "column": 5
-        },
-        {
-          "offset": 6,
-          "line": 0,
-          "column": 6
-        },
-        {
-          "offset": 7,
-          "line": 0,
-          "column": 7
-        },
-        {
-          "offset": 8,
-          "line": 0,
-          "column": 8
-        },
-        {
-          "offset": 9,
-          "line": 0,
-          "column": 9
-        },
-        {
-          "offset": 10,
-          "line": 0,
-          "column": 10
-        },
-        {
-          "offset": 11,
-          "line": 0,
-          "column": 11
-        },
-        {
-          "offset": 12,
-          "line": 0,
-          "column": 12
-        },
-        {
-          "offset": 13,
-          "line": 0,
-          "column": 13
-        },
-        {
-          "offset": 14,
-          "line": 0,
-          "column": 14
-        },
-        {
-          "offset": 15,
-          "line": 0,
-          "column": 15
-        },
-        {
-          "offset": 16,
-          "line": 0,
-          "column": 16
-        },
-        {
-          "offset": 17,
-          "line": 0,
-          "column": 17
-        },
-        {
-          "offset": 18,
-          "line": 0,
-          "column": 18
-        },
-        {
-          "offset": 19,
-          "line": 0,
-          "column": 19
-        },
-        {
-          "offset": 20,
-          "line": 0,
-          "column": 20
-        },
-        {
-          "offset": 21,
-          "line": 0,
-          "column": 21
-        },
-        {
-          "offset": 22,
-          "line": 0,
-          "column": 22
-        },
-        {
-          "offset": 23,
-          "line": 0,
-          "column": 23
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":0,"column":1},
+        {"offset":2,"line":0,"column":2},
+        {"offset":3,"line":0,"column":3},
+        {"offset":4,"line":0,"column":4},
+        {"offset":5,"line":0,"column":5},
+        {"offset":6,"line":0,"column":6},
+        {"offset":7,"line":0,"column":7},
+        {"offset":8,"line":0,"column":8},
+        {"offset":9,"line":0,"column":9},
+        {"offset":10,"line":0,"column":10},
+        {"offset":11,"line":0,"column":11},
+        {"offset":12,"line":0,"column":12},
+        {"offset":13,"line":0,"column":13},
+        {"offset":14,"line":0,"column":14},
+        {"offset":15,"line":0,"column":15},
+        {"offset":16,"line":0,"column":16},
+        {"offset":17,"line":0,"column":17},
+        {"offset":18,"line":0,"column":18},
+        {"offset":19,"line":0,"column":19},
+        {"offset":20,"line":0,"column":20},
+        {"offset":21,"line":0,"column":21},
+        {"offset":22,"line":0,"column":22},
+        {"offset":23,"line":0,"column":23}
       ],
       "visible": []
     },
@@ -2725,639 +587,130 @@
       "view": "list",
       "lane": 1,
       "rowCount": 250000,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 3000
-        },
-        {
-          "label": "Images",
-          "count": 100001
-        },
-        {
-          "label": "Zero bytes",
-          "count": 146999
-        }
-      ],
+      "group": [{"label":"Folders","count":3000},{"label":"Images","count":100001},{"label":"Zero bytes","count":146999}],
       "line": 250003,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 3001,
-          "column": 0
-        },
-        {
-          "label": "Zero bytes",
-          "line": 103003,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":3001,"column":0},{"label":"Zero bytes","line":103003,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 2999,
-          "line": 3000,
-          "column": 0
-        },
-        {
-          "offset": 3000,
-          "line": 3002,
-          "column": 0
-        },
-        {
-          "offset": 3001,
-          "line": 3003,
-          "column": 0
-        },
-        {
-          "offset": 103000,
-          "line": 103002,
-          "column": 0
-        },
-        {
-          "offset": 103001,
-          "line": 103004,
-          "column": 0
-        },
-        {
-          "offset": 103002,
-          "line": 103005,
-          "column": 0
-        },
-        {
-          "offset": 125000,
-          "line": 125003,
-          "column": 0
-        },
-        {
-          "offset": 249999,
-          "line": 250002,
-          "column": 0
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":2,"column":0},
+        {"offset":2999,"line":3000,"column":0},
+        {"offset":3000,"line":3002,"column":0},
+        {"offset":3001,"line":3003,"column":0},
+        {"offset":103000,"line":103002,"column":0},
+        {"offset":103001,"line":103004,"column":0},
+        {"offset":103002,"line":103005,"column":0},
+        {"offset":125000,"line":125003,"column":0},
+        {"offset":249999,"line":250002,"column":0}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 1,
-          "end": 4
-        },
-        {
-          "first": 125001,
-          "last": 125010,
-          "start": 124998,
-          "end": 125008
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":1,"end":4},{"first":125001,"last":125010,"start":124998,"end":125008}]
     },
     {
       "name": "icon: a full listing, 1 in a line",
       "view": "icon",
       "lane": 1,
       "rowCount": 250000,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 3000
-        },
-        {
-          "label": "Images",
-          "count": 100001
-        },
-        {
-          "label": "Zero bytes",
-          "count": 146999
-        }
-      ],
+      "group": [{"label":"Folders","count":3000},{"label":"Images","count":100001},{"label":"Zero bytes","count":146999}],
       "line": 250003,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 3001,
-          "column": 0
-        },
-        {
-          "label": "Zero bytes",
-          "line": 103003,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":3001,"column":0},{"label":"Zero bytes","line":103003,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 2,
-          "column": 0
-        },
-        {
-          "offset": 2999,
-          "line": 3000,
-          "column": 0
-        },
-        {
-          "offset": 3000,
-          "line": 3002,
-          "column": 0
-        },
-        {
-          "offset": 3001,
-          "line": 3003,
-          "column": 0
-        },
-        {
-          "offset": 103000,
-          "line": 103002,
-          "column": 0
-        },
-        {
-          "offset": 103001,
-          "line": 103004,
-          "column": 0
-        },
-        {
-          "offset": 103002,
-          "line": 103005,
-          "column": 0
-        },
-        {
-          "offset": 125000,
-          "line": 125003,
-          "column": 0
-        },
-        {
-          "offset": 249999,
-          "line": 250002,
-          "column": 0
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":2,"column":0},
+        {"offset":2999,"line":3000,"column":0},
+        {"offset":3000,"line":3002,"column":0},
+        {"offset":3001,"line":3003,"column":0},
+        {"offset":103000,"line":103002,"column":0},
+        {"offset":103001,"line":103004,"column":0},
+        {"offset":103002,"line":103005,"column":0},
+        {"offset":125000,"line":125003,"column":0},
+        {"offset":249999,"line":250002,"column":0}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 2
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 1,
-          "end": 4
-        },
-        {
-          "first": 125001,
-          "last": 125010,
-          "start": 124998,
-          "end": 125008
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":2},{"first":2,"last":4,"start":1,"end":4},{"first":125001,"last":125010,"start":124998,"end":125008}]
     },
     {
       "name": "icon: a full listing, 3 in a line",
       "view": "icon",
       "lane": 3,
       "rowCount": 250000,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 3000
-        },
-        {
-          "label": "Images",
-          "count": 100001
-        },
-        {
-          "label": "Zero bytes",
-          "count": 146999
-        }
-      ],
+      "group": [{"label":"Folders","count":3000},{"label":"Images","count":100001},{"label":"Zero bytes","count":146999}],
       "line": 83337,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 1001,
-          "column": 0
-        },
-        {
-          "label": "Zero bytes",
-          "line": 34336,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":1001,"column":0},{"label":"Zero bytes","line":34336,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2999,
-          "line": 1000,
-          "column": 2
-        },
-        {
-          "offset": 3000,
-          "line": 1002,
-          "column": 0
-        },
-        {
-          "offset": 3001,
-          "line": 1002,
-          "column": 1
-        },
-        {
-          "offset": 103000,
-          "line": 34335,
-          "column": 1
-        },
-        {
-          "offset": 103001,
-          "line": 34337,
-          "column": 0
-        },
-        {
-          "offset": 103002,
-          "line": 34337,
-          "column": 1
-        },
-        {
-          "offset": 125000,
-          "line": 41670,
-          "column": 0
-        },
-        {
-          "offset": 249999,
-          "line": 83336,
-          "column": 1
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2999,"line":1000,"column":2},
+        {"offset":3000,"line":1002,"column":0},
+        {"offset":3001,"line":1002,"column":1},
+        {"offset":103000,"line":34335,"column":1},
+        {"offset":103001,"line":34337,"column":0},
+        {"offset":103002,"line":34337,"column":1},
+        {"offset":125000,"line":41670,"column":0},
+        {"offset":249999,"line":83336,"column":1}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 6
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 3,
-          "end": 12
-        },
-        {
-          "first": 41668,
-          "last": 41677,
-          "start": 124994,
-          "end": 125024
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":6},{"first":2,"last":4,"start":3,"end":12},{"first":41668,"last":41677,"start":124994,"end":125024}]
     },
     {
       "name": "icon: a full listing, 4 in a line",
       "view": "icon",
       "lane": 4,
       "rowCount": 250000,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 3000
-        },
-        {
-          "label": "Images",
-          "count": 100001
-        },
-        {
-          "label": "Zero bytes",
-          "count": 146999
-        }
-      ],
+      "group": [{"label":"Folders","count":3000},{"label":"Images","count":100001},{"label":"Zero bytes","count":146999}],
       "line": 62504,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 751,
-          "column": 0
-        },
-        {
-          "label": "Zero bytes",
-          "line": 25753,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":751,"column":0},{"label":"Zero bytes","line":25753,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2999,
-          "line": 750,
-          "column": 3
-        },
-        {
-          "offset": 3000,
-          "line": 752,
-          "column": 0
-        },
-        {
-          "offset": 3001,
-          "line": 752,
-          "column": 1
-        },
-        {
-          "offset": 103000,
-          "line": 25752,
-          "column": 0
-        },
-        {
-          "offset": 103001,
-          "line": 25754,
-          "column": 0
-        },
-        {
-          "offset": 103002,
-          "line": 25754,
-          "column": 1
-        },
-        {
-          "offset": 125000,
-          "line": 31253,
-          "column": 3
-        },
-        {
-          "offset": 249999,
-          "line": 62503,
-          "column": 2
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2999,"line":750,"column":3},
+        {"offset":3000,"line":752,"column":0},
+        {"offset":3001,"line":752,"column":1},
+        {"offset":103000,"line":25752,"column":0},
+        {"offset":103001,"line":25754,"column":0},
+        {"offset":103002,"line":25754,"column":1},
+        {"offset":125000,"line":31253,"column":3},
+        {"offset":249999,"line":62503,"column":2}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 8
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 4,
-          "end": 16
-        },
-        {
-          "first": 31252,
-          "last": 31261,
-          "start": 124993,
-          "end": 125033
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":8},{"first":2,"last":4,"start":4,"end":16},{"first":31252,"last":31261,"start":124993,"end":125033}]
     },
     {
       "name": "icon: a full listing, 7 in a line",
       "view": "icon",
       "lane": 7,
       "rowCount": 250000,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 3000
-        },
-        {
-          "label": "Images",
-          "count": 100001
-        },
-        {
-          "label": "Zero bytes",
-          "count": 146999
-        }
-      ],
+      "group": [{"label":"Folders","count":3000},{"label":"Images","count":100001},{"label":"Zero bytes","count":146999}],
       "line": 35718,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 430,
-          "column": 0
-        },
-        {
-          "label": "Zero bytes",
-          "line": 14717,
-          "column": 0
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":430,"column":0},{"label":"Zero bytes","line":14717,"column":0}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 1,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 1,
-          "column": 1
-        },
-        {
-          "offset": 2999,
-          "line": 429,
-          "column": 3
-        },
-        {
-          "offset": 3000,
-          "line": 431,
-          "column": 0
-        },
-        {
-          "offset": 3001,
-          "line": 431,
-          "column": 1
-        },
-        {
-          "offset": 103000,
-          "line": 14716,
-          "column": 5
-        },
-        {
-          "offset": 103001,
-          "line": 14718,
-          "column": 0
-        },
-        {
-          "offset": 103002,
-          "line": 14718,
-          "column": 1
-        },
-        {
-          "offset": 125000,
-          "line": 17860,
-          "column": 5
-        },
-        {
-          "offset": 249999,
-          "line": 35717,
-          "column": 5
-        }
+        {"offset":0,"line":1,"column":0},
+        {"offset":1,"line":1,"column":1},
+        {"offset":2999,"line":429,"column":3},
+        {"offset":3000,"line":431,"column":0},
+        {"offset":3001,"line":431,"column":1},
+        {"offset":103000,"line":14716,"column":5},
+        {"offset":103001,"line":14718,"column":0},
+        {"offset":103002,"line":14718,"column":1},
+        {"offset":125000,"line":17860,"column":5},
+        {"offset":249999,"line":35717,"column":5}
       ],
-      "visible": [
-        {
-          "first": 0,
-          "last": 2,
-          "start": 0,
-          "end": 14
-        },
-        {
-          "first": 2,
-          "last": 4,
-          "start": 7,
-          "end": 28
-        },
-        {
-          "first": 17859,
-          "last": 17868,
-          "start": 124988,
-          "end": 125058
-        }
-      ]
+      "visible": [{"first":0,"last":2,"start":0,"end":14},{"first":2,"last":4,"start":7,"end":28},{"first":17859,"last":17868,"start":124988,"end":125058}]
     },
     {
       "name": "gallery: a full listing",
       "view": "gallery",
       "lane": null,
       "rowCount": 250000,
-      "group": [
-        {
-          "label": "Folders",
-          "count": 3000
-        },
-        {
-          "label": "Images",
-          "count": 100001
-        },
-        {
-          "label": "Zero bytes",
-          "count": 146999
-        }
-      ],
+      "group": [{"label":"Folders","count":3000},{"label":"Images","count":100001},{"label":"Zero bytes","count":146999}],
       "line": 1,
-      "header": [
-        {
-          "label": "Folders",
-          "line": 0,
-          "column": 0
-        },
-        {
-          "label": "Images",
-          "line": 0,
-          "column": 3000
-        },
-        {
-          "label": "Zero bytes",
-          "line": 0,
-          "column": 103001
-        }
-      ],
+      "header": [{"label":"Folders","line":0,"column":0},{"label":"Images","line":0,"column":3000},{"label":"Zero bytes","line":0,"column":103001}],
       "cell": [
-        {
-          "offset": 0,
-          "line": 0,
-          "column": 0
-        },
-        {
-          "offset": 1,
-          "line": 0,
-          "column": 1
-        },
-        {
-          "offset": 2999,
-          "line": 0,
-          "column": 2999
-        },
-        {
-          "offset": 3000,
-          "line": 0,
-          "column": 3000
-        },
-        {
-          "offset": 3001,
-          "line": 0,
-          "column": 3001
-        },
-        {
-          "offset": 103000,
-          "line": 0,
-          "column": 103000
-        },
-        {
-          "offset": 103001,
-          "line": 0,
-          "column": 103001
-        },
-        {
-          "offset": 103002,
-          "line": 0,
-          "column": 103002
-        },
-        {
-          "offset": 125000,
-          "line": 0,
-          "column": 125000
-        },
-        {
-          "offset": 249999,
-          "line": 0,
-          "column": 249999
-        }
+        {"offset":0,"line":0,"column":0},
+        {"offset":1,"line":0,"column":1},
+        {"offset":2999,"line":0,"column":2999},
+        {"offset":3000,"line":0,"column":3000},
+        {"offset":3001,"line":0,"column":3001},
+        {"offset":103000,"line":0,"column":103000},
+        {"offset":103001,"line":0,"column":103001},
+        {"offset":103002,"line":0,"column":103002},
+        {"offset":125000,"line":0,"column":125000},
+        {"offset":249999,"line":0,"column":249999}
       ],
       "visible": []
     }

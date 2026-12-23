@@ -71,7 +71,8 @@ always one press.
 ## Observations
 
 - Names are shown names, in reading order. A `pane` is a list of `{ "header" }` and `{ "row" }` lines. All rows of a
-  scenario fit on a screen that is large enough, so make it large enough.
+  scenario fit on a screen that is large enough, so make it large enough. Only the folder `paper/bulk/`, with more rows
+  than a selection can name, does not; no scenario asks for its panes or its selection.
 - `pane` begins at the open bucket. The Mac's first column lists the buckets of the remote and the web has none. That
   difference is accepted, so leave that column out; `active` then counts from the bucket's column, too.
   Only a page with the buckets of a remote (`open-remote`) lists buckets as its rows.
@@ -81,7 +82,7 @@ always one press.
 - `preview.kind` is what is really drawn: `none` for an icon with a reason. `preview.text` is the text on screen and
   null for everything else.
 - `done` is what reached the server or helper since the last look, by meaning and not by call: a copy counts when it
-  begins, not when it is planned. `item` is sorted by code unit, and a frozen selection is told by its keys. Paths are
+  begins, not when it is planned. What one press does is one entry, also when it takes several requests or downloads. `item` is sorted by code unit, and a frozen selection is told by its keys. Paths are
   readable and start with the bucket; a folder ends in `/`. `target` is null where the table has no use for it.
   Reading (listings, previews, facts) does not count, except for `reload`, `reload-bucket` and `load-more`.
 
@@ -102,7 +103,7 @@ that is not declared, and a scenario that passes although a gap is declared. A f
 - `row` holds the rows in the provider's order, which is also what a `loading` stage shows, without groups.
 - `arrangement` has an entry for each field, order and group. `offset` lists positions in `row`, and `span` the groups.
   For a filter, leave out the rows whose name does not contain it (case does not matter), make the counts smaller and
-  leave out empty groups. Nothing moves.
+  leave out empty groups. Nothing moves. `paper/bulk/` is recorded by name and without groups only.
 - `object[].preview` is the answer to `PreviewDescribe`. `text` holds the bytes of a text. `pixel` is what the header of
   an image claims; the fake makes an image with such a header.
 - `report` lists the names in the details of a job, by the job's label.

@@ -6,6 +6,7 @@ import { PreviewKind } from "@/shared/config/preview.config"
 import { ConflictChoice } from "@/shared/config/transfer.config"
 import { DeskPlace, type Look } from "@/shared/dto/desk.dto"
 import { JobId, type Job } from "@/shared/dto/job.dto"
+import { ListingTarget } from "@/shared/dto/listing.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 
 import {
@@ -25,7 +26,7 @@ import {
   type Scenario,
   type World
 } from "./parity"
-import { FolderLine, LineOf, PhotoFolder, type View } from "./parity-world"
+import { BulkFolder, FolderLine, LineOf, PhotoFolder, type View } from "./parity-world"
 
 const { cases } = Gesture
 
@@ -641,6 +642,18 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
       then([click("sun.jpg"), press(Command.DOWNLOAD), agree], one(Act.DOWNLOAD, sun))
     ),
     scene(
+      Feature.DOWNLOAD,
+      "downloads every file that Select All named",
+      startIn("look/"),
+      then(
+        [press(Command.SELECT_ALL), press(Command.DOWNLOAD), agree],
+        one(
+          Act.DOWNLOAD,
+          nameOf(line("look/")).map((name) => `photo/look/${name}`)
+        )
+      )
+    ),
+    scene(
       Feature.DOWNLOAD_FOLDER,
       "downloads a folder",
       startIn("trip/"),
@@ -648,13 +661,18 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
     ),
     scene(
       Feature.DOWNLOAD_ALL,
-      "downloads everything that Select All took",
-      startIn("look/"),
+      "downloads more files than a selection can name",
+      {
+        desk: { place: DeskPlace.cases.Folder.make({ location: BulkFolder }), look: LookDefault },
+        job: []
+      },
       then(
         [press(Command.SELECT_ALL), press(Command.DOWNLOAD), agree],
         one(
           Act.DOWNLOAD,
-          nameOf(line("look/")).map((name) => `photo/look/${name}`)
+          nameOf(LineOf(world, ListingTarget.cases.Folder.make({ location: BulkFolder }))).map(
+            (name) => `paper/bulk/${name}`
+          )
         )
       )
     )
