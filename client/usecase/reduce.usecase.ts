@@ -430,12 +430,14 @@ const step = (model: FinderModel, message: { readonly step: Step; readonly exten
     if (message.step === Step.RIGHT) return deeper(model)
     if (message.step === Step.LEFT) return shallower(model)
   }
-  const index = StepFrom(model.choice.cursor, message.step, {
+  // With nothing selected the keyboard has no place, whatever was clicked last. A step enters the rows anew.
+  const anew = ChoiceCount(model.choice) === 0
+  const index = StepFrom(anew ? null : model.choice.cursor, message.step, {
     mode: model.mode,
     section: SectionIn(model, pane),
     page: PageOf(model)
   })
-  return index === undefined ? stay(model) : goAt(model, index, message.extend)
+  return index === undefined ? stay(model) : goAt(model, index, message.extend && !anew)
 }
 
 // ---- Jobs

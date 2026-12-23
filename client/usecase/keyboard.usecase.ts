@@ -68,13 +68,16 @@ export interface Grid {
   readonly page: number
 }
 
-/** The offset a step leads to, or undefined when it leads nowhere. Without a cursor, any step enters the list. */
+/**
+ * The offset a step leads to, or undefined when it leads nowhere. Without a cursor a step enters the rows: Right and Down
+ * at the first item, Left and Up at the last. Rows below each other have nothing at their sides, with or without one.
+ */
 export const StepFrom = (cursor: number | null, step: Step, { mode, page, section }: Grid): number | undefined => {
   const last = section.rowCount - 1
   if (last < 0) return
   const sideways = step === Step.LEFT || step === Step.RIGHT
   if (sideways && (mode === ViewMode.LIST || mode === ViewMode.COLUMN)) return
-  const back = step === Step.UP || step === Step.PAGE_UP || step === Step.LAST
+  const back = step === Step.LEFT || step === Step.UP || step === Step.PAGE_UP || step === Step.LAST
   if (cursor === null) return back ? last : 0
   const from = Math.min(cursor, last)
   const along = (by: number) => Math.min(Math.max(from + by, 0), last)

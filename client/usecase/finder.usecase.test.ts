@@ -288,10 +288,46 @@ test("the Finder window", (it) => {
       yield* window.click(0, { toggle: true })
       yield* window.press(Step.UP)
       expect(window.chosen()).toEqual(["work"])
-      // With nothing left, it stays where the last click was.
-      yield* window.click(1, { toggle: true })
-      yield* window.press(Step.DOWN)
-      expect(window.chosen()).toEqual(["a.txt"])
+    })
+  )
+
+  it.effect("starts anew with the first or the last item when nothing is selected", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      // In a list nothing lies to the side. In the first column nothing lies to the left.
+      for (const [view, right, left] of [
+        [Action.VIEW_ICON, ["trip"], ["c.txt"]],
+        [Action.VIEW_LIST, [], []],
+        [Action.VIEW_COLUMN, ["trip"], []],
+        [Action.VIEW_GALLERY, ["trip"], ["c.txt"]]
+      ] as const) {
+        yield* window.act(view)
+        for (const [step, name] of [
+          [Step.RIGHT, right],
+          [Step.DOWN, ["trip"]],
+          [Step.LEFT, left],
+          [Step.UP, ["c.txt"]]
+        ] as const) {
+          // The last click took the only selected row out again, so the keyboard has no place any more.
+          yield* window.click(3)
+          yield* window.click(3, { toggle: true })
+          expect(window.chosen()).toEqual([])
+          yield* window.press(step, true)
+          expect(window.chosen()).toEqual(name)
+        }
+      }
+    })
+  )
+
+  it.effect("goes back from a column with Left when nothing is selected in it", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      yield* window.act(Action.VIEW_COLUMN)
+      yield* window.click(1)
+      yield* window.send(M.ClickedBlank({ pane: 1 }))
+      expect(window.place()).toBe("work/")
+      yield* window.press(Step.LEFT)
+      expect([window.place(), window.chosen()]).toEqual(["", ["work"]])
     })
   )
 
