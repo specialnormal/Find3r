@@ -4,9 +4,9 @@ import { Html } from "effect/ui/html"
 import { SearchScope } from "@/client/config/finder.config"
 import { Action } from "@/client/config/keyboard.config"
 import { Finder } from "@/client/usecase/finder.usecase"
-import { LaterText, PartialOf, StatusText } from "@/client/usecase/format.usecase"
+import { LaterText, LostText, PartialOf, StatusText } from "@/client/usecase/format.usecase"
 import { PlaceName, Trail } from "@/client/usecase/place.usecase"
-import { ActivePane, ActivePlace, FinderMessage } from "@/client/usecase/state.usecase"
+import { ActivePane, ActivePlace, CheckState, FinderMessage } from "@/client/usecase/state.usecase"
 import { NoticeOf } from "@/client/usecase/status.usecase"
 import { RemoteState } from "@/shared/config/remote.config"
 
@@ -84,6 +84,11 @@ export const Footer = Html.component({
             part?.partial && h.span.class("tag").children("Partial"),
             part?.later && h.span.class("cut", "later").attrs({ title: LaterText }).children(LaterText),
             part?.more && link("Load More", FinderMessage.AskedMore()),
+            finder.check?.state === CheckState.LOST && [
+              h.span.class("cut", "later").attrs({ title: LostText }).children(LostText),
+              // Reading the folder again checks the selection as well.
+              !part?.retry && link("Try Again", FinderMessage.AskedCheck())
+            ],
             part?.retry && link("Try Again", FinderMessage.Acted({ action: Action.REFRESH })),
             part?.search &&
               finder.search.scope !== SearchScope.PREFIX &&

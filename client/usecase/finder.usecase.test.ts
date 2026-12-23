@@ -50,7 +50,7 @@ import { SendUpload, UploadEvent } from "./upload.usecase"
 
 const M = FinderMessage
 /** Each test says itself when time has passed. */
-const timer = new Set(["ForgetTyping", "SettleSearch", "RestFolder"])
+const timer = new Set(["ForgetTyping", "SettleSearch", "RestFolder", "LimitCheck", "RestCheck", "LimitPick"])
 
 const layer = Layer.mergeAll(
   JobRepositoryLayer,

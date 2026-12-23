@@ -2,7 +2,7 @@ import { Equal, Schema } from "effect"
 import { Command, Component } from "effect/ui"
 import { HtmlFiles } from "effect/ui/html"
 
-import { PaneConfig, SearchScope } from "@/client/config/finder.config"
+import { CheckConfig, PaneConfig, SearchScope } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
 import { CancelJob, DismissJob, PlanJob, ResolveJob, ResumeJob, StartJob } from "@/client/repository/job.repository"
 import {
@@ -41,7 +41,10 @@ import {
   EnlistFile,
   ForgetTyping,
   Notify,
+  LimitCheck,
+  LimitPick,
   PrepareJob,
+  RestCheck,
   RenewUpload,
   RestFolder,
   Reconnect,
@@ -98,6 +101,7 @@ import {
   FinderMessage,
   IsSearching,
   CheckState,
+  type Check,
   IsSettled,
   LookOf,
   RefOf,
@@ -1071,13 +1075,34 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const next = message.quest === model.quest?.id ? { ...model, quest: null } : model
       return [next, [Notify.make({ title: message.text, detail: message.detail })]]
     }
+    case "MissedCheck": {
+      const { check } = model
+      return check && isAsked(check, message, CheckState.ASKING) ? miss(model, check) : stay(model)
+    }
+    case "RestedCheck": {
+      const { check } = model
+      return check && isAsked(check, message, CheckState.RESTING) ? question(model, check) : stay(model)
+    }
+    case "AskedCheck":
+      return model.check?.state === CheckState.LOST ? question(model, { ...model.check, miss: 0 }) : stay(model)
+    case "LostPick": {
+      const { awaited, quest } = message
+      if (!isPicking(model) || (model.quest?.id ?? null) !== quest || model.awaited !== awaited) return stay(model)
+      const said = { title: "The server did not answer", detail: "Nothing else was selected. Try again." }
+      return [{ ...model, quest: null, awaited: null }, [Notify.make(said)]]
+    }
     case "CheckedRow": {
       const { check, choice, rename: naming } = model
       // Others were chosen in the meantime, or the rows moved on. Then that was asked about by itself.
       if (check?.id !== message.check) return stay(model)
       const listing = openListing(model)
       if (message.gone.length === 0) return stay({ ...model, check: null, choice: See(choice, listing) })
-      if (!message.finished) return stay({ ...model, check: { ...check, state: CheckState.GROWING } })
+      if (!message.finished) {
+        // Nothing more comes of a folder that could not be read. Then waiting for it would be for ever.
+        return listing && reading.has(listing.phase)
+          ? stay({ ...model, check: { ...check, state: CheckState.GROWING, miss: 0 } })
+          : miss(model, check)
+      }
       const gone = new Set(message.gone)
       const row = choice.row.filter(({ key }) => !gone.has(key))
       const [first] = row
@@ -1454,33 +1479,82 @@ const balance = (before: FinderModel, after: FinderModel): Next => {
   return [next, wake.flatMap((at) => openAt(next, at))]
 }
 
+const reading: ReadonlySet<ListingPhase> = new Set([ListingPhase.LOADING, ListingPhase.IDLE])
+
+const isAsked = (check: Check, { check: id, turn }: { check: number; turn: number }, state: CheckState) =>
+  check.id === id && check.turn === turn && check.state === state
+
+/** Asks which of the selected rows are listed. An answer to an earlier question about the same rows is as good. */
+const question = (model: FinderModel, old: Pick<Check, "id" | "turn" | "miss">): Next => {
+  const listing = openListing(model)
+  if (!listing) return stay(model)
+  const { listingId, loadedCount, phase, revision } = listing
+  const key = model.choice.row.map((row) => row.key)
+  const { id: check, miss } = old
+  const turn = old.turn + 1
+  const missed = () => FinderMessage.MissedCheck({ check, turn })
+  return [
+    {
+      ...model,
+      check: { id: check, turn, miss, listingId, revision, state: CheckState.ASKING, loadedCount, phase }
+    },
+    [
+      Command.match(CheckListing.make({ listingId, revision, key }), {
+        onSuccess: ({ finished, offset }) =>
+          FinderMessage.CheckedRow({ check, gone: key.filter((_, at) => offset[at] === null), finished }),
+        onFailure: (failure) => {
+          if (failure._tag === "ListingExpired") return FinderMessage.LostListing({ listingId })
+          return failure._tag === "SessionExpired" ? FinderMessage.Expired() : missed()
+        }
+      }),
+      LimitCheck.make({ check, turn })
+    ]
+  ]
+}
+
+/** A question had no answer. That says nothing about any row, so the selection stays, and no action may use it. */
+const miss = (model: FinderModel, old: Check): Next => {
+  const check = { ...old, miss: old.miss + 1 }
+  return check.miss >= CheckConfig.TRY
+    ? stay({ ...model, check: { ...check, state: CheckState.LOST } })
+    : [
+        { ...model, check: { ...check, state: CheckState.RESTING } },
+        [RestCheck.make({ check: check.id, turn: check.turn, miss: check.miss })]
+      ]
+}
+
 /**
- * Asks which of the selected rows are listed, once for every selection and every change of the rows. While the folder is
- * being read a row may only be missing for now, so that is asked again whenever more of it is here.
+ * Asks about the selected rows once for every selection and every change of the rows. While the folder is being read a
+ * row may only be missing for now, so that is asked again whenever more of it is here. So is a question that had no
+ * answer.
  */
 const verify = (before: FinderModel, after: FinderModel): Next => {
   const { check, choice } = after
   const listing = openListing(after)
   if (!listing || IsSeen(choice, listing)) return stay(check === null ? after : { ...after, check: null })
   const { listingId, loadedCount, phase, revision } = listing
-  const key = choice.row.map((row) => row.key)
-  const same =
-    check !== null && before.choice.row === choice.row && check.listingId === listingId && check.revision === revision
-  const more = same && (check.loadedCount !== loadedCount || check.phase !== phase)
-  if (same && !(more && check.state === CheckState.GROWING)) return stay(after)
-  const serial = same ? after.serial : after.serial + 1
-  const id = same ? check.id : serial
-  return [
-    { ...after, serial, check: { id, listingId, revision, state: CheckState.ASKING, loadedCount, phase } },
-    [
-      Command.match(CheckListing.make({ listingId, revision, key }), {
-        onSuccess: ({ finished, offset }) =>
-          FinderMessage.CheckedRow({ check: id, gone: key.filter((_, at) => offset[at] === null), finished }),
-        // When the rows moved again or the listing is lost, the next one is asked.
-        onFailure: (failure) => (failure._tag === "SessionExpired" ? FinderMessage.Expired() : Component.noop)
-      })
-    ]
-  ]
+  if (
+    check === null ||
+    before.choice.row !== choice.row ||
+    check.listingId !== listingId ||
+    check.revision !== revision
+  ) {
+    const serial = after.serial + 1
+    return question({ ...after, serial }, { id: serial, turn: 0, miss: 0 })
+  }
+  const news = check.loadedCount !== loadedCount || check.phase !== phase
+  return news && check.state !== CheckState.ASKING ? question(after, check) : stay(after)
+}
+
+/** Whether actions wait for the server to say what was chosen. A row looked for while nothing is selected stops none. */
+const isPicking = ({ awaited, choice, quest }: FinderModel) =>
+  awaited !== null || (quest !== null && (quest.seek?._tag !== "Key" || ChoiceCount(choice) > 0))
+
+const limitPick = (before: FinderModel, after: FinderModel): Order[] => {
+  const { awaited } = after
+  const quest = after.quest?.id ?? null
+  const same = (before.quest?.id ?? null) === quest && before.awaited === awaited
+  return !isPicking(after) || (same && isPicking(before)) ? [] : [LimitPick.make({ quest, awaited })]
 }
 
 const liveOf = ({ pane }: FinderModel) => pane.flatMap((one) => LiveListing(one)?.listingId ?? [])
@@ -1522,7 +1596,7 @@ const tidy = (before: FinderModel, result: Next): Next => {
     ...(Equal.equals(LookOf(before), look) ? [] : [SaveLook.make({ look })]),
     ...(Equal.equals(ActivePlace(before) ?? null, place) ? [] : [SavePlace.make({ place })])
   ]
-  return [model, [...order, ...load, ...ask, ...close, ...release, ...save]]
+  return [model, [...order, ...load, ...ask, ...limitPick(before, model), ...close, ...release, ...save]]
 }
 
 /** The whole behaviour of the window: what each message changes and which work it starts. */

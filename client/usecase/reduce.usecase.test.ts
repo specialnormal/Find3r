@@ -12,6 +12,7 @@ import {
   ObjectRow,
   SampleLocation
 } from "@/client/adapter/finder.memory.adapter"
+import { CheckConfig } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
 import { JobRepositoryLayer } from "@/client/repository/job.repository"
 import { ListingRepositoryLayer, LoadWindow } from "@/client/repository/listing.repository"
@@ -32,12 +33,12 @@ import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "
 import { RowAt, RowCount } from "./pane.usecase"
 import { Reduce, type FinderService } from "./reduce.usecase"
 import { ChoiceCount, IsChosen, ToSelection } from "./selection.usecase"
-import { ActivePane, FinderMessage, StartModel, type FinderModel } from "./state.usecase"
+import { ActivePane, CheckState, FinderMessage, StartModel, type FinderModel } from "./state.usecase"
 import { SendUpload } from "./upload.usecase"
 
 const M = FinderMessage
 /** Each test says itself when time has passed. */
-const timer = new Set(["ForgetTyping", "SettleSearch", "RestFolder"])
+const timer = new Set(["ForgetTyping", "SettleSearch", "RestFolder", "LimitCheck", "RestCheck", "LimitPick"])
 
 const layer = Layer.mergeAll(
   JobRepositoryLayer,
@@ -495,6 +496,9 @@ test("answers that arrive late", (it) => {
         return row
       },
       asked: () => order.includes("find3r/CheckListing"),
+      order: () => order,
+      /** The question on its way, for a clock that ends it. */
+      now: () => ({ check: model.check?.id ?? -1, turn: model.check?.turn ?? -1 }),
       chosen: () => nameOf(model.choice.row),
       get model() {
         return model
@@ -532,6 +536,79 @@ test("answers that arrive late", (it) => {
       expect(window.asked()).toBe(true)
       window.answer(["007.txt"], true)
       expect([window.chosen(), window.model.check]).toEqual([[], null])
+    })
+  )
+
+  it.effect("asks again by itself when nobody answers, then says so, and starts again when asked to", () =>
+    Effect.gen(function* () {
+      const window = yield* makeRefresh
+      window.grow(210, ListingPhase.COMPLETE)
+      expect(window.order()).toContain("LimitCheck")
+      for (let turn = 1; turn < CheckConfig.TRY; turn++) {
+        window.send(M.MissedCheck(window.now()))
+        expect([window.model.check?.state, window.order()]).toEqual([CheckState.RESTING, ["RestCheck"]])
+        window.send(M.RestedCheck(window.now()))
+        expect([window.model.check?.state, window.asked()]).toEqual([CheckState.ASKING, true])
+      }
+      const last = window.now()
+      window.send(M.MissedCheck(last))
+      expect(window.model.check?.state).toBe(CheckState.LOST)
+      expect([window.chosen(), CanDo(window.model, Action.DELETE)]).toEqual([["007.txt"], false])
+      // A clock of an older question ends no newer one.
+      window.send(M.AskedCheck())
+      expect(window.asked()).toBe(true)
+      window.send(M.MissedCheck(last))
+      window.send(M.RestedCheck(last))
+      expect(window.model.check).toMatchObject({ state: CheckState.ASKING, miss: 0 })
+      window.answer([], true)
+      expect([window.model.check, CanDo(window.model, Action.DELETE)]).toEqual([null, true])
+    })
+  )
+
+  it.effect("asks again at the next news of the rows, and takes an answer that comes late", () =>
+    Effect.gen(function* () {
+      const window = yield* makeRefresh
+      window.grow(5)
+      for (let turn = 1; turn < CheckConfig.TRY; turn++) {
+        window.send(M.MissedCheck(window.now()))
+        window.send(M.RestedCheck(window.now()))
+      }
+      window.send(M.MissedCheck(window.now()))
+      expect([window.model.check?.state, window.asked()]).toEqual([CheckState.LOST, false])
+      window.grow(9)
+      expect([window.model.check?.state, window.asked()]).toEqual([CheckState.ASKING, true])
+      window.send(M.MissedCheck(window.now()))
+      expect(window.model.check?.state).toBe(CheckState.LOST)
+      window.answer([], false)
+      expect(CanDo(window.model, Action.DELETE)).toBe(true)
+    })
+  )
+
+  it.effect("does not wait for more of a folder that could not be read", () =>
+    Effect.gen(function* () {
+      const window = yield* makeRefresh
+      window.grow(5, ListingPhase.FAILED)
+      window.answer(["007.txt"], false)
+      expect([window.model.check?.state, window.chosen()]).toEqual([CheckState.RESTING, ["007.txt"]])
+    })
+  )
+
+  it.effect("gives up a choice that the server never answers, and keeps what was selected", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.click(7)
+      yield* race.act(Action.SELECT_ALL)
+      const quest = race.model.quest?.id ?? null
+      expect(race.order.at(-1)).toBe("LimitPick")
+      yield* race.send(M.LostPick({ quest: -1, awaited: null }))
+      expect(CanDo(race.model, Action.DELETE)).toBe(false)
+      yield* race.send(M.LostPick({ quest, awaited: null }))
+      expect([CanDo(race.model, Action.DELETE), race.order.at(-1)]).toEqual([true, "find3r/Notify"])
+      // It answers after all, for nobody.
+      yield* race.settle
+      expect([nameOf(race.model.choice.row), race.freed.size]).toEqual([["007.txt"], 1])
+      yield* race.send(M.LostPick({ quest: null, awaited: null }))
+      expect(race.order.at(-1)).not.toBe("LimitPick")
     })
   )
 
@@ -624,7 +701,10 @@ test("answers that arrive late", (it) => {
       yield* race.act(Action.REFRESH)
       // Asked about rows that the server has already replaced.
       const [asking, work] = Reduce(old, M.Acted({ action: Action.SELECT_ALL }))
-      expect([CanDo(asking, Action.DELETE), work.map(({ name }) => name)]).toEqual([false, ["find3r/FreezeSelection"]])
+      expect([CanDo(asking, Action.DELETE), work.map(({ name }) => name)]).toEqual([
+        false,
+        ["find3r/FreezeSelection", "LimitPick"]
+      ])
       yield* race.act(Action.SELECT_ALL)
       yield* race.settle
       expect(race.model.quest).toBeNull()

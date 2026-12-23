@@ -2,7 +2,7 @@ import { Effect, Option, Schema } from "effect"
 import { Command } from "effect/ui"
 import { Toaster } from "effect/ui/kit"
 
-import { RestMillis, SearchMillis, TypeaheadMillis } from "@/client/config/finder.config"
+import { CheckConfig, PickMillis, RestMillis, SearchMillis, TypeaheadMillis } from "@/client/config/finder.config"
 import { LookRepository } from "@/client/repository/look.repository"
 import { PlaceRepository } from "@/client/repository/place.repository"
 import { ConnectionRepository, SessionRepository } from "@/client/repository/session.repository"
@@ -52,6 +52,24 @@ export const SettleSearch = Command.make("SettleSearch", { mode: "switch" }, () 
 /** The keyboard passes many folders. Only the one it stops at opens as the next column. */
 export const RestFolder = Command.make("RestFolder", { mode: "switch" }, () =>
   Effect.as(Effect.sleep(RestMillis.FOLDER), FinderMessage.RestedFolder())
+)
+
+const Question = { check: Schema.Int, turn: Schema.Int }
+/** Ends the wait for an answer about the selected rows. */
+export const LimitCheck = Command.make("LimitCheck", { args: Question, mode: "switch" }, (question) =>
+  Effect.as(Effect.sleep(CheckConfig.WAIT_MILLIS), FinderMessage.MissedCheck(question))
+)
+export const RestCheck = Command.make(
+  "RestCheck",
+  { args: { ...Question, miss: Schema.Int }, mode: "switch" },
+  ({ miss, ...question }) =>
+    Effect.as(Effect.sleep(CheckConfig.REST_MILLIS * 2 ** (miss - 1)), FinderMessage.RestedCheck(question))
+)
+/** Ends the wait for the rows that a key or Select All chooses. */
+export const LimitPick = Command.make(
+  "LimitPick",
+  { args: { quest: Schema.NullOr(Schema.Int), awaited: Schema.NullOr(Schema.Int) }, mode: "switch" },
+  (pick) => Effect.as(Effect.sleep(PickMillis), FinderMessage.LostPick(pick))
 )
 
 export class SaveObject extends Command.Service<SaveObject>()("find3r/SaveObject", {

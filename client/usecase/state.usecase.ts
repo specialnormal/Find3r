@@ -79,7 +79,11 @@ export type Sheet = typeof Sheet.Type
 export const CheckState = {
   ASKING: "asking",
   /** Some rows were not there, but the folder is still being read. It is asked again when there is more. */
-  GROWING: "growing"
+  GROWING: "growing",
+  /** There was no answer. It is asked again after a pause, or as soon as there is news of the rows. */
+  RESTING: "resting",
+  /** There was no answer several times. The user is told, and may ask again. */
+  LOST: "lost"
 } as const
 export type CheckState = ValueOf<typeof CheckState>
 
@@ -90,6 +94,10 @@ const Check = Schema.Struct({
   listingId: ListingId,
   revision: Revision,
   state: Schema.Enum(CheckState),
+  /** Counts the questions, so that a clock ends only the one it was started for. */
+  turn: Schema.Int,
+  /** Questions without an answer, one after another. */
+  miss: Schema.Int,
   /** How far the folder was read when this was asked. */
   loadedCount: Schema.Int,
   phase: Schema.Enum(ListingPhase)
@@ -235,6 +243,13 @@ export const FinderMessage = UiSchema.TaggedEnum({
   FoundPick: { quest: Schema.Int, position: ListingPosition },
   FrozeSelection: { quest: Schema.Int, manifest: Manifest },
   MissedFreeze: { quest: Schema.Int, ...Trouble },
+  MissedCheck: { check: Schema.Int, turn: Schema.Int },
+  /** The pause after a question without an answer is over. */
+  RestedCheck: { check: Schema.Int, turn: Schema.Int },
+  /** The user wants the selection to be checked again. */
+  AskedCheck: {},
+  /** The server took too long to say what a key or Select All chooses. */
+  LostPick: { quest: Schema.NullOr(Schema.Int), awaited: Schema.NullOr(Schema.Int) },
   /** Which of the selected keys are not listed. Only when the folder was read to its end does that mean gone. */
   CheckedRow: { check: Schema.Int, gone: Schema.Array(ObjectKey), finished: Schema.Boolean },
   /** Something could not be done. The words are for the user. */
