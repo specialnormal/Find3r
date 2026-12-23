@@ -1,12 +1,13 @@
 import fs from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, sep } from "node:path"
 
 import { expect, it } from "@effect/vitest"
 import { Effect, Schedule, Schema } from "effect"
 import { TestClock } from "effect/testing"
 
 import { Addressing, Provider } from "@/shared/config/remote.config"
+
+import { Environment, Folder, IsPrivate, IsWindows, IsWritable } from "./stage.bun"
 
 const text = "hello"
 const remoteId = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
@@ -43,12 +44,12 @@ const provider = Effect.acquireRelease(
   (server) => Effect.promise(() => server.stop(true))
 )
 
-/** The real helper of the Mac app over this data directory, asked the way the app asks it. */
+/** The real helper of the desktop app over this data directory, asked the way the app asks it. */
 const helper = Effect.fnUntraced(function* (directory: string) {
   const child = yield* Effect.acquireRelease(
     Effect.sync(() =>
       Bun.spawn(["bun", "--no-env-file", "app/desktop/main.bun.ts"], {
-        env: { PATH: process.env["PATH"], FIND3R_DATA_DIR: directory, FIND3R_MASTER_KEY: "0".repeat(64) },
+        env: Environment({ FIND3R_DATA_DIR: directory, FIND3R_MASTER_KEY: "0".repeat(64) }),
         stdin: "pipe",
         stdout: "pipe",
         stderr: "ignore"
@@ -94,10 +95,10 @@ const helper = Effect.fnUntraced(function* (directory: string) {
 const replace = (path: string, content: string) =>
   Effect.promise(async () => {
     await fs.writeFile(`${path}.new`, content)
+    // Windows replaces no file that is locked, so editors there unlock it first.
+    if (IsWindows) await fs.chmod(path, 0o600)
     await fs.rename(`${path}.new`, path)
   })
-/** Whether nobody but the user may do anything with what lies here. */
-const isPrivate = (path: string) => Effect.promise(async () => ((await fs.lstat(path)).mode & 0o077) === 0)
 const contentOf = (folder: string) =>
   Effect.promise(async () => {
     const entry = await fs.readdir(folder, { withFileTypes: true }).catch(() => [])
@@ -111,10 +112,8 @@ it.effect(
   "the helper gives locked files, and loses no edited one at its end or in a crash",
   () =>
     Effect.gen(function* () {
-      const directory = yield* Effect.acquireRelease(
-        Effect.promise(async () => fs.mkdtemp(join(await fs.realpath(tmpdir()), "find3r-gift-"))),
-        (path) => Effect.promise(() => fs.rm(path, { recursive: true, force: true }))
-      )
+      // As a person's own folder usually is.
+      const directory = yield* Folder
       const [open, kept] = [join(directory, "open"), join(directory, "kept")]
       const setting = {
         id: remoteId,
@@ -126,18 +125,17 @@ it.effect(
         bucket: []
       }
 
-      // As a person's own folder usually is.
-      yield* Effect.promise(() => fs.chmod(directory, 0o755))
       const before = process.umask(0o022)
       yield* Effect.addFinalizer(() => Effect.sync(() => process.umask(before)))
 
       const first = yield* helper(directory)
       yield* first.ask("RemoteSave", { setting, credential: { accessKeyId: "key", secretAccessKey: "secret" } })
       const same = yield* first.give("same.txt")
-      expect(same.startsWith(`${open}/`)).toBe(true)
-      expect((yield* Effect.promise(() => fs.stat(same))).mode & 0o777).toBe(0o400)
-      yield* Effect.promise(() => expect(fs.writeFile(same, "edits")).rejects.toMatchObject({ code: "EACCES" }))
-      expect(yield* isPrivate(yield* first.look("a.txt"))).toBe(true)
+      expect(same.startsWith(`${open}${sep}`)).toBe(true)
+      expect([yield* IsPrivate(same), yield* IsWritable(same)]).toEqual([true, false])
+      const code = IsWindows ? "EPERM" : "EACCES"
+      yield* Effect.promise(() => expect(fs.writeFile(same, "edits")).rejects.toMatchObject({ code }))
+      expect(yield* IsPrivate(yield* first.look("a.txt"))).toBe(true)
       yield* replace(yield* first.give("a.txt"), "edits that are longer")
       // Named like our own unfinished downloads.
       yield* replace(yield* first.give(".find3r-tmp-notes.txt"), "notes")
@@ -174,7 +172,7 @@ it.effect(
         ["linked.txt", true],
         ["secret", false]
       ])
-      expect([yield* isPrivate(mine), yield* isPrivate(join(kept, "secret"))]).toEqual([false, true])
+      expect([yield* IsPrivate(mine), yield* IsPrivate(join(kept, "secret"))]).toEqual([false, true])
       expect(yield* contentOf(kept)).toEqual(saved)
 
       yield* second.give("same.txt")
@@ -186,7 +184,7 @@ it.effect(
       expect(yield* Effect.promise(() => fs.readdir(open))).toEqual([])
       for (const path of [open, kept, join(directory, "job"), join(directory, "remote"), join(kept, "a.txt")]) {
         const there = yield* Effect.promise(() => fs.lstat(path).catch(() => undefined))
-        if (there) expect(yield* isPrivate(path), path).toBe(true)
+        if (there) expect(yield* IsPrivate(path), path).toBe(true)
       }
       // What was kept can be edited.
       yield* Effect.promise(() => fs.appendFile(join(kept, "a.txt"), "!"))

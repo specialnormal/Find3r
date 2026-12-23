@@ -318,6 +318,10 @@ Every such file stays until the program ends, so before each one the disk must h
 arriving, and `PreviewLimit.RESERVE_BYTE` more. Otherwise it is refused. Older ones never go to make room, because an
 app may have them open.
 
+On Windows such a file also carries the mark of the web, `Zone.Identifier`, as a browser would set it. Office then opens
+it in Protected View and Windows warns before it runs a program. It is written before the time is recorded, because it
+changes the time, and the file would count as edited. When the mark cannot be written, the file is not given: a silent gap would look like a file of the user's own.
+
 ## Parity
 
 Two apps drift apart when each claims its own features. So [`scenario.json`](app/parity/scenario.json) says what a person
@@ -355,12 +359,32 @@ See [Remotes and secrets](plan/spec/finder/spec.md#remotes-and-secrets).
 
 The lock is one the kernel drops when its process dies, taken through
 [SQLite](server/adapter/file.bun.adapter.ts). A file with a process id cannot be judged stale in a container, where
-every id is 1. Everything in the directory is private, folders 0700 and files 0600 from their first byte, whatever the
-umask says. Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
+every id is 1. Everything in the directory is private from its first byte, whatever the umask or the folder above says.
+Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
 `master.key` that another user owns cannot be closed. Find3r starts all the same, because refusing would lock people out
 after an update, and logs the command that repairs it. The app cannot show that without a new warning in the contract. The
-directory itself stays as the user made it and shows only our own fixed names. On macOS `fsync` leaves data in the drive's cache, so
-[`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts) asks for `F_FULLFSYNC`. It costs about 3 ms per write.
+directory itself stays as the user made it and shows only our own fixed names.
+
+[`Privacy`](server/adapter/privacy.adapter.ts) alone makes and judges what is private. On macOS and Linux that is mode
+0700 for folders and 0600 for files. On Windows it is an access list that lets in the user and `SYSTEM`, nobody else,
+and takes nothing over from the folder above.
+
+- **`chmod` never counts as proof on Windows.** Measured there: every mode reads 666 or 444, and `chmod` only sets the
+  mark "read-only". So the list is read back from the disk and judged (`IsClosedList` in
+  [`access-list.adapter.ts`](server/adapter/access-list.adapter.ts)), and whatever the judge does not know counts as open.
+- **Files and folders are made with their list, not closed afterwards**, since a moment is enough to open a file. The
+  content follows only after the check. A disk without owners, such as exFAT, accepts the list and ignores it, so what
+  was made there is removed again and the write fails. A `master.key` that others can read is worse than no start.
+- **The lists go through `advapi32` with `bun:ffi`** in [`windows.bun.adapter.ts`](server/adapter/windows.bun.adapter.ts).
+  `icacls` would start a process for each file and can only act after the file is there. The live suite asks `icacls` for
+  a second opinion. Accounts are named by number, because their names depend on the language of Windows.
+- **A closed folder on Windows does not protect what is in it**, since most accounts may pass through any folder. Closing
+  one therefore passes the list on. Rights that somebody gave directly to a file in it stay, except for our own fixed
+  files, which are closed one by one.
+
+On macOS `fsync` leaves data in the drive's cache, so [`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts)
+asks for `F_FULLFSYNC`. It costs about 3 ms per write. Windows syncs a folder only when it is opened for writing, which
+macOS refuses, and a share may refuse it altogether. So there a folder that cannot be synced is no failure.
 
 ## HTTP
 
@@ -403,6 +427,14 @@ systems are tested on any machine.
   `JobNotice.NAME_FITTED` before the start.
 - **NTFS folds other names than APFS**: letter by letter, no Unicode forms, and `ß`, the final sigma and the dotless i
   are letters of their own. The suite asks the real disk about each pair.
+- **Windows moves nothing over a file that is open or read-only.** A virus scanner opens every new file for a moment, so
+  a refused move is tried again for about a second, and the file is compared with what the user saw before each try. A
+  file that stays open is `denied`. The wait uses the real clock, because the live suites run on a test clock, on which
+  it would never end. A read-only file is unlocked first, and locked again if the move fails.
+- **Neither system moves a folder onto one that is there.** macOS replaces an empty one, so a folder of ours claims the
+  name first. Windows never replaces one, so the claim itself would be in the way.
+- **A link is recognised before a file is opened.** Windows has no `O_NOFOLLOW`, and a junction needs no rights to make.
+  Between the look and the opening somebody could still swap the file, which macOS and Linux rule out.
 
 ## Web app
 

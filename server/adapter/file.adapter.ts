@@ -20,7 +20,7 @@ export class FileError extends Schema.TaggedError<FileError>()("FileError", {
 
 /**
  * Small private files below the data directory. Names are relative, such as `remote/<id>.json`; absolute names
- * and `..` fail with `name`. Files are 0600 and folders 0700. A write that returned survives a power cut.
+ * and `..` fail with `name`. Everything is private, see `privacy.adapter.ts`. A write that returned survives a power cut.
  */
 export interface FileInterface {
   /** Holds the data directory for this process until the scope closes. Fails with `locked` at once, no waiting. */

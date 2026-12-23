@@ -100,7 +100,10 @@ export const GiftFrom = (directory: string) =>
           const [path, draft] = [pathOf(id), draftOf(id)]
           const write = Effect.gen(function* () {
             yield* disk.makeFolder(directory, `${DataPath.PARTIAL}/${id}`, { private: true })
-            const written = yield* disk.save({ directory: draft, name: id, size, replace: null, private: true }, body)
+            const written = yield* disk.save(
+              { directory: draft, name: id, size, replace: null, private: true, foreign: true },
+              body
+            )
             const digest = yield* disk.digest(written)
             const { modifiedEpoch } = written
             const text = yield* Effect.orDie(EncodeGift({ name, size, modifiedEpoch, digest }))

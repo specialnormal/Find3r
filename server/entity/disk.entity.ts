@@ -46,6 +46,8 @@ export interface DiskSaveInput extends DiskShare {
    * this name fails with `exists`. Null replaces nothing.
    */
   readonly replace: DiskVersion | null
+  /** Marks it as a file from elsewhere on a system that knows such a mark, before `modifiedEpoch` is read. */
+  readonly foreign?: boolean
 }
 
 export interface DiskMoveInput {
