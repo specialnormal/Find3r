@@ -225,6 +225,34 @@ it.effect("holds no more copies than it may, and never drops one that somebody m
   )
 )
 
+it.effect("reuses a copy only of the very version that is described, and only if its ETag proves the bytes", () =>
+  Effect.gen(function* () {
+    const [disk, memory] = [yield* DiskMemory, yield* S3Memory]
+    const put = (value: string, second: number, etag: string) => {
+      const object = { key: ObjectKey.make("a.txt"), byte: new TextEncoder().encode(value), etag }
+      return memory.seed(endpoint, bucket, [{ ...object, modifiedEpoch: second * 1_000 }])
+    }
+    const show = Effect.fnUntraced(function* (bound: PreviewBound) {
+      const { path } = yield* fetch("a.txt", bound)
+      return new TextDecoder().decode(yield* disk.byte(path))
+    })
+    for (const bound of [PreviewBound.GALLERY, PreviewBound.NONE]) {
+      // Another version by its time alone.
+      yield* put("hello", 1, '"same"')
+      expect(yield* show(bound)).toBe("hello")
+      yield* put("other", 2, '"same"')
+      expect(yield* show(bound)).toBe("other")
+      // Such an ETag may stay the same within the second, and then no version tells the two apart.
+      for (const etag of ['W/"same"', '""']) {
+        yield* put("hello", 3, etag)
+        expect(yield* show(bound)).toBe("hello")
+        yield* put("other", 3, etag)
+        expect(yield* show(bound), etag).toBe("other")
+      }
+    }
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("never deletes a copy that was shown again while the disk was busy with others", () =>
   Effect.gen(function* () {
     const gate = yield* Latch.make(true)

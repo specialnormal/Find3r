@@ -31,6 +31,12 @@ export const IsVersion = (left: Version, right: Version): boolean =>
 /** A version as text, for a client to send back. Two of them are equal exactly when `IsVersion` holds. */
 export const VersionText = ({ etag, modifiedEpoch, size }: ObjectEntry) => `${etag} ${size} ${second(modifiedEpoch)}`
 
+/**
+ * Whether two equal versions with this ETag surely have the same bytes. A weak ETag may stay when they change, and some
+ * servers send an empty one.
+ */
+export const IsStrongEtag = (etag: string) => /^".+"$/.test(etag)
+
 /** What a listing says about an object. */
 export interface ObjectEntry {
   readonly key: ObjectKey

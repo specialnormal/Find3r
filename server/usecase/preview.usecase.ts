@@ -9,6 +9,7 @@ import type { PreviewRequest } from "@/shared/dto/preview.dto"
 
 import type { Call } from "../entity/call.entity"
 import type { DiskError, DiskVersion } from "../entity/disk.entity"
+import { IsStrongEtag } from "../entity/object.entity"
 import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -37,8 +38,8 @@ interface Folder {
 
 /** One temporary copy for previews. */
 interface Copy extends Folder {
-  /** Undefined until all bytes are there. */
-  etag: string | undefined
+  /** The described version it holds. Undefined until all bytes are there. */
+  version: string | undefined
   size: number
   /** Requests that write or answer with it now. */
   user: number
@@ -50,7 +51,7 @@ interface Copy extends Folder {
  */
 interface Gift {
   readonly directory: string
-  readonly etag: string
+  readonly version: string
   /** How it was when it was given. */
   readonly written: DiskVersion
 }
@@ -92,7 +93,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     for (const [address, one] of Array.from(copy).toReversed()) {
       if (one.user > 0) continue
       byte += one.size
-      if (one.etag !== undefined && (++count <= cache.count || byte <= cache.byte)) continue
+      if (one.version !== undefined && (++count <= cache.count || byte <= cache.byte)) continue
       byte -= one.size
       copy.delete(address)
       old.push(one)
@@ -114,7 +115,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     const folder: Folder = { directory, scope: own }
     return folder
   })
-  const makeCopy = Effect.map(makeFolder, (folder): Copy => ({ ...folder, etag: undefined, size: 0, user: 0 }))
+  const makeCopy = Effect.map(makeFolder, (folder): Copy => ({ ...folder, version: undefined, size: 0, user: 0 }))
 
   /** The copy at an address while somebody works with it. The web server never comes here, so it makes no folder. */
   const hold = (address: string) =>
@@ -155,6 +156,9 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     const place = object.locate(connection, { bucket, key })
     const address = cut ? `${place}\n${size}` : place
     const name = SafeName(preview.name)
+    const { version } = described
+    /** Whether a copy of `known` still has the bytes of the object. */
+    const isCurrent = (known: string | undefined) => known === version && IsStrongEtag(head.etag)
     /** Writes exactly `size` bytes or fails. */
     const write = Effect.fnUntraced(function* (directory: string, replace: DiskVersion | null) {
       const range = cut ? { range: { start: 0, end: size - 1 } } : {}
@@ -167,14 +171,14 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
       const give = Effect.gen(function* () {
         const known = gift.get(place)
         // Opening an object twice shows the file that is open already, unless the user has changed that one.
-        if (known?.etag === head.etag) {
+        if (known && isCurrent(known.version)) {
           const { size, modifiedEpoch } = known.written
           const found = yield* fileIn(known.directory)
           if (found?.size === size && found.modifiedEpoch === modifiedEpoch) return known.directory
         }
         const { directory, scope } = yield* makeFolder
         const written = yield* write(directory, null).pipe(Effect.onError(() => Scope.close(scope, Exit.void)))
-        gift.set(place, { directory, etag: head.etag, written })
+        gift.set(place, { directory, version, written })
         return directory
       })
       const directory = yield* mutex.run(`${place}\ngift`, give)
@@ -189,10 +193,10 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
           const own = yield* hold(address)
           const { directory } = own
           const found = yield* fileIn(directory)
-          if (own.etag !== head.etag || found?.size !== size) {
-            own.etag = undefined
+          if (!isCurrent(own.version) || found?.size !== size) {
+            own.version = undefined
             yield* write(directory, found ?? null)
-            own.etag = head.etag
+            own.version = version
             own.size = size
           }
           return { path: `${directory}/${name}`, preview }

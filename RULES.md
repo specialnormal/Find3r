@@ -282,6 +282,9 @@ The helper cannot know when the app has finished reading, so the last few stay w
 What has to go is chosen and forgotten in one step and deleted afterwards. A choice that waited for the disk could delete
 a copy that was shown again meanwhile.
 
+A copy is used again only while the whole described version is the same and its ETag is strong. A weak or empty one may
+stay when the bytes change, and then every request reads the object again.
+
 Open in App gets a file of its own. The user may edit it there, so no preview shows it, and nothing writes to it or drops
 it before the program ends. Opening the object again gives the same file only while neither has changed.
 
