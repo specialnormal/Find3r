@@ -129,7 +129,7 @@ it.effect("says how to close a key file that belongs to somebody else, and start
     )
     const real = yield* Effect.promise(() => fs.realpath(key))
     const quoted = `'${real.replace("'", String.raw`'\''`)}'`
-    expect(said).toEqual([expect.stringMatching(/^Warn Other users can read the master key/)])
+    expect(said).toEqual([expect.stringMatching(/^Warn The master key is open to other users or groups/)])
     expect(said[0]).toContain(`chown ${process.getuid?.()} ${quoted} && chmod 600 ${quoted}`)
     // It is quiet once the file is closed.
     yield* start

@@ -138,7 +138,7 @@ const warnOfKey = (directory: string) => {
   const path = `'${join(directory, DataPath.MASTER_KEY).replaceAll("'", String.raw`'\''`)}'`
   const repair = `chown ${process.getuid?.() ?? "<user>"} ${path} && chmod 600 ${path}`
   return Effect.logWarning(
-    `Other users can read the master key, and Find3r may not change that because another user owns the file. Run this as an administrator: ${repair}`
+    `The master key is open to other users or groups, and Find3r could not close it, usually because another user owns the file. Run this as an administrator: ${repair}`
   )
 }
 
