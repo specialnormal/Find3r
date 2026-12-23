@@ -23,7 +23,7 @@ import { Gallery } from "./gallery.controller"
 import { Glyph, GlyphIcon, KindIcon } from "./icon.controller"
 import { PickList } from "./menu.controller"
 import { HeadingOf, NoticeIn, PaneOf } from "./pane.controller"
-import { DropInto, FilesLocal, FilesMessage, RowId, type FilesHelper, type Scene } from "./row.controller"
+import { DropInto, FilesLocal, FilesMessage, RowId, Unheard, type FilesHelper, type Scene } from "./row.controller"
 
 /** Someone who writes, or who sets something in a panel, keeps the keyboard there. */
 const isBusy = (node: Element | null) =>
@@ -70,6 +70,7 @@ const summary = (h: FilesHelper, row: Row) =>
   h.div
     .key("summary")
     .class("column", "summary")
+    .on("keydown", Unheard)
     .attrs({ role: "group", "aria-label": "Details" })
     .children(
       h.span.class("thumb").children(KindIcon(h, IconOf(row))),
@@ -141,6 +142,7 @@ export const Files = Html.component({
         finder.arrangement.field,
         finder.arrangement.order,
         rename === null,
+        finder.looking,
         finder.sheet === null
       ].join(":"),
       sight:
@@ -159,7 +161,7 @@ export const Files = Html.component({
       ],
       [ViewMode.COLUMN]: () => [
         ...finder.pane.map((one, at) =>
-          DropInto(h.div.key(String(one.serial)), one.target.location, `pane:${one.serial}`)
+          DropInto(h.div.key(String(one.serial)), finder.carry, one.target.location, `pane:${one.serial}`)
             .class("column", at === active && "active", over === `pane:${one.serial}` && "over")
             .children(PaneOf(h, scene, at, one), NoticeIn(h, finder, one))
         ),

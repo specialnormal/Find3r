@@ -28,8 +28,9 @@ import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/
 import { IconSize, LookDefault, ViewMode } from "@/shared/config/look.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobId, PlanEvent, type Job } from "@/shared/dto/job.dto"
-import { FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { BucketName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingId, Revision } from "@/shared/dto/listing.dto"
+import type { Location } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 
 import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "./order.usecase"
@@ -103,6 +104,7 @@ const makeWindow = Effect.gen(function* () {
   return {
     send,
     act,
+    at,
     order,
     get model() {
       return model
@@ -111,7 +113,21 @@ const makeWindow = Effect.gen(function* () {
     place: () => ActivePlace(model)?.prefix,
     click: (index: number, held: { extend?: true; toggle?: true } = {}) =>
       send(M.ClickedRow({ ...at(index), extend: held.extend ?? false, toggle: held.toggle ?? false })),
-    open: (index: number) => send(M.OpenedRow(at(index))),
+    /** Picks up a row, as the browser tells it after a press and a small move. */
+    drag: (index: number, pick = false) =>
+      Effect.andThen(send(M.PointedRow({ ...at(index), pick })), send(M.DraggedRow(at(index)))),
+    /** Lets go of what is dragged. */
+    drop: (target: Location) => send(M.DroppedRow({ target, id: model.carry?.id ?? "" })),
+    /** A double click, with the two presses and clicks that come before it. */
+    open: (index: number) =>
+      Effect.gen(function* () {
+        const place = at(index)
+        for (let turn = 0; turn < 2; turn++) {
+          yield* send(M.PointedRow({ ...place, pick: true }))
+          yield* send(M.ClickedRow({ ...place, extend: false, toggle: false }))
+        }
+        yield* send(M.OpenedRow(place))
+      }),
     press: (step: Step, extend = false) => send(M.Stepped({ step, extend }))
   }
 })
@@ -272,10 +288,46 @@ test("the Finder window", (it) => {
       yield* window.click(0, { toggle: true })
       yield* window.press(Step.UP)
       expect(window.chosen()).toEqual(["work"])
-      // With nothing left, it stays where the last click was.
-      yield* window.click(1, { toggle: true })
-      yield* window.press(Step.DOWN)
-      expect(window.chosen()).toEqual(["a.txt"])
+    })
+  )
+
+  it.effect("starts anew with the first or the last item when nothing is selected", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      // In a list nothing lies to the side. In the first column nothing lies to the left.
+      for (const [view, right, left] of [
+        [Action.VIEW_ICON, ["trip"], ["c.txt"]],
+        [Action.VIEW_LIST, [], []],
+        [Action.VIEW_COLUMN, ["trip"], []],
+        [Action.VIEW_GALLERY, ["trip"], ["c.txt"]]
+      ] as const) {
+        yield* window.act(view)
+        for (const [step, name] of [
+          [Step.RIGHT, right],
+          [Step.DOWN, ["trip"]],
+          [Step.LEFT, left],
+          [Step.UP, ["c.txt"]]
+        ] as const) {
+          // The last click took the only selected row out again, so the keyboard has no place any more.
+          yield* window.click(3)
+          yield* window.click(3, { toggle: true })
+          expect(window.chosen()).toEqual([])
+          yield* window.press(step, true)
+          expect(window.chosen()).toEqual(name)
+        }
+      }
+    })
+  )
+
+  it.effect("goes back from a column with Left when nothing is selected in it", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      yield* window.act(Action.VIEW_COLUMN)
+      yield* window.click(1)
+      yield* window.send(M.ClickedBlank({ pane: 1 }))
+      expect(window.place()).toBe("work/")
+      yield* window.press(Step.LEFT)
+      expect([window.place(), window.chosen()]).toEqual(["", ["work"]])
     })
   )
 
@@ -325,18 +377,114 @@ test("the Finder window", (it) => {
     })
   )
 
-  it.effect("moves a dragged row within the bucket and copies it to another", () =>
+  it.effect("moves a dragged row within the bucket and copies it with Option or to another", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      const work = { ...SampleLocation, prefix: FolderPrefix.make("work/") }
+      yield* window.click(2)
+      yield* window.drag(2)
+      yield* window.drop(SampleLocation)
+      expect(window.model.job).toEqual([])
+      yield* window.drop(work)
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, label: "a.txt" })
+      yield* window.drag(2)
+      yield* window.send(M.HeldCopy({ copy: true }))
+      yield* window.drop(work)
+      expect(window.model.job[0]?.kind).toBe(JobKind.COPY)
+      yield* window.send(M.HeldCopy({ copy: false }))
+      yield* window.drag(2)
+      yield* window.drop({ ...SampleLocation, bucket: BucketName.make("backup") })
+      expect(window.model.job[0]?.kind).toBe(JobKind.COPY)
+    })
+  )
+
+  it.effect("drags the row under the pointer, not an older selection", () =>
     Effect.gen(function* () {
       const window = yield* makeOpen
       yield* window.click(2)
-      yield* window.send(M.DroppedRow({ target: SampleLocation }))
-      expect(window.model.job).toEqual([])
-      yield* window.send(M.DroppedRow({ target: { ...SampleLocation, prefix: FolderPrefix.make("work/") } }))
-      expect(window.model.job[0]?.kind).toBe(JobKind.MOVE)
-      yield* window.click(2)
+      // Pressing with Option selects nothing, so only the drag itself can tell.
+      yield* window.drag(3)
+      expect(window.chosen()).toEqual(["b.txt"])
       yield* window.send(M.HeldCopy({ copy: true }))
-      yield* window.send(M.DroppedRow({ target: { ...SampleLocation, prefix: FolderPrefix.make("work/") } }))
-      expect(window.model.job[0]?.kind).toBe(JobKind.COPY)
+      yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make("work/") })
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.COPY, label: "b.txt" })
+    })
+  )
+
+  it.effect("keeps to what was picked up, whatever is selected or listed while it is dragged", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      yield* window.click(2)
+      yield* window.click(3, { toggle: true })
+      yield* window.drag(3)
+      yield* window.send(M.ChangedSearch({ text: "c" }))
+      yield* window.press(Step.DOWN)
+      expect(window.chosen()).toEqual(["c.txt"])
+      yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make("work/") })
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, count: 2, label: "2 items" })
+    })
+  )
+
+  it.effect("acts only on the row that was pressed", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      const [a, b] = [window.at(2), window.at(3)]
+      const click = { extend: false, toggle: false }
+      yield* window.click(2)
+      yield* window.send(M.PointedRow({ ...a, pick: false }))
+      yield* window.send(M.ClickedRow({ ...b, ...click }))
+      expect(window.chosen()).toEqual(["a.txt"])
+      yield* window.send(M.PointedRow({ ...a, pick: false }))
+      yield* window.send(M.ClickedBlank({ pane: 0 }))
+      expect(window.chosen()).toEqual(["a.txt"])
+      yield* window.send(M.PointedBlank({ pane: 0, pick: false }))
+      yield* window.send(M.ClickedRow({ ...b, ...click }))
+      expect(window.chosen()).toEqual(["a.txt"])
+      yield* window.send(M.PointedRow({ ...a, pick: false }))
+      yield* window.send(M.DraggedRow(b))
+      expect(window.model.carry).toBeNull()
+      // The first click was on one row and the second on another that took its place.
+      for (const place of [a, b]) {
+        yield* window.send(M.PointedRow({ ...place, pick: true }))
+        yield* window.send(M.ClickedRow({ ...place, ...click }))
+      }
+      yield* window.send(M.OpenedRow(b))
+      expect([window.model.looking, window.chosen()]).toEqual([false, ["b.txt"]])
+      // A screen reader clicks without a press.
+      yield* window.send(M.ClickedRow({ ...a, ...click }))
+      expect(window.chosen()).toEqual(["a.txt"])
+      yield* window.send(M.ClickedBlank({ pane: 0 }))
+      expect(window.chosen()).toEqual([])
+      yield* window.send(M.PointedRow({ ...a, pane: 7, pick: true }))
+      yield* window.send(M.PointedBlank({ pane: 0, pick: true }))
+      expect(window.chosen()).toEqual([])
+    })
+  )
+
+  it.effect("drops nothing that is not the drag under way", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      const target = { ...SampleLocation, prefix: FolderPrefix.make("work/") }
+      yield* window.click(2)
+      yield* window.send(M.DroppedRow({ target, id: "1:a.txt" }))
+      yield* window.drag(3)
+      yield* window.send(M.DroppedRow({ target, id: "1:a.txt" }))
+      yield* window.send(M.EndedDrag())
+      yield* window.send(M.DroppedRow({ target, id: "1:b.txt" }))
+      expect([window.model.carry, window.model.job]).toEqual([null, []])
+    })
+  )
+
+  it.effect("puts no folder into itself or into what is below it", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      yield* window.click(2)
+      yield* window.click(0, { toggle: true })
+      yield* window.drag(0)
+      for (const prefix of ["trip/", "trip/day/"]) {
+        yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make(prefix) })
+      }
+      expect(window.model.job).toEqual([])
     })
   )
 
@@ -370,7 +518,9 @@ test("the Finder window", (it) => {
       yield* window.send(M.SubmittedFolder({ name: ".." }))
       expect(window.model.sheet).toMatchObject({ problem: expect.stringContaining("cannot") })
       yield* window.send(M.SubmittedFolder({ name: "ใหม่" }))
-      expect([window.model.sheet, window.chosen()]).toEqual([null, ["ใหม่"]])
+      expect(window.model.sheet).toBeNull()
+      yield* window.act(Action.REFRESH)
+      expect(window.chosen()).toEqual(["ใหม่"])
     })
   )
 
@@ -464,7 +614,13 @@ test("a long folder", (it) => {
       expect(window.model.sheet).toMatchObject({ plan: { count: 4_999 } })
       yield* window.send(M.ClosedSheet())
       expect(yield* memory.call).not.toContain("SelectionRelease")
-      yield* window.click(0)
+      // A drag keeps its rows, also after something else was selected.
+      yield* window.drag(9)
+      yield* window.press(Step.FIRST)
+      expect(yield* memory.call).not.toContain("SelectionRelease")
+      yield* window.drop({ ...SampleLocation, prefix: FolderPrefix.make("work/") })
+      expect(window.model.job[0]).toMatchObject({ kind: JobKind.MOVE, count: 4_999 })
+      yield* window.send(M.EndedDrag())
       expect(yield* memory.call).toContain("SelectionRelease")
     })
   )
@@ -640,7 +796,7 @@ test("jobs and remotes", (it) => {
       const passive = Object.values(Action).filter((action) => !/^view-|^search$|^upload$/.test(action))
       yield* Effect.forEach(passive, window.act, { discard: true })
       yield* window.press(Step.DOWN)
-      yield* window.send(M.DroppedRow({ target: SampleLocation }))
+      yield* window.drop(SampleLocation)
       expect(window.model).toEqual(StartModel)
     })
   )
@@ -829,7 +985,7 @@ test("the look of every folder", (it) => {
       yield* window.click(2)
       yield* window.act(Action.RENAME)
       yield* window.send(M.DraftedName({ name: "z.txt" }))
-      yield* window.send(M.PointedRow(place(3)))
+      yield* window.send(M.PointedRow({ ...place(3), pick: true }))
       expect(window.model).toMatchObject({ rename: null, job: [{ kind: JobKind.RENAME, label: "a.txt" }] })
       yield* window.act(Action.RENAME)
       yield* window.send(M.DraftedName({ name: "a/b" }))
@@ -963,6 +1119,18 @@ test("columns", (it) => {
       yield* window.send(M.AskedRetry({ serial: broken?.serial ?? 0 }))
       yield* window.send(M.AskedRetry({ serial: 999 }))
       expect((yield* memory.call).filter((name) => name === "ListingRefresh")).toHaveLength(before + 1)
+    })
+  )
+
+  it.effect("keeps a filtered column while a folder in it opens beside it", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      yield* window.act(Action.VIEW_COLUMN)
+      yield* window.send(M.ChangedSearch({ text: "trip" }))
+      const before = ActivePane(window.model)?.serial
+      yield* window.click(0)
+      expect(window.model.pane.map(({ target }) => target.location.prefix)).toEqual(["", "trip/"])
+      expect(window.model.pane[0]).toMatchObject({ serial: before, listing: { rowCount: 1 } })
     })
   )
 

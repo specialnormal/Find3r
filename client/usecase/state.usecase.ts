@@ -25,10 +25,11 @@ import { Remote, RemoteId } from "@/shared/dto/remote.dto"
 import { AppStatus } from "@/shared/dto/status.dto"
 import { UploadId, UploadRequest } from "@/shared/dto/upload.dto"
 
+import { Carry } from "./carry.usecase"
 import { Clipboard } from "./job.usecase"
-import { Pane } from "./pane.usecase"
+import { IsMoving, Pane } from "./pane.usecase"
 import { EmptyHistory, History } from "./place.usecase"
-import { Choice, NoChoice } from "./selection.usecase"
+import { Choice, IsSeen, NoChoice } from "./selection.usecase"
 import { UploadEvent } from "./upload.usecase"
 
 export const UploadPhase = {
@@ -118,6 +119,22 @@ export const FinderModel = Schema.Struct({
   info: Schema.Boolean,
   /** View Options are open. */
   option: Schema.Boolean,
+  /**
+   * Where the mouse went down last. Rows may move before it comes up again, so a click, a double click or a drag counts
+   * only for the row that was pressed. A null key is the space beside the rows.
+   */
+  press: Schema.NullOr(
+    Schema.Struct({
+      serial: Schema.Int,
+      key: Schema.NullOr(ObjectKey),
+      /** It came up again on the same row. */
+      clicked: Schema.Boolean,
+      /** The press before it was a click on the same row. */
+      again: Schema.Boolean
+    })
+  ),
+  /** What is being dragged. Only this is dropped, whatever is selected by then. */
+  carry: Schema.NullOr(Carry),
   /** Option is down while rows are dragged, so letting go copies them. */
   copying: Schema.Boolean,
   panel: Schema.Boolean,
@@ -151,8 +168,13 @@ export const FinderMessage = UiSchema.TaggedEnum({
   ForgotTyping: {},
   ClickedRow: { pane: Schema.Int, row: Row, index: Schema.Int, extend: Schema.Boolean, toggle: Schema.Boolean },
   OpenedRow: { pane: Schema.Int, row: Row, index: Schema.Int },
-  /** A right click keeps a selection it lands in and replaces one it does not. */
-  PointedRow: { pane: Schema.Int, row: Row, index: Schema.Int },
+  /**
+   * The mouse went down on a row. With `pick` that already selects, as a plain press and a right click do: it keeps a
+   * selection it lands in and replaces one it does not.
+   */
+  PointedRow: { pane: Schema.Int, row: Row, index: Schema.Int, pick: Schema.Boolean },
+  /** The mouse went down beside the rows. With `pick` that already clears the selection. */
+  PointedBlank: { pane: Schema.Int, pick: Schema.Boolean },
   ClickedBlank: { pane: Schema.Int },
   /** The first and last line in sight, or items of the gallery's strip. */
   Scrolled: { serial: Schema.Int, first: Schema.Int, last: Schema.Int },
@@ -180,6 +202,7 @@ export const FinderMessage = UiSchema.TaggedEnum({
   OpenedListing: { serial: Schema.Int, listing: Listing },
   FailedListing: { serial: Schema.Int, ...Trouble },
   ChangedListing: { listing: Listing },
+  MissedArrangement: { listingId: ListingId, ...Trouble },
   LostListing: { listingId: ListingId },
   LoadedWindow: { window: ListingWindow },
   MissedWindow: { listingId: ListingId, revision: Revision, offset: Schema.Int },
@@ -188,12 +211,22 @@ export const FinderMessage = UiSchema.TaggedEnum({
   /** Where the row to select is. */
   FoundPick: { quest: Schema.Int, position: ListingPosition },
   FrozeSelection: { quest: Schema.Int, manifest: Manifest },
+  MissedFreeze: { quest: Schema.Int, ...Trouble },
+  /** Which of the selected keys are gone from the rows of a revision. */
+  CheckedRow: {
+    listingId: ListingId,
+    revision: Revision,
+    key: Schema.Array(ObjectKey),
+    gone: Schema.Array(ObjectKey)
+  },
   /** Something could not be done. The words are for the user. */
   Failed: Trouble,
 
   HeldCopy: { copy: Schema.Boolean },
-  /** What is selected was let go of on a folder. `HeldCopy` says whether to copy it. */
-  DroppedRow: { target: Location },
+  DraggedRow: { pane: Schema.Int, row: Row, index: Schema.Int },
+  EndedDrag: {},
+  /** The drag with this id was let go of on a folder. `HeldCopy` says whether to copy it. */
+  DroppedRow: { target: Location, id: Schema.String },
   PreparedJob: { jobId: JobId, request: JobRequest },
   ChangedPlan: { jobId: JobId, event: PlanEvent },
   FailedPlan: Trouble,
@@ -280,6 +313,8 @@ export const StartModel: FinderModel = {
   looking: false,
   info: false,
   option: false,
+  press: null,
+  carry: null,
   copying: false,
   panel: false,
   job: [],
@@ -298,6 +333,17 @@ export const ActivePane = ({ active, pane }: FinderModel): Pane | undefined => p
 export const ActivePlace = (model: FinderModel): Place | undefined => ActivePane(model)?.target.location
 
 export const IsSearching = (model: FinderModel) => ActivePane(model)?.target._tag === "Search"
+
+/**
+ * Whether the selection is final. It is not while the server moves or filters the rows, freezes a selection, looks for
+ * a row to select, or has not said yet which of the selected rows are still there. No action may use it before that, because it could touch something
+ * else than what is highlighted a moment later.
+ */
+export const IsSettled = (model: FinderModel) => {
+  const pane = ActivePane(model)
+  if (model.quest !== null || model.awaited !== null || (pane && IsMoving(pane))) return false
+  return IsSeen(model.choice, pane?.listing)
+}
 
 export const LookOf = ({ arrangement, detail, iconSize, itemInfo, mode }: FinderModel): Look => ({
   view: mode,

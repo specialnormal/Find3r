@@ -9,7 +9,7 @@ import { FailureText } from "@/client/usecase/failure.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { CountText, ItemText, SizeText } from "@/client/usecase/format.usecase"
 import { SubjectOf, type InfoSubject } from "@/client/usecase/info.usecase"
-import { IconOf, InfoLogic, LookLogic } from "@/client/usecase/preview.usecase"
+import { EndText, IconOf, InfoLogic, IsUnsettled, LookLogic } from "@/client/usecase/preview.usecase"
 import { OnlyRow } from "@/client/usecase/selection.usecase"
 import { ActivePlace, FinderMessage, RefOf } from "@/client/usecase/state.usecase"
 import { RowKind } from "@/shared/config/listing.config"
@@ -21,7 +21,7 @@ import { PreviewIn } from "./preview.controller"
 
 /** What Quick Look shows for one object. The server decides the kind from its allow-list, never the name. */
 const LookBody = Html.component(LookLogic).make({
-  view: (h) => {
+  view: (h, trial) => {
     const { body, preview } = h.queries
     const name = DisplayName(h.props.ref.key)
     const say = (text: string, detail?: string) =>
@@ -42,12 +42,10 @@ const LookBody = Html.component(LookLogic).make({
     if (found.kind === PreviewKind.NONE) {
       return say("No preview for this kind of file.", `${SizeText(found.size)} · Download it to open it.`)
     }
-    if (AsyncResult.isFailure(body)) return say("The preview could not be loaded.")
+    if (trial.end !== null) return say(EndText[trial.end])
+    if (!IsUnsettled(trial, body) && AsyncResult.isFailure(body)) return say(EndText.unreadable)
     if (!AsyncResult.isSuccess(body)) return h.div.class("look-none").children(h.span.class("spinner"))
-    return (
-      PreviewIn(h, { name, preview: found, body: body.value, bound: PreviewBound.LOOK }) ??
-      say("The preview could not be loaded.")
-    )
+    return PreviewIn(h, { name, preview: found, body: body.value, bound: PreviewBound.LOOK }) ?? say(EndText.unreadable)
   }
 })
 

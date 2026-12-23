@@ -4,7 +4,7 @@ import { VirtualList } from "effect/ui/kit"
 
 import { SortText } from "@/client/config/menu.config"
 import { RevealAt, RowSize, SectionIn, SizeOf } from "@/client/usecase/grid.usecase"
-import { IsLoading, PaneState, RowAt, RowCount, type Pane } from "@/client/usecase/pane.usecase"
+import { IsLoading, PaneState, RowCount, RowDrawn, type Pane } from "@/client/usecase/pane.usecase"
 import { PlaceName } from "@/client/usecase/place.usecase"
 import { HeaderOf, LineAt, type Section } from "@/client/usecase/section.usecase"
 import { FinderMessage, type FinderModel } from "@/client/usecase/state.usecase"
@@ -12,7 +12,7 @@ import { ListingPhase, SortField, SortOrder } from "@/shared/config/listing.conf
 import { ViewMode } from "@/shared/config/look.config"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
-import { IsApple, RowOf, type FilesHelper, type Scene } from "./row.controller"
+import { IsApple, RowOf, Unheard, type FilesHelper, type Scene } from "./row.controller"
 
 const Size = Schema.Struct({ width: Schema.Finite, height: Schema.Finite })
 /** Tells how much room the rows have. */
@@ -44,11 +44,11 @@ const role = {
 /** A row, or its place while it is on the way. */
 const cellAt = (h: FilesHelper, scene: Scene, at: number, pane: Pane, index: number) => {
   const { mode } = scene.finder
-  const row = RowAt(pane, index)
+  const row = RowDrawn(pane, index)
   return row
     ? RowOf[mode](h, scene, at, pane, row, index)
     : h.div
-        .key(`${pane.serial}:${index}`)
+        .key(`wait:${pane.serial}:${index}`)
         .class("row", "waiting", index % 2 === 1 && "odd")
         .attrs({ role: role[mode].row, "aria-busy": "true" })
 }
@@ -141,7 +141,7 @@ export const PaneOf = (h: FilesHelper, scene: Scene, at: number, pane: Pane) => 
             .on("click", () => FinderMessage.ClickedBlank({ pane: at }))
             // The menu that a right click opens is then about the folder itself.
             .on("mousedown", ({ button, ctrl }) =>
-              button === 2 || (ctrl && IsApple()) ? FinderMessage.ClickedBlank({ pane: at }) : undefined
+              FinderMessage.PointedBlank({ pane: at, pick: button === 2 || (ctrl && IsApple()) })
             )
             .onMount(WatchSize().pipe(Mount.map(FinderMessage.Measured)))
         )
@@ -157,6 +157,7 @@ export const PaneOf = (h: FilesHelper, scene: Scene, at: number, pane: Pane) => 
 
 /** What stands in place of the rows when there are none. */
 export const NoticeIn = (h: FilesHelper, finder: FinderModel, pane: Pane) => {
+  const place = (name: string) => h.div.class(name).on("keydown", Unheard)
   const retry = h.button
     .class("button")
     .attrs({ type: "button" })
@@ -165,8 +166,7 @@ export const NoticeIn = (h: FilesHelper, finder: FinderModel, pane: Pane) => {
   const count = RowCount(pane)
   const broken = pane.listing?.phase === ListingPhase.FAILED
   if (pane.state === PaneState.FAILED || (broken && count === 0)) {
-    return h.div
-      .class("notice")
+    return place("notice")
       .attrs({ role: "alert" })
       .children(h.strong("This folder cannot be opened"), h.p(pane.problem ?? "The provider did not answer."), retry)
   }
@@ -176,8 +176,7 @@ export const NoticeIn = (h: FilesHelper, finder: FinderModel, pane: Pane) => {
   if (count > 0) {
     // The status bar speaks for the active folder only.
     return broken && finder.mode === ViewMode.COLUMN
-      ? h.div
-          .class("column-foot")
+      ? place("column-foot")
           .attrs({ role: "alert" })
           .children(h.span.class("cut").children("The rest could not be read."), retry)
       : undefined
@@ -205,6 +204,7 @@ const column = [
 export const HeadingOf = (h: FilesHelper, { arrangement }: FinderModel) =>
   h.div
     .class("head")
+    .on("keydown", Unheard)
     .attrs({ role: "row", "aria-rowindex": "1" })
     .children(
       column.map(({ cell, field }) => {

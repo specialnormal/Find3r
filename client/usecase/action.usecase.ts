@@ -4,7 +4,7 @@ import { ViewMode } from "@/shared/config/look.config"
 
 import { CanGo } from "./place.usecase"
 import { ChoiceCount, HasUnsafe, OnlyRow } from "./selection.usecase"
-import { ActivePlace, IsSearching, type FinderModel } from "./state.usecase"
+import { ActivePlace, IsSearching, IsSettled, type FinderModel } from "./state.usecase"
 
 /** What the current view and selection allow. Buttons, menu items and keys all ask here. */
 export const CanDo = (model: FinderModel, action: Action): boolean => {
@@ -12,19 +12,20 @@ export const CanDo = (model: FinderModel, action: Action): boolean => {
   const place = ActivePlace(model)
   const count = ChoiceCount(choice)
   const only = OnlyRow(choice)
-  const safe = count > 0 && !HasUnsafe(choice)
+  const settled = IsSettled(model)
+  const safe = settled && count > 0 && !HasUnsafe(choice)
   switch (action) {
     case Action.OPEN:
-      return only !== undefined && only.addressable
+    case Action.RENAME:
+      return settled && only !== undefined && only.addressable
     case Action.PARENT:
       return place !== undefined && (place.prefix !== "" || IsSearching(model))
     case Action.BACK:
       return CanGo(history, -1)
     case Action.FORWARD:
       return CanGo(history, 1)
-    case Action.RENAME:
-      return only !== undefined && only.addressable
     case Action.LOOK:
+      // It follows the selection, as Get Info does, so it may open before that is final.
       return only !== undefined && only.addressable
     case Action.INFO:
       // Open, it can always be closed. Several items and a whole bucket have facts too.

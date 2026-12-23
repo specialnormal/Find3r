@@ -1,10 +1,12 @@
-import { Context, Effect, Layer, type Stream } from "effect"
-import { UiRpc } from "effect/ui"
+import { Context, Effect, Layer, Schema, type Stream } from "effect"
+import { Command, UiRpc } from "effect/ui"
 
 import { FinderClient } from "@/client/adapter/finder.adapter"
-import type { ListingExpired, SessionExpired } from "@/shared/dto/error.dto"
+import { ListingLimit } from "@/shared/config/listing.config"
+import { ListingExpired, RevisionStale, SessionExpired } from "@/shared/dto/error.dto"
 import { WebRpc } from "@/shared/dto/finder.dto"
-import type { Listing, ListingId } from "@/shared/dto/listing.dto"
+import { ObjectKey } from "@/shared/dto/key.dto"
+import { ListingId, Revision, type Listing } from "@/shared/dto/listing.dto"
 
 const target = { group: WebRpc, client: FinderClient } as const
 
@@ -58,6 +60,56 @@ export class ReleaseSelection extends UiRpc.CommandService<ReleaseSelection>()("
   tag: "SelectionRelease"
 }) {}
 
+const LackLimit = {
+  /** Up to so many windows it is cheaper to read all rows than to look for each key. */
+  WINDOW: 4,
+  /** Questions on their way at once. */
+  QUESTION: 16
+} as const
+
+/** Which of these keys are not in one revision of a listing. */
+export class LackRow extends Command.Service<LackRow>()("find3r/LackRow", {
+  args: {
+    listingId: ListingId,
+    revision: Revision,
+    /** How many rows that revision has. */
+    rowCount: Schema.Int,
+    key: Schema.Array(ObjectKey)
+  },
+  success: Schema.Array(ObjectKey),
+  error: Schema.Union([ListingExpired, RevisionStale, SessionExpired, UiRpc.UiRpcError]),
+  mode: "switch"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.map(FinderClient, (client) => ({ key, listingId, revision, rowCount }) => {
+      const window = Math.ceil(rowCount / ListingLimit.WINDOW)
+      const concurrency = LackLimit.QUESTION
+      if (window <= LackLimit.WINDOW && window < key.length) {
+        const offset = Array.from({ length: window }, (_, index) => index * ListingLimit.WINDOW)
+        return Effect.forEach(
+          offset,
+          (start) => client.ListingWindow({ listingId, revision, offset: start, limit: ListingLimit.WINDOW }),
+          { concurrency }
+        ).pipe(
+          Effect.map((page) => {
+            const here = new Set<string>(page.flatMap(({ row }) => row.map((one) => one.key)))
+            return key.filter((one) => !here.has(one))
+          }),
+          UiRpc.wrap
+        )
+      }
+      return Effect.forEach(
+        key,
+        (one) => client.ListingLocate({ listingId, revision, seek: { _tag: "Key", key: one } }),
+        { concurrency }
+      ).pipe(
+        Effect.map((position) => key.filter((_, index) => position[index]?.offset === null)),
+        UiRpc.wrap
+      )
+    })
+  )
+}
+
 export interface ListingRepositoryInterface {
   /** State now and after every change. The server loads further pages only while this runs. */
   readonly watch: (listingId: ListingId) => Stream.Stream<Listing, ListingExpired | SessionExpired | UiRpc.UiRpcError>
@@ -77,6 +129,7 @@ export const ListingRepositoryLayer = Layer.mergeAll(
   CloseListing.layer,
   FreezeSelection.layer,
   ReleaseSelection.layer,
+  LackRow.layer,
   Layer.effect(
     ListingRepository,
     Effect.map(FinderClient, (client) => ({

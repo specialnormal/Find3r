@@ -171,7 +171,8 @@ Gallery previews images up to 8 MB and the start of a text when the selection re
 your provider. The other views read a file only when you ask.
 
 Drag rows onto a folder, a column, a bucket or a step of the path. Within a bucket this moves them, to another bucket it
-copies them, and ⌥ always copies. Find3r says which before you let go, and asks before it starts.
+copies them, and ⌥ always copies. Find3r says which before you let go, and asks first when a name is already taken or
+there is something you should know.
 
 The two apps do the same things apart from [a short list](shared/config/feature.config.ts), with a reason for each.
 

@@ -13,7 +13,7 @@ import type { Preview } from "@/shared/dto/preview.dto"
 import { PreviewBodyQuery, TextSize } from "./object.repository"
 
 const text = "hello"
-let content: string | Uint8Array<ArrayBuffer> = text
+let content: string | Uint8Array<ArrayBuffer> | ReadableStream<Uint8Array> = text
 const seen: Array<{ url: string }> = []
 const http = (status: number) =>
   Layer.succeed(
@@ -83,6 +83,47 @@ it.effect.each([PreviewKind.IMAGE, PreviewKind.VIDEO, PreviewKind.AUDIO, Preview
       expect(found).toMatchObject({ _tag: "Address", url: expect.stringContaining("mode=inline") })
       expect(seen).toEqual([])
     })
+)
+
+it.effect("stops reading at its limit, whatever is sent", () =>
+  Effect.gen(function* () {
+    let sent = 0
+    let ended = false
+    content = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        sent++
+        controller.enqueue(new TextEncoder().encode("abc"))
+      },
+      cancel: () => {
+        ended = true
+      }
+    })
+    expect(yield* first(preview(PreviewKind.TEXT, 5, 900))).toMatchObject({ text: "abcab" })
+    expect(sent).toBeLessThan(6)
+    expect(ended).toBe(true)
+  })
+)
+
+it.effect("reads a character that arrives in two parts", () =>
+  Effect.gen(function* () {
+    const byte = new TextEncoder().encode("ก")
+    content = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        controller.enqueue(byte.slice(0, 1))
+        controller.enqueue(byte.slice(1))
+        controller.close()
+      }
+    })
+    expect(yield* first(preview(PreviewKind.TEXT, 3, 3))).toMatchObject({ text: "ก" })
+  })
+)
+
+it.effect("tells a file that changed from one that cannot be read", () =>
+  Effect.gen(function* () {
+    expect(yield* Effect.flip(first(preview(PreviewKind.TEXT), PreviewBound.LOOK, 409))).toMatchObject({
+      _tag: "PreviewChanged"
+    })
+  })
 )
 
 it.effect("reports a refused read instead of showing the error page", () =>

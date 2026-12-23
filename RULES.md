@@ -253,6 +253,9 @@ Settled in [view.md](plan/spec/finder/view.md); the Mac's own reasons are in its
   farthest from the active pane closes first and opens again when it is entered.
 - A child folder opens after 150 ms of rest, or at once on a click. Without the rest, holding an arrow key would list
   every folder on the way.
+- An action touches exactly what is highlighted. Named rows are checked against every new revision, and actions wait for
+  that check or for a freeze. A drag carries its own source from the moment it starts. Rows are drawn by object and not
+  by place, and a click counts only for the row that was pressed, since rows move while a button is held.
 - One pure function in each app maps rows and headers to lines. Both are tested against
   [`section.json`](app/parity/section.json), and neither walks over all rows.
 - A look holds for all folders. Every part of it is decoded by itself, and a bad one gives its default: a remembered
