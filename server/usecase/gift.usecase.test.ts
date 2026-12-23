@@ -269,6 +269,44 @@ it.effect("keeps the room of a file until it is whole, also when all of it has a
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("counts a file that became whole while the disk was still asked for its room", () =>
+  Effect.gen(function* () {
+    const gift = yield* GiftRepository
+    const [arrived, wait] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    const [asked, answer] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    let round = 0
+    const slow = GiftRepository.of({
+      ...gift,
+      // The second answer was true when it was asked for, and comes after the first file is whole.
+      free: Effect.gen(function* () {
+        if (++round > 1) {
+          yield* Deferred.succeed(asked, undefined)
+          yield* Deferred.await(answer)
+        }
+        return PreviewLimit.RESERVE_BYTE + 9
+      }),
+      create: (name, size, body) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(arrived, undefined)
+          yield* Deferred.await(wait)
+          return yield* gift.create(name, size, body)
+        })
+    })
+    yield* Effect.gen(function* () {
+      const give = yield* MakeGiver
+      const read = Effect.succeed(Stream.make(byte("hello")))
+      const first = yield* Effect.forkChild(give("a.txt", 5, read))
+      yield* Deferred.await(arrived)
+      const second = yield* Effect.forkChild(Effect.flip(give("b.txt", 5, read)))
+      yield* Deferred.await(asked)
+      yield* Deferred.succeed(wait, undefined)
+      yield* Fiber.join(first)
+      yield* Deferred.succeed(answer, undefined)
+      expect(yield* Fiber.join(second)).toMatchObject({ reason: StateReason.FULL })
+    }).pipe(Effect.scoped, Effect.provideService(GiftRepository, slow))
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("gives nothing without a note of what it was", () =>
   Effect.gen(function* () {
     const file = yield* FileMemory

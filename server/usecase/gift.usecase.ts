@@ -78,9 +78,11 @@ export const MakeGiver = Effect.gen(function* () {
   let coming = 0
 
   const claim = Effect.fnUntraced(function* (name: string, size: number) {
+    // Read before the disk is asked: a file that becomes whole meanwhile may be missing in the answer.
+    const promised = coming
     // A disk that does not tell is not known to be full, and a write that does not fit fails safely.
     const free = yield* Effect.orElseSucceed(gift.free, () => Number.POSITIVE_INFINITY)
-    if (free - coming - size < PreviewLimit.RESERVE_BYTE) {
+    if (free - promised - size < PreviewLimit.RESERVE_BYTE) {
       return yield* new StateError({
         reason: StateReason.FULL,
         detail: `“${name}” was not opened, because less than ${reserve} would stay free on this disk. Quitting ${AppConfig.NAME} deletes the files it gave to other apps, except changed ones.`
