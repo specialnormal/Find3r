@@ -97,7 +97,7 @@ it("reads an arrangement from before groups as one without them", () => {
 
 it("asks for the whole object unless a bound is named", () => {
   const ref = { remoteId: id, bucket: "photo", key: "a.txt" }
-  expect(Schema.decodeUnknownSync(PreviewRequest)(ref)).toEqual({ ...ref, bound: "none" })
+  expect(Schema.decodeSync(PreviewRequest)(ref)).toEqual({ ...ref, bound: "none" })
   const query = { remote: id, bucket: "photo", key: "a.txt", mode: "inline" }
   expect(Schema.decodeUnknownSync(ObjectQuery)(query)).toEqual({ ...query, bound: "none" })
   expect(Schema.decodeUnknownSync(ObjectQuery)({ ...query, bound: "gallery" }).bound).toBe("gallery")

@@ -55,6 +55,8 @@ export interface S3MemorySetting {
   readonly errorInSuccess: ReadonlyArray<S3Operation>
   /** Close `getObject` bodies one byte early. */
   readonly shortBody: boolean
+  /** Answers a range with the whole object. */
+  readonly rangeIgnored: boolean
   /** `getObject` honours If-Match. */
   readonly readIfMatch: boolean
   readonly copyLimit: number
@@ -170,6 +172,7 @@ const strict: S3MemorySetting = {
   refusedStatus: 501,
   errorInSuccess: [],
   shortBody: false,
+  rangeIgnored: false,
   readIfMatch: true,
   copyLimit: TransferLimit.COPY_SINGLE,
   partMinimum: TransferLimit.PART_MINIMUM,
@@ -414,6 +417,8 @@ const make = Effect.sync(() => {
         const stale = ifMatch !== undefined && ifMatch !== found.etag
         if (stale && server.setting.readIfMatch) return fail(ProviderReason.PRECONDITION_FAILED)
         if (range && (range.start >= found.size || range.end < range.start)) return fail(ProviderReason.INVALID_RANGE)
+        // The start can be cut from the whole object. Anything else would first have to be skipped.
+        if (range && range.start > 0 && server.setting.rangeIgnored) return fail(ProviderReason.PROTOCOL)
         const first = range?.start ?? 0
         const content = slice(found.content, first, range?.end ?? found.size - 1)
         const length = sizeOf(content)

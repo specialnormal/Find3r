@@ -156,6 +156,10 @@ export const InlineTypeOf = (name: string, stored: string | undefined): string |
 /** How an allow-listed type is shown. */
 export const PreviewKindOf = (type: string | undefined): PreviewKind | undefined => inline.get(type ?? "")
 
+/** The compression a client has to undo. Other values, such as `aws-chunked`, only say how the bytes were uploaded. */
+export const CompressionOf = (encoding: string | undefined): string | undefined =>
+  encoding !== undefined && /^(?:gzip|br|zstd|deflate)$/i.test(encoding) ? encoding : undefined
+
 /** One file name that any disk accepts and that keeps its extension when cut. */
 export const SafeName = (name: string): string => {
   // oxlint-disable-next-line no-control-regex
