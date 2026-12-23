@@ -1081,6 +1081,34 @@ test("the web window", (it) => {
     })
   )
 
+  it.effect("does not let a release without an answer hold up the next Select All", () =>
+    Effect.gen(function* () {
+      const release = makeHang()
+      const { later, play } = yield* openBucket({
+        row: Array.from({ length: 700 }, (_, index) => ObjectRow(`${String(index).padStart(3, "0")}.txt`, index)),
+        change: (client) =>
+          Layer.mergeAll(
+            FinderRpc.toLayerHandler("SelectionFreeze", (request) =>
+              Effect.delay(Effect.orDie(client.SelectionFreeze(request)), "1 second")
+            ),
+            FinderRpc.toLayerHandler("SelectionRelease", () => release.hang)
+          )
+      })
+      const all = play.press("a", { code: "KeyA", meta: true })
+      yield* play.click(row("000.txt"))
+      yield* all
+      yield* play.click(row("001.txt"))
+      yield* all
+      yield* later("1 second")
+      expect(release).toMatchObject({ asked: 1, open: 1 })
+      // Two seconds are all that an unwanted freeze gets, with its release. The next one takes a second.
+      yield* later("1 second")
+      expect(release.open).toBe(0)
+      yield* later("1 second")
+      yield* play.expect(Locator.className("status-main")).toHaveText(/^700 loaded items selected/)
+    })
+  )
+
   it.effect("offers a download when there is nothing to preview, and describes folders", () =>
     Effect.gen(function* () {
       const { later, play } = yield* openBucket({
