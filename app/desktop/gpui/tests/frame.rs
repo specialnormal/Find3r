@@ -5,6 +5,7 @@ use find3r_gpui::{
     client::Client,
     contract::*,
     service::Service,
+    state::place::Place,
     wire::{self, Failure, Reply},
 };
 use serde::de::DeserializeOwned;
@@ -45,6 +46,10 @@ fn play<T: Send + 'static>(
         );
     }
     reply
+}
+fn folder_target() -> ListingTarget {
+    let location = location();
+    ListingTarget::Folder { location }
 }
 fn location() -> Location {
     Location {
@@ -106,7 +111,7 @@ fn a_saved_remote_sends_its_credential_once_and_reads_none_back() {
 #[test]
 fn a_listing_opens_and_serves_rows() {
     let (client, _) = replay("listing-window");
-    let open = wait(client.listing_open(&location(), &arrangement())).unwrap();
+    let open = wait(client.listing_open(&folder_target(), &arrangement())).unwrap();
     assert_eq!((open.row_count, open.phase), (4, ListingPhase::Complete));
     let window = wait(client.listing_window(&open.listing_id, open.revision, 0, 500)).unwrap();
     assert_eq!(window.row.len(), 4);
@@ -118,7 +123,7 @@ fn a_listing_opens_and_serves_rows() {
 #[test]
 fn a_watch_is_acknowledged_and_interrupted() {
     let (client, died) = replay("listing-watch-interrupt");
-    let open = wait(client.listing_open(&location(), &arrangement())).unwrap();
+    let open = wait(client.listing_open(&folder_target(), &arrangement())).unwrap();
     let mut feed = client.listing_watch(&open.listing_id);
     let first = wait(async move { feed.next().await }).unwrap().unwrap();
     assert_eq!(first.listing_id, open.listing_id);
@@ -149,8 +154,70 @@ fn info_and_preview() {
             ..
         }
     ));
-    let file = play("preview-fetch", |client| client.fetch(&object("a.txt"))).unwrap();
-    assert_eq!(file.preview.kind, PreviewKind::Text);
+    let file = play("preview-fetch", |client| {
+        client.fetch(&object("a.txt"), PreviewBound::None)
+    });
+    assert_eq!(file.unwrap().preview.kind, PreviewKind::Text);
+    let preview = play("preview-describe", |client| {
+        client.describe(&object("a.txt"))
+    });
+    assert!(preview.unwrap().automatic);
+    let file = play("preview-fetch-gallery", |client| {
+        client.fetch(&object("a.txt"), PreviewBound::Gallery)
+    });
+    assert!(file.unwrap().preview.automatic);
+}
+
+#[test]
+fn groups_arrive_with_the_arrangement_that_asks_for_them() {
+    let (client, _) = replay("listing-group");
+    let open = wait(client.listing_open(&folder_target(), &arrangement())).unwrap();
+    assert_eq!(open.group, []);
+    let kind = Arrangement {
+        group: GroupField::Kind,
+        ..arrangement()
+    };
+    let next = wait(client.listing_arrange(&open.listing_id, &kind)).unwrap();
+    let group: Vec<_> = next
+        .group
+        .iter()
+        .map(|group| (group.label.as_str(), group.count))
+        .collect();
+    assert_eq!(
+        group,
+        [
+            ("Folders", 1),
+            ("PDF Documents", 1),
+            ("Documents", 1),
+            ("Archives", 1)
+        ]
+    );
+}
+
+#[test]
+fn the_desk_is_saved_and_recalled() {
+    let desk = play("desk-recall", |client| client.desk_recall()).unwrap();
+    assert_eq!(desk, Desk::default());
+    let (client, _) = replay("desk-save");
+    let trip = Place::bucket(NAS, "photo").folder("trip/");
+    let look = DeskLook {
+        view: ViewMode::Gallery,
+        group: GroupField::Modified,
+        ..DeskLook::default()
+    };
+    let first = Desk {
+        place: Some(DeskPlace::of(&trip)),
+        look,
+    };
+    let second = Desk {
+        place: Some(DeskPlace::of(&Place::remote(NAS))),
+        look: DeskLook::default(),
+    };
+    for desk in [&first, &second] {
+        wait(client.desk_save(desk)).unwrap();
+    }
+    assert_eq!(wait(client.desk_recall()).unwrap(), second);
+    assert_eq!(first.place.unwrap().place(), trip);
 }
 
 #[test]
@@ -260,6 +327,8 @@ fn every_recorded_reply_can_be_read() {
             for value in value {
                 let read = match tag[&id].as_str() {
                     "AppStatus" => read::<AppStatus>(value),
+                    "DeskRecall" => read::<Desk>(value),
+                    "JobReport" => read::<JobReport>(value),
                     "RemoteList" => read::<Vec<Remote>>(value),
                     "RemoteSave" => read::<Remote>(value),
                     "RemoteTest" => read::<RemoteCheck>(value),

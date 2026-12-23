@@ -3,11 +3,14 @@
 //! to use the window without any storage.
 mod demo;
 mod replay;
+mod shelf;
+mod world;
 use demo::{Answer, Demo, Flow};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     io::{BufRead, Write, stdin, stdout},
+    path::Path,
     sync::mpsc::{self, RecvTimeoutError},
     time::Duration,
 };
@@ -208,6 +211,11 @@ fn main() {
     if let Some(case) = name.strip_suffix(".replay") {
         return replay::run(case);
     }
+    // The parity check links to it as `<case>.stage`.
+    let demo = match name.ends_with(".stage") {
+        true => Demo::of(world::World::read(Path::new(&own))),
+        false => Demo::new(),
+    };
     let (tx, rx) = mpsc::channel::<Value>();
     std::thread::spawn(move || {
         for line in stdin().lock().lines() {
@@ -220,7 +228,7 @@ fn main() {
         }
     });
     let mut helper = Helper {
-        demo: Demo::new(),
+        demo,
         open: HashMap::new(),
         held: Vec::new(),
         count: HashMap::new(),

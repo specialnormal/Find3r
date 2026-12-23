@@ -1,8 +1,8 @@
 //! Which folders are open, and how the keyboard moves between them.
 //! Every view uses these panes. Only the column view shows more than one.
 use crate::{
-    contract::{Arrangement, ListingPhase, Row},
-    finder::{Await, Finder, Mode},
+    contract::{Arrangement, ListingPhase, Row, ViewMode},
+    finder::{Await, Finder},
     pane::Pane,
     state::{
         column::{self, LIVE, NARROW, WIDE, WIDTH},
@@ -20,15 +20,16 @@ const REST: Duration = Duration::from_millis(150);
 impl Finder {
     /// Shows a place, and in the column view every place that leads to it. Panes already open there stay as they are.
     pub(crate) fn lay(&mut self, place: &Place, cx: &mut Context<Self>) {
-        let chain = match self.mode {
-            Mode::Column => place.chain(),
-            Mode::List | Mode::Icon => vec![place.clone()],
+        let chain = match self.style.view {
+            ViewMode::Column => place.chain(),
+            ViewMode::List | ViewMode::Icon | ViewMode::Gallery => vec![place.clone()],
         };
         let mut old = std::mem::take(&mut self.pane);
         for place in chain {
-            let open = old
-                .iter()
-                .position(|pane| pane.place.as_ref() == Some(&place) && pane.fault.is_none());
+            let open = old.iter().position(|pane| {
+                let same = pane.place.as_ref() == Some(&place) && pane.search.is_none();
+                same && pane.fault.is_none()
+            });
             let pane = match open {
                 Some(at) => old.swap_remove(at),
                 None => self.make_pane(Some(place)),
@@ -79,6 +80,7 @@ impl Finder {
     }
     fn renounce(&mut self, at: usize) -> Pane {
         let mut pane = self.make_pane(self.pane[at].place.clone());
+        pane.search = self.pane[at].search.clone();
         pane.scroll = self.pane[at].scroll.clone();
         std::mem::replace(&mut self.pane[at], pane)
     }
@@ -120,11 +122,17 @@ impl Finder {
 
     /// What a pane should be sorted and filtered by. The filter belongs to the active one.
     pub(crate) fn wanted(&self, at: usize) -> Arrangement {
-        let mut wanted = self.arrangement.clone();
-        if at != self.active {
-            wanted.filter.clear();
+        let filter = if at == self.active {
+            self.search.filter()
+        } else {
+            ""
+        };
+        Arrangement {
+            field: self.style.field,
+            order: self.style.order,
+            filter: filter.into(),
+            group: self.style.group,
         }
-        wanted
     }
 
     /// Moves the keyboard to another column. Nothing is selected there yet.
@@ -137,9 +145,8 @@ impl Finder {
         if let Some(place) = self.pane[at].place.clone() {
             self.history.visit(place);
         }
-        if self.filtering || !self.arrangement.filter.is_empty() {
-            self.filtering = false;
-            self.arrangement.filter.clear();
+        if self.filtering || !self.search.text.is_empty() {
+            self.stop_search();
             self.show_bucket(cx);
         }
         self.follow = true;
@@ -149,7 +156,7 @@ impl Finder {
 
     /// In the column view, the chosen folder is open beside the active one. Nothing deeper is.
     pub(crate) fn unfold(&mut self, cx: &mut Context<Self>) {
-        if self.mode != Mode::Column {
+        if self.shape() != ViewMode::Column {
             return;
         }
         let place = self
@@ -281,6 +288,9 @@ impl Finder {
 
     /// The file whose details follow the last column.
     pub fn summary(&self) -> Option<&Row> {
+        if !self.style.detail {
+            return None;
+        }
         self.location()?;
         self.selection.only().filter(|row| !row.is_folder())
     }

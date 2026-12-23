@@ -1,53 +1,110 @@
 //! Commands, their keys and the menu bar.
+use crate::contract::Feature;
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input;
 
-actions!(
-    find3r,
-    [
-        Quit,
-        Close,
-        Minimize,
-        Zoom,
-        Back,
-        Forward,
-        Parent,
-        Open,
-        Reload,
-        ListView,
-        IconView,
-        ColumnView,
-        Sidebar,
-        Find,
-        Leave,
-        Rename,
-        QuickLook,
-        Info,
-        NewFolder,
-        NewRemote,
-        Upload,
-        Download,
-        Delete,
-        Copy,
-        Paste,
-        MoveHere,
-        SelectAll,
-        Up,
-        Down,
-        Left,
-        Right,
-        ExtendUp,
-        ExtendDown,
-        ExtendLeft,
-        ExtendRight,
-        First,
-        Last,
-        PageUp,
-        PageDown,
-        JobPanel,
-        Restart
-    ]
-);
+/// Makes every command together with what it is for. A command without a feature does not compile.
+macro_rules! command {
+    ($($name:ident => $feature:ident),* $(,)?) => {
+        actions!(find3r, [$($name),*]);
+        /// The commands and the shared features they belong to.
+        pub const MAP: &[(&str, Feature)] = &[$((stringify!($name), Feature::$feature)),*];
+    };
+}
+command! {
+    Quit => Window,
+    Close => Window,
+    Minimize => Window,
+    Zoom => Window,
+    Back => History,
+    Forward => History,
+    Parent => Parent,
+    Open => Open,
+    Reload => Reload,
+    IconView => ViewIcon,
+    ListView => ViewList,
+    ColumnView => ViewColumn,
+    GalleryView => ViewGallery,
+    ViewOption => ViewOption,
+    GroupNone => Group,
+    GroupName => Group,
+    GroupKind => Group,
+    GroupModified => Group,
+    GroupSize => Group,
+    SortName => Sort,
+    SortKind => Sort,
+    SortModified => Sort,
+    SortSize => Sort,
+    SortUp => Sort,
+    SortDown => Sort,
+    Sidebar => SidebarToggle,
+    Find => Filter,
+    Leave => Clear,
+    Rename => Rename,
+    QuickLook => Look,
+    Info => Info,
+    NewFolder => NewFolder,
+    NewRemote => RemoteAdd,
+    Upload => Upload,
+    Download => Download,
+    Delete => Delete,
+    Copy => Copy,
+    Paste => Copy,
+    MoveHere => Move,
+    SelectAll => SelectAll,
+    Up => Select,
+    Down => Select,
+    Left => Select,
+    Right => Select,
+    First => Select,
+    Last => Select,
+    PageUp => Select,
+    PageDown => Select,
+    ExtendUp => SelectRange,
+    ExtendDown => SelectRange,
+    ExtendLeft => SelectRange,
+    ExtendRight => SelectRange,
+    JobPanel => JobPanel,
+    Restart => Reconnect,
+}
+
+/// What a person does without a command: with the pointer, in a field, a menu of its own or by waiting.
+pub const GESTURE: &[Feature] = &[
+    Feature::OpenApp,
+    Feature::PathBar,
+    Feature::Sidebar,
+    Feature::RemotePage,
+    Feature::BucketReload,
+    Feature::LoadMore,
+    Feature::Restore,
+    Feature::IconSize,
+    Feature::ItemInfo,
+    Feature::ColumnDetail,
+    Feature::TypeAhead,
+    Feature::SearchPrefix,
+    Feature::RenameLeave,
+    Feature::DragRow,
+    Feature::UploadDrop,
+    Feature::UploadFolder,
+    Feature::DownloadFolder,
+    Feature::DownloadAll,
+    Feature::GalleryPreview,
+    Feature::ImageGuard,
+    Feature::InfoFollow,
+    Feature::JobControl,
+    Feature::JobConflict,
+    Feature::JobDetail,
+    Feature::RemoteEdit,
+    Feature::RemoteRemove,
+];
+/// What this app cannot do. The shared list of features declares the same, with the reasons.
+pub const GAP: &[Feature] = &[
+    Feature::LookPdf,
+    Feature::LookAudio,
+    Feature::LookVideo,
+    Feature::UploadReselect,
+    Feature::SignIn,
+];
 
 /// The whole window while no question is open.
 pub const WINDOW: &str = "Finder";
@@ -70,7 +127,8 @@ pub fn bind(cx: &mut App) {
     key! {
         WINDOW {
             "cmd-[" => Back, "cmd-]" => Forward, "cmd-r" => Reload, "cmd-1" => IconView,
-            "cmd-2" => ListView, "cmd-3" => ColumnView, "cmd-alt-s" => Sidebar, "cmd-f" => Find, "cmd-shift-n" => NewFolder, "cmd-i" => Info,
+            "cmd-2" => ListView, "cmd-3" => ColumnView, "cmd-4" => GalleryView, "cmd-j" => ViewOption,
+            "cmd-alt-s" => Sidebar, "cmd-f" => Find, "cmd-shift-n" => NewFolder, "cmd-i" => Info,
             "cmd-u" => Upload, "cmd-alt-j" => JobPanel, "escape" => Leave,
         }
         CONTENT {
@@ -137,6 +195,32 @@ pub fn menu(cx: &mut App) {
                 MenuItem::action("as Icons", IconView),
                 MenuItem::action("as List", ListView),
                 MenuItem::action("as Columns", ColumnView),
+                MenuItem::action("as Gallery", GalleryView),
+                MenuItem::separator(),
+                MenuItem::submenu(menu(
+                    "Group By",
+                    vec![
+                        MenuItem::action("None", GroupNone),
+                        MenuItem::separator(),
+                        MenuItem::action("Name", GroupName),
+                        MenuItem::action("Kind", GroupKind),
+                        MenuItem::action("Date Modified", GroupModified),
+                        MenuItem::action("Size", GroupSize),
+                    ],
+                )),
+                MenuItem::submenu(menu(
+                    "Sort By",
+                    vec![
+                        MenuItem::action("Name", SortName),
+                        MenuItem::action("Kind", SortKind),
+                        MenuItem::action("Date Modified", SortModified),
+                        MenuItem::action("Size", SortSize),
+                        MenuItem::separator(),
+                        MenuItem::action("Ascending", SortUp),
+                        MenuItem::action("Descending", SortDown),
+                    ],
+                )),
+                MenuItem::action("Show or Hide View Options", ViewOption),
                 MenuItem::separator(),
                 MenuItem::action("Show or Hide Sidebar", Sidebar),
                 MenuItem::action("Reload", Reload),
@@ -161,4 +245,52 @@ pub fn menu(cx: &mut App) {
             ],
         ),
     ]);
+}
+
+#[cfg(test)]
+mod test {
+    use super::{Feature, GAP, GESTURE, MAP};
+
+    /// The values of one object in `shared/config/feature.config.ts`, in order.
+    fn shared(start: &str, end: &str) -> Vec<String> {
+        let text = include_str!("../../../../shared/config/feature.config.ts");
+        let text = text.split_once(start).unwrap().1.split_once(end).unwrap().0;
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter_map(|line| line.split('"').nth(1).map(str::to_owned))
+            .collect()
+    }
+    fn name(feature: &Feature) -> String {
+        serde_json::to_value(feature)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn the_features_are_those_both_apps_share() {
+        let own: Vec<_> = Feature::ALL.iter().map(name).collect();
+        assert_eq!(own, shared("export const Feature = {", "} as const"));
+    }
+
+    #[test]
+    fn every_feature_is_a_command_or_a_gesture_or_a_declared_gap() {
+        for feature in Feature::ALL {
+            let command = MAP.iter().any(|(_, own)| own == feature);
+            let way = [command, GESTURE.contains(feature), GAP.contains(feature)];
+            let count = way.iter().filter(|way| **way).count();
+            assert_eq!(count, 1, "{feature:?}");
+        }
+        let text = include_str!("../../../../shared/config/feature.config.ts");
+        let mac = text.split_once("[Platform.MAC]: {").unwrap().1;
+        let gap = mac.split_once("\n  }").unwrap().0;
+        let gap: Vec<_> = gap
+            .split("[Feature.")
+            .skip(1)
+            .filter_map(|part| part.split_once(']'))
+            .map(|(name, _)| name.to_lowercase().replace('_', "-"))
+            .collect();
+        assert_eq!(GAP.iter().map(name).collect::<Vec<_>>(), gap);
+    }
 }

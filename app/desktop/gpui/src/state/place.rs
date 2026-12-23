@@ -88,6 +88,19 @@ pub fn name(wire: &str) -> String {
     decode(&body[body.rfind('/').map_or(0, |at| at + 1)..])
 }
 
+/// The wire form of typed text: UTF-8, percent-encoded, with `/` and unreserved characters left plain.
+pub fn encode(text: &str) -> String {
+    let mut wire = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            wire.push(char::from(byte));
+        } else {
+            wire += &format!("%{byte:02X}");
+        }
+    }
+    wire
+}
+
 pub fn decode(wire: &str) -> String {
     let mut byte = Vec::with_capacity(wire.len());
     let raw = wire.as_bytes();
@@ -121,6 +134,7 @@ mod test {
         assert_eq!(decode("%E0%B8%81/%F0%9F%98%80"), "ก/😀");
         assert_eq!(decode("%FF"), "\u{FFFD}");
         assert_eq!(decode("100%"), "100%");
+        assert_eq!(encode("ก/😀 a-b_c.d~"), "%E0%B8%81/%F0%9F%98%80%20a-b_c.d~");
         assert_eq!(name("a/b%20c/"), "b c");
         assert_eq!(name("a/b.txt"), "b.txt");
         assert_eq!(parent("a/b/"), "a/");

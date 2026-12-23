@@ -1,9 +1,12 @@
 //! The window's controller: every user action and every reply passes through here.
 //! Rules about data live in `state`; drawing lives in `view`.
 use crate::{
+    carry::Carry,
     client::{self, Ask, Client},
     contract::*,
+    gallery::Large,
     pane::Pane,
+    search::Search,
     service::Service,
     state::{
         history::History,
@@ -13,6 +16,7 @@ use crate::{
         place::Place,
         seek::Seek,
         selection::Selection,
+        strip::Strip,
         text,
     },
     view::{form::Form, look::Look, sheet::Sheet},
@@ -23,7 +27,7 @@ use gpui_component::input::{InputEvent, InputState};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -31,22 +35,24 @@ pub const LIST_METRIC: Metric = Metric {
     line: 24.,
     head: 24.,
 };
-pub const ICON_METRIC: Metric = Metric {
-    line: 124.,
-    head: 31.,
-};
+/// A line of icons is a whole number of headers tall, so that both scroll in the same steps.
+pub fn icon_metric(size: IconSize) -> Metric {
+    let line = match size {
+        IconSize::Small => 93.,
+        IconSize::Medium => 124.,
+        IconSize::Large => 155.,
+    };
+    Metric { line, head: 31. }
+}
 /// The most picked rows looked up again in a new revision. Past this, the user selects again.
 const PROVE_LIMIT: usize = 200;
 /// Opening a folder is announced only when it takes longer than this.
 const TARDY: Duration = Duration::from_millis(400);
+/// Place and look are saved after this long without another change.
+const SETTLED: Duration = Duration::from_millis(400);
+/// How long quitting may wait for the last save.
+const LAST: Duration = Duration::from_millis(300);
 const CHANGED: &str = "The listing changed. Select the items again.";
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Mode {
-    List,
-    Icon,
-    Column,
-}
 
 pub enum Catalog {
     Loading,
@@ -54,11 +60,44 @@ pub enum Catalog {
     Failed(String),
 }
 
+/// Waits a moment for a reply when nothing else is left to run.
+fn settle<T>(mut ask: Ask<T>, limit: Duration) {
+    let end = Instant::now() + limit;
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    while ask.as_mut().poll(&mut cx).is_pending() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// What Copy remembers.
 #[derive(Clone)]
 pub struct Clip {
     pub source: JobSource,
     pub count: u64,
+}
+
+/// The details of one job, asked for by the user.
+pub enum Report {
+    Loading,
+    Ready(JobReport),
+    Failed,
+}
+
+/// What this window asks of macOS. A test answers instead.
+pub struct Outside {
+    pub choose: Box<dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>>,
+    pub open: Box<dyn Fn(&Path, &mut App)>,
+}
+impl Default for Outside {
+    fn default() -> Self {
+        Self {
+            choose: Box::new(|option, cx| {
+                let path = cx.prompt_for_paths(option);
+                cx.spawn(async move |_| path.await.ok()?.ok()?)
+            }),
+            open: Box::new(|path, cx| cx.open_with_system(path)),
+        }
+    }
 }
 
 /// A row to select as soon as it is held here.
@@ -106,7 +145,16 @@ pub struct Finder {
     pub(crate) active: usize,
     /// Grows with every pane made, so that late replies can be recognised.
     serial: u64,
-    pub arrangement: Arrangement,
+    /// How every folder is shown and sorted.
+    pub style: DeskLook,
+    /// What the search field asks for.
+    pub search: Search,
+    /// The desk as the helper has it. `None` until it was asked, and nothing is saved before that.
+    kept: Option<Desk>,
+    /// The next desk to save, once nothing has changed for a while.
+    saving: Option<(Desk, Task<()>)>,
+    /// Where the window was when it closed, until the remotes are known.
+    recalled: Option<Place>,
     /// The window's one selection. It is always about the active pane.
     pub selection: Selection<Row>,
     pub(crate) awaited: Option<Await>,
@@ -128,7 +176,6 @@ pub struct Finder {
     /// The width the columns had when last drawn.
     pub(crate) room: Pixels,
 
-    pub mode: Mode,
     pub sidebar: bool,
     pub focus: FocusHandle,
     pub filter: Entity<InputState>,
@@ -147,9 +194,19 @@ pub struct Finder {
     pub inspecting: bool,
     pub detail: Option<Detail>,
     detail_task: Option<Task<()>>,
+    /// The view options are open.
+    pub choosing: bool,
     pub look: Option<Look>,
     pub look_task: Option<Task<()>>,
-    _filter: Subscription,
+    /// The large part of the gallery.
+    pub large: Option<Large>,
+    pub(crate) large_task: Option<Task<()>>,
+    /// Rows on their way to another folder.
+    pub carry: Option<Carry>,
+    /// What an open job report says, by job.
+    pub report: HashMap<String, Report>,
+    pub outside: Outside,
+    _watch: Vec<Subscription>,
 }
 
 impl Finder {
@@ -161,7 +218,7 @@ impl Finder {
             |this, field, event, window, cx| match event {
                 InputEvent::Change => {
                     let text = field.read(cx).value().trim().to_owned();
-                    this.arrange(|arrangement| arrangement.filter = text, cx);
+                    this.seek_text(text, cx);
                 }
                 InputEvent::PressEnter { .. } => window.focus(&this.focus),
                 _ => {}
@@ -181,12 +238,11 @@ impl Finder {
             pane: vec![Pane::new(0, None)],
             active: 0,
             serial: 0,
-            arrangement: Arrangement {
-                field: SortField::Name,
-                order: SortOrder::Ascending,
-                filter: String::new(),
-                group: GroupField::None,
-            },
+            style: DeskLook::default(),
+            search: Search::default(),
+            kept: None,
+            saving: None,
+            recalled: None,
             selection: Selection::default(),
             awaited: None,
             aim: 0,
@@ -198,7 +254,6 @@ impl Finder {
             side: ScrollHandle::new(),
             follow: false,
             room: px(0.),
-            mode: Mode::List,
             sidebar: true,
             focus: cx.focus_handle(),
             filter,
@@ -214,9 +269,25 @@ impl Finder {
             inspecting: false,
             detail: None,
             detail_task: None,
+            choosing: false,
             look: None,
             look_task: None,
-            _filter: watch,
+            large: None,
+            large_task: None,
+            carry: None,
+            report: HashMap::new(),
+            outside: Outside::default(),
+            _watch: vec![
+                watch,
+                // Whatever changed, this one place sees it.
+                cx.observe_self(Self::remember),
+                cx.on_app_quit(|this, cx| {
+                    if let Some((desk, _)) = this.saving.take() {
+                        settle(this.save(desk, cx), LAST);
+                    }
+                    async {}
+                }),
+            ],
         };
         window.focus(&this.focus);
         this.live(died, cx);
@@ -249,7 +320,65 @@ impl Finder {
         self.ask(self.client.status(), cx, |this, status, _| {
             this.status = status.ok();
         });
-        self.load_remote(cx);
+        if self.kept.is_some() {
+            return self.load_remote(cx);
+        }
+        // Before the remotes, or the window would first go to a place nobody asked for.
+        self.ask(self.client.desk_recall(), cx, |this, reply, cx| {
+            if let Err(Failure::Dead) = reply {
+                return;
+            }
+            // Without a readable desk, the window opens as if for the first time.
+            let desk = reply.unwrap_or_default();
+            this.style = desk.look;
+            this.recalled = desk.place.as_ref().map(DeskPlace::place);
+            this.kept = Some(desk);
+            this.load_remote(cx);
+        });
+    }
+
+    // Desk
+
+    fn desk(&self) -> Desk {
+        let place = self.place().or(self.recalled.as_ref());
+        Desk {
+            place: place.map(DeskPlace::of),
+            look: self.style,
+        }
+    }
+    /// Saves the place and the look once they have rested. Holding a key passes many places and saves the last.
+    fn remember(&mut self, cx: &mut Context<Self>) {
+        let desk = self.desk();
+        if self.dead || self.kept.is_none() {
+            return;
+        }
+        if self.kept.as_ref() == Some(&desk) {
+            self.saving = None;
+        } else if self.saving.as_ref().is_none_or(|(next, _)| *next != desk) {
+            let next = desk.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SETTLED).await;
+                let _ = this.update(cx, |this, cx| {
+                    // This task has done its waiting, and must not end itself.
+                    if let Some((_, task)) = this.saving.take() {
+                        task.detach();
+                    }
+                    let ask = this.save(desk, cx);
+                    this.ask(ask, cx, |_, reply, _| {
+                        // Only the next start would miss it, so nobody is disturbed.
+                        if let Err(failure) = reply {
+                            eprintln!("find3r-service: {}", text::failure(&failure));
+                        }
+                    });
+                });
+            });
+            self.saving = Some((next, task));
+        }
+    }
+    fn save(&mut self, desk: Desk, _: &mut Context<Self>) -> Ask<Done> {
+        let ask = self.client.desk_save(&desk);
+        self.kept = Some(desk);
+        ask
     }
 
     fn bury(&mut self, cx: &mut Context<Self>) {
@@ -338,13 +467,15 @@ impl Finder {
                     match this.place().cloned() {
                         None => {
                             this.leave(cx);
-                            let first = this
-                                .remote
-                                .iter()
-                                .find(|remote| matches!(remote, Remote::Ready { .. }))
-                                .map(|remote| Place::remote(remote.id()));
-                            if let Some(first) = first {
-                                this.go(first, cx);
+                            let ready = |remote: &&Remote| matches!(remote, Remote::Ready { .. });
+                            let recalled = this.recalled.take().filter(|place| {
+                                let remote = this.remote_of(&place.remote);
+                                remote.as_ref().is_some_and(ready)
+                            });
+                            let first = this.remote.iter().find(ready);
+                            let first = first.map(|remote| Place::remote(remote.id()));
+                            if let Some(place) = recalled.or(first) {
+                                this.go(place, cx);
                             }
                         }
                         place if place != before => this.load(cx),
@@ -476,6 +607,9 @@ impl Finder {
     }
 
     pub fn go(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.searching() && self.place() == Some(&place) {
+            return self.leave_search(cx);
+        }
         if self.place() == Some(&place) && self.pane().fault.is_none() {
             return;
         }
@@ -493,7 +627,10 @@ impl Finder {
         }
     }
     pub fn parent(&mut self, cx: &mut Context<Self>) {
-        if self.mode == Mode::Column {
+        if self.searching() {
+            return self.leave_search(cx);
+        }
+        if self.style.view == ViewMode::Column {
             return self.shallower(cx);
         }
         let Some(place) = self.place().cloned() else {
@@ -533,8 +670,7 @@ impl Finder {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.forget(cx);
-        self.arrangement.filter.clear();
-        self.filtering = false;
+        self.stop_search();
         let Some(place) = self.place().cloned() else {
             return self.leave(cx);
         };
@@ -548,7 +684,7 @@ impl Finder {
     /// Opens a pane's folder after a rest and watches it for as long as the pane exists.
     pub(crate) fn open(&mut self, at: usize, rest: Duration, cx: &mut Context<Self>) {
         let pane = &mut self.pane[at];
-        let Some(location) = pane.location() else {
+        let Some(target) = pane.target() else {
             return;
         };
         let serial = pane.serial;
@@ -572,7 +708,7 @@ impl Finder {
             let ask = this.update(cx, |this, _| {
                 let at = this.nth(serial)?;
                 let arrangement = this.wanted(at);
-                let ask = this.client.listing_open(&location, &arrangement);
+                let ask = this.client.listing_open(&target, &arrangement);
                 this.pane[at].resting = false;
                 this.pane[at].asked = Some(arrangement);
                 Some(ask)
@@ -686,8 +822,16 @@ impl Finder {
         let Some(at) = self.pane_of(&next.listing_id) else {
             return;
         };
+        // At midnight the groups may change and no row with them. What is in sight then stays there.
+        let top = self.top(at);
+        let same = self.pane[at].listing.revision() == next.revision;
+        let above = same.then(|| self.layout(at).top(top));
         if self.renew(at, next.revision, next.row_count, cx) {
             self.pane[at].meta = Some(next);
+            if let Some(above) = above {
+                let moved = self.layout(at).top(top) - above;
+                self.pane[at].shift(moved);
+            }
             if at == self.active {
                 self.locate(cx);
                 self.make_room(cx);
@@ -830,19 +974,36 @@ impl Finder {
     /// Where each row of a pane is drawn.
     pub fn layout(&self, at: usize) -> Layout {
         let pane = &self.pane[at];
-        let (across, metric) = match self.mode {
-            Mode::List | Mode::Column => (1, LIST_METRIC),
-            Mode::Icon => (pane.across, ICON_METRIC),
+        let (across, metric) = match self.shape() {
+            ViewMode::List | ViewMode::Column | ViewMode::Gallery => (1, LIST_METRIC),
+            ViewMode::Icon => (pane.across, icon_metric(self.style.icon_size)),
         };
-        Layout::new(pane.listing.count(), across, metric, &pane.span)
+        Layout::new(pane.listing.count(), across, metric, &pane.span())
+    }
+    pub fn strip(&self) -> Strip {
+        Strip::new(self.pane().listing.count())
     }
     fn top(&self, at: usize) -> usize {
+        if self.shape() == ViewMode::Gallery {
+            let (offset, width) = self.pane[at].sight();
+            return self.strip().within(offset, width).start;
+        }
         let (offset, _) = self.pane[at].view();
         self.layout(at).row_at(offset).unwrap_or(0)
     }
 
     /// Scrolls a pane so that a row is in sight.
     pub fn show(&self, at: usize, index: usize) {
+        if self.shape() == ViewMode::Gallery {
+            let pane = &self.pane[at];
+            let (offset, width) = pane.sight();
+            // Before the first draw nobody knows the width, and `keep` tries again.
+            if width > 0. {
+                let next = self.strip().reveal(index, offset, width);
+                pane.strip.set_offset(point(px(-next), px(0.)));
+            }
+            return;
+        }
         let layout = self.layout(at);
         let (offset, height) = self.pane[at].view();
         let mut scroll = self.pane[at].scroll.0.borrow_mut();
@@ -969,22 +1130,18 @@ impl Finder {
         cx.notify();
     }
 
-    pub fn arrange(&mut self, change: impl FnOnce(&mut Arrangement), cx: &mut Context<Self>) {
-        let before = self.arrangement.clone();
-        change(&mut self.arrangement);
-        if self.arrangement == before {
+    /// Changes how folders are shown. Every open one follows.
+    pub fn restyle(&mut self, change: impl FnOnce(&mut DeskLook), cx: &mut Context<Self>) {
+        let before = self.style;
+        change(&mut self.style);
+        if self.style == before {
             return;
         }
-        if self.location().is_none() {
-            self.show_bucket(cx);
+        if self.style.icon_size != before.icon_size {
+            let active = self.active;
+            self.pane[active].keep = self.selection.at(&self.pane[active].listing);
         }
-        // Typing replaces what was not sent yet, so only the last text is.
-        let pause = Duration::from_millis(if self.arrangement.filter == before.filter {
-            0
-        } else {
-            140
-        });
-        self.rearrange(pause, cx);
+        self.rearrange(Duration::ZERO, cx);
         cx.notify();
     }
     /// Gives each open listing the order and filter it should have.
@@ -1014,22 +1171,25 @@ impl Finder {
             }));
         }
     }
+    /// A click on a column title: another field starts its own way, the same one turns around.
     pub fn sort(&mut self, field: SortField, cx: &mut Context<Self>) {
-        self.arrange(
-            |arrangement| {
-                arrangement.order = match (arrangement.field == field, arrangement.order) {
+        self.restyle(
+            |style| {
+                style.order = match (style.field == field, style.order) {
                     (true, SortOrder::Ascending) => SortOrder::Descending,
                     (true, SortOrder::Descending) => SortOrder::Ascending,
-                    // Newest and largest first, as in Finder.
-                    (false, _) if matches!(field, SortField::Size | SortField::Modified) => {
-                        SortOrder::Descending
-                    }
-                    (false, _) => SortOrder::Ascending,
+                    (false, _) => field.first(),
                 };
-                arrangement.field = field;
+                style.field = field;
             },
             cx,
         );
+    }
+    /// A choice in a menu. Choosing what is chosen changes nothing.
+    pub fn sort_by(&mut self, field: SortField, cx: &mut Context<Self>) {
+        if self.style.field != field {
+            self.sort(field, cx);
+        }
     }
 
     // Selection
@@ -1063,6 +1223,7 @@ impl Finder {
             self.inspect(cx);
             self.relook(cx);
         }
+        self.enlarge(cx);
         self.prove(cx);
         cx.notify();
         result
@@ -1197,16 +1358,20 @@ impl Finder {
             self.locate(cx);
             return;
         }
-        let height = pane.view().1;
-        if let Some(index) = self.layout(self.active).step(from, step, height) {
+        let next = if self.shape() == ViewMode::Gallery {
+            self.strip().step(from, step, pane.sight().1)
+        } else {
+            self.layout(self.active).step(from, step, pane.view().1)
+        };
+        if let Some(index) = next {
             self.arrive_at(index, extend, cx);
         }
     }
     pub fn sideways(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
-        match (self.mode, step) {
-            (Mode::Icon, _) => self.step(step, extend, cx),
-            (Mode::Column, Step::Left) if !extend => self.shallower(cx),
-            (Mode::Column, Step::Right) if !extend => self.deeper(true, cx),
+        match (self.shape(), step) {
+            (ViewMode::Icon | ViewMode::Gallery, _) => self.step(step, extend, cx),
+            (ViewMode::Column, Step::Left) if !extend => self.shallower(cx),
+            (ViewMode::Column, Step::Right) if !extend => self.deeper(true, cx),
             _ => {}
         }
     }
@@ -1256,7 +1421,7 @@ impl Finder {
         };
         if !row.addressable() {
             self.note = Some("This item's name cannot be used safely.".into());
-        } else if row.is_folder() && self.mode == Mode::Column {
+        } else if row.is_folder() && self.shape() == ViewMode::Column {
             self.deeper(false, cx);
         } else if row.is_folder() {
             self.go(place.inside(row.key()), cx);
@@ -1392,11 +1557,12 @@ impl Finder {
             self.cancel_sheet(cx);
         } else if self.look.take().is_some() {
             self.look_task = None;
+        } else if std::mem::take(&mut self.choosing) {
+            // The view options, which cover part of the rows.
         } else if self.filtering {
-            self.filtering = false;
             self.filter
                 .update(cx, |field, cx| field.set_value("", window, cx));
-            self.arrange(|arrangement| arrangement.filter.clear(), cx);
+            self.leave_search(cx);
         } else if self.awaited.is_some() || self.freezing == Some(self.aim) {
             self.intend();
         } else {
@@ -1418,6 +1584,9 @@ impl Finder {
     }
 
     pub fn created(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.searching() {
+            self.leave_search(cx);
+        }
         self.awaited = Some(Await::Key(key));
         self.reload(cx);
     }

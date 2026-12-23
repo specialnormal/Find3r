@@ -112,6 +112,33 @@ pub fn button(
         })
 }
 
+/// One choice of a few that stand side by side.
+pub fn part(id: &'static str, text: &'static str, on: bool, tone: Tone) -> Stateful<Div> {
+    row()
+        .id(id)
+        .debug_selector(|| id.into())
+        .flex_none()
+        .justify_center()
+        .h(px(22.))
+        .px(px(9.))
+        .rounded(px(6.))
+        .border_1()
+        .text_size(px(12.))
+        .map(|d| {
+            if on {
+                d.bg(tone.accent)
+                    .border_color(tone.accent)
+                    .text_color(tone.on_accent)
+            } else {
+                d.bg(tone.field)
+                    .border_color(tone.line)
+                    .text_color(tone.text)
+                    .hover(move |d| d.bg(tone.hover))
+            }
+        })
+        .child(text)
+}
+
 pub fn field(text: &'static str, input: &Entity<InputState>, tone: Tone) -> Div {
     labeled(
         text,

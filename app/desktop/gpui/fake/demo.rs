@@ -1,8 +1,13 @@
 //! A pretend `HelperRpc` over objects in memory. It follows the contract's shapes and its
 //! rules about revisions, watching and manifests. It is not a second implementation of S3.
+use crate::{
+    shelf::{self, NOW},
+    world::{self, World},
+};
+use find3r_gpui::state::place::{decode, encode};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
 };
 
@@ -26,15 +31,17 @@ pub enum Flow {
 }
 
 struct Listing {
-    bucket: String,
-    prefix: String,
+    target: Value,
+    /// What the parity check recorded for it, from the stage it is in on.
+    stage: Vec<Value>,
     /// Everything at the provider, in its order. Only `loaded` of it has been read.
     source: Vec<Value>,
     loaded: usize,
     limit: usize,
     /// Positions in `source` after filter and sort.
     view: Vec<usize>,
-    sorted: bool,
+    group: Vec<(String, usize)>,
+    now: i64,
     revision: u64,
     arrangement: Value,
     sent: u64,
@@ -51,6 +58,14 @@ struct Work {
 }
 
 pub struct Demo {
+    /// Only for the parity check.
+    world: Option<World>,
+    desk: Value,
+    /// What was asked for since the last look, by meaning.
+    done: Vec<Value>,
+    /// Remotes whose buckets were listed before.
+    listed: BTreeSet<String>,
+    now: i64,
     remote: Vec<Value>,
     object: BTreeMap<(String, String), (u64, i64)>,
     listing: HashMap<String, Listing>,
@@ -65,16 +80,6 @@ pub struct Demo {
     next: u64,
 }
 
-fn encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                char::from(byte).to_string()
-            }
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
-}
 fn moment(epoch: i64) -> Value {
     let day = epoch / 86_400_000;
     json!({"epoch":epoch,"label":format!("{} Dec 2026 at {:02}:{:02}", 1 + day % 28, epoch / 3_600_000 % 24, epoch / 60_000 % 60)})
@@ -82,8 +87,13 @@ fn moment(epoch: i64) -> Value {
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
-fn decode(wire: &str) -> String {
-    find3r_gpui::state::place::decode(wire)
+/// A folder or an object as a person reads it, from its bucket on.
+fn path(bucket: &Value, key: &str) -> String {
+    format!("{}/{}", text(bucket), decode(key))
+}
+fn act(act: &str, mut item: Vec<String>, target: Value) -> Value {
+    item.sort();
+    json!({"act":act,"item":item,"target":target})
 }
 fn label(name: &str) -> &'static str {
     match name.rsplit_once('.').map(|(_, extension)| extension) {
@@ -100,6 +110,11 @@ impl Demo {
     pub fn new() -> Self {
         let setting = |id: &str, name: &str, endpoint: &str| json!({"id":id,"name":name,"provider":"minio","endpoint":endpoint,"region":"us-east-1","addressing":"path","bucket":[]});
         let mut demo = Self {
+            world: None,
+            desk: json!({"place":null,"look":{"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}}),
+            done: Vec::new(),
+            listed: BTreeSet::new(),
+            now: NOW,
             remote: vec![
                 json!({"state":"ready","id":NAS,"setting":setting(NAS,"Home NAS","http://nas.local:9000"),"hasSecret":true,"warning":["plain-http"]}),
                 json!({"state":"ready","id":CLOUD,"setting":setting(CLOUD,"คลังเอกสารสำนักงานใหญ่ประจำปีงบประมาณ","https://s3.example.com"),"hasSecret":true,"warning":[]}),
@@ -153,11 +168,116 @@ impl Demo {
         demo
     }
 
+    /// The parity check's server. Its rows and their order were recorded, and its jobs stand still.
+    pub fn of(world: World) -> Self {
+        let mut demo = Self::new();
+        demo.object = world
+            .row()
+            .map(|(bucket, row)| {
+                let size = row["size"].as_u64().unwrap_or(0);
+                let epoch = row["modified"]["epoch"].as_i64().unwrap_or(0);
+                ((text(bucket), text(&row["key"])), (size, epoch))
+            })
+            .collect();
+        demo.remote = world.remote();
+        demo.desk = world.desk.clone();
+        demo.work = world
+            .job
+            .iter()
+            .map(|job| Work {
+                job: job.clone(),
+                request: Value::Null,
+                tick: 0,
+                conflict: Vec::new(),
+            })
+            .collect();
+        demo.world = Some(world);
+        demo
+    }
+
+    /// The last acts. The window reads again after every change by itself, so reads beside a change are not told.
+    fn told(&mut self) -> Value {
+        let mut done = std::mem::take(&mut self.done);
+        let read = |one: &Value| matches!(one["act"].as_str(), Some("reload" | "reload-bucket"));
+        if done.iter().any(|one| !read(one)) {
+            done.retain(|one| !read(one));
+        }
+        json!(done)
+    }
+    fn remote_name(&self, id: &Value) -> Vec<String> {
+        let own = self.remote.iter().find(|remote| remote["id"] == *id);
+        own.map(|remote| text(&remote["setting"]["name"]))
+            .into_iter()
+            .collect()
+    }
+    fn job_name(&self, id: &str) -> Vec<String> {
+        let own = self.work.iter().find(|work| work.job["jobId"] == id);
+        own.map(|work| text(&work.job["label"]))
+            .into_iter()
+            .collect()
+    }
+    /// What a started job is about.
+    fn started(&self, id: &str) -> Option<Value> {
+        let request = &self
+            .work
+            .iter()
+            .find(|work| work.job["jobId"] == id)?
+            .request;
+        let list = |value: &Value| -> Vec<String> {
+            value.as_array().into_iter().flatten().map(text).collect()
+        };
+        let place = |place: &Value| json!(path(&place["bucket"], &text(&place["prefix"])));
+        let source = &request["source"];
+        let item = || {
+            let key = self.chosen(&source["selection"]);
+            key.iter().map(|key| path(&source["bucket"], key)).collect()
+        };
+        Some(match request["_tag"].as_str()? {
+            "Copy" => act("copy", item(), place(&request["target"])),
+            "Move" => act("move", item(), place(&request["target"])),
+            "Delete" => act("delete", item(), Value::Null),
+            "DownloadPath" => act("download", item(), Value::Null),
+            "Rename" => {
+                let old = path(&source["bucket"], &text(&source["key"]));
+                act("rename", vec![old], request["name"].clone())
+            }
+            _ => {
+                let name = |path: String| {
+                    let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                    let slash = if PathBuf::from(&path).is_dir() {
+                        "/"
+                    } else {
+                        ""
+                    };
+                    name + slash
+                };
+                let name = list(&request["path"]).into_iter().map(name).collect();
+                act("upload", name, place(&request["target"]))
+            }
+        })
+    }
+
     fn id(&mut self) -> String {
         self.next += 1;
         format!("00000000-0000-4000-8000-{:012}", self.next)
     }
 
+    /// The rows of a folder, or of everything that begins with the start of a search.
+    fn source(&self, target: &Value) -> Vec<Value> {
+        let bucket = text(&target["location"]["bucket"]);
+        if target["_tag"] != "Search" {
+            return self.read(&bucket, &text(&target["location"]["prefix"]));
+        }
+        let start = text(&target["start"]);
+        self.object
+            .range((bucket.clone(), start.clone())..)
+            .take_while(|((at, key), _)| *at == bucket && key.starts_with(&start))
+            .map(|((_, key), (size, epoch))| {
+                let name = decode(key.rsplit('/').next().unwrap_or_default());
+                json!({"kind":"object","key":key,"label":label(&name),"name":name,"addressable":true,"size":size,"modified":moment(*epoch)})
+            })
+            .collect()
+    }
     fn read(&self, bucket: &str, prefix: &str) -> Vec<Value> {
         let mut row: Vec<Value> = Vec::new();
         for ((_, key), (size, epoch)) in self
@@ -184,18 +304,22 @@ impl Demo {
         row
     }
 
-    fn open(&mut self, location: &Value, arrangement: Value) -> Value {
-        let (bucket, prefix) = (text(&location["bucket"]), text(&location["prefix"]));
-        let source = self.read(&bucket, &prefix);
+    fn open(&mut self, target: Value, arrangement: Value) -> Value {
+        let stage = self.world.as_ref().map(|world| world.stage(&target));
+        let source = match &stage {
+            Some(_) => Vec::new(),
+            None => self.source(&target),
+        };
         let id = self.id();
         let mut listing = Listing {
-            bucket,
-            prefix,
+            target,
+            stage: stage.unwrap_or_default(),
             loaded: source.len().min(1_000),
             source,
             limit: PAUSE,
             view: Vec::new(),
-            sorted: false,
+            group: Vec::new(),
+            now: self.now,
             revision: 0,
             arrangement,
             sent: 0,
@@ -208,24 +332,26 @@ impl Demo {
         value
     }
 
-    fn picked(&self, source: &Value) -> Vec<String> {
-        let selection = &source["selection"];
+    /// The keys that a person selected, folders as such.
+    fn chosen(&self, selection: &Value) -> Vec<String> {
         let list = |value: &Value| -> Vec<String> {
             value.as_array().into_iter().flatten().map(text).collect()
         };
-        let key = if selection["_tag"] == "Manifest" {
-            let except = list(&selection["except"]);
-            let all = self.manifest.get(&text(&selection["manifestId"]));
-            all.into_iter()
-                .flatten()
-                .filter(|key| !except.contains(key))
-                .cloned()
-                .collect()
-        } else {
-            list(&selection["key"])
-        };
+        if selection["_tag"] != "Manifest" {
+            return list(&selection["key"]);
+        }
+        let except = list(&selection["except"]);
+        let all = self.manifest.get(&text(&selection["manifestId"]));
+        all.into_iter()
+            .flatten()
+            .filter(|key| !except.contains(key))
+            .cloned()
+            .collect()
+    }
+    fn picked(&self, source: &Value) -> Vec<String> {
         let bucket = text(&source["bucket"]);
-        key.iter()
+        self.chosen(&source["selection"])
+            .iter()
             .flat_map(|key| {
                 self.object
                     .range((bucket.clone(), key.clone())..)
@@ -410,14 +536,10 @@ impl Demo {
     fn reload(&mut self) {
         let id: Vec<_> = self.listing.keys().cloned().collect();
         for id in id {
-            let Some((bucket, prefix)) = self
-                .listing
-                .get(&id)
-                .map(|listing| (listing.bucket.clone(), listing.prefix.clone()))
-            else {
+            let Some(target) = self.listing.get(&id).map(|one| one.target.clone()) else {
                 continue;
             };
-            let source = self.read(&bucket, &prefix);
+            let source = self.source(&target);
             if let Some(listing) = self.listing.get_mut(&id)
                 && listing.complete()
                 && listing.source != source
@@ -431,6 +553,9 @@ impl Demo {
 
     /// Work that happens by itself.
     pub fn tick(&mut self, watched: &[String]) {
+        if self.world.is_some() {
+            return;
+        }
         for id in watched {
             if let Some(listing) = self.listing.get_mut(id) {
                 listing.load();
@@ -500,15 +625,62 @@ impl Demo {
         Some((decode(key.rsplit('/').next()?), *size, *epoch))
     }
     fn preview(&self, payload: &Value) -> Option<Value> {
+        if let Some(world) = &self.world {
+            return Some(world.object(&payload["key"])?["preview"].clone());
+        }
         let (name, size, _) = self.info(payload)?;
         let (kind, content) = match label(&name) {
             "JPEG image" => ("image", "image/jpeg"),
             "Plain text" => ("text", "text/plain"),
             _ => ("none", "application/octet-stream"),
         };
+        let automatic = kind == "text" || (kind == "image" && size <= 8 * 1024 * 1024);
+        let reference =
+            json!({"remoteId":payload["remoteId"],"bucket":payload["bucket"],"key":payload["key"]});
         Some(
-            json!({"ref":payload,"name":name,"kind":kind,"contentType":content,"size":size.max(900),"previewSize":size.clamp(900, 512 * 1024)}),
+            json!({"ref":reference,"name":name,"kind":kind,"contentType":content,"size":size.max(900),"previewSize":size.clamp(900, 512 * 1024),"automatic":automatic}),
         )
+    }
+    /// The copy that a preview or another app reads, if the bound allows one.
+    fn fetch(&mut self, payload: &Value) -> Option<Answer> {
+        let preview = self.preview(payload)?;
+        let bound = payload["bound"].as_str().unwrap_or("none");
+        if bound == "none" {
+            let item = path(&payload["bucket"], &text(&payload["key"]));
+            self.done.push(act("open-app", vec![item], Value::Null));
+        }
+        let fits = match bound {
+            "look" => preview["kind"] != "none",
+            "gallery" => preview["automatic"] == true,
+            _ => true,
+        };
+        if !fits {
+            return Some(Answer::Fail(
+                json!({"_tag":"ProviderError","reason":"too-large","detail":"","status":null}),
+            ));
+        }
+        let recorded = self
+            .world
+            .as_ref()
+            .and_then(|world| world.object(&payload["key"]));
+        let side = |side| recorded?["pixel"][side].as_u64();
+        let (name, byte) = if preview["kind"] == "image" {
+            let width = side("width").unwrap_or(480) as u32;
+            let height = side("height").unwrap_or(320) as u32;
+            ("sample.jpg", bitmap(width, height))
+        } else if let Some(text) = recorded.and_then(|one| one["text"].as_str()) {
+            ("sample.txt", text.as_bytes().to_vec())
+        } else {
+            let line = "The quick brown fox. สวัสดีชาวโลก ทดสอบการแสดงข้อความภาษาไทย\n";
+            let mut byte = line.repeat(200).into_bytes();
+            // A copy that was cut may end inside a character.
+            byte.pop();
+            byte.pop();
+            ("sample.txt", byte)
+        };
+        Some(Answer::Now(
+            json!({"path":sample(name, byte),"preview":preview}),
+        ))
     }
 
     pub fn call(&mut self, tag: &str, payload: Value) -> Option<Answer> {
@@ -537,9 +709,23 @@ impl Demo {
             "AppStatus" => now(
                 json!({"version":"0.0.0","host":"desktop","keySource":"data-file","warning":["keychain-unavailable"],"timeZone":"Asia/Bangkok"}),
             ),
+            "DeskRecall" => now(self.desk.clone()),
+            "DeskSave" => {
+                self.desk = payload;
+                if let Some(world) = &mut self.world {
+                    world.desk = self.desk.clone();
+                    world.save();
+                }
+                now(Value::Null)
+            }
             "RemoteList" => now(json!(self.remote)),
             "RemoteSave" => {
                 let setting = payload["setting"].clone();
+                self.done.push(act(
+                    "remote-save",
+                    vec![text(&setting["name"])],
+                    Value::Null,
+                ));
                 let remote = json!({"state":"ready","id":setting["id"],"setting":setting,"hasSecret":true,"warning":[]});
                 self.remote.retain(|old| old["id"] != remote["id"]);
                 self.remote.push(remote.clone());
@@ -554,10 +740,21 @@ impl Demo {
                 now(json!({"bucketCount":3,"region":null,"warning":[]}))
             }
             "RemoteRemove" => {
+                let name = self.remote_name(&payload["remoteId"]);
+                self.done.push(act("remote-remove", name, Value::Null));
                 self.remote.retain(|old| old["id"] != payload["remoteId"]);
                 now(Value::Null)
             }
             "BucketList" => {
+                if !self.listed.insert(text(&payload["remoteId"])) {
+                    let name = self.remote_name(&payload["remoteId"]);
+                    self.done.push(act("reload-bucket", name, Value::Null));
+                }
+                if let Some(world) = &self.world {
+                    return now(
+                        json!({"bucket":world.bucket(&payload["remoteId"]),"pinned":false}),
+                    );
+                }
                 if payload["remoteId"] == CLOUD {
                     return Some(Answer::Fail(
                         json!({"_tag":"ProviderError","reason":"unreachable","detail":"","status":null}),
@@ -576,11 +773,7 @@ impl Demo {
                         json!({"_tag":"ProviderError","reason":"unreachable","detail":"","status":null}),
                     ));
                 }
-                let value = self.open(
-                    &payload["target"]["location"],
-                    payload["arrangement"].clone(),
-                );
-                now(value)
+                now(self.open(payload["target"].clone(), payload["arrangement"].clone()))
             }
             "ListingClose" => {
                 self.listing.remove(&id);
@@ -602,15 +795,27 @@ impl Demo {
             }
             "ListingMore" => {
                 let listing = self.listing.get_mut(&id)?;
-                listing.limit = 250_000;
+                let place = &listing.target["location"];
+                let item = path(&place["bucket"], &text(&place["prefix"]));
+                self.done.push(act("load-more", vec![item], Value::Null));
+                if self.world.is_some() {
+                    listing.next();
+                } else {
+                    // Rows that still arrive have no order of their own, and no groups.
+                    listing.limit = 250_000;
+                    listing.arrange();
+                }
                 now(listing.value(&id))
             }
             "ListingRefresh" => {
-                let (bucket, prefix) = {
-                    let listing = self.listing.get(&id)?;
-                    (listing.bucket.clone(), listing.prefix.clone())
+                let target = self.listing.get(&id)?.target.clone();
+                let place = &target["location"];
+                let item = path(&place["bucket"], &text(&place["prefix"]));
+                self.done.push(act("reload", vec![item], Value::Null));
+                let source = match &self.world {
+                    Some(_) => Vec::new(),
+                    None => self.source(&target),
                 };
-                let source = self.read(&bucket, &prefix);
                 let listing = self.listing.get_mut(&id)?;
                 listing.loaded = source.len().min(1_000);
                 listing.source = source;
@@ -685,19 +890,15 @@ impl Demo {
                 )
             }
             "PreviewDescribe" => Some(self.preview(&payload).map_or_else(missing, Answer::Now)),
-            "PreviewFetch" => {
-                let Some(preview) = self.preview(&payload) else {
-                    return Some(missing());
-                };
-                let path = sample(preview["kind"] == "image");
-                now(json!({"path":path,"preview":preview}))
-            }
+            "PreviewFetch" => Some(self.fetch(&payload).unwrap_or_else(missing)),
             "FolderCreate" => {
                 let name = text(&payload["name"]);
                 if name == "crash" {
                     std::process::exit(3);
                 }
                 let key = format!("{}{}/", text(&payload["location"]["prefix"]), encode(&name));
+                let item = path(&payload["location"]["bucket"], &key);
+                self.done.push(act("new-folder", vec![item], Value::Null));
                 let place = (text(&payload["location"]["bucket"]), key.clone());
                 if self.object.contains_key(&place) {
                     return Some(Answer::Fail(json!({"_tag":"ObjectConflict","key":key})));
@@ -709,6 +910,7 @@ impl Demo {
             "JobFeed" => Some(Answer::Stream(Flow::Jobs)),
             "JobStart" => {
                 let policy = payload["conflict"].clone();
+                self.done.extend(self.started(&job));
                 Some(self.set(&job, |work| {
                     work.job["state"] = json!("running");
                     work.job["action"] = json!(["cancel"]);
@@ -745,6 +947,48 @@ impl Demo {
             }
             "Opened" => now(json!(std::mem::take(&mut self.opened))),
             "Live" => now(json!(self.listing.len())),
+            // The provider answers with the rest.
+            "Arrive" => {
+                for listing in self.listing.values_mut() {
+                    if listing.phase() == "loading" {
+                        listing.next();
+                    }
+                }
+                now(Value::Null)
+            }
+            "Done" => now(self.told()),
+            "Desk" => now(self.desk.clone()),
+            // The next day begins. Labels follow, and rows only where their group did.
+            "Midnight" => {
+                self.now += 86_400_000;
+                for listing in self.listing.values_mut() {
+                    listing.now = self.now;
+                    let (view, revision) = (listing.view.clone(), listing.revision);
+                    listing.arrange();
+                    if listing.view == view {
+                        listing.revision = revision;
+                    }
+                }
+                now(Value::Null)
+            }
+            "JobReport" => {
+                let work = self.work.iter().find(|work| work.job["jobId"] == job)?;
+                let name = match &self.world {
+                    Some(world) => world.report(&work.job["label"]),
+                    None => vec![
+                        "2026/may/IMG_0001.jpg".into(),
+                        "รายงานสรุปผลการดำเนินงานประจำไตรมาสที่สี่ของสำนักงานใหญ่.pdf".into(),
+                    ],
+                };
+                let count = name.len();
+                let item: Vec<_> = name
+                    .iter()
+                    .enumerate()
+                    .map(|(at, name)| json!({"item":at,"name":name,"outcome":"failed","detail":"The provider refused this item: access denied."}))
+                    .collect();
+                let more = if self.world.is_some() { 0 } else { 1_200 };
+                now(json!({"item":item,"total":count + more}))
+            }
             "Drop" => {
                 self.object.remove(&("photo".into(), text(&payload)));
                 now(Value::Null)
@@ -756,6 +1000,8 @@ impl Demo {
             }
             "JobResolve" => {
                 self.answer.push(payload.clone());
+                let choice = payload["resolution"]["choice"].clone();
+                self.done.push(act("resolve", self.job_name(&job), choice));
                 let open = self.work.iter().any(|work| {
                     work.job["jobId"] == job.as_str()
                         && work.job["conflict"]["questionId"] == payload["resolution"]["questionId"]
@@ -776,16 +1022,26 @@ impl Demo {
                     }
                 }))
             }
-            "JobCancel" => Some(self.set(&job, |work| {
-                work.job["state"] = json!("canceled");
-                work.job["conflict"] = Value::Null;
-                work.job["action"] = json!(["resume", "dismiss"]);
-            })),
-            "JobResume" => Some(self.set(&job, |work| {
-                work.job["state"] = json!("running");
-                work.job["action"] = json!(["cancel"]);
-            })),
+            "JobCancel" => {
+                self.done
+                    .push(act("cancel", self.job_name(&job), Value::Null));
+                Some(self.set(&job, |work| {
+                    work.job["state"] = json!("canceled");
+                    work.job["conflict"] = Value::Null;
+                    work.job["action"] = json!(["resume", "dismiss"]);
+                }))
+            }
+            "JobResume" => {
+                self.done
+                    .push(act("resume", self.job_name(&job), Value::Null));
+                Some(self.set(&job, |work| {
+                    work.job["state"] = json!("running");
+                    work.job["action"] = json!(["cancel"]);
+                }))
+            }
             "JobDismiss" => {
+                self.done
+                    .push(act("dismiss", self.job_name(&job), Value::Null));
                 self.work.retain(|work| work.job["jobId"] != job.as_str());
                 self.change += 1;
                 now(Value::Null)
@@ -797,69 +1053,16 @@ impl Demo {
 
 impl Listing {
     fn complete(&self) -> bool {
-        self.loaded == self.source.len()
-    }
-    fn load(&mut self) {
-        if self.complete() || self.crowded || self.loaded >= self.limit {
-            return;
-        }
-        self.loaded = (self.loaded + STEP).min(self.source.len()).min(self.limit);
-        self.change += 1;
-        if self.complete() {
-            self.arrange();
-        } else {
-            let from = self.view.last().map_or(0, |at| at + 1);
-            let filter = text(&self.arrangement["filter"]).to_lowercase();
-            self.view.extend((from..self.loaded).filter(|at| {
-                text(&self.source[*at]["name"])
-                    .to_lowercase()
-                    .contains(&filter)
-            }));
+        match self.stage.first() {
+            Some(stage) => stage["phase"] == "complete",
+            None => self.loaded == self.source.len(),
         }
     }
-    fn arrange(&mut self) {
-        let filter = text(&self.arrangement["filter"]).to_lowercase();
-        self.view = (0..self.loaded)
-            .filter(|at| {
-                filter.is_empty()
-                    || text(&self.source[*at]["name"])
-                        .to_lowercase()
-                        .contains(&filter)
-            })
-            .collect();
-        self.sorted = self.complete();
-        if self.sorted {
-            let field = text(&self.arrangement["field"]);
-            let down = self.arrangement["order"] == "descending";
-            let source = &self.source;
-            self.view.sort_by_cached_key(|at| {
-                let row = &source[*at];
-                let name = text(&row["name"]).to_lowercase();
-                // Natural order for a leading number, which is all this data needs.
-                let digit: String = name.chars().take_while(char::is_ascii_digit).collect();
-                let lead = digit.parse::<i64>().unwrap_or(i64::MAX);
-                let number = match field.as_str() {
-                    "size" => row["size"].as_i64().unwrap_or(-1),
-                    "modified" => row["modified"]["epoch"].as_i64().unwrap_or(-1),
-                    _ => lead,
-                };
-                let kind = if field == "kind" {
-                    text(&row["label"])
-                } else {
-                    String::new()
-                };
-                (kind, number, name)
-            });
-            if down {
-                self.view.reverse();
-            }
-            self.view.sort_by_key(|at| source[*at]["kind"] != "folder");
+    fn phase(&self) -> &str {
+        if let Some(stage) = self.stage.first() {
+            return stage["phase"].as_str().unwrap_or_default();
         }
-        self.revision += 1;
-        self.change += 1;
-    }
-    fn value(&self, id: &str) -> Value {
-        let phase = if self.crowded {
+        if self.crowded {
             "crowded"
         } else if self.complete() {
             "complete"
@@ -867,41 +1070,119 @@ impl Listing {
             "paused"
         } else {
             "loading"
-        };
-        json!({"listingId":id,"revision":self.revision,
-            "target":{"_tag":"Folder","location":{"remoteId":NAS,"bucket":self.bucket,"prefix":self.prefix}},
+        }
+    }
+    /// The next recorded stage, if there is one.
+    fn next(&mut self) {
+        if self.stage.len() > 1 {
+            self.stage.remove(0);
+            self.arrange();
+        }
+    }
+    fn load(&mut self) {
+        if self.complete() || self.crowded || self.loaded >= self.limit {
+            return;
+        }
+        let from = self.loaded;
+        self.loaded = (self.loaded + STEP).min(self.source.len()).min(self.limit);
+        self.change += 1;
+        if self.phase() != "loading" {
+            return self.arrange();
+        }
+        let more = self.filtered(from);
+        self.view.extend(more);
+    }
+    fn filtered(&self, from: usize) -> Vec<usize> {
+        let filter = text(&self.arrangement["filter"]).to_lowercase();
+        (from..self.loaded)
+            .filter(|at| {
+                let name = &self.source[*at]["name"];
+                filter.is_empty() || text(name).to_lowercase().contains(&filter)
+            })
+            .collect()
+    }
+    /// Sorts and groups whenever no page is on its way.
+    fn arrange(&mut self) {
+        self.revision += 1;
+        self.change += 1;
+        if let Some(stage) = self.stage.first() {
+            (self.view, self.group) = world::arrange(stage, &self.arrangement);
+            self.source = stage["row"].as_array().cloned().unwrap_or_default();
+            self.loaded = self.source.len();
+            return;
+        }
+        self.view = self.filtered(0);
+        self.group.clear();
+        if self.phase() == "loading" {
+            return;
+        }
+        let field = text(&self.arrangement["field"]);
+        let down = self.arrangement["order"] == "descending";
+        let source = &self.source;
+        self.view.sort_by_cached_key(|at| {
+            let row = &source[*at];
+            let name = text(&row["name"]).to_lowercase();
+            // Natural order for a leading number, which is all this data needs.
+            let digit: String = name.chars().take_while(char::is_ascii_digit).collect();
+            let lead = digit.parse::<i64>().unwrap_or(i64::MAX);
+            let number = match field.as_str() {
+                "size" => row["size"].as_i64().unwrap_or(-1),
+                "modified" => row["modified"]["epoch"].as_i64().unwrap_or(-1),
+                _ => lead,
+            };
+            let kind = if field == "kind" {
+                text(&row["label"])
+            } else {
+                String::new()
+            };
+            (kind, number, name)
+        });
+        if down {
+            self.view.reverse();
+        }
+        self.view.sort_by_key(|at| source[*at]["kind"] != "folder");
+        self.group = shelf::put(&mut self.view, source, &self.arrangement, self.now);
+    }
+    fn value(&self, id: &str) -> Value {
+        let phase = self.phase();
+        let group: Vec<_> = self
+            .group
+            .iter()
+            .map(|(label, count)| json!({"label":label,"count":count}))
+            .collect();
+        json!({"listingId":id,"revision":self.revision,"target":self.target,
             "arrangement":self.arrangement,"phase":phase,"rowCount":self.view.len(),"loadedCount":self.loaded,
-            "complete":self.complete(),"sorted":self.sorted,"failure":null})
+            "complete":self.complete(),"sorted":phase != "loading","group":group,"failure":null})
     }
 }
 
-/// Writes a picture or a text to show in Quick Look.
-fn sample(image: bool) -> PathBuf {
+/// Writes a picture or a text to show as a preview.
+fn sample(name: &str, byte: Vec<u8>) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("find3r-fake-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&folder);
-    let (name, byte) = if image {
-        ("sample.jpg", bitmap(480, 320))
-    } else {
-        let line = "The quick brown fox. สวัสดีชาวโลก ทดสอบการแสดงข้อความภาษาไทย\n";
-        ("sample.txt", line.repeat(200).into_bytes())
-    };
     let path = folder.join(name);
     let _ = std::fs::write(&path, byte);
     path
 }
-/// An uncompressed BMP with a gradient.
+/// An uncompressed BMP with a gradient. One that claims more pixels than anybody should decode has only its header.
 fn bitmap(width: u32, height: u32) -> Vec<u8> {
-    let size = 54 + width * height * 3;
+    let row = (width * 3).next_multiple_of(4);
+    let huge = u64::from(width) * u64::from(height) > 10_000_000;
+    let size = if huge { 54 } else { 54 + row * height };
     let mut byte = b"BM".to_vec();
     for value in [size, 0, 54, 40, width, height] {
         byte.extend(value.to_le_bytes());
     }
     byte.extend([1, 0, 24, 0]);
     byte.extend([0; 24]);
+    if huge {
+        return byte;
+    }
     for y in 0..height {
         for x in 0..width {
             byte.extend([(y * 255 / height) as u8, 120, (x * 255 / width) as u8]);
         }
+        byte.resize((54 + row * (y + 1)) as usize, 0);
     }
     byte
 }

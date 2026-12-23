@@ -1,5 +1,6 @@
 //! Remotes and their buckets over the window's blur.
 use super::{
+    carry,
     tone::Tone,
     widget::{self, SMALL, col, icon, row},
 };
@@ -55,6 +56,7 @@ impl Finder {
                     .child(
                         div()
                             .id("add-remote")
+                            .debug_selector(|| "add-remote".into())
                             .p(px(3.))
                             .rounded(px(5.))
                             .hover(move |d| d.bg(tone.hover))
@@ -125,6 +127,7 @@ impl Finder {
         let finder = cx.entity();
         let head = line(root)
             .id(("remote", at))
+            .debug_selector(|| format!("remote-{}", remote.name()))
             .px(px(4.))
             .child(
                 div()
@@ -147,7 +150,7 @@ impl Finder {
                     })
                     .when(broken, |d| d.w(px(16.))),
             )
-            .child(icon("server", 15., tone.accent))
+            .child(icon("server", 15., tone.glyph))
             .child(div().flex_1().min_w_0().child(name))
             .children(detail.map(|detail| {
                 div()
@@ -209,16 +212,21 @@ impl Finder {
                     .iter()
                     .enumerate()
                     .map(|(at, bucket)| {
+                        let label = bucket.name.clone();
                         let place = Place::bucket(&id, &bucket.name);
                         let active =
                             here.is_some_and(|here| here.bucket.as_deref() == Some(&bucket.name));
                         let name =
                             widget::fitted(&bucket.name, widget::TEXT, WIDTH - px(76.), window);
-                        line(active)
+                        let lands = self.lands(&place, window, cx);
+                        let line = line(active)
                             .id(SharedString::from(format!("bucket-{id}-{at}")))
+                            .debug_selector(|| format!("bucket-{label}"));
+                        carry::target(line, place.clone(), None, cx)
+                            .when(lands, |d| d.bg(tone.accent.opacity(0.28)))
                             .pl(px(28.))
                             .pr(px(6.))
-                            .child(icon("bucket", 14., tone.accent))
+                            .child(icon("bucket", 15., tone.glyph))
                             .child(div().flex_1().min_w_0().child(name))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 window.focus(&this.focus);

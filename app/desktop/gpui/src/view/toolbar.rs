@@ -1,16 +1,18 @@
 //! The unified toolbar. Its empty parts move the window.
 use super::{
+    menu::{Kind, Trigger, fill},
     sidebar::BAR,
     tone::Tone,
     widget::{self, Weight, button, icon, row, tool},
 };
 use crate::{
-    contract::SortField,
-    finder::{Finder, Mode},
+    contract::{GroupField, SortField, ViewMode},
+    finder::Finder,
     mac,
+    search::Scope,
 };
 use gpui::{prelude::*, *};
-use gpui_component::input::Input;
+use gpui_component::{input::Input, menu::DropdownMenu};
 
 /// Makes an element behave like a title bar.
 pub fn handle(bar: Div) -> Stateful<Div> {
@@ -40,18 +42,20 @@ impl Finder {
                 .rounded(px(9.))
                 .bg(tone.hover.opacity(0.6))
         };
-        let title = widget::fitted(
-            &self.title(),
-            px(15.),
-            (room - px(536.) - if self.sidebar { px(0.) } else { px(72.) }).max(px(48.)),
-            window,
-        );
+        let tight = room < px(760.);
+        let taken = if self.filtering { px(664.) } else { px(556.) };
+        let taken = taken - if tight { px(24.) } else { px(0.) };
+        let left = room - taken - if self.sidebar { px(0.) } else { px(72.) };
+        // The path bar and the window's own title say it too.
+        let title = (left > px(44.))
+            .then(|| widget::fitted(&self.title(), px(15.), left, window))
+            .unwrap_or_default();
         let active = self.board.active();
         handle(row().h(BAR).w_full().flex_none())
             // Without the sidebar, the traffic lights are here.
             .pl(if self.sidebar { px(12.) } else { px(84.) })
             .pr(px(12.))
-            .gap(px(10.))
+            .gap(if tight { px(6.) } else { px(10.) })
             .bg(tone.bar)
             .border_b_1()
             .border_color(tone.line)
@@ -95,32 +99,37 @@ impl Finder {
             )
             .child(
                 group(row())
-                    .child(tool(
-                        "icons",
-                        "grid",
-                        "Icons (⌘1)",
-                        true,
-                        self.mode == Mode::Icon,
+                    .child(self.view_menu(
+                        Kind::View,
+                        "view-menu",
+                        match self.style.view {
+                            ViewMode::Icon => "grid",
+                            ViewMode::List => "list",
+                            ViewMode::Column => "columns",
+                            ViewMode::Gallery => "gallery",
+                        },
+                        "View (⌘1 to ⌘4)",
+                        (true, false),
                         tone,
-                        cx.listener(|this, _, _, cx| this.set_mode(Mode::Icon, cx)),
+                        cx,
                     ))
-                    .child(tool(
-                        "list",
-                        "list",
-                        "List (⌘2)",
-                        true,
-                        self.mode == Mode::List,
+                    .child(self.view_menu(
+                        Kind::Group,
+                        "group-menu",
+                        "group",
+                        "Group By",
+                        (bucket, self.style.group != GroupField::None),
                         tone,
-                        cx.listener(|this, _, _, cx| this.set_mode(Mode::List, cx)),
+                        cx,
                     ))
-                    .child(tool(
-                        "columns",
-                        "columns",
-                        "Columns (⌘3)",
-                        true,
-                        self.mode == Mode::Column,
+                    .child(self.view_menu(
+                        Kind::Sort,
+                        "sort-menu",
+                        "sort",
+                        "Sort By",
+                        (bucket, false),
                         tone,
-                        cx.listener(|this, _, _, cx| this.set_mode(Mode::Column, cx)),
+                        cx,
                     )),
             )
             .child(
@@ -204,7 +213,7 @@ impl Finder {
             )
             .child(if self.filtering {
                 row()
-                    .w(px(150.))
+                    .w(px(140.))
                     .rounded(px(8.))
                     .bg(tone.field)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -230,21 +239,50 @@ impl Finder {
             })
     }
 
-    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if self.mode == mode {
+    #[allow(clippy::too_many_arguments)]
+    fn view_menu(
+        &self,
+        kind: Kind,
+        id: &'static str,
+        icon: &str,
+        hint: &'static str,
+        (able, on): (bool, bool),
+        tone: Tone,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let trigger = Trigger::new(id, icon, hint, able, on, tone);
+        let (this, focus) = (cx.entity(), self.focus.clone());
+        div()
+            // Otherwise the press would start moving the window.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .map(|d| {
+                if !able {
+                    return d.child(trigger);
+                }
+                d.child(trigger.dropdown_menu(move |menu, window, cx| {
+                    let list = this.read(cx).menu(kind);
+                    fill(menu, &list, &focus, window, cx)
+                }))
+            })
+    }
+
+    pub fn set_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {
+        if self.style.view == view {
             return;
         }
-        let split = [self.mode, mode].contains(&Mode::Column);
-        self.mode = mode;
+        let split = [self.style.view, view].contains(&ViewMode::Column) && !self.searching();
+        self.style.view = view;
         if let Some(place) = self.place().cloned().filter(|_| split) {
             self.lay(&place, cx);
         }
         let active = self.active();
         let pane = &mut self.pane[active];
         pane.scroll = UniformListScrollHandle::new();
+        pane.strip = ScrollHandle::new();
         // Turned into a line once the new view knows how many icons fit across.
         pane.keep = self.selection.at(&pane.listing);
         self.unfold(cx);
+        self.enlarge(cx);
         cx.notify();
     }
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -300,6 +338,54 @@ impl Finder {
         )
     }
 
+    /// Where the search field looks. Shown once there is something to look for.
+    pub fn view_scope(&self, room: Pixels, tone: Tone, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.filtering || self.search.text.is_empty() || self.location().is_none() {
+            return None;
+        }
+        let now = self.search.scope;
+        let part = |id: &'static str, name: &'static str, scope: Scope, cx: &mut Context<Self>| {
+            widget::part(id, name, now == scope, tone)
+                .on_click(cx.listener(move |this, _, _, cx| this.seek_in(scope, cx)))
+        };
+        let hint = match now {
+            Scope::Loaded => "Matches any part of a name in this folder.",
+            Scope::Prefix => {
+                "Matches the start of the path, upper and lower case apart, in subfolders too."
+            }
+        };
+        Some(
+            row()
+                .h(px(34.))
+                .flex_none()
+                .px(px(14.))
+                .gap(px(8.))
+                .bg(tone.bar)
+                .border_b_1()
+                .border_color(tone.line)
+                .text_color(tone.dim)
+                .child("Search:")
+                .child(part("scope-loaded", "Loaded Items", Scope::Loaded, cx))
+                .child(part(
+                    "scope-prefix",
+                    "Names Starting With",
+                    Scope::Prefix,
+                    cx,
+                ))
+                .when(room > px(700.), |d| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(widget::SMALL)
+                            .child(hint),
+                    )
+                }),
+        )
+    }
+
     /// Column titles. Clicking one sorts, clicking it again reverses.
     pub fn view_head(
         &self,
@@ -307,7 +393,7 @@ impl Finder {
         tone: Tone,
         cx: &mut Context<Self>,
     ) -> Div {
-        let now = &self.arrangement;
+        let now = &self.style;
         // Buckets have only a name, and always come sorted by it.
         let able = self.pane().meta.is_some();
         row()
@@ -322,6 +408,7 @@ impl Finder {
                 let on = able && now.field == field;
                 row()
                     .id(("column", at))
+                    .debug_selector(|| format!("title-{at}"))
                     .h_full()
                     .w(*width)
                     .flex_none()

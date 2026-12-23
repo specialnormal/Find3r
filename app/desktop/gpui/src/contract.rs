@@ -9,14 +9,86 @@ pub const PICK_LIMIT: usize = 1_000;
 pub const EXCEPT_LIMIT: usize = 1_000;
 
 macro_rules! choice {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident),* $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident { $($(#[$note:meta])* $variant:ident),* $(,)? }) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
-        pub enum $name { $($variant),* }
+        pub enum $name { $($(#[$note])* $variant),* }
     };
 }
 
+/// Everything a person can do in either app: `shared/config/feature.config.ts`.
+macro_rules! feature {
+    ($($name:ident),* $(,)?) => {
+        choice!(Feature { $($name),* });
+        impl Feature {
+            pub const ALL: &[Self] = &[$(Self::$name),*];
+        }
+    };
+}
+feature!(
+    Open,
+    OpenApp,
+    Parent,
+    History,
+    PathBar,
+    Sidebar,
+    SidebarToggle,
+    RemotePage,
+    Reload,
+    BucketReload,
+    LoadMore,
+    Restore,
+    Reconnect,
+    ViewIcon,
+    ViewList,
+    ViewColumn,
+    ViewGallery,
+    ViewOption,
+    IconSize,
+    ItemInfo,
+    ColumnDetail,
+    Sort,
+    Group,
+    Select,
+    SelectRange,
+    SelectAll,
+    Clear,
+    TypeAhead,
+    Filter,
+    SearchPrefix,
+    NewFolder,
+    Rename,
+    RenameLeave,
+    Delete,
+    Copy,
+    Move,
+    DragRow,
+    Upload,
+    UploadDrop,
+    UploadFolder,
+    UploadReselect,
+    Download,
+    DownloadFolder,
+    DownloadAll,
+    Look,
+    LookPdf,
+    LookAudio,
+    LookVideo,
+    GalleryPreview,
+    ImageGuard,
+    Info,
+    InfoFollow,
+    JobPanel,
+    JobControl,
+    JobConflict,
+    JobDetail,
+    RemoteAdd,
+    RemoteEdit,
+    RemoteRemove,
+    SignIn,
+    Window,
+);
 choice!(SortField {
     Name,
     Size,
@@ -33,6 +105,17 @@ choice!(GroupField {
 choice!(SortOrder {
     Ascending,
     Descending
+});
+choice!(ViewMode {
+    Icon,
+    List,
+    Column,
+    Gallery
+});
+choice!(IconSize {
+    Small,
+    Medium,
+    Large
 });
 choice!(ListingPhase {
     Loading,
@@ -98,6 +181,13 @@ choice!(AppWarning {
     KeyBesideData,
     KeychainUnavailable,
     NoPassword
+});
+choice!(PreviewBound {
+    /// The whole object, which Open in App needs.
+    None,
+    Look,
+    /// Only what `Preview::automatic` allows.
+    Gallery
 });
 choice!(PreviewKind {
     Image,
@@ -366,6 +456,27 @@ pub enum ObjectDetail {
 
 // Listings
 
+impl SortField {
+    /// The direction a field starts with: newest and largest first.
+    pub fn first(self) -> SortOrder {
+        match self {
+            Self::Name | Self::Kind => SortOrder::Ascending,
+            Self::Size | Self::Modified => SortOrder::Descending,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "_tag")]
+pub enum ListingTarget {
+    Folder {
+        location: Location,
+    },
+    /// Every key of the bucket that begins with `start`, whichever folder it is in.
+    Search {
+        location: Location,
+        start: String,
+    },
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Arrangement {
     pub field: SortField,
@@ -525,6 +636,76 @@ pub struct Resolution {
 pub struct Created {
     pub key: String,
     pub name: String,
+}
+
+/// What did not simply succeed. `item` is a sample, `total` counts them all.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct JobReport {
+    pub total: u64,
+    pub item: Vec<JobReportItem>,
+}
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct JobReportItem {
+    pub name: String,
+    pub detail: String,
+}
+
+// Desk
+
+/// The contract's `Look`: how every folder is shown. Here that name belongs to Quick Look.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeskLook {
+    pub view: ViewMode,
+    pub field: SortField,
+    pub order: SortOrder,
+    pub group: GroupField,
+    pub icon_size: IconSize,
+    pub item_info: bool,
+    pub detail: bool,
+}
+impl Default for DeskLook {
+    fn default() -> Self {
+        Self {
+            view: ViewMode::List,
+            field: SortField::Name,
+            order: SortOrder::Ascending,
+            group: GroupField::None,
+            icon_size: IconSize::Medium,
+            item_info: true,
+            detail: true,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag", rename_all_fields = "camelCase")]
+pub enum DeskPlace {
+    Remote { remote_id: String },
+    Folder { location: Location },
+}
+impl DeskPlace {
+    pub fn of(place: &Place) -> Self {
+        match Location::of(place) {
+            Some(location) => Self::Folder { location },
+            None => Self::Remote {
+                remote_id: place.remote.clone(),
+            },
+        }
+    }
+    pub fn place(&self) -> Place {
+        match self {
+            Self::Remote { remote_id } => Place::remote(remote_id),
+            Self::Folder { location } => {
+                Place::bucket(&location.remote_id, &location.bucket).folder(&location.prefix)
+            }
+        }
+    }
+}
+/// What the window brings back when it opens again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Desk {
+    pub place: Option<DeskPlace>,
+    pub look: DeskLook,
 }
 
 // Preview

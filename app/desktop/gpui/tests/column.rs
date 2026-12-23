@@ -2,7 +2,8 @@
 mod common;
 use common::stage::{NAS, Stage};
 use find3r_gpui::{
-    finder::{Finder, Mode},
+    contract::ViewMode,
+    finder::Finder,
     pane::Pane,
     state::{column::LIVE, listing::Row as _, place::Place},
     view::sheet::Sheet,
@@ -90,7 +91,7 @@ fn shows_every_level_side_by_side_and_goes_back_to_one(cx: &mut TestAppContext) 
 
     stage.key("cmd-2");
     assert_eq!(
-        stage.read(|finder| (finder.mode == Mode::List, finder.pane.len())),
+        stage.read(|finder| (finder.style.view == ViewMode::List, finder.pane.len())),
         (true, 1)
     );
     assert_eq!(stage.chosen().as_deref(), Some("2026"));

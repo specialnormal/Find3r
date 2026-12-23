@@ -62,6 +62,13 @@ impl Client {
         self.ask("AppStatus", Value::Null)
     }
 
+    pub fn desk_recall(&self) -> Ask<Desk> {
+        self.ask("DeskRecall", Value::Null)
+    }
+    pub fn desk_save(&self, desk: &Desk) -> Ask<Done> {
+        self.ask("DeskSave", json!(desk))
+    }
+
     pub fn remote_list(&self) -> Ask<Vec<Remote>> {
         self.ask("RemoteList", Value::Null)
     }
@@ -78,10 +85,10 @@ impl Client {
         self.ask("BucketList", json!({"remoteId":id}))
     }
 
-    pub fn listing_open(&self, location: &Location, arrangement: &Arrangement) -> Ask<Listing> {
+    pub fn listing_open(&self, target: &ListingTarget, arrangement: &Arrangement) -> Ask<Listing> {
         self.ask(
             "ListingOpen",
-            json!({"target":{"_tag":"Folder","location":location},"arrangement":arrangement}),
+            json!({"target":target,"arrangement":arrangement}),
         )
     }
     pub fn listing_watch(&self, id: &str) -> Feed<Listing> {
@@ -143,8 +150,14 @@ impl Client {
     pub fn describe(&self, object: &ObjectRef) -> Ask<Preview> {
         self.ask("PreviewDescribe", json!(object))
     }
-    pub fn fetch(&self, object: &ObjectRef) -> Ask<PreviewFile> {
-        self.ask("PreviewFetch", json!(object))
+    /// Copies the object, or as much of it as `bound` allows, to a private file.
+    pub fn fetch(&self, object: &ObjectRef, bound: PreviewBound) -> Ask<PreviewFile> {
+        let mut payload = json!(object);
+        // The contract's own default is the whole object.
+        if bound != PreviewBound::None {
+            payload["bound"] = json!(bound);
+        }
+        self.ask("PreviewFetch", payload)
     }
     pub fn folder_create(&self, location: &Location, name: &str) -> Ask<Created> {
         self.ask("FolderCreate", json!({"location":location,"name":name}))
@@ -173,6 +186,9 @@ impl Client {
     }
     pub fn job_resume(&self, id: &str) -> Ask<Job> {
         self.ask("JobResume", json!({"jobId":id}))
+    }
+    pub fn job_report(&self, id: &str) -> Ask<JobReport> {
+        self.ask("JobReport", json!({"jobId":id,"offset":0}))
     }
     pub fn job_dismiss(&self, id: &str) -> Ask<Done> {
         self.ask("JobDismiss", json!({"jobId":id}))

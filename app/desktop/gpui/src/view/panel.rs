@@ -1,11 +1,12 @@
 //! Get Info and the job panel on the right; path and status bars below.
 use super::{
+    carry,
     tone::Tone,
     widget::{self, SMALL, Weight, bar, button, col, count, icon, picture, row},
 };
 use crate::{
     contract::*,
-    finder::{Detail, Finder},
+    finder::{Detail, Finder, Report},
     state::{job, place::Place, text},
     view::look::art,
 };
@@ -363,9 +364,22 @@ impl Finder {
                             })),
                     )
             }))
+            .children(self.view_report(job, window, tone))
             .child(
                 row()
                     .gap(px(6.))
+                    .when(exception(job).is_some(), |d| {
+                        let id = job.job_id.clone();
+                        let shown = self.report.contains_key(&id);
+                        d.child(button(
+                            SharedString::from(format!("Details-{at}")),
+                            if shown { "Hide Details" } else { "Details" },
+                            Weight::Plain,
+                            !self.dead,
+                            tone,
+                            cx.listener(move |this, _, _, cx| this.toggle_report(&id, cx)),
+                        ))
+                    })
                     .children(job.action.iter().filter_map(|action| {
                         Some(match action {
                             JobAction::Cancel => act(*action, "Cancel", cx),
@@ -375,6 +389,36 @@ impl Finder {
                         })
                     })),
             )
+    }
+
+    /// Each item that did not simply succeed, and why.
+    fn view_report(&self, job: &Job, window: &Window, tone: Tone) -> Option<Div> {
+        let report = self.report.get(&job.job_id)?;
+        let room = JOB - px(56.);
+        let small = |text: SharedString| div().text_size(SMALL).text_color(tone.dim).child(text);
+        let body = col().gap(px(6.)).p(px(10.)).rounded(px(8.)).bg(tone.hover);
+        Some(match report {
+            Report::Loading => body.child(small("Loading…".into())),
+            Report::Failed => body.child(small("The report cannot be read.".into())),
+            Report::Ready(report) => {
+                let more = report.total.saturating_sub(report.item.len() as u64);
+                body.children(report.item.iter().map(|item| {
+                    let name = item.name.clone();
+                    col()
+                        .debug_selector(|| format!("report-{name}"))
+                        .child(div().whitespace_nowrap().child(widget::fitted(
+                            &item.name,
+                            widget::TEXT,
+                            room,
+                            window,
+                        )))
+                        .child(small(item.detail.clone().into()).line_clamp(3))
+                }))
+                .when(more > 0, |d| {
+                    d.child(small(format!("and {} more", widget::number(more)).into()))
+                })
+            }
+        })
     }
 
     pub fn view_path(
@@ -410,7 +454,12 @@ impl Finder {
                 .text_size(SMALL)
                 .text_color(tone.dim)
                 .children(step.into_iter().enumerate().map(|(at, (name, target))| {
+                    let lands = self.lands(&target, window, cx);
+                    let label = name.clone();
                     let name = widget::fitted(&name, SMALL, each, window);
+                    let step = row()
+                        .id(("step", at))
+                        .debug_selector(|| format!("step-{at}-{label}"));
                     row()
                         .flex_none()
                         .gap(px(3.))
@@ -419,8 +468,8 @@ impl Finder {
                             d.child("…").child(icon("chevron-right", 9., tone.dim))
                         })
                         .child(
-                            row()
-                                .id(("step", at))
+                            carry::target(step, target.clone(), None, cx)
+                                .when(lands, |d| d.bg(tone.accent.opacity(0.28)))
                                 .px(px(3.))
                                 .gap(px(4.))
                                 .rounded(px(4.))
@@ -473,6 +522,7 @@ impl Finder {
             };
         };
         let loaded = widget::number(meta.loaded_count);
+        let later = self.later(self.active());
         let match_ = (!meta.arrangement.filter.is_empty()).then(|| {
             format!(
                 "{} in ",
@@ -482,15 +532,18 @@ impl Finder {
         let lead = match_.unwrap_or_default();
         match meta.phase {
             ListingPhase::Complete => (format!("{lead}{}", count(meta.loaded_count, "item")), None),
-            ListingPhase::Loading => (format!("{lead}{loaded} items so far, loading…"), None),
-            ListingPhase::Idle => (format!("{lead}{loaded} items so far"), None),
+            ListingPhase::Loading => (
+                format!("{lead}{loaded} items so far, loading…{later}"),
+                None,
+            ),
+            ListingPhase::Idle => (format!("{lead}{loaded} items so far.{later}"), None),
             ListingPhase::Paused => (
                 format!("{lead}the first {loaded} items. More exist."),
                 Some("Load More"),
             ),
             ListingPhase::Full => (
                 format!(
-                    "{lead}the first {loaded} items, the most Find3r lists at once. More exist."
+                    "{lead}the first {loaded} items, the most Find3r lists. Search by prefix to find the rest."
                 ),
                 None,
             ),
@@ -505,6 +558,15 @@ impl Finder {
                 ),
                 Some("Try Again"),
             ),
+        }
+    }
+
+    /// Said while groups are chosen and the rows still come in the provider's order.
+    pub fn later(&self, at: usize) -> &'static str {
+        if self.style.group != GroupField::None && self.pane[at].unsorted() {
+            " Groups appear when loading pauses or ends."
+        } else {
+            ""
         }
     }
 
@@ -532,6 +594,7 @@ impl Finder {
             .children(more.map(|label| {
                 div()
                     .id("more")
+                    .debug_selector(|| "more".into())
                     .px(px(8.))
                     .rounded(px(5.))
                     .bg(tone.hover)

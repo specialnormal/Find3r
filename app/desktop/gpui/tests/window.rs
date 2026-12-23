@@ -5,9 +5,9 @@ use find3r_gpui::{
     action,
     contract::{
         ConflictChoice, JobRequest, JobSource, JobState, ListingPhase, Location, PathRequest,
-        Picked, Row, SortField, SortOrder,
+        Picked, Row, SortField, SortOrder, ViewMode,
     },
-    finder::{Finder, Mode},
+    finder::Finder,
     state::{listing::Row as _, place::Place},
     view::{look::Scene, sheet::Sheet},
 };
@@ -72,7 +72,7 @@ fn sorts_filters_and_types_ahead(cx: &mut TestAppContext) {
                 .is_some_and(|row| row.size() == 2_147_483_648)
     });
     assert_eq!(
-        stage.read(|finder| finder.arrangement.order),
+        stage.read(|finder| finder.style.order),
         SortOrder::Descending
     );
     assert_eq!(
@@ -460,7 +460,7 @@ fn icons_move_by_line_and_long_names_are_drawn(cx: &mut TestAppContext) {
     stage.key("cmd-1");
     stage.cx.run_until_parked();
     let across = stage.read(|finder| finder.pane().across);
-    assert!(stage.read(|finder| finder.mode == Mode::Icon) && across > 2);
+    assert!(stage.read(|finder| finder.style.view == ViewMode::Icon) && across > 2);
     stage.key("home right down");
     let at = stage.read(|finder| finder.selection.at(&finder.pane().listing));
     assert_eq!(at, Some(1 + across));

@@ -2,8 +2,9 @@
 use crate::{
     client::{self, Feed},
     contract::*,
-    finder::Finder,
+    finder::{Finder, Report},
     pane::Pane,
+    picture,
     state::{job, text},
     view::{
         form::{Form, Outcome},
@@ -145,7 +146,23 @@ impl Finder {
 
     pub fn jobs(&mut self, job: Vec<Job>, cx: &mut Context<Self>) {
         let before = self.board.asked();
+        let count = |job: &Job| job.failed_count + job.skipped_count + job.kept_count;
+        let old: Vec<_> = self
+            .board
+            .job()
+            .iter()
+            .map(|job| (job.job_id.clone(), count(job)))
+            .collect();
         let done = self.board.replace(job);
+        self.report
+            .retain(|id, _| self.board.job().iter().any(|job| job.job_id == *id));
+        // Open details follow a job that goes on.
+        for job in self.board.job() {
+            let same = |(id, before): &(String, u64)| *id == job.job_id && *before == count(job);
+            if self.report.contains_key(&job.job_id) && !old.iter().any(same) {
+                self.ask_report(job.job_id.clone(), cx);
+            }
+        }
         if self
             .board
             .asked()
@@ -169,6 +186,23 @@ impl Finder {
             self.reload(cx);
         }
         cx.notify();
+    }
+
+    /// Shows or hides what a job could not do, item by item.
+    pub fn toggle_report(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.report.remove(id).is_none() {
+            self.report.insert(id.to_owned(), Report::Loading);
+            self.ask_report(id.to_owned(), cx);
+        }
+        cx.notify();
+    }
+    fn ask_report(&self, id: String, cx: &mut Context<Self>) {
+        self.ask(self.client.job_report(&id), cx, move |this, reply, _| {
+            // Hidden again, or the job is gone.
+            if let Some(report) = this.report.get_mut(&id) {
+                *report = reply.map_or(Report::Failed, Report::Ready);
+            }
+        });
     }
 
     pub fn act(&mut self, id: &str, action: JobAction, cx: &mut Context<Self>) {
@@ -258,14 +292,15 @@ impl Finder {
         if self.location().is_none() {
             return;
         }
-        let path = cx.prompt_for_paths(PathPromptOptions {
+        let option = PathPromptOptions {
             files: true,
             directories: true,
             multiple: true,
             prompt: Some("Upload".into()),
-        });
+        };
+        let path = (self.outside.choose)(option, cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = path.await {
+            if let Some(path) = path.await {
                 let _ = this.update(cx, |this, cx| this.upload(path, cx));
             }
         })
@@ -300,14 +335,15 @@ impl Finder {
             return;
         }
         let Some(source) = self.source() else { return };
-        let path = cx.prompt_for_paths(PathPromptOptions {
+        let option = PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Download Here".into()),
-        });
+        };
+        let path = (self.outside.choose)(option, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = path.await else {
+            let Some(path) = path.await else {
                 return;
             };
             let Some(directory) = path.first().and_then(|path| path.to_str()) else {
@@ -385,9 +421,14 @@ impl Finder {
                 if !matches!(preview.kind, PreviewKind::Image | PreviewKind::Text) {
                     return Ok(Scene::Plain);
                 }
-                let file = client.fetch(&object).await?;
+                let file = client.fetch(&object, PreviewBound::Look).await?;
                 let path = PathBuf::from(file.path);
                 if preview.kind == PreviewKind::Image {
+                    let copy = path.clone();
+                    let check = cx.background_executor();
+                    if let Err(refusal) = check.spawn(async move { picture::check(&copy) }).await {
+                        return Ok(Scene::Failed(refusal.text()));
+                    }
                     return Ok(Scene::Image(path));
                 }
                 let limit = preview.preview_size;
@@ -430,12 +471,12 @@ impl Finder {
             row: Some(row),
             scene: Scene::Opening,
         });
-        let ask = self.client.fetch(&object);
+        let ask = self.client.fetch(&object, PreviewBound::None);
         self.look_task = Some(self.task(ask, cx, |this, reply, cx| match reply {
             // The helper chose this path, so its name is checked again before anything runs.
             Ok(file) if look::safe_to_open(&file.path) => {
                 this.look = None;
-                cx.open_with_system(file.path.as_ref());
+                (this.outside.open)(file.path.as_ref(), cx);
             }
             Ok(_) => this.look = None,
             Err(failure) => {

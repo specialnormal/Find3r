@@ -1,10 +1,12 @@
 //! Folders side by side, each with the way to the next one marked, and the chosen file's details at the end.
 use super::{
+    carry,
     look::art,
     tone::Tone,
     widget::{self, SMALL, TEXT, Weight, button, col, icon, picture, row},
 };
 use crate::{
+    carry::Load,
     contract::{ListingPhase, Row},
     finder::{Finder, LIST_METRIC},
     state::{column, listing::Row as _, text},
@@ -63,7 +65,7 @@ impl Finder {
             self.side.set_offset(point(px(-next), px(0.)));
         }
         let pane: Vec<_> = (0..self.pane.len())
-            .map(|at| self.view_column(at, tone, cx).into_any_element())
+            .map(|at| self.view_column(at, window, tone, cx).into_any_element())
             .collect();
         let strip = div()
             .id("columns")
@@ -89,7 +91,13 @@ impl Finder {
             .into_any_element()
     }
 
-    fn view_column(&mut self, at: usize, tone: Tone, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn view_column(
+        &mut self,
+        at: usize,
+        window: &Window,
+        tone: Tone,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let width = px(self.width(at));
         let serial = self.pane[at].serial;
         let count = self.pane[at].listing.count();
@@ -103,7 +111,11 @@ impl Finder {
                 ("column", serial),
                 self.layout(at).unit(),
                 cx.processor(move |this, range: Range<usize>, window, cx| {
-                    this.view_name(at, range, window, tone, cx)
+                    let door = this.door(at);
+                    let part = |this: &Self, row: Range<usize>, cx: &mut Context<Self>| {
+                        this.view_entry(at, row.start, door.as_deref(), window, tone, cx)
+                    };
+                    this.view_unit(at, range, tone, window, cx, part)
                 }),
             );
             div()
@@ -136,6 +148,12 @@ impl Finder {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .on_drag(Edge(at), |_, _, _, cx| cx.new(|_| Ghost));
+        // Rows on their way take a column as a whole only in its empty part and between folders.
+        let place = self.pane[at]
+            .place
+            .clone()
+            .filter(|place| place.bucket.is_some());
+        let lands = matches!(&place, Some(place) if self.lands(place, window, cx));
         col()
             .id(("pane", at))
             .debug_selector(|| format!("pane-{at}"))
@@ -159,7 +177,9 @@ impl Finder {
                 MouseButton::Right,
                 cx.listener(move |this, _, _, cx| this.enter(at, cx)),
             )
-            .can_drop(|value, _, _| value.is::<ExternalPaths>())
+            .when_some(place, |d, place| carry::target(d, place, None, cx))
+            .when(lands, |d| d.bg(tone.accent.opacity(0.12)))
+            .can_drop(|value, _, _| value.is::<ExternalPaths>() || value.is::<Load>())
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tone.accent.opacity(0.12)))
             .on_drop(cx.listener(move |this, path: &ExternalPaths, _, cx| {
                 if !this.busy() && !this.dead {
@@ -187,11 +207,10 @@ impl Finder {
                 (if slow { "Loading…" } else { "" }.into(), false)
             }
             None if pane.asleep() => ("Click to load this folder again.".into(), false),
-            None if at == self.active() && !self.arrangement.filter.is_empty() => {
-                ("No names match the filter.".into(), false)
+            None if pane.location().is_none() && self.search.filter().is_empty() => {
+                ("No buckets".into(), false)
             }
-            None if pane.location().is_none() => ("No buckets".into(), false),
-            None => ("This folder is empty.".into(), false),
+            None => (self.nothing(at).into(), false),
         };
         col()
             .size_full()
@@ -222,10 +241,17 @@ impl Finder {
         let pane = &self.pane[at];
         let meta = pane.meta.as_ref().filter(|_| pane.listing.count() > 0)?;
         let loaded = widget::number(meta.loaded_count);
+        let later = self.later(at);
         let text = match meta.phase {
-            ListingPhase::Complete | ListingPhase::Idle => return None,
-            ListingPhase::Loading => format!("{loaded} so far, loading…"),
-            ListingPhase::Paused | ListingPhase::Full => format!("The first {loaded}. More exist."),
+            ListingPhase::Complete => return None,
+            ListingPhase::Idle => format!("{loaded} so far.{later}"),
+            ListingPhase::Loading => format!("{loaded} so far, loading…{later}"),
+            ListingPhase::Paused => format!("The first {loaded}. More exist."),
+            ListingPhase::Full => {
+                format!(
+                    "The first {loaded}, the most Find3r lists. Search by prefix to find the rest."
+                )
+            }
             ListingPhase::Crowded => {
                 format!("The first {loaded}. Close other folders to load more.")
             }
@@ -262,25 +288,6 @@ impl Finder {
                 .child(div().max_w_full().text_center().line_clamp(4).child(text))
                 .children(more.or(again)),
         )
-    }
-
-    fn view_name(
-        &mut self,
-        at: usize,
-        range: Range<usize>,
-        window: &Window,
-        tone: Tone,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        // The list measures its first row on every draw. That is no reason to fetch the first page.
-        if range == (0..1) && self.pane[at].listing.count() > 1 {
-            return vec![div().w_full().h(px(LIST_METRIC.line)).into_any_element()];
-        }
-        self.need(at, range.clone(), cx);
-        let door = self.door(at);
-        range
-            .map(|index| self.view_entry(at, index, door.as_deref(), window, tone, cx))
-            .collect()
     }
 
     fn view_entry(
@@ -334,45 +341,38 @@ impl Finder {
         };
         // Beside the name: the edges, the picture, and a folder's arrow.
         let room = px(self.width(at) - if item.is_folder() { 68. } else { 52. });
-        base.child(
-            row()
-                .size_full()
-                .px(px(7.))
-                .gap(px(6.))
-                .rounded(px(5.))
-                .bg(back)
-                .text_color(text)
-                .child(match self.pane[at].location() {
-                    Some(_) => picture(art(item), 18.).into_any_element(),
-                    None => {
-                        let color = match mark {
-                            Mark::None => tone.accent,
-                            Mark::Chosen | Mark::Trail => text,
-                        };
-                        icon("bucket", 15., color).into_any_element()
-                    }
-                })
-                .child(match self.rename_field(item, tone).filter(|_| active) {
-                    Some(field) => field,
-                    None => div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .child(widget::fitted(item.name(), TEXT, room, window)),
-                })
-                .when(item.is_folder(), |d| {
-                    d.child(icon("chevron-right", 10., text.opacity(0.6)))
-                }),
-        )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.click(at, index, event, cx)
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, _, _, cx| this.point(at, index, cx)),
-        )
-        .into_any_element()
+        self.gear(base, at, index, item, window, tone, cx)
+            .child(
+                row()
+                    .size_full()
+                    .px(px(7.))
+                    .gap(px(6.))
+                    .rounded(px(5.))
+                    .bg(back)
+                    .text_color(text)
+                    .child(match self.pane[at].location() {
+                        Some(_) => picture(art(item), 18.).into_any_element(),
+                        None => {
+                            let color = match mark {
+                                Mark::None => tone.glyph,
+                                Mark::Chosen | Mark::Trail => text,
+                            };
+                            icon("bucket", 15., color).into_any_element()
+                        }
+                    })
+                    .child(match self.rename_field(item, tone).filter(|_| active) {
+                        Some(field) => field,
+                        None => div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .child(self.view_title(at, item, TEXT, room, window)),
+                    })
+                    .when(item.is_folder(), |d| {
+                        d.child(icon("chevron-right", 10., text.opacity(0.6)))
+                    }),
+            )
+            .into_any_element()
     }
 
     /// The selected file, after the last column.

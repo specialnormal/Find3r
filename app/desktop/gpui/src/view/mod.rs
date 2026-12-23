@@ -1,8 +1,12 @@
 //! Drawing. Each file adds one part of the window to `Finder`.
+pub mod carry;
 pub mod column;
 pub mod content;
 pub mod form;
+pub mod gallery;
 pub mod look;
+pub mod menu;
+pub mod option;
 pub mod panel;
 pub mod sheet;
 pub mod sidebar;
@@ -12,7 +16,9 @@ pub mod widget;
 
 use crate::{
     action::{self, *},
-    finder::{Finder, Mode},
+    carry::Load,
+    contract::{GroupField, SortField, SortOrder, ViewMode},
+    finder::Finder,
     state::layout::Step,
 };
 use gpui::{prelude::*, *};
@@ -57,6 +63,7 @@ impl Render for Finder {
             .bg(tone.content)
             .child(self.view_toolbar(whole, window, tone, cx))
             .children(self.view_banner(tone, cx))
+            .children(self.view_scope(whole, tone, cx))
             .child(
                 div()
                     .flex()
@@ -64,12 +71,14 @@ impl Render for Finder {
                     .min_h_0()
                     .child(
                         col()
+                            .relative()
                             .w(room)
                             .flex_none()
                             .h_full()
                             .child(self.view_content(room, window, tone, cx))
                             .children(self.view_path(room, window, tone, cx))
-                            .child(self.view_status(room, window, tone, cx)),
+                            .child(self.view_status(room, window, tone, cx))
+                            .children(self.view_option(tone, cx)),
                     )
                     .when(self.inspecting, |d| {
                         d.child(self.view_info(window, tone, cx))
@@ -92,7 +101,19 @@ impl Render for Finder {
             .text_size(TEXT)
             .text_color(tone.text)
             .key_context(context)
-            .on_action(cx.listener(|this, _: &Leave, window, cx| this.dismiss(window, cx)))
+            // The first to hear of each move. A place under the pointer speaks after it.
+            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<Load>, _, cx| this.hover(None, cx)))
+            // Option turns a move into a copy.
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                if this.carry.is_some() {
+                    cx.notify()
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Leave, window, cx| {
+                if !cx.stop_active_drag(window) {
+                    this.dismiss(window, cx)
+                }
+            }))
             // A field reports Enter as an event and passes the key on. Unclaimed, the key
             // would type a line break into a one-line name.
             .on_action(|_: &gpui_component::input::Enter, _, _| {})
@@ -115,9 +136,22 @@ impl Render for Finder {
             Parent => |this, window, cx| this.parent(cx),
             Open => |this, window, cx| this.open_row(cx),
             Reload => |this, window, cx| this.reload(cx),
-            ListView => |this, window, cx| this.set_mode(Mode::List, cx),
-            IconView => |this, window, cx| this.set_mode(Mode::Icon, cx),
-            ColumnView => |this, window, cx| this.set_mode(Mode::Column, cx),
+            ListView => |this, window, cx| this.set_view(ViewMode::List, cx),
+            IconView => |this, window, cx| this.set_view(ViewMode::Icon, cx),
+            ColumnView => |this, window, cx| this.set_view(ViewMode::Column, cx),
+            GalleryView => |this, window, cx| this.set_view(ViewMode::Gallery, cx),
+            ViewOption => |this, window, cx| this.toggle_option(cx),
+            GroupNone => |this, window, cx| this.restyle(|style| style.group = GroupField::None, cx),
+            GroupName => |this, window, cx| this.restyle(|style| style.group = GroupField::Name, cx),
+            GroupKind => |this, window, cx| this.restyle(|style| style.group = GroupField::Kind, cx),
+            GroupModified => |this, window, cx| this.restyle(|style| style.group = GroupField::Modified, cx),
+            GroupSize => |this, window, cx| this.restyle(|style| style.group = GroupField::Size, cx),
+            SortName => |this, window, cx| this.sort_by(SortField::Name, cx),
+            SortKind => |this, window, cx| this.sort_by(SortField::Kind, cx),
+            SortModified => |this, window, cx| this.sort_by(SortField::Modified, cx),
+            SortSize => |this, window, cx| this.sort_by(SortField::Size, cx),
+            SortUp => |this, window, cx| this.restyle(|style| style.order = SortOrder::Ascending, cx),
+            SortDown => |this, window, cx| this.restyle(|style| style.order = SortOrder::Descending, cx),
             Sidebar => |this, window, cx| this.toggle_sidebar(cx),
             Find => |this, window, cx| this.find(window, cx),
             Rename => |this, window, cx| this.start_rename(window, cx),

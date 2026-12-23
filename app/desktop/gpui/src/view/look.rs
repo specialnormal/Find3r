@@ -40,6 +40,12 @@ const WRAP: usize = 110;
 pub fn read_text(path: &Path, limit: u64) -> io::Result<Arc<[SharedString]>> {
     let mut byte = Vec::new();
     File::open(path)?.take(limit).read_to_end(&mut byte)?;
+    // A copy that was cut may end inside a character.
+    if let Err(error) = std::str::from_utf8(&byte)
+        && error.error_len().is_none()
+    {
+        byte.truncate(error.valid_up_to());
+    }
     Ok(wrap(&String::from_utf8_lossy(&byte)))
 }
 fn wrap(text: &str) -> Arc<[SharedString]> {

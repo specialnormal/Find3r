@@ -1736,6 +1736,7 @@ dependencies = [
  "async-channel 2.5.0",
  "gpui",
  "gpui-component",
+ "image",
  "objc",
  "serde",
  "serde_json",

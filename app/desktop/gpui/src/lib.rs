@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 pub mod action;
 pub mod asset;
+pub mod carry;
 pub mod client;
 pub mod column;
 pub mod contract;
@@ -9,8 +10,11 @@ pub mod contract;
 pub mod drive;
 pub mod finder;
 pub mod flow;
+pub mod gallery;
 pub mod mac;
 pub mod pane;
+pub mod picture;
+pub mod search;
 pub mod service;
 pub mod state;
 pub mod view;
