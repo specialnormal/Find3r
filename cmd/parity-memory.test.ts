@@ -11,9 +11,12 @@ import { ListingTarget, type Arrangement, type Listing } from "@/shared/dto/list
 import { RecordWorld } from "./parity-world"
 
 const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
-const read = Effect.fnUntraced(function* ({ listingId, revision }: Listing) {
+const read = Effect.fnUntraced(function* ({ listingId, revision, rowCount }: Listing) {
   const client = yield* FinderClient
-  return (yield* client.ListingWindow({ listingId, revision, offset: 0, limit: ListingLimit.WINDOW })).row
+  const limit = ListingLimit.WINDOW
+  const start = Array.from({ length: Math.ceil(rowCount / limit) }, (_, at) => at * limit)
+  const window = yield* Effect.forEach(start, (offset) => client.ListingWindow({ listingId, revision, offset, limit }))
+  return window.flatMap(({ row }) => row)
 })
 const nameOf = (listing: Listing) => Effect.map(read(listing), (row) => row.map(({ name }) => name))
 const folder = (prefix: string) => (one: { readonly target: ListingTarget }) =>

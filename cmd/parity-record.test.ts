@@ -4,8 +4,8 @@ import { join } from "node:path"
 import { expect, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 
-import { FeatureGap, Platform } from "@/shared/config/feature.config"
-import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { Feature, FeatureGap, Platform } from "@/shared/config/feature.config"
+import { GroupField, ListingLimit, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 
 import {
   ParityFile,
@@ -17,7 +17,7 @@ import {
   type Observation,
   type Report
 } from "./parity"
-import { RecordParity } from "./parity-record"
+import { PrintJson, RecordParity } from "./parity-record"
 import { FolderLine, LineOf, RecordWorld } from "./parity-world"
 
 const read = (name: string): unknown => {
@@ -46,12 +46,34 @@ it.effect("plays every feature, and every declared gap, with scenarios that can 
   })
 )
 
+it.effect("tries a frozen selection with more files than a selection can name, and a small one apart", () =>
+  Effect.gen(function* () {
+    const { scenario } = yield* Schema.decodeUnknownEffect(ScenarioFile)(read(ParityFile.SCENARIO))
+    const count = (feature: Feature) =>
+      scenario
+        .filter((one) => one.feature === feature)
+        .map(({ act }) => act.flatMap(({ see }) => see.done ?? []).flatMap(({ item }) => item).length)
+    expect(count(Feature.DOWNLOAD_ALL)).toEqual([ListingLimit.SELECTION + 1])
+    expect(count(Feature.DOWNLOAD)).toEqual([1, 8])
+  })
+)
+
+it("prints JSON that reads back the same, with short values on one line", () => {
+  const value = { long: ["a".repeat(150), "b".repeat(150)], row: { name: "a" }, none: null, offset: Array(200).fill(7) }
+  const text = PrintJson(value)
+  expect(JSON.parse(text)).toEqual(value)
+  expect(text.split("\n")).toHaveLength(9)
+  expect(text).toContain('  "row": {"name":"a"},\n')
+})
+
 it.effect("records each stage in every arrangement, with spans that add up", () =>
   Effect.gen(function* () {
     const { listing } = yield* RecordWorld
     for (const { stage } of listing) {
       for (const { arrangement, phase, row } of stage) {
-        expect(arrangement).toHaveLength(phase === ListingPhase.LOADING ? 0 : 40)
+        // The long folder is only ever listed by name.
+        const count = row.length > ListingLimit.SELECTION ? 1 : 40
+        expect(arrangement).toHaveLength(phase === ListingPhase.LOADING ? 0 : count)
         for (const { group, offset, span } of arrangement) {
           expect(offset.toSorted((left, right) => left - right)).toEqual(row.map((_, index) => index))
           const total = span.reduce((sum, { count }) => sum + count, 0)
