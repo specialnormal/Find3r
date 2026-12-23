@@ -840,6 +840,11 @@ impl Demo {
                     None => self.source(&target),
                 };
                 let listing = self.listing.get_mut(&id)?;
+                // A recorded one that begins with its first page once more.
+                if listing.complete() && listing.stage.len() > 1 {
+                    listing.next();
+                    return now(listing.value(&id));
+                }
                 listing.loaded = source.len().min(1_000);
                 listing.source = source;
                 listing.arrange();

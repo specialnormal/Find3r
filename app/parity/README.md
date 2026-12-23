@@ -62,6 +62,7 @@ first, as in the ordinary tests, a player plays and writes nothing.
 | `Drag`, `DropFile` | Rows, or files from the computer, onto a `row`, a `column` named by its folder, a `bucket` or a `step`. The keys in `hold` are pressed after the mouse has gone down and moved; with `early` they are down before it goes down. |
 | `Rest` | Nobody does anything for so long. Move the test clock. |
 | `Arrive` | The open listing goes from `loading` to its next stage. |
+| `Check` | With `answer` false nobody answers which of the selected rows are still there, until an `answer` of true, and what was asked before that stays unanswered. Everything else is answered. |
 | `Lose`, `Regain` | The server or helper goes away; it would answer again, but nobody tells the app. |
 | `Restart` | The app closes and opens again with what it saved. The server keeps its state. |
 
@@ -77,6 +78,8 @@ always one press.
   difference is accepted, so leave that column out; `active` then counts from the bucket's column, too.
   Only a page with the buckets of a remote (`open-remote`) lists buckets as its rows.
 - `selection` is what an action would touch now. The way down to an open column is highlighted but not selected.
+- A selected row that is not listed, or not checked, is in no action's reach. Whether it is in `selection` meanwhile is
+  left to the app, so no scenario asks for it.
 - `note` is in the order of the `Note` table. Each app has its own words for them.
 - `job[].action` is in the order of `JobAction`.
 - `preview.kind` is what is really drawn: `none` for an icon with a reason. `preview.text` is the text on screen and
@@ -100,7 +103,7 @@ that is not declared, and a scenario that passes although a gap is declared. A f
 ## listing.json
 
 - `listing[].target` is the target of `ListingOpen`. `stage` is what it shows over time: `ListingMore` leaves a `paused`
-  stage and `Arrive` a `loading` one.
+  stage, `Arrive` a `loading` one, and `ListingRefresh` a `complete` one that has a next.
 - `row` holds the rows in the provider's order, which is also what a `loading` stage shows, without groups.
 - `arrangement` has an entry for each field, order and group. `offset` lists positions in `row`, and `span` the groups.
   For a filter, leave out the rows whose name does not contain it (case does not matter), make the counts smaller and

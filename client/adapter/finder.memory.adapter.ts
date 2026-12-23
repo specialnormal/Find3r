@@ -496,7 +496,10 @@ const makeHandler = Effect.gen(function* () {
         yield* note("ListingRefresh")
         const found = yield* find(listingId)
         yield* down
-        return yield* show(found, (yield* SubscriptionRef.get(found.state)).arrangement)
+        const { revision, target } = yield* SubscriptionRef.get(found.state)
+        yield* advance(ListingPhase.COMPLETE, target)
+        const now = yield* SubscriptionRef.get(found.state)
+        return now.revision === revision ? yield* show(found, now.arrangement) : now
       }),
     ListingClose: ({ listingId }) => Effect.map(note("ListingClose"), () => void opened.delete(listingId)),
 

@@ -61,6 +61,7 @@ enum Command {
     OpenRemote,
     LoadMore,
     Reconnect,
+    CheckAgain,
     Sidebar,
     ViewIcon,
     ViewList,
@@ -212,6 +213,9 @@ enum Gesture {
         millis: u64,
     },
     Arrive,
+    Check {
+        answer: bool,
+    },
     Lose,
     Regain,
     Restart,
@@ -229,11 +233,12 @@ struct Chooser {
 }
 
 /// The parts of the window with a fixed name.
-const PART: [&str; 18] = [
+const PART: [&str; 19] = [
     "strip",
     "pane-0",
     "title-0",
     "message",
+    "check-again",
     "restart",
     "cancel",
     "save",
@@ -322,6 +327,7 @@ fn button(command: Command) -> Option<&'static str> {
         Command::SearchPrefix => "scope-prefix",
         Command::LoadMore => "more",
         Command::Reconnect => "restart",
+        Command::CheckAgain => "check-again",
         Command::RemoteAdd => "add-remote",
         _ => return None,
     })
@@ -930,6 +936,12 @@ impl Player {
             Gesture::Arrive => {
                 self.stage.steer("Arrive", Value::Null);
             }
+            Gesture::Check { answer: true } => {
+                self.stage.steer("Flush", Value::Null);
+            }
+            Gesture::Check { answer: false } => {
+                self.stage.steer("Stall", json!("ListingCheck"));
+            }
             Gesture::Lose => {
                 fs::rename(&self.program, self.folder.join("away")).unwrap();
                 let call = self
@@ -1147,6 +1159,9 @@ impl Player {
         }
         if has("restart") {
             note.push("away");
+        }
+        if has("check-again") {
+            note.push("unsure");
         }
         put("note", json!(note));
 

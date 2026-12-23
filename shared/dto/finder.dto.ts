@@ -286,9 +286,10 @@ export const NativeRpc = RpcGroup.make(
   }),
   /**
    * Downloads an object to a private temporary file for Quick Look, the gallery or another app. Reuses an unchanged
-   * copy. A bounded copy never takes the place of a whole one. Fails with `too-large` when the bound allows no
-   * preview, and with `ObjectChanged` when the object is no longer the one that was described. Interrupting it
-   * deletes the partial file.
+   * copy. Without a bound the file is meant for another app and belongs to the user from then on: no other request
+   * shows, writes or deletes it. A bounded copy never takes the place of a whole one. Fails with `too-large` when
+   * the bound allows no preview, and with `ObjectChanged` when the object is no longer the one that was described.
+   * Interrupting it deletes the partial file.
    */
   Rpc.make("PreviewFetch", {
     payload: PreviewRequest,

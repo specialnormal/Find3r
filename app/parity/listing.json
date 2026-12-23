@@ -1522,6 +1522,165 @@
             {"field":"kind","order":"descending","group":"modified","offset":[0,3,2,1,5,4],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
             {"field":"kind","order":"descending","group":"size","offset":[0,3,2,1,5,4],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]}
           ]
+        },
+        {
+          "phase": "loading",
+          "row": [
+            {"kind":"object","key":"slow/B.txt","name":"B.txt","addressable":true,"size":10,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"Plain text"},
+            {"kind":"object","key":"slow/a10.txt","name":"a10.txt","addressable":true,"size":20,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"Plain text"},
+            {"kind":"object","key":"slow/a2.txt","name":"a2.txt","addressable":true,"size":30,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"Plain text"},
+            {"kind":"object","key":"slow/c.jpg","name":"c.jpg","addressable":true,"size":40,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"JPEG image"}
+          ],
+          "arrangement": []
+        },
+        {
+          "phase": "complete",
+          "row": [
+            {"kind":"folder","key":"slow/d/","name":"d","addressable":true},
+            {"kind":"object","key":"slow/B.txt","name":"B.txt","addressable":true,"size":10,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"Plain text"},
+            {"kind":"object","key":"slow/a10.txt","name":"a10.txt","addressable":true,"size":20,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"Plain text"},
+            {"kind":"object","key":"slow/a2.txt","name":"a2.txt","addressable":true,"size":30,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"Plain text"},
+            {"kind":"object","key":"slow/c.jpg","name":"c.jpg","addressable":true,"size":40,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"JPEG image"},
+            {"kind":"object","key":"slow/e.pdf","name":"e.pdf","addressable":true,"size":60,"modified":{"epoch":1786669200000,"label":"2026-08-14 08:00"},"label":"PDF document"}
+          ],
+          "arrangement": [
+            {"field":"name","order":"ascending","group":"none","offset":[0,3,2,1,4,5],"span":[]},
+            {
+              "field": "name",
+              "order": "ascending",
+              "group": "name",
+              "offset": [0,3,2,1,4,5],
+              "span": [{"label":"Folders","count":1},{"label":"A","count":2},{"label":"B","count":1},{"label":"C","count":1},{"label":"E","count":1}]
+            },
+            {
+              "field": "name",
+              "order": "ascending",
+              "group": "kind",
+              "offset": [0,4,5,3,2,1],
+              "span": [{"label":"Folders","count":1},{"label":"Images","count":1},{"label":"PDF Documents","count":1},{"label":"Documents","count":3}]
+            },
+            {"field":"name","order":"ascending","group":"modified","offset":[0,3,2,1,4,5],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
+            {"field":"name","order":"ascending","group":"size","offset":[0,3,2,1,4,5],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]},
+            {"field":"name","order":"descending","group":"none","offset":[0,5,4,1,2,3],"span":[]},
+            {
+              "field": "name",
+              "order": "descending",
+              "group": "name",
+              "offset": [0,5,4,1,2,3],
+              "span": [{"label":"Folders","count":1},{"label":"E","count":1},{"label":"C","count":1},{"label":"B","count":1},{"label":"A","count":2}]
+            },
+            {
+              "field": "name",
+              "order": "descending",
+              "group": "kind",
+              "offset": [0,4,5,1,2,3],
+              "span": [{"label":"Folders","count":1},{"label":"Images","count":1},{"label":"PDF Documents","count":1},{"label":"Documents","count":3}]
+            },
+            {"field":"name","order":"descending","group":"modified","offset":[0,5,4,1,2,3],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
+            {"field":"name","order":"descending","group":"size","offset":[0,5,4,1,2,3],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]},
+            {"field":"size","order":"ascending","group":"none","offset":[0,1,2,3,4,5],"span":[]},
+            {
+              "field": "size",
+              "order": "ascending",
+              "group": "name",
+              "offset": [0,2,3,1,4,5],
+              "span": [{"label":"Folders","count":1},{"label":"A","count":2},{"label":"B","count":1},{"label":"C","count":1},{"label":"E","count":1}]
+            },
+            {
+              "field": "size",
+              "order": "ascending",
+              "group": "kind",
+              "offset": [0,4,5,1,2,3],
+              "span": [{"label":"Folders","count":1},{"label":"Images","count":1},{"label":"PDF Documents","count":1},{"label":"Documents","count":3}]
+            },
+            {"field":"size","order":"ascending","group":"modified","offset":[0,1,2,3,4,5],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
+            {"field":"size","order":"ascending","group":"size","offset":[0,1,2,3,4,5],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]},
+            {"field":"size","order":"descending","group":"none","offset":[0,5,4,3,2,1],"span":[]},
+            {
+              "field": "size",
+              "order": "descending",
+              "group": "name",
+              "offset": [0,3,2,1,4,5],
+              "span": [{"label":"Folders","count":1},{"label":"A","count":2},{"label":"B","count":1},{"label":"C","count":1},{"label":"E","count":1}]
+            },
+            {
+              "field": "size",
+              "order": "descending",
+              "group": "kind",
+              "offset": [0,4,5,3,2,1],
+              "span": [{"label":"Folders","count":1},{"label":"Images","count":1},{"label":"PDF Documents","count":1},{"label":"Documents","count":3}]
+            },
+            {"field":"size","order":"descending","group":"modified","offset":[0,5,4,3,2,1],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
+            {"field":"size","order":"descending","group":"size","offset":[0,5,4,3,2,1],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]},
+            {"field":"modified","order":"ascending","group":"none","offset":[0,3,2,1,4,5],"span":[]},
+            {
+              "field": "modified",
+              "order": "ascending",
+              "group": "name",
+              "offset": [0,3,2,1,4,5],
+              "span": [{"label":"Folders","count":1},{"label":"A","count":2},{"label":"B","count":1},{"label":"C","count":1},{"label":"E","count":1}]
+            },
+            {
+              "field": "modified",
+              "order": "ascending",
+              "group": "kind",
+              "offset": [0,4,5,3,2,1],
+              "span": [{"label":"Folders","count":1},{"label":"Images","count":1},{"label":"PDF Documents","count":1},{"label":"Documents","count":3}]
+            },
+            {"field":"modified","order":"ascending","group":"modified","offset":[0,3,2,1,4,5],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
+            {"field":"modified","order":"ascending","group":"size","offset":[0,3,2,1,4,5],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]},
+            {"field":"modified","order":"descending","group":"none","offset":[0,3,2,1,4,5],"span":[]},
+            {
+              "field": "modified",
+              "order": "descending",
+              "group": "name",
+              "offset": [0,3,2,1,4,5],
+              "span": [{"label":"Folders","count":1},{"label":"A","count":2},{"label":"B","count":1},{"label":"C","count":1},{"label":"E","count":1}]
+            },
+            {
+              "field": "modified",
+              "order": "descending",
+              "group": "kind",
+              "offset": [0,4,5,3,2,1],
+              "span": [{"label":"Folders","count":1},{"label":"Images","count":1},{"label":"PDF Documents","count":1},{"label":"Documents","count":3}]
+            },
+            {"field":"modified","order":"descending","group":"modified","offset":[0,3,2,1,4,5],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
+            {"field":"modified","order":"descending","group":"size","offset":[0,3,2,1,4,5],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]},
+            {"field":"kind","order":"ascending","group":"none","offset":[0,4,5,3,2,1],"span":[]},
+            {
+              "field": "kind",
+              "order": "ascending",
+              "group": "name",
+              "offset": [0,3,2,1,4,5],
+              "span": [{"label":"Folders","count":1},{"label":"A","count":2},{"label":"B","count":1},{"label":"C","count":1},{"label":"E","count":1}]
+            },
+            {
+              "field": "kind",
+              "order": "ascending",
+              "group": "kind",
+              "offset": [0,4,5,3,2,1],
+              "span": [{"label":"Folders","count":1},{"label":"Images","count":1},{"label":"PDF Documents","count":1},{"label":"Documents","count":3}]
+            },
+            {"field":"kind","order":"ascending","group":"modified","offset":[0,4,5,3,2,1],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
+            {"field":"kind","order":"ascending","group":"size","offset":[0,4,5,3,2,1],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]},
+            {"field":"kind","order":"descending","group":"none","offset":[0,3,2,1,5,4],"span":[]},
+            {
+              "field": "kind",
+              "order": "descending",
+              "group": "name",
+              "offset": [0,3,2,1,4,5],
+              "span": [{"label":"Folders","count":1},{"label":"A","count":2},{"label":"B","count":1},{"label":"C","count":1},{"label":"E","count":1}]
+            },
+            {
+              "field": "kind",
+              "order": "descending",
+              "group": "kind",
+              "offset": [0,3,2,1,5,4],
+              "span": [{"label":"Folders","count":1},{"label":"Documents","count":3},{"label":"PDF Documents","count":1},{"label":"Images","count":1}]
+            },
+            {"field":"kind","order":"descending","group":"modified","offset":[0,3,2,1,5,4],"span":[{"label":"Folders","count":1},{"label":"Today","count":5}]},
+            {"field":"kind","order":"descending","group":"size","offset":[0,3,2,1,5,4],"span":[{"label":"Folders","count":1},{"label":"Under 100 KB","count":5}]}
+          ]
         }
       ]
     },
