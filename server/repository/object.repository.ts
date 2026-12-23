@@ -11,6 +11,7 @@ import { S3, type S3Error, type S3Interface } from "../adapter/s3.adapter"
 import { KeyIdentity, type Connection, type ServerKind } from "../entity/connection.entity"
 import {
   IsVersion,
+  ReadCondition,
   type ByteRange,
   type ObjectAddress,
   type ObjectEntry,
@@ -110,10 +111,14 @@ export interface ObjectRepositoryInterface {
     connection: Connection,
     address: ObjectAddress
   ) => Effect.Effect<Option.Option<ObjectHead>, ProviderError>
-  /** With `version`, fails with `ObjectChanged` when the object is no longer that one. */
+  /**
+   * With `version`, fails with `ObjectChanged` when the object is no longer that one. `show` is for bytes that are only
+   * shown or given to a person: then a weak ETag is not sent as a condition, because no
+   * weak one may match (RFC 9110 13.1.1). The version of the answer is compared in any case.
+   */
   readonly read: (
     connection: Connection,
-    input: ObjectAddress & { readonly range?: ByteRange; readonly version?: Version }
+    input: ObjectAddress & { readonly range?: ByteRange; readonly version?: Version; readonly show?: boolean }
   ) => Effect.Effect<ObjectBody, ProviderError | ObjectNotFound | ObjectChanged, Scope.Scope>
   readonly write: <E = never>(
     connection: Connection,
@@ -406,13 +411,13 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.map((found) => [found.object, Option.map(found.cursor, Option.some)] as const))
       ),
     head,
-    read: (connection, { version, ...input }) =>
-      s3.getObject(connection, { ...input, ...(version ? { ifMatch: etagOf(version) } : {}) }).pipe(
+    read: (connection, { show = false, version, ...input }) =>
+      s3.getObject(connection, { ...input, ...(version ? ReadCondition(version, show) : {}) }).pipe(
         Effect.mapBoth({
           onFailure: ToReadError(input.key),
           onSuccess: (found) => ({ ...found, body: Stream.mapError(found.body, ToProviderError) })
         }),
-        // A provider may ignore the condition, and the condition does not cover metadata.
+        // The condition may be missing or ignored, and it does not cover metadata.
         Effect.filterOrFail(
           ({ head: sent }) => !version || IsVersion(version, sent),
           () => new ObjectChanged({ key: input.key })

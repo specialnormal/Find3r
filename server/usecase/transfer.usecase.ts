@@ -770,6 +770,7 @@ const make = Effect.gen(function* () {
       bucket,
       key,
       version: head.value,
+      show: true,
       ...(asked ? { range: asked } : {})
     })
     // The headers announce what HEAD said, so an answer about anything else would be cut short or joined wrongly.

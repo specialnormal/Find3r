@@ -293,6 +293,10 @@ a copy that was shown again meanwhile.
 A copy is used again only while the whole described version is the same and its ETag is strong. A weak or empty one may
 stay when the bytes change, and then every request reads the object again.
 
+A provider that follows RFC 9110 13.1.1 matches no weak ETag in `If-Match`. So reads that only show something leave the
+condition out for a weak one. Nothing is lost, because every answer is compared with the version that was asked for.
+Jobs send it as before, and there such an object fails as changed.
+
 Open in App gets a file of its own. The user may edit it there, so no preview shows it and nothing writes to it. Opening
 the object again gives a new file: size and time cannot prove that the last one has not been edited. Such a file is
 read-only and lies in `DATA_DIR/open`. It arrives in `DATA_DIR/partial` and gets its place only when it is whole and its

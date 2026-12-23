@@ -258,6 +258,27 @@ it.effect("reuses a copy only of the very version that is described, and only if
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("shows an object whose ETag is weak, also from a server that never matches such a one", () =>
+  Effect.gen(function* () {
+    const [disk, memory] = [yield* DiskMemory, yield* S3Memory]
+    yield* memory.configure(endpoint, { strongMatch: true })
+    const put = (value: string, second: number) => {
+      const object = { key: ObjectKey.make("a.txt"), byte: new TextEncoder().encode(value), etag: 'W/"same"' }
+      return memory.seed(endpoint, bucket, [{ ...object, modifiedEpoch: second * 1_000 }])
+    }
+    const text = (path: string) => Effect.map(disk.byte(path), (byte) => new TextDecoder().decode(byte))
+    yield* put("hello", 1)
+    for (const bound of Object.values(PreviewBound)) {
+      expect(yield* text((yield* fetch("a.txt", bound)).path), bound).toBe("hello")
+      // Nothing was asked of the server, so the answer itself has to be looked at.
+      yield* memory.before("getObject", put("other one", 2))
+      if (bound === PreviewBound.NONE) expect(yield* text((yield* fetch("a.txt")).path)).toBe("other one")
+      else expect(yield* Effect.flip(fetch("a.txt", bound))).toMatchObject({ _tag: "ObjectChanged" })
+      yield* put("hello", 1)
+    }
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("never deletes a copy that was shown again while the disk was busy with others", () =>
   Effect.gen(function* () {
     const gate = yield* Latch.make(true)

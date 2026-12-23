@@ -145,7 +145,10 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     /** Whether a copy of `known` still has the bytes of the object. */
     const isCurrent = (known: string | undefined) => known === version && IsStrongEtag(head.etag)
     const range = cut ? { range: { start: 0, end: size - 1 } } : {}
-    const read = Effect.map(object.read(connection, { bucket, key, version: head, ...range }), ({ body }) => body)
+    const read = Effect.map(
+      object.read(connection, { bucket, key, version: head, show: true, ...range }),
+      ({ body }) => body
+    )
     const fileIn = (directory: string) => Effect.map(path.exist(directory, [name]), ([found]) => found)
 
     if (request.bound === PreviewBound.NONE) {
