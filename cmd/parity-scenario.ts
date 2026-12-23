@@ -183,27 +183,31 @@ const dragScene = (): ReadonlyArray<Scenario> => {
   ]
 }
 
-/**
- * With nothing selected, an arrow begins at the end it comes from. In columns Left is left out: there it goes to the
- * column before, which on the Mac is the list of buckets.
- */
+/** With nothing selected, an arrow begins at the end it comes from. */
 const arrowScene = (world: World): ReadonlyArray<Scenario> => {
   const name = nameOf(FolderLine(world, ""))
   const [first = "", last = ""] = [name[0], name.at(-1)]
   const nothing = key(Key.ESCAPE)
   return Object.values(ViewMode).map((view) => {
-    const step = (at: Key, row: string): readonly [Step, Step] => [
+    const step = (at: Key, ...row: ReadonlyArray<string>): readonly [Step, Step] => [
       then([nothing], { selection: [] }),
-      then([key(at)], { selection: [row] })
+      then([key(at)], { selection: row })
     ]
+    const side = {
+      [ViewMode.ICON]: [...step(Key.RIGHT, first), ...step(Key.LEFT, last)],
+      // A list has nothing beside a row.
+      [ViewMode.LIST]: [...step(Key.RIGHT), ...step(Key.LEFT)],
+      // Left goes to the column before, which on the Mac is the list of buckets.
+      [ViewMode.COLUMN]: step(Key.RIGHT, first),
+      [ViewMode.GALLERY]: [...step(Key.RIGHT, first), ...step(Key.LEFT, last)]
+    }[view]
     return scene(
       Feature.SELECT,
       `begins at the first or the last item when nothing is selected, view ${view}`,
       startIn("", { view }),
       ...step(Key.DOWN, first),
       ...step(Key.UP, last),
-      ...step(Key.RIGHT, first),
-      ...(view === ViewMode.COLUMN ? [] : step(Key.LEFT, last))
+      ...side
     )
   })
 }

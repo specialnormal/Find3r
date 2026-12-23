@@ -1477,9 +1477,9 @@
         {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
         {"do":[{"_tag":"Key","key":"up"}],"see":{"selection":["เอกสาร.docx"]}},
         {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
-        {"do":[{"_tag":"Key","key":"right"}],"see":{"selection":["album"]}},
+        {"do":[{"_tag":"Key","key":"right"}],"see":{"selection":[]}},
         {"do":[{"_tag":"Key","key":"escape"}],"see":{"selection":[]}},
-        {"do":[{"_tag":"Key","key":"left"}],"see":{"selection":["เอกสาร.docx"]}}
+        {"do":[{"_tag":"Key","key":"left"}],"see":{"selection":[]}}
       ]
     },
     {
