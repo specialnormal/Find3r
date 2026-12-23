@@ -1,8 +1,8 @@
 import { expect, it } from "@effect/vitest"
 
 import { FolderRow, ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapter"
-import { ViewMode } from "@/client/config/finder.config"
 import { Action } from "@/client/config/keyboard.config"
+import { ViewMode } from "@/shared/config/look.config"
 import { FolderPrefix } from "@/shared/dto/key.dto"
 import type { Row } from "@/shared/dto/object.dto"
 
@@ -24,7 +24,7 @@ const picked = (...row: ReadonlyArray<Row>): FinderModel => ({ ...root, choice: 
 const allowed = (model: FinderModel) => Object.values(Action).filter((action) => CanDo(model, action))
 
 it("offers nothing that needs a folder before one is open", () => {
-  expect(allowed(StartModel)).toEqual([Action.VIEW_ICON, Action.VIEW_COLUMN, Action.CLEAR])
+  expect(allowed(StartModel)).toEqual([Action.VIEW_ICON, Action.VIEW_COLUMN, Action.VIEW_GALLERY, Action.CLEAR])
 })
 
 it.each([
@@ -33,8 +33,8 @@ it.each([
   {
     name: "several items",
     model: picked(file, folder),
-    yes: [Action.DELETE, Action.COPY],
-    no: [Action.OPEN, Action.RENAME, Action.LOOK, Action.INFO]
+    yes: [Action.DELETE, Action.COPY, Action.INFO],
+    no: [Action.OPEN, Action.RENAME, Action.LOOK]
   },
   {
     name: "a name that cannot be reached safely",
@@ -42,7 +42,7 @@ it.each([
     yes: [],
     no: [Action.OPEN, Action.RENAME, Action.DELETE, Action.COPY, Action.DOWNLOAD, Action.LOOK, Action.INFO]
   },
-  { name: "nothing in the root", model: root, yes: [Action.UPLOAD, Action.SEARCH], no: [Action.INFO, Action.PARENT] },
+  { name: "nothing in the root", model: root, yes: [Action.UPLOAD, Action.SEARCH, Action.INFO], no: [Action.PARENT] },
   { name: "nothing in a folder", model: inside, yes: [Action.INFO, Action.PARENT], no: [Action.DELETE, Action.PASTE] }
 ])("knows what $name allows", ({ model, no, yes }) => {
   const can = allowed(model)
@@ -67,9 +67,10 @@ it("fills the menu for the selection, or for the folder without one", () => {
   const value = (model: FinderModel) => MenuOf(model).map((group) => group.map((one) => one.value))
   expect(value(picked(file)).at(-1)).toEqual([Action.DELETE])
   expect(value(root)[0]).toEqual([Action.NEW_FOLDER, Action.UPLOAD])
-  const paste = MenuOf(root)
-    .flat()
-    .find((one) => one.value === Action.PASTE)
-  expect(paste).toEqual({ value: Action.PASTE, label: "Paste", disabled: true })
+  expect(value(root).at(-1)).toEqual([Action.VIEW_OPTION])
+  expect(value(root).flat()).not.toContain(Action.PASTE)
+  const clipboard = { source: SampleLocation, choice: PickRow(file, 0) }
+  expect(MenuOf({ ...root, clipboard }).flat()).toContainEqual({ value: Action.PASTE, label: "Paste", disabled: false })
+  expect(MenuOf(root).flat()).toContainEqual({ value: Action.INFO, label: "Get Info", disabled: false })
   expect([HintOf(Action.COPY), HintOf(Action.UPLOAD)]).toEqual(["⌘C", ""])
 })

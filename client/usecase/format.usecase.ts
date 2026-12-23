@@ -1,4 +1,4 @@
-import { ListingLimit, ListingPhase } from "@/shared/config/listing.config"
+import { GroupField, ListingLimit, ListingPhase } from "@/shared/config/listing.config"
 import type { Row } from "@/shared/dto/object.dto"
 
 import { RowCount, type Pane } from "./pane.usecase"
@@ -66,8 +66,12 @@ export const PartialOf = ({ listing }: Pane) => ({
   partial: listing !== null && !listing.complete,
   more: listing?.phase === ListingPhase.PAUSED,
   retry: listing?.phase === ListingPhase.FAILED,
-  search: listing?.phase === ListingPhase.PAUSED || listing?.phase === ListingPhase.FULL
+  search: listing?.phase === ListingPhase.PAUSED || listing?.phase === ListingPhase.FULL,
+  /** The rows are still in the provider's order, so they have no groups yet. */
+  later: listing !== null && !listing.sorted && listing.arrangement.group !== GroupField.NONE
 })
+
+export const LaterText = "Groups appear when loading pauses or ends."
 
 const tailLength = 9
 const grapheme = new Intl.Segmenter("und", { granularity: "grapheme" })

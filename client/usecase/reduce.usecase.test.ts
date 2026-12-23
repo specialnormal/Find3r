@@ -15,16 +15,17 @@ import {
 import { Action, Step } from "@/client/config/keyboard.config"
 import { JobRepositoryLayer } from "@/client/repository/job.repository"
 import { ListingRepositoryLayer, LoadWindow } from "@/client/repository/listing.repository"
+import { LookRepositoryLayer } from "@/client/repository/look.repository"
 import { CreateFolder } from "@/client/repository/object.repository"
 import { PlaceRepositoryLayer } from "@/client/repository/place.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
-import { SessionRepositoryLayer } from "@/client/repository/session.repository"
+import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { SortField } from "@/shared/config/listing.config"
 import { ManifestId } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
 
-import { Notify, RecallDesk, SaveDesk, SaveObject } from "./order.usecase"
+import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "./order.usecase"
 import { RowAt, RowCount } from "./pane.usecase"
 import { Reduce, type FinderService } from "./reduce.usecase"
 import { ChoiceCount, IsChosen, ToSelection } from "./selection.usecase"
@@ -32,6 +33,8 @@ import { ActivePane, FinderMessage, StartModel, type FinderModel } from "./state
 import { SendUpload } from "./upload.usecase"
 
 const M = FinderMessage
+/** Each test says itself when time has passed. */
+const timer = new Set(["ForgetTyping", "SettleSearch", "RestFolder"])
 
 const layer = Layer.mergeAll(
   JobRepositoryLayer,
@@ -40,9 +43,12 @@ const layer = Layer.mergeAll(
   RemoveRemote.layer,
   DescribeUpload.layer,
   SaveObject.layer.pipe(Layer.provide(SessionRepositoryLayer)),
-  Layer.mergeAll(RecallDesk.layer, SaveDesk.layer).pipe(
-    Layer.provide(PlaceRepositoryLayer),
+  Layer.mergeAll(RecallDesk.layer, SaveLook.layer, SavePlace.layer).pipe(
+    Layer.provide([LookRepositoryLayer, PlaceRepositoryLayer]),
     Layer.provide(KeyValueStore.layerMemory)
+  ),
+  Reconnect.layer.pipe(
+    Layer.provide(Layer.succeed(ConnectionRepository, { change: Stream.empty, retry: Effect.void }))
   ),
   Notify.layer.pipe(Layer.provide(Toaster.layer)),
   SendUpload.layer.pipe(Layer.provide(UploadRepositoryLayer))
@@ -110,7 +116,7 @@ const makeRace = Effect.gen(function* () {
         if (one._tag === "Effect" && one.name === "find3r/ReleaseSelection") {
           freed.add((yield* Effect.orDie(Schema.decodeUnknownEffect(Release)(one.args))).manifestId)
         }
-        if (one._tag === "Interrupt" || one.name === "ForgetTyping" || one.name === "SettleSearch") continue
+        if (one._tag === "Interrupt" || timer.has(one.name)) continue
         const back = one._tag === "Stream" ? Stream.runCollect(one.stream) : Effect.map(one.effect, (only) => [only])
         for (const answer of (yield* Effect.provide(back, context)).filter(isAnswer)) {
           yield* Effect.provide(remember(answer), context)
