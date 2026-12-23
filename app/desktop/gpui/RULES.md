@@ -39,6 +39,44 @@ everything for 10 s, and `v_virtual_list` allocates up to 13 times as much for e
 `uniform_list` measures its first item on every draw. That call must not fetch rows, or the end of a long folder would
 fetch the start again and again.
 
+**Group.** The helper sorts and groups; the window only draws the spans it is told. They come with every watch message
+and are never kept by revision alone, because midnight moves files between Today and Yesterday without a new revision.
+Headers are no rows: arrows, ranges, type-ahead and Select All pass over them because they work on row numbers, and only
+`Layout` knows where a header stands. While rows are still loading they come unsorted, so no header is drawn and the
+status says that groups appear later.
+
+**Look and desk.** One `DeskLook` holds for all folders. The start asks for the desk before it chooses a remote, and
+saves nothing until the answer is there; without a readable one the window opens as if for the first time. A change is
+saved after it rested for 400 ms. Quitting sends the last one and waits at most 300 ms for the answer, by polling, since
+GPUI may not block there. A helper that was restarted changes nothing on screen.
+
+**Gallery.** It selects nothing by itself, so opening it reads nothing. After 250 ms of rest it asks for one
+description, and for the bytes only if the server calls the file `automatic`. Moving on drops the task, which interrupts
+the call. The strip is drawn from names alone. It has its own arithmetic (`state/strip.rs`), because GPUI's list runs
+downwards only.
+
+One decoded image is alive. `Finder::put` is the only way the large part changes, and it also frees the texture;
+dropping the `Arc` alone would leave it in GPUI's atlas. `picture::read` asks the header first, refuses more than 50
+million pixels, and keeps at most 2,560 points a side. A file that is not read says why and offers what works: Quick
+Look, Open in App or a download.
+
+**Preview bound.** Quick Look asks for `look`, the gallery for `gallery`, Open in App for `none`. A bounded text may end
+inside a character, and that end is dropped. Never open a bounded copy in an app.
+
+**Search.** The field narrows the loaded rows, or asks the provider for keys that begin with its text. Results of the
+latter lie in many folders, so the column view shows them as a list, and dragging one asks where it came from.
+
+**Drag.** A row drag carries nothing but a mark (`Load`); the finder knows the rows. `state/carry.rs` decides between
+move, copy and refusal, for the label under the pointer and for the drop alike, so the two cannot disagree. The window
+clears the target first on every move, and a place under the pointer then sets it: parents hear a move before their
+children. Rows drawn outside the part in sight do not count. A drop is planned like any other change.
+
+**Command.** One macro in `action.rs` makes the actions and gives each its `Feature`; a new command without one does not
+compile. What people do without a command stands in `GESTURE`, what this app lacks in `GAP`. The three menus (toolbar,
+context, menu bar) are built from the same entries.
+
+**Panel.** With too little room for the rows beside Info and Jobs, the two stand one above the other.
+
 **Selection.** Marks are keys, never offsets. Up to 1,000 picked rows are sent as keys; a larger range or Select All is
 frozen by the helper into a manifest. A new sort order drops a manifest and says so.
 
@@ -63,8 +101,9 @@ tells them apart, since the new file may have the same size and time.
 **Secret.** Save empties the form's secret fields as soon as the request is sent, whatever the answer. Test keeps them
 in the open form so the user can save next; closing the form drops them.
 
-**Untrusted name and content.** Only the types in `look::safe_to_open` open in another app, because a preview copy has
-no quarantine flag. Everything else must be downloaded.
+**Untrusted name and content.** An image is refused by its header, also in Quick Look. Only the types in
+`look::safe_to_open` open in another app, because a preview copy has no quarantine flag. Everything else must be
+downloaded.
 
 **Name.** Truncated in the middle on grapheme clusters, measured with the real font, so Thai vowels and tone marks stay
 with their consonant and the extension stays visible.
@@ -77,8 +116,16 @@ when the field opens, because another folder may be shown by the time the name i
 **Keyboard.** A field that closes takes the focus along, so the window gives it back to the list on the next draw.
 Without that, every key and menu command goes nowhere.
 
+**Parity.** `tests/parity.rs` plays `app/parity/scenario.json` with keys, clicks, menus and drags, and writes what can
+be seen. It never judges and never reads the expectation; `cmd/parity-check.bun.ts` does that. Its helper
+(`fake/world.rs`) answers from the recorded `listing.json`. The bucket list is no pane of the contract and is left out.
+GPUI never forgets where something was drawn once, so `Stage::seen` draws everything again in another place and believes
+only what moved with it.
+
 **Driving.** `src/drive.rs` plays a script in the real window and photographs it, for `deploy/drive.sh`. Its commands
-can also set the window's size and its light or dark look. Sending keys or taking pictures from outside needs
-permissions only the user can grant. The `drive` feature is never in a release.
+can also set the window's size and its light or dark look, run a command by name, and press, drag or open a context
+menu. The pointer goes through AppKit. An event made by hand always carries button 0, so a context menu is asked for
+with Control. A press before the first draw of a folder hits nothing: rest first. Sending keys or taking pictures from
+outside needs permissions only the user can grant. The `drive` feature is never in a release.
 
 **Unsafe code** is confined to `mac.rs`.
