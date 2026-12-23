@@ -66,9 +66,20 @@ export const UntilJob = <J extends CopyProgress, E, R>(
     return stage.during(() => `${what}: ${describe(last)}`, follow)
   })
 
-/** The end of a job, however it ends. */
-export const UntilSettled = <J extends CopyProgress, E, R>(watch: Stream.Stream<J, E, R>, stage?: Stage) =>
-  UntilJob(watch, "settled", ({ state }) => !moving.has(state) && state !== JobState.WAITING, stage)
+/**
+ * The end of a job, however it ends. The watch has to end with it and without an error, since the apps rely on that. A
+ * job that asks a question fails at once.
+ */
+export const UntilSettled = <J extends CopyProgress, E, R>(watch: Stream.Stream<J, E, R>, stage: Stage = MakeStage()) =>
+  Effect.suspend(() => {
+    let last: J | undefined
+    const stop = Effect.suspend(() => new WaitError({ message: `not settled, and ${describe(last)}` }))
+    const follow = Stream.runForEach(watch, (job) => {
+      last = job
+      return job.state === JobState.WAITING ? stop : Effect.void
+    }).pipe(Effect.flatMap(() => (last && !moving.has(last.state) ? Effect.succeed(last) : stop)))
+    return stage.during(() => `settled: ${describe(last)}`, follow)
+  })
 
 /**
  * Sends a request of the test's own that may be repeated, once more when nothing answers. A large upload to a server

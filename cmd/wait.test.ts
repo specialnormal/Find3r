@@ -96,9 +96,21 @@ it.effect("follows a job to the state it is waited for", () =>
     const reached = UntilJob(saying(first, second), "copying", ({ doneCount }) => doneCount >= 20)
     expect(yield* run(reached)).toMatchObject({ _tag: "Success", success: second })
     for (const state of [JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED, JobState.INTERRUPTED]) {
-      const ended = yield* run(UntilSettled(saying(first, job(state))))
+      const ended = yield* run(UntilSettled(Stream.make(first, job(state))))
       expect(ended).toMatchObject({ _tag: "Success", success: { state } })
     }
+  })
+)
+
+it.effect("settles only when the watch ends with the job and without an error", () =>
+  Effect.gen(function* () {
+    const ended = job(JobState.SUCCEEDED)
+    const failing = Stream.concat(Stream.make(ended), Stream.fail("socket closed"))
+    expect(yield* run(UntilSettled(failing))).toMatchObject({ _tag: "Failure", failure: "socket closed" })
+    const early = yield* run(UntilSettled(Stream.make(job(JobState.RUNNING))))
+    expect(early).toMatchObject({ _tag: "Failure", failure: { _tag: "WaitError" } })
+    const open = yield* run(Effect.timeout(UntilSettled(saying(ended)), "1 minute"))
+    expect(open).toMatchObject({ _tag: "Failure", failure: { _tag: "TimeoutError" } })
   })
 )
 
