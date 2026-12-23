@@ -11,7 +11,7 @@ pub mod drive;
 pub mod finder;
 pub mod flow;
 pub mod gallery;
-pub mod mac;
+pub mod native;
 pub mod pane;
 pub mod picture;
 pub mod press;

@@ -8,7 +8,7 @@ use super::{
 use crate::{
     contract::{GroupField, SortField, ViewMode},
     finder::Finder,
-    mac,
+    native,
     search::Scope,
 };
 use gpui::{prelude::*, *};
@@ -21,7 +21,7 @@ pub fn handle(bar: Div) -> Stateful<Div> {
             if event.click_count == 2 {
                 window.titlebar_double_click();
             } else {
-                mac::drag_window();
+                native::drag_window();
             }
         })
 }

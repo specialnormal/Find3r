@@ -1,6 +1,6 @@
 //! Golden frames recorded from the TypeScript contract, `app/desktop/frame`.
 mod common;
-use common::wait;
+use common::{helper_at, wait};
 use find3r_gpui::{
     client::Client,
     contract::*,
@@ -27,7 +27,7 @@ fn replay(case: &str) -> (Client, async_channel::Receiver<String>) {
     fs::create_dir_all(&folder).unwrap();
     let link = folder.join(format!("{case}.replay"));
     let _ = fs::remove_file(&link);
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_find3r-fake"), &link).unwrap();
+    helper_at(&link);
     let (service, died) = Service::start(link);
     (Client::new(service), died)
 }

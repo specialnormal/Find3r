@@ -234,13 +234,14 @@ impl Helper {
 }
 
 fn main() {
-    // A test links to this binary as `<case>.replay`.
+    // A test names this binary `<case>.replay`.
     let own = std::env::args().next().unwrap_or_default();
-    let name = own.rsplit('/').next().unwrap_or_default();
+    let name = Path::new(&own).file_name().and_then(|name| name.to_str());
+    let name = name.unwrap_or_default();
     if let Some(case) = name.strip_suffix(".replay") {
         return replay::run(case);
     }
-    // The parity check links to it as `<case>.stage`.
+    // The parity check names it `<case>.stage`.
     let demo = match name.ends_with(".stage") {
         true => Demo::of(world::World::read(Path::new(&own))),
         false => Demo::new(),

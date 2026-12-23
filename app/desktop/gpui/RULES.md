@@ -157,4 +157,6 @@ menu. The pointer goes through AppKit. An event made by hand always carries butt
 with Control. A press before the first draw of a folder hits nothing: rest first. Sending keys or taking pictures from
 outside needs permissions only the user can grant. The `drive` feature is never in a release.
 
-**Unsafe code** is confined to `mac.rs`.
+**Native.** `src/native/` holds what GPUI lacks, one file for each system with the same names. Unsafe code is confined to
+it. The Windows file is a stand-in until the port. On Windows the helper is `find3r-service.exe` beside the window's
+program, and starts without a console of its own.

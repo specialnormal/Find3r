@@ -1,4 +1,4 @@
-//! What GPUI 0.2.2 does not offer on macOS. The only unsafe code in the app.
+//! AppKit, Core Graphics and Image I/O.
 use objc::{class, msg_send, runtime::Object, sel, sel_impl};
 
 /// Moves the window with the current mouse press. GPUI's own call is empty on macOS,

@@ -4,7 +4,7 @@ use crate::{
     action,
     contract::{Job, JobState, Listing, ListingPhase, PRESET},
     finder::Finder,
-    mac::{self, Held, Pointer},
+    native::{self, Held, Pointer},
     pane::Pane,
     state::{job, place::Place},
     view::{sheet::Sheet, tone},
@@ -122,7 +122,7 @@ impl Stage<'_> {
         let read = |text: &str| text.parse::<f64>().map_err(|_| "a bad place");
         let (x, y) = (read(x)?, read(y)?);
         let height = self.act(|_, window, _| f64::from(window.viewport_size().height))?;
-        mac::point(kind, x, height - y, held);
+        native::point(kind, x, height - y, held);
         self.cx
             .background_executor()
             .timer(Duration::from_millis(60))
@@ -135,7 +135,7 @@ impl Stage<'_> {
             .background_executor()
             .timer(Duration::from_millis(40))
             .await;
-        mac::capture(Path::new(path))
+        native::capture(Path::new(path))
     }
 
     fn go(&mut self, remote: &str, bucket: &str, prefix: &str) -> std::result::Result<(), String> {

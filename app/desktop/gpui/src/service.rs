@@ -16,7 +16,12 @@ use std::{
 
 /// Replaces the bundled helper during development.
 pub const OVERRIDE: &str = "FIND3R_SERVICE";
-const BUNDLED: &str = "../Resources/find3r-service";
+/// Where the package puts the helper, seen from the folder of the window's program.
+const BUNDLED: &str = if cfg!(windows) {
+    "find3r-service.exe"
+} else {
+    "../Resources/find3r-service"
+};
 
 pub fn program() -> PathBuf {
     if let Some(path) = std::env::var_os(OVERRIDE).filter(|path| !path.is_empty()) {
@@ -27,6 +32,10 @@ pub fn program() -> PathBuf {
         .and_then(|exe| Some(exe.parent()?.join(BUNDLED)))
         .unwrap_or_else(|| BUNDLED.into())
 }
+
+/// Windows would open a console beside the window for a helper that is a console program.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static SPAWN: Mutex<()> = Mutex::new(());
 
@@ -78,7 +87,10 @@ impl Service {
         // macOS cannot open a pipe and close it to other children in one step. Without the lock, a helper started at
         // the same moment could inherit this one's output, and its end would go unnoticed.
         let alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
-        let child = Command::new(&program)
+        let mut command = Command::new(&program);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Diagnostics go where the app's own go, never into the window.

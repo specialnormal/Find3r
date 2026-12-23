@@ -1,7 +1,7 @@
 //! Plays the scenarios that both apps must pass, with this window's own keys, buttons and menus, and tells what can
 //! then be seen. It does not judge: `cmd/parity-check.bun.ts` does. `app/parity/README.md` is its contract.
 mod common;
-use common::{stage::Stage, wait};
+use common::{helper_at, stage::Stage, wait};
 use find3r_gpui::{
     contract::{JobAction, JobState, ViewMode},
     finder::{Catalog, Finder, Report},
@@ -404,7 +404,7 @@ impl Player {
         let start = json!({"desk":scenario.start["desk"],"job":scenario.start["job"]});
         fs::write(folder.join("play.json"), start.to_string()).unwrap();
         let program = folder.join("play.stage");
-        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_find3r-fake"), &program).unwrap();
+        helper_at(&program);
         let chooser = Rc::default();
         let stage = Stage::over(program.clone(), cx);
         let mut player = Self {

@@ -1,3 +1,5 @@
+// A release opens no console of its own. Its stderr still goes where whoever started it sends it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use find3r_gpui::{asset::Asset, service, window};
 use gpui::Application;
 

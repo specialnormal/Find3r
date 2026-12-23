@@ -22,7 +22,7 @@ Without `FIND3R_SERVICE` the app looks for `../Resources/find3r-service` next to
 | `src/search.rs`, `src/gallery.rs`, `src/picture.rs`, `src/carry.rs` | the search field; the large preview; image decoding within limits; dragging rows |
 | `src/action.rs` | every command with its key, menu and feature |
 | `src/pane.rs` | one folder on screen |
-| `src/view/`, `src/window.rs`, `src/mac.rs` | drawing, window setup, native window dragging |
+| `src/view/`, `src/window.rs`, `src/native/` | drawing, window setup, native window dragging |
 | `fake/` | `find3r-fake`: sample data, fault cases, golden-frame replay, and the recorded world of the parity scenarios |
 | `tests/` | the process client, the frames in `app/desktop/frame`, the window, the shared layouts in `app/parity/section.json`, and the parity player |
 
