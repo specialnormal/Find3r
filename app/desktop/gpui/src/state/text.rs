@@ -21,7 +21,7 @@ pub fn typed(error: &Value) -> String {
     let text = match (error["_tag"].as_str().unwrap_or_default(), reason) {
         ("ProviderError", "access-denied") => "Access was denied by the storage provider.",
         ("ProviderError", "invalid-credential") => "The access key or secret is not valid.",
-        ("ProviderError", "clock-skew") => "This Mac's clock differs too much from the provider's.",
+        ("ProviderError", "clock-skew") => "This computer's clock differs too much from the provider's.",
         ("ProviderError", "no-such-bucket") => "This bucket no longer exists.",
         ("ProviderError", "no-such-key") => "This item no longer exists.",
         ("ProviderError", "wrong-region") => "This bucket is in another region.",
@@ -59,12 +59,12 @@ pub fn typed(error: &Value) -> String {
         }
         ("JobRejected", _) => "The job cannot do that now.",
         ("UploadNotFound" | "UploadRejected", _) => "The upload could not be finished.",
-        ("StateError", "full") => "This Mac's disk is too full.",
+        ("StateError", "full") => "This computer's disk is too full.",
         ("StateError", "locked") => "Another copy of Find3r is using the same data.",
         ("StateError", "key-missing" | "key-wrong" | "key-invalid" | "key-unavailable") => {
             "The key that protects your credentials is missing or wrong."
         }
-        ("StateError", _) => "Find3r could not read or write its data on this Mac.",
+        ("StateError", _) => "Find3r could not read or write its data on this computer.",
         _ => "The operation failed.",
     };
     match error["detail"].as_str().map(str::trim) {
@@ -83,8 +83,9 @@ pub fn notice(notice: JobNotice) -> &'static str {
         }
         JobNotice::VersionKept => "If the bucket keeps versions, older copies may remain.",
         JobNotice::NameCollision => {
-            "Some names differ only by case or accents and would collide on this Mac."
+            "Some names differ only by case or accents and would collide on this computer."
         }
+        JobNotice::NameFitted => "Some names are changed, because this disk cannot hold them.",
         JobNotice::Unaddressable => "Items with “.” or “..” in their path are left out.",
     }
 }

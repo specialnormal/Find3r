@@ -378,12 +378,31 @@ untouched. A resumed download whose `If-Range` names another version gets the wh
 
 ## Local disk
 
-Only the Mac helper provides `PathLayer`. The web server provides `PathAbsentLayer`, which refuses every path, so a
+Only the desktop helper provides `PathLayer`. The web server provides `PathAbsentLayer`, which refuses every path, so a
 forged job cannot read the server's own files.
 
 A download may take an hour, so Replace names the size and time of the file that the user saw. They are compared again
 right before the rename, and another file there is a new question. No system call renames on a condition, so an edit
 within that last moment can still be lost. The [disk suite](server/adapter/disk.suite.adapter.ts) checks the rest.
+
+macOS and Windows differ in how a path is written, which names fit and which are one name. `HostName` in
+[`host.config.ts`](shared/config/host.config.ts) stands for that, and every such rule is a pure function of it, so both
+systems are tested on any machine.
+
+- **A path is joined and cut only by [`path.dto.ts`](shared/dto/path.dto.ts)**, never with `/` or by text length: that
+  gave `C:` for the folder of `C:\a.txt`, which means "where the program stands on that drive". An absolute path tells
+  by its start whose it is, so no caller passes a host. The contract accepts paths of both, and the disk refuses the
+  other's. `\\.\` and `\\?\` are refused, since they name devices and skip every check, and so is a later colon, which
+  names a hidden stream of a file. Names below a folder have `/` on every host, as in the journal. Enforced by
+  [`path.dto.test.ts`](shared/dto/path.dto.test.ts).
+- **A name that the disk cannot hold is changed in the plan and refused by the disk** (`FitName` and `IsPlainName` in
+  [`disk-name.adapter.ts`](server/adapter/disk-name.adapter.ts)). One refused name would refuse its whole folder, and
+  `10:00:00.log` is an ordinary key. Measured on Windows: writing `a:b` makes a file `a`, and writing `NUL` reports
+  success and leaves nothing. So the second barrier must stay. The plan refuses `..`, NUL and empty parts first, or they
+  would get a name, and looks for collisions last, since two names may become one. The user is told with
+  `JobNotice.NAME_FITTED` before the start.
+- **NTFS folds other names than APFS**: letter by letter, no Unicode forms, and `ß`, the final sigma and the dotless i
+  are letters of their own. The suite asks the real disk about each pair.
 
 ## Web app
 

@@ -18,6 +18,7 @@ import {
   WriteWhole
 } from "./durable.bun.adapter"
 import { File, FileError, FileReason } from "./file.adapter"
+import { HostBun } from "./host.bun.adapter"
 
 const encoder = new TextEncoder()
 
@@ -191,7 +192,7 @@ export const FileBunFrom = (directory: string) =>
     /** Runs to the end once started, so an interrupted fiber never leaves a half-done write behind. */
     const at = <A>(name: string, reason: FileError["reason"], work: (path: string) => Promise<A>) =>
       Effect.suspend(() =>
-        IsPlainName(name)
+        IsPlainName(name, HostBun)
           ? Effect.uninterruptible(
               Effect.tryPromise({ try: () => work(join(root, name)), catch: (error) => failure(reason, name, error) })
             )

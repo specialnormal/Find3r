@@ -4,12 +4,13 @@ import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { ProviderReason, StateReason } from "@/shared/config/error.config"
+import { HostName } from "@/shared/config/host.config"
 import { PreviewBound, PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
-import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
+import { DiskMemory, DiskMemoryFrom } from "../adapter/disk.memory.adapter"
 import { FileMemoryLayer } from "../adapter/file.memory.adapter"
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { GiftAbsentLayer, GiftFrom } from "../repository/gift.repository"
@@ -32,10 +33,17 @@ const setting = {
   bucket: []
 }
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
-const base = Layer.mergeAll(RemoteMemoryFrom({ remote: [{ setting, credential }] }), ObjectMemoryLayer, DiskMemoryLayer)
-const giftLayer = GiftFrom("/data").pipe(Layer.provide([FileMemoryLayer, SecureRandom.layerWebCrypto]))
-const pathLayer = Layer.mergeAll(PathLayer, giftLayer)
+const baseOn = (host: HostName) =>
+  Layer.mergeAll(RemoteMemoryFrom({ remote: [{ setting, credential }] }), ObjectMemoryLayer, DiskMemoryFrom(host))
+const pathOn = (directory: string) =>
+  Layer.mergeAll(PathLayer, GiftFrom(directory).pipe(Layer.provide([FileMemoryLayer, SecureRandom.layerWebCrypto])))
+const base = baseOn(HostName.POSIX)
+const pathLayer = pathOn("/data")
 const layer = PreviewUsecaseLayer.pipe(Layer.provide(pathLayer), Layer.provideMerge(base))
+const windowsLayer = PreviewUsecaseLayer.pipe(
+  Layer.provide(pathOn("C:\\data")),
+  Layer.provideMerge(baseOn(HostName.WINDOWS))
+)
 
 const seed = (key: string, size: number, contentType?: string, contentEncoding?: string) => {
   const header = {
@@ -354,7 +362,7 @@ it.effect("never deletes a copy that was shown again while the disk was busy wit
       expect(yield* disk.path).toEqual(shown.toSorted())
       // Nobody waits for what is only deleted.
       expect(early).toEqual([true, true])
-    }).pipe(Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide([slow, giftLayer]))))
+    }).pipe(Effect.provide(PreviewUsecaseFrom({ byte: 50, count: 2 }).pipe(Layer.provide([slow, pathLayer]))))
   }).pipe(Effect.provide(base))
 )
 
@@ -491,4 +499,22 @@ it.effect("a server without a disk of its own says so", () =>
       PreviewUsecaseLayer.pipe(Layer.provide([PathAbsentLayer, GiftAbsentLayer]), Layer.provideMerge(base))
     )
   )
+)
+
+it.effect("gives copies on Windows a name it can hold and a path it can open", () =>
+  Effect.gen(function* () {
+    const disk = yield* DiskMemory
+    for (const [key, name] of [
+      ["2026/10%3A00.txt", "10_00.txt"],
+      ["con.txt", "_con.txt"]
+    ] as const) {
+      yield* seed(key, 5, "text/plain")
+      const gift = yield* fetch(key)
+      expect(gift.path.replace(/[0-9a-f-]{36}/, "id")).toBe(`C:\\data\\open\\id\\${name}`)
+      const shown = yield* fetch(key, PreviewBound.LOOK)
+      expect(shown.path).toMatch(/^C:\\[^/]+$/)
+      expect(shown.path.endsWith(`\\${name}`)).toBe(true)
+      for (const { path } of [gift, shown]) expect(yield* disk.byte(path)).toHaveLength(5)
+    }
+  }).pipe(Effect.scoped, Effect.provide(windowsLayer))
 )

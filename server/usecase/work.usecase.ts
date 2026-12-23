@@ -7,6 +7,7 @@ import { ConflictPolicy, TransferLimit, type ConflictChoice } from "@/shared/con
 import type { StateError } from "@/shared/dto/error.dto"
 import { NormalKey, ObjectKey, ParentPrefix } from "@/shared/dto/key.dto"
 import { ObjectRef, type Location } from "@/shared/dto/object.dto"
+import { JoinPath } from "@/shared/dto/path.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import type { RemoteId } from "@/shared/dto/remote.dto"
 
@@ -322,7 +323,7 @@ export const MakeWorker = Effect.gen(function* () {
       return End.Remote({ connection, address: source.ref, version: entry })
     }
     const { directory, name } = source
-    return End.Disk({ file: { path: `${directory}/${name}`, name, folder: marker, size, modifiedEpoch } })
+    return End.Disk({ file: { path: JoinPath(directory, name), name, folder: marker, size, modifiedEpoch } })
   })
 
   const targetEnd = Effect.fnUntraced(function* (run: Run, place: Place, found: Version) {
@@ -331,7 +332,7 @@ export const MakeWorker = Effect.gen(function* () {
       return End.Remote({ connection, address: place.ref, version: found })
     }
     const file: DiskFile = {
-      path: `${place.directory}/${place.name}`,
+      path: JoinPath(place.directory, place.name),
       name: place.name,
       folder: false,
       size: found.size,

@@ -31,6 +31,7 @@ const notice = {
   [JobNotice.METADATA_LOSS]: "Tags, access rules, versions and object locks do not travel to another remote.",
   [JobNotice.VERSION_KEPT]: "This bucket may keep older versions of what you delete.",
   [JobNotice.NAME_COLLISION]: "Some names differ only in upper and lower case or in accents and may collide.",
+  [JobNotice.NAME_FITTED]: "Some names are changed, because this disk cannot hold them.",
   [JobNotice.UNADDRESSABLE]:
     "Items with a “.” or “..” in their path are left out, because they cannot be reached safely."
 } as const satisfies Record<JobNotice, string>

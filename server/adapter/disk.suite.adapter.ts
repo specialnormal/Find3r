@@ -2,13 +2,32 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Stream, type Layer } from "effect"
 import { describe } from "vitest"
 
+import { HostName } from "@/shared/config/host.config"
+import { JoinPath } from "@/shared/dto/path.dto"
+
 import { DiskReason, type DiskError, type DiskVersion } from "../entity/disk.entity"
 import { Disk } from "./disk.adapter"
 
 const byte = (text: string) => new TextEncoder().encode(text)
 
+/** Spellings that some disk takes for one name and another for two. */
+const spelling = [
+  ["A.txt", "a.txt"],
+  ["\u00c9", "\u00e9"],
+  ["\u00e9", "e\u0301"],
+  ["\u03a3", "\u03c3"],
+  ["\u03c3", "\u03c2"],
+  ["stra\u00dfe", "STRASSE"],
+  ["\ufb01", "fi"],
+  ["\u212a", "k"],
+  ["\u0131", "I"],
+  ["ก", "ข"]
+] as const
+/** Names that Windows cannot hold as they are. */
+const awkward = ["10:00:00.log", "CON", "nul.txt", "x.", "space ", "a\\b", 'what?*<>|"', "2026:12/aux/b. ."]
+
 /** What every `Disk` implementation must do. It works inside the implementation's own temporary folder. */
-export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
+export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: HostName = HostName.POSIX) =>
   describe(`${name} disk`, () => {
     const save = (
       directory: string,
@@ -29,7 +48,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
         const directory = yield* disk.temporary
         yield* disk.makeFolder(directory, "photo/empty")
         const saved = yield* save(directory, "photo/a.txt", "0123456789")
-        const file = yield* Stream.runCollect(disk.walk(`${directory}/photo`))
+        const file = yield* Stream.runCollect(disk.walk(JoinPath(directory, "photo")))
         expect(file.map((item) => [item.name, item.folder, item.size]).filter(([, folder]) => !folder)).toEqual([
           ["photo/a.txt", false, 10]
         ])
@@ -47,9 +66,9 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
         yield* save(directory, "a/deep.txt", "1")
         const [folder, file, ...rest] = yield* disk.child(directory)
         expect([file, rest]).toEqual([saved, []])
-        expect(folder).toMatchObject({ path: `${directory}/a`, name: "a", folder: true, size: 0 })
+        expect(folder).toMatchObject({ path: JoinPath(directory, "a"), name: "a", folder: true, size: 0 })
         for (const [path, reason] of [
-          [`${directory}/none`, DiskReason.NOT_FOUND],
+          [JoinPath(directory, "none"), DiskReason.NOT_FOUND],
           [saved.path, DiskReason.UNSAFE]
         ] as const) {
           expect((yield* Effect.flip(disk.child(path))).reason).toBe(reason)
@@ -115,7 +134,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
         for (const bad of ["../a", "/a", "a/../../b", "a\0"]) {
           expect((yield* Effect.flip(save(directory, bad, ""))).reason).toBe(DiskReason.UNSAFE)
         }
-        const absent = yield* Effect.flip(Stream.runDrain(disk.walk(`${directory}/none`)))
+        const absent = yield* Effect.flip(Stream.runDrain(disk.walk(JoinPath(directory, "none"))))
         expect(absent.reason).toBe(DiskReason.NOT_FOUND)
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
@@ -132,7 +151,7 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
         expect(yield* disk.digest(yield* save(directory, "empty", ""))).not.toBe(digest[0])
 
         yield* disk.makeFolder(directory, "kept")
-        const kept = `${directory}/kept`
+        const kept = JoinPath(directory, "kept")
         yield* disk.move(first, { directory: kept, name: "a", locked: true })
         for (const [from, name] of [
           [second, "a"],
@@ -165,13 +184,50 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>) =>
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
 
-    it.effect("groups names that one Mac folder cannot hold together", () =>
+    it.effect("groups exactly the names that one folder cannot hold together", () =>
       Effect.gen(function* () {
         const disk = yield* Disk
-        expect(disk.collide(["A.txt", "a.txt", "b", "\u00e9", "e\u0301"])).toEqual([
-          ["A.txt", "a.txt"],
-          ["\u00e9", "e\u0301"]
-        ])
+        const directory = yield* disk.temporary
+        for (const [index, [first, second]] of spelling.entries()) {
+          yield* save(directory, `${index}/${first}`, "")
+          const found = yield* disk.exist(directory, [`${index}/${second}`])
+          expect(disk.collide([first, "other", second]), `${first} ${second}`).toEqual(
+            found.length === 0 ? [] : [[first, second]]
+          )
+        }
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    )
+
+    it.effect("holds every name once it is fitted, and refuses it before", () =>
+      Effect.gen(function* () {
+        const disk = yield* Disk
+        const directory = yield* disk.temporary
+        for (const one of awkward) {
+          const fitted = disk.fit(one)
+          expect(fitted === one, one).toBe(host === HostName.POSIX)
+          if (fitted !== one) expect((yield* Effect.flip(save(directory, one, "1"))).reason).toBe(DiskReason.UNSAFE)
+          yield* save(directory, fitted, "1")
+        }
+        const file = yield* Stream.runCollect(disk.walk(directory))
+        const found = file.flatMap(({ folder, name }) => (folder ? [] : [name.slice(name.indexOf("/") + 1)]))
+        expect(found.sort()).toEqual(awkward.map(disk.fit).sort())
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    )
+
+    it.effect("refuses a path that is not absolute on this host", () =>
+      Effect.gen(function* () {
+        const disk = yield* Disk
+        const foreign = host === HostName.POSIX ? "C:\\Users" : "/Users"
+        for (const path of ["Users", foreign, "\\\\?\\C:\\Users"]) {
+          for (const refused of [
+            Stream.runDrain(disk.walk(path)),
+            disk.child(path),
+            save(path, "a", ""),
+            disk.makeFolder(path, "a")
+          ]) {
+            expect((yield* Effect.flip(refused)).reason, path).toBe(DiskReason.UNSAFE)
+          }
+        }
       }).pipe(Effect.provide(layer))
     )
   })

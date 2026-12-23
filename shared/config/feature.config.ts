@@ -134,6 +134,6 @@ export const FeatureGap = {
       reason: "The window kit cannot play a video."
     },
     [Feature.UPLOAD_RESELECT]: { miss: "reselect", reason: "The Mac app reads the file again by itself." },
-    [Feature.SIGN_IN]: { miss: "sign-in", reason: "Only the person at this Mac can reach its helper." }
+    [Feature.SIGN_IN]: { miss: "sign-in", reason: "Only the person at this computer can reach its helper." }
   }
 } as const satisfies Record<Platform, Partial<Record<Feature, Gap>>>

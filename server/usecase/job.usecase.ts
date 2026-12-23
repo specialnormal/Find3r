@@ -5,6 +5,7 @@ import { ItemOutcome, JobKind, JobLimit, JobState } from "@/shared/config/job.co
 import { JobNotFound, JobRejected } from "@/shared/dto/error.dto"
 import type { JobId } from "@/shared/dto/job.dto"
 import { NormalKey } from "@/shared/dto/key.dto"
+import { JoinPath, SlashPath } from "@/shared/dto/path.dto"
 
 import type { Call } from "../entity/call.entity"
 import { JournalEntry, type Place } from "../entity/job.entity"
@@ -46,8 +47,8 @@ const territoryOf = ({ item }: JobFold): ReadonlyArray<Territory> => {
     const [name, text] =
       place._tag === "Remote"
         ? [`bucket ${place.ref.bucket}`, NormalKey(place.ref.key)]
-        : // The Mac's disk ignores case, so the lane does too.
-          ["disk", `${place.directory}/${place.name}`.normalize("NFC").toLowerCase()]
+        : // Both desktop systems ignore case, so the lane does too.
+          ["disk", SlashPath(JoinPath(place.directory, place.name)).normalize("NFC").toLowerCase()]
     const slot = `${side} ${name}`
     const list = group.get(slot)
     if (list) list.push(text)

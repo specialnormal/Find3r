@@ -64,7 +64,7 @@ export interface DiskShare {
 /** Begins the name of every file that is not whole yet. */
 export const PartialPrefix = ".find3r-tmp-"
 
-/** The user's own files, on the Mac only. */
+/** The user's own files, for the desktop app only. */
 export interface DiskAccess {
   /** The file, or the folder and everything below it, parents first. Symlinks are not followed or returned. */
   readonly walk: (path: string) => Stream.Stream<DiskFile, DiskError>
@@ -80,6 +80,11 @@ export interface DiskAccess {
   ) => Stream.Stream<Uint8Array, DiskError>
   /** Which of these names below `directory` exist, compared as this disk compares them. */
   readonly exist: (directory: string, name: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<DiskFile>, DiskError>
+  /**
+   * The nearest name that this disk can hold, for a name below a folder with `/` separators. Fitting twice changes
+   * nothing more. Two names may become one, so ask `collide` afterwards.
+   */
+  readonly fit: (name: string) => string
   /** Names this disk would treat as one file, by case or Unicode form. Each group has two or more. */
   readonly collide: (name: ReadonlyArray<string>) => ReadonlyArray<ReadonlyArray<string>>
   /** Writes a sibling temporary file, checks the count, fsyncs, then renames. A failure leaves no partial file. */

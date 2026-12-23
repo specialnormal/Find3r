@@ -2,9 +2,11 @@ import { createHash } from "node:crypto"
 import type { BigIntStats } from "node:fs"
 import fs, { constants, type FileHandle } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 
 import { Effect, Layer, Option, Stream } from "effect"
+
+import { IsBelow, IsRooted, NameBelow } from "@/shared/dto/path.dto"
 
 import {
   DiskError,
@@ -14,7 +16,7 @@ import {
   type DiskSaveInput,
   type DiskShare
 } from "../entity/disk.entity"
-import { CollideName, IsPlainName } from "./disk-name.adapter"
+import { CollideName, FitName, IsPlainName } from "./disk-name.adapter"
 import { Disk } from "./disk.adapter"
 import {
   CodeOf,
@@ -26,6 +28,7 @@ import {
   TemporaryIn,
   WriteWhole
 } from "./durable.bun.adapter"
+import { HostBun } from "./host.bun.adapter"
 
 const ChunkSize = 256 * 1024
 
@@ -79,8 +82,6 @@ const orAbsent = async <A>(work: Promise<A>): Promise<A | undefined> => {
   }
 }
 
-const isBelow = (path: string, root: string) => path === root || path.startsWith(root === sep ? sep : `${root}${sep}`)
-
 /**
  * Follows folder names below `directory` one at a time, so that no symlink can lead outside it, and returns the
  * real path. Missing folders are created, or reported as undefined. Of private ones, no link is followed at all.
@@ -106,7 +107,7 @@ const enter = async (
     // While creating, only a link to nowhere is still absent.
     if (real === undefined && create) throw unsafe(next)
     if (real === undefined) return undefined
-    if (!isBelow(real, root)) throw unsafe(next)
+    if (!IsBelow(real, root)) throw unsafe(next)
     if (create && !(await stat(real)).isDirectory()) {
       throw failure(DiskReason.EXISTS, next, "A file has the name of a folder.")
     }
@@ -121,7 +122,7 @@ const enter = async (
 }
 
 const partOf = (directory: string, name: string) => {
-  if (!isAbsolute(directory) || directory.includes("\0") || !IsPlainName(name)) throw unsafe(join(directory, name))
+  if (!IsRooted(directory, HostBun) || !IsPlainName(name, HostBun)) throw unsafe(join(directory, name))
   return name.split("/")
 }
 
@@ -134,7 +135,7 @@ const childOf = async (path: string) =>
 
 const child = (path: string) =>
   attempt(path, async () => {
-    if (!isAbsolute(path) || path.includes("\0") || !(await stat(path)).isDirectory()) throw unsafe(path)
+    if (!IsRooted(path, HostBun) || !(await stat(path)).isDirectory()) throw unsafe(path)
     const file: DiskFile[] = []
     for (const name of (await fs.readdir(path)).sort()) {
       const found = await orAbsent(stat(join(path, name)))
@@ -145,10 +146,9 @@ const child = (path: string) =>
 
 const walk = (path: string) =>
   Stream.suspend(() => {
-    if (!isAbsolute(path) || path.includes("\0")) return Stream.fail(unsafe(path))
+    if (!IsRooted(path, HostBun)) return Stream.fail(unsafe(path))
     const root = resolve(path)
-    const base = dirname(root)
-    const name = (item: string) => item.slice(base === sep ? 1 : base.length + 1)
+    const name = (item: string) => NameBelow(dirname(root), item)
     return Stream.paginate([root], (pending: ReadonlyArray<string>) =>
       attempt(pending.at(-1) ?? root, async () => {
         const item = pending.at(-1)
@@ -335,8 +335,22 @@ const temporary = Effect.acquireRelease(
   (path) => Effect.ignore(attempt(path, () => fs.rm(path, { recursive: true, force: true })))
 )
 
-/** The Mac user's own files. Nothing here follows a symlink out of a folder the user chose. */
+/** The user's own files. Nothing here follows a symlink out of a folder the user chose. */
 export const DiskBunLayer = Layer.succeed(
   Disk,
-  Disk.of({ walk, child, read, exist, collide: CollideName, save, makeFolder, digest, move, remove, free, temporary })
+  Disk.of({
+    walk,
+    child,
+    read,
+    exist,
+    fit: (name) => FitName(name, HostBun),
+    collide: (name) => CollideName(name, HostBun),
+    save,
+    makeFolder,
+    digest,
+    move,
+    remove,
+    free,
+    temporary
+  })
 )

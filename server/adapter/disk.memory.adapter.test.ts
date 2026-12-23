@@ -1,12 +1,15 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Stream } from "effect"
 
+import { HostName } from "@/shared/config/host.config"
+
 import { DiskReason } from "../entity/disk.entity"
 import { Disk } from "./disk.adapter"
-import { DiskMemory, DiskMemoryLayer } from "./disk.memory.adapter"
+import { DiskMemory, DiskMemoryFrom, DiskMemoryLayer } from "./disk.memory.adapter"
 import { DiskSuite } from "./disk.suite.adapter"
 
 DiskSuite("memory", DiskMemoryLayer)
+DiskSuite("Windows memory", DiskMemoryFrom(HostName.WINDOWS), HostName.WINDOWS)
 
 it.effect("notices a file that changes while it is read", () =>
   Effect.gen(function* () {

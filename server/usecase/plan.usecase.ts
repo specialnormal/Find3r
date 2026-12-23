@@ -26,6 +26,7 @@ import {
   type BucketName
 } from "@/shared/dto/key.dto"
 import type { Location } from "@/shared/dto/object.dto"
+import { BasePath } from "@/shared/dto/path.dto"
 import type { Guard, RemoteId } from "@/shared/dto/remote.dto"
 
 import type { Call } from "../entity/call.entity"
@@ -440,7 +441,8 @@ export const MakePlanner = Effect.gen(function* () {
       )
       const [top] = file
       if (!top) continue
-      root.push(top.name)
+      // A drive has no name of its own, and what is on it lands in the target itself.
+      root.push(top.name || top.path)
       // A folder with something in it exists through its content. Only an empty one needs a marker.
       const filled = new Set(file.map(({ name }) => name.slice(0, Math.max(name.lastIndexOf("/"), 0))))
       for (const found of file) {
@@ -470,7 +472,7 @@ export const MakePlanner = Effect.gen(function* () {
       target: readable(target),
       notice,
       draft: pair.map(({ file, key }) => ({
-        source: Place.cases.Disk.make({ directory: file.path.slice(0, -file.name.length - 1), name: file.name }),
+        source: Place.cases.Disk.make({ directory: BasePath(file.path, file.name), name: file.name }),
         target: Place.cases.Remote.make({ ref: { remoteId: target.remoteId, bucket: target.bucket, key } }),
         size: file.folder ? 0 : file.size,
         etag: null,
@@ -542,7 +544,10 @@ export const MakePlanner = Effect.gen(function* () {
         return yield* reject(JobReason.UNSAFE_PATH, `${DisplayKey(entry.key)} cannot be a file on this disk.`)
       }
     }
-    const { name, renamed } = yield* settleName(pair)
+    // Before names are told apart, since two may become one. What fits nowhere was refused above, or it would get a name.
+    const fitted = pair.map(({ marker, name }) => ({ marker, name: path.fit(name) }))
+    if (fitted.some(({ name }, index) => name !== pair[index]?.name)) notice.add(JobNotice.NAME_FITTED)
+    const { name, renamed } = yield* settleName(fitted)
     if (renamed) notice.add(JobNotice.NAME_COLLISION)
     const found = yield* Effect.mapError(path.exist(directory, name), toPlanFailure)
     const existing = new Map(found.map((file) => [file.name, file]))
