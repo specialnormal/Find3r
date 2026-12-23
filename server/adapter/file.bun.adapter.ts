@@ -115,17 +115,31 @@ const remove = async (path: string) => {
 
 /**
  * Makes everything of ours private that somebody or something, such as a restored backup, has opened to others. The
- * data directory itself stays as the user made it. It shows our names only.
+ * data directory itself stays as the user made it. It shows our names only. Returns the names of what is still open.
  */
 const close = async (directory: string) => {
   const folder: ReadonlySet<string> = new Set(Object.values(DataFolder))
+  const left: DataPath[] = []
   for (const name of Object.values(DataPath)) {
     const path = join(directory, name)
     const found = await fs.lstat(path).catch(() => undefined)
     if (!found || !(folder.has(name) ? found.isDirectory() : found.isFile()) || (found.mode & 0o077) === 0) continue
     // Whoever may use the directory without owning it can only leave that to its owner.
-    await fs.chmod(path, folder.has(name) ? PrivateMode.FOLDER : PrivateMode.FILE).catch(() => undefined)
+    await fs.chmod(path, folder.has(name) ? PrivateMode.FOLDER : PrivateMode.FILE).catch(() => left.push(name))
   }
+  return left
+}
+
+/**
+ * Refusing to start would lock out everybody whose key was restored by another user, so they are told how to repair it.
+ * The path is for the log of the machine alone.
+ */
+const warnOfKey = (directory: string) => {
+  const path = `'${join(directory, DataPath.MASTER_KEY).replaceAll("'", String.raw`'\''`)}'`
+  const repair = `chown ${process.getuid?.() ?? "<user>"} ${path} && chmod 600 ${path}`
+  return Effect.logWarning(
+    `Other users can read the master key, and Find3r may not change that because another user owns the file. Run this as an administrator: ${repair}`
+  )
 }
 
 /** Directories this process holds. SQLite's lock does not exclude a second holder within one process everywhere. */
@@ -145,7 +159,7 @@ const acquire = async (directory: string) => {
   try {
     const path = join(real, DataPath.LOCK)
     await (await fs.open(path, "a", PrivateMode.FILE)).close()
-    await close(real)
+    const left = await close(real)
     database = new Database(path)
     database.run("PRAGMA busy_timeout = 0")
     database.run("PRAGMA journal_mode = MEMORY")
@@ -153,7 +167,7 @@ const acquire = async (directory: string) => {
     // Only the holder may do this: elsewhere a temporary file can be a write in progress.
     const place = [DataPath.REMOTE, DataPath.JOB, DataPath.GIFT].map((name) => join(real, name))
     for (const folder of [real, ...place]) await sweep(folder)
-    return { real, database }
+    return { real, database, keyIsOpen: left.includes(DataPath.MASTER_KEY) }
   } catch (error) {
     database?.close()
     held.delete(real)
@@ -189,7 +203,10 @@ export const FileBunFrom = (directory: string) =>
         Effect.tryPromise({
           try: () => acquire(root),
           catch: (error) => failure(FileReason.WRITE, DataPath.LOCK, error)
-        }).pipe(Effect.filterOrFail((lock) => lock !== undefined, locked)),
+        }).pipe(
+          Effect.filterOrFail((lock) => lock !== undefined, locked),
+          Effect.tap(({ keyIsOpen, real }) => (keyIsOpen ? warnOfKey(real) : Effect.void))
+        ),
         ({ database, real }) =>
           Effect.sync(() => {
             database.close()

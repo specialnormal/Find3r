@@ -236,6 +236,7 @@ Drop files on the window or on a folder to upload them. The Mac app also takes f
 
 Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.
 **This key is stored beside the data it protects. Anyone who copies this volume can read the credentials.**
+When the file belongs to another user and others can read it, the log says how to close it.
 Supply the key from another place to avoid that. Once a directory has a key source, Find3r keeps using it and
 refuses to start if the key is missing or different.
 

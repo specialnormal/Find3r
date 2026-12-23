@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Option, Stream } from "effect"
+import { Effect, Layer, Logger, Option, Stream } from "effect"
+import { vi } from "vitest"
 
 import { Disk } from "@/server/adapter/disk.adapter"
 import { DiskBunLayer } from "@/server/adapter/disk.bun.adapter"
@@ -99,6 +100,41 @@ it.effect("closes a data directory that was open to others", () =>
     for (const name of own) expect(yield* modeOf(directory, name), name).toBe("600")
     // The user chose the folder itself, and this file is not ours.
     expect([yield* modeOf(directory, "."), yield* modeOf(directory, "note.txt")]).toEqual(["755", "644"])
+  }).pipe(Effect.scoped)
+)
+
+it.effect("says how to close a key file that belongs to somebody else, and starts all the same", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const directory = join(yield* folder, "it's here")
+    const key = join(directory, DataPath.MASTER_KEY)
+    yield* Effect.promise(async () => {
+      await fs.mkdir(directory)
+      await fs.writeFile(key, "", { mode: 0o644 })
+      await fs.writeFile(join(directory, DataPath.VAULT), "", { mode: 0o644 })
+    })
+    const said: string[] = []
+    const logger = Logger.layer([
+      Logger.make(({ logLevel, message }) => void said.push(`${logLevel} ${String(message)}`))
+    ])
+    const start = Effect.flatMap(File, (file) => file.lock).pipe(
+      Effect.scoped,
+      Effect.provide([FileBunFrom(directory), logger])
+    )
+    // Only the owner may change who can read a file.
+    const chmod = vi.spyOn(fs, "chmod").mockRejectedValue(Object.assign(new Error(), { code: "EPERM" }))
+    yield* Effect.ensuring(
+      start,
+      Effect.sync(() => chmod.mockRestore())
+    )
+    const real = yield* Effect.promise(() => fs.realpath(key))
+    const quoted = `'${real.replace("'", String.raw`'\''`)}'`
+    expect(said).toEqual([expect.stringMatching(/^Warn Other users can read the master key/)])
+    expect(said[0]).toContain(`chown ${process.getuid?.()} ${quoted} && chmod 600 ${quoted}`)
+    // It is quiet once the file is closed.
+    yield* start
+    expect(said).toHaveLength(1)
+    expect(yield* modeOf(directory, DataPath.MASTER_KEY)).toBe("600")
   }).pipe(Effect.scoped)
 )
 
