@@ -38,6 +38,10 @@ const make = Effect.sync(() => {
       closed.set(path, true)
     }),
     isClosed: (path) => Effect.suspend(() => look(path)),
+    // Every file here is empty.
+    read: Effect.fnUntraced(function* (path) {
+      return (yield* look(path)) ? "" : yield* failure(path, PrivacyCode.OPEN)
+    }),
     repair: (path) => `close ${path}`
   })
   const memory = PrivacyMemory.of({

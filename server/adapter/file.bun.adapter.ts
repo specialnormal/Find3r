@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path"
 import { Effect, Layer, Option } from "effect"
 
 import { DataFolder, DataPath } from "@/shared/config/app.config"
+import { HostName } from "@/shared/config/host.config"
 
 import { IsPlainName } from "./disk-name.adapter"
 import {
@@ -30,6 +31,12 @@ const reasonOf = (code: string, otherwise: FileError["reason"]) => (code === "EE
 /** Error codes only. System messages quote the absolute path. */
 const failure = (reason: FileError["reason"], name: string, code: string) =>
   new FileError({ reason: reasonOf(code, reason), name, detail: `Cannot ${reason} ${name}: ${code}` })
+
+/** Why Find3r does not read a file with a secret, although it could. */
+const refusal: Readonly<Record<string, string>> = {
+  [PrivacyCode.OPEN]: "is open to other users or groups, so Find3r does not use it. The log says how to close it.",
+  [PrivacyCode.LINK]: "only leads to another file, so Find3r does not use it. Put the file itself there."
+}
 
 /** Fails with the code of the system. */
 const step = <A>(work: () => Promise<A>) => Effect.tryPromise({ try: work, catch: CodeOf })
@@ -62,11 +69,16 @@ const fill = async (path: string, content: string) => {
   }
 }
 
+/** To add to a file. Whoever makes it here makes it private, which only Windows cannot do in the same step. */
+const isWindows = HostBun === HostName.WINDOWS
+const openEnd = (path: string) => (isWindows ? fs.open(path, "r+") : fs.open(path, "a", 0o600))
+
 const addTo = async (path: string, content: string) => {
-  const handle = await fs.open(path, "a")
+  const handle = await openEnd(path)
   try {
-    const fresh = (await handle.stat()).size === 0
-    await WriteWhole(handle, encoder.encode(content))
+    const { size } = await handle.stat()
+    const fresh = size === 0
+    await WriteWhole(handle, encoder.encode(content), isWindows ? size : undefined)
     await SyncHandle(handle)
     return fresh
   } finally {
@@ -161,8 +173,13 @@ const makeStep = (privacy: PrivacyInterface) => {
   const append = Effect.fnUntraced(function* (path: string, content: string) {
     const folder = dirname(path)
     yield* ensureFolder(folder)
-    if (!(yield* step(() => isThere(path)))) yield* orThere(create(path, PrivacyKind.FILE))
-    if (yield* step(() => addTo(path, content))) yield* step(() => SyncFolder(folder))
+    const add = step(() => addTo(path, content))
+    const fresh = yield* Effect.catchIf(
+      add,
+      (code) => code === PrivacyCode.ABSENT,
+      () => Effect.andThen(orThere(create(path, PrivacyKind.FILE)), add)
+    )
+    if (fresh) yield* step(() => SyncFolder(folder))
   })
 
   /**
@@ -176,6 +193,11 @@ const makeStep = (privacy: PrivacyInterface) => {
       const path = join(directory, name)
       const kind = folder.has(name) ? PrivacyKind.FOLDER : PrivacyKind.FILE
       const found = yield* Effect.promise(() => fs.lstat(path).catch(() => undefined))
+      if (name === DataPath.MASTER_KEY && found?.isSymbolicLink()) {
+        // Whoever made the link looks after what it leads to, but shall know when others can read that.
+        const real = yield* Effect.promise(() => fs.realpath(path).catch(() => undefined))
+        if (real && !(yield* Effect.orElseSucceed(privacy.isClosed(real), () => false))) left.push(name)
+      }
       if (!found || !(kind === PrivacyKind.FOLDER ? found.isDirectory() : found.isFile())) continue
       if (yield* Effect.orElseSucceed(privacy.isClosed(path), () => false)) continue
       // Whoever may use the directory without owning it can only leave that to its owner.
@@ -248,10 +270,30 @@ export const FileFrom = (directory: string) =>
        * Refusing to start would lock out everybody whose key was restored by another user, so they are told how to
        * repair it. The path is for the log of the machine alone.
        */
-      const warnOfKey = (real: string) =>
-        Effect.logWarning(
+      let warned = false
+      const warnOfKey = (real: string) => {
+        if (warned) return Effect.void
+        warned = true
+        return Effect.logWarning(
           `The master key is open to other users or groups, and Find3r could not close it, usually because another user owns the file. Run this as an administrator: ${privacy.repair(join(real, DataPath.MASTER_KEY))}`
         )
+      }
+      /** Never judges another file than the one it reads. */
+      const readKey = coded(privacy.read(join(root, DataPath.MASTER_KEY))).pipe(
+        Effect.asSome,
+        Effect.catchIf(
+          (code) => code === PrivacyCode.ABSENT,
+          () => Effect.succeedNone
+        ),
+        Effect.tapError((code) => (code === PrivacyCode.OPEN ? Effect.suspend(() => warnOfKey(root)) : Effect.void)),
+        Effect.mapError((code) => {
+          const [name, why] = [DataPath.MASTER_KEY, refusal[code]]
+          return why
+            ? new FileError({ reason: FileReason.READ, name, detail: `${name} ${why}` })
+            : failure(FileReason.READ, name, code)
+        }),
+        Effect.uninterruptible
+      )
 
       return File.of({
         lock: Effect.acquireRelease(
@@ -268,7 +310,8 @@ export const FileFrom = (directory: string) =>
               held.delete(real)
             })
         ).pipe(Effect.asVoid),
-        read: (name) => at(name, FileReason.READ, (path) => step(() => read(path))),
+        read: (name) =>
+          name === DataPath.MASTER_KEY ? readKey : at(name, FileReason.READ, (path) => step(() => read(path))),
         modified: (name) => at(name, FileReason.READ, (path) => step(() => modified(path))),
         write: (name, content) =>
           at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => PlaceOver(temporary, path))),

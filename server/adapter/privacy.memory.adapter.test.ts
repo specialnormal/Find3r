@@ -17,6 +17,7 @@ it.effect("leaves nothing on a disk that cannot keep others out", () =>
     for (const refused of [privacy.create("/new", PrivacyKind.FILE), privacy.close("/old", PrivacyKind.FILE)]) {
       expect((yield* Effect.flip(refused)).code).toBe(PrivacyCode.OPEN)
     }
+    expect((yield* Effect.flip(privacy.read("/old"))).code).toBe(PrivacyCode.OPEN)
     expect(yield* memory.path).toEqual(["/old"])
     expect(yield* privacy.isClosed("/old")).toBe(false)
   }).pipe(Effect.provide(PrivacyMemoryLayer))

@@ -49,12 +49,21 @@ export const PrivacySuite = <R, E>(
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
 
+    it.effect("reads what is closed", () =>
+      Effect.gen(function* () {
+        const [privacy, { path }] = [yield* Privacy, yield* stage]
+        yield* privacy.create(path("own"), PrivacyKind.FILE)
+        expect(yield* privacy.read(path("own"))).toBe("")
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    )
+
     it.effect("says that nothing is there", () =>
       Effect.gen(function* () {
         const [privacy, { path }] = [yield* Privacy, yield* stage]
         const none = path("none")
         for (const refused of [
           Effect.asVoid(privacy.isClosed(none)),
+          Effect.asVoid(privacy.read(none)),
           privacy.close(none, PrivacyKind.FILE),
           privacy.create(path("none/a"), PrivacyKind.FILE),
           privacy.create(path("none/a"), PrivacyKind.FOLDER)

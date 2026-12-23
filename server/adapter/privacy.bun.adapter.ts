@@ -17,6 +17,7 @@ interface Step {
   readonly create: (path: string, kind: PrivacyKind) => Promise<void>
   readonly close: (path: string, kind: PrivacyKind) => Promise<void>
   readonly isClosed: (path: string) => Promise<boolean>
+  readonly read: (path: string) => Promise<string>
   readonly user: () => string
 }
 
@@ -32,6 +33,7 @@ const step = {
       await fs.chmod(path, (mode & 0o700) | PrivateMode[kind])
     },
     isClosed: async (path) => ((await fs.lstat(path)).mode & 0o077) === 0,
+    read: (path) => fs.readFile(path, "utf8"),
     user: () => String(process.getuid?.() ?? "<user>")
   },
   // Modes are always 666 or 444 there, so `chmod` proves nothing.
@@ -41,7 +43,7 @@ const step = {
 const attempt = <A>(path: string, work: () => Promise<A>) =>
   Effect.tryPromise({ try: work, catch: (error) => new PrivacyError({ path, code: CodeOf(error) }) })
 
-const { close, create, isClosed, user }: Step = step[HostBun]
+const { close, create, isClosed, read, user }: Step = step[HostBun]
 
 export const PrivacyBunLayer = Layer.succeed(
   Privacy,
@@ -49,6 +51,7 @@ export const PrivacyBunLayer = Layer.succeed(
     create: (path, kind) => attempt(path, () => create(path, kind)),
     close: (path, kind) => attempt(path, () => close(path, kind)),
     isClosed: (path) => attempt(path, () => isClosed(path)),
+    read: (path) => attempt(path, () => read(path)),
     repair: (path) => RepairText(HostBun, path, user())
   })
 )
