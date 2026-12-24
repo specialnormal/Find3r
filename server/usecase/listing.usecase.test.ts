@@ -429,6 +429,73 @@ it.effect("tells a row that is not there from one that is not there yet", () =>
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("says that a row may still come for as long as a reload is on its way", () =>
+  Effect.gen(function* () {
+    const [listing, memory] = [yield* ListingUsecase, yield* S3Memory]
+    yield* seed(["a"])
+    const opened = yield* listing.open({ target: folder(), arrangement: byName })
+    const key = keyOf(["b"])
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* memory.before("listObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)))
+    const reload = yield* Effect.forkChild(listing.refresh(opened))
+    yield* Deferred.await(arrived)
+    expect(yield* listing.check({ ...opened, key })).toMatchObject({ finished: false, offset: [null] })
+    yield* Deferred.succeed(hold, undefined)
+    // The rows are the same, but whoever was told to wait must hear that it is over.
+    const next = yield* Fiber.join(reload)
+    expect(next).toMatchObject({ rowCount: 1, revision: opened.revision + 1 })
+    expect(yield* listing.check({ ...next, key })).toMatchObject({ finished: true, offset: [null] })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("reads again on return when the watcher left before the first page of a reload", () =>
+  Effect.gen(function* () {
+    const [listing, memory] = [yield* ListingUsecase, yield* S3Memory]
+    yield* seed(["a"])
+    const target = folder()
+    const { listingId } = yield* listing.open({ target, arrangement: byName })
+    const first = yield* watch(listingId)
+    yield* first.phase(ListingPhase.COMPLETE)
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* memory.before("listObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)))
+    yield* TestClock.adjust(ListingLimit.REVALIDATE_MILLIS + 1)
+    yield* listing.open({ target, arrangement: byName })
+    yield* Deferred.await(arrived)
+    yield* Fiber.interrupt(first.fiber)
+    yield* seed(["b"])
+    yield* Deferred.succeed(hold, undefined)
+    const second = yield* watch(listingId)
+    expect(yield* second.until(({ rowCount }) => rowCount === 2)).toMatchObject({ phase: "complete" })
+    yield* Fiber.interrupt(second.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("keeps the revision when a reload finds the same rows, and takes a new one for any difference", () =>
+  Effect.gen(function* () {
+    const listing = yield* ListingUsecase
+    const row = (etag: string, modifiedEpoch = 1_000): S3Seed => ({ key: ObjectKey.make("a"), etag, modifiedEpoch })
+    yield* seed([row('"1"'), ...many(2_500)])
+    const opened = yield* listing.open({ target: folder(), arrangement: { ...byName, order: SortOrder.DESCENDING } })
+    const seen = yield* watch(opened.listingId)
+    const { revision } = yield* seen.phase(ListingPhase.COMPLETE)
+    const again = Effect.gen(function* () {
+      const before = yield* pageCall
+      yield* listing.refresh(opened)
+      // A long one is read to its end by the watcher.
+      const next = yield* seen.until(({ phase }) => phase === ListingPhase.COMPLETE)
+      expect(yield* pageCall).toBe(before + 3)
+      return next.revision - revision
+    })
+    expect(yield* again).toBe(0)
+    yield* seed([row('"2"')])
+    expect(yield* again).toBe(1)
+    yield* seed([row('"2"', 2_000)])
+    expect(yield* again).toBe(2)
+    expect(yield* again).toBe(2)
+    yield* Fiber.interrupt(seen.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("searches a prefix without offering folder markers as objects", () =>
   Effect.gen(function* () {
     const listing = yield* ListingUsecase
@@ -631,10 +698,11 @@ it.effect("drops views that nobody has used for a quarter of an hour", () =>
     const seen = yield* watch(watched.listingId)
     yield* Queue.take(seen.state)
     yield* TestClock.adjust("16 minutes")
+    yield* seed(["b"])
     yield* open
     expect((yield* Effect.flip(nameOf(old)))._tag).toBe("ListingExpired")
     // The open also revalidated the shared rows.
-    expect(yield* seen.until(({ revision }) => revision > watched.revision)).toMatchObject({ rowCount: 1 })
+    expect(yield* seen.until(({ revision }) => revision > watched.revision)).toMatchObject({ rowCount: 2 })
     yield* Fiber.interrupt(seen.fiber)
   }).pipe(Effect.provide(layer))
 )

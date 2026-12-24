@@ -65,6 +65,8 @@ interface Entry {
   readonly folder: boolean
   readonly size: number
   readonly epoch: number
+  /** Empty for a folder. */
+  readonly etag: string
 }
 
 /** One reading of a location, from its first page on. Rows are only ever appended. */
@@ -107,6 +109,8 @@ interface Source {
   stale: boolean
   /** The loader should read again from the first page. */
   dirty: boolean
+  /** The first page of a reload is on its way. */
+  reading: boolean
 }
 
 interface View {
@@ -125,6 +129,8 @@ interface View {
   watching: number
   used: number
   gone: boolean
+  /** Somebody was told that a row may still come, and waits for a new revision to ask again. */
+  doubted: boolean
 }
 
 /** Rows handled between two turns of the event loop. */
@@ -161,8 +167,17 @@ const phaseOf = (source: Source): ListingPhase => {
   return source.watching > 0 ? ListingPhase.LOADING : ListingPhase.IDLE
 }
 
-/** Whether a row that is not there is gone. Rows are also on their way while a reload is due but has not begun. */
-const isFinished = (source: Source) => !source.dirty && !source.stale && FinishedPhase.includes(phaseOf(source))
+/** Whether a row that is not there is gone. Rows are also on their way while a reload is due or waits for its start. */
+const isFinished = (source: Source) =>
+  !source.dirty && !source.stale && !source.reading && FinishedPhase.includes(phaseOf(source))
+
+/** The ETag counts as well, because a selection stands for the objects as they were seen. */
+const isSameEntry = (left: Entry | undefined, right: Entry | undefined) =>
+  left?.key === right?.key &&
+  left?.folder === right?.folder &&
+  left?.size === right?.size &&
+  left?.epoch === right?.epoch &&
+  left?.etag === right?.etag
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase()
 const matcher = (filter: string) => {
@@ -177,11 +192,17 @@ const toEntry = (target: ListingTarget, page: ObjectPage): ReadonlyArray<Entry> 
     const name = DisplayName(key)
     return { key, name, order: NaturalKey(name) }
   }
-  const folder = page.folder.map((key) => ({ ...describe(key), folder: true, size: 0, epoch: 0 }))
+  const folder = page.folder.map((key) => ({ ...describe(key), folder: true, size: 0, epoch: 0, etag: "" }))
   const object = page.object
     // A marker is the folder itself. Offered as an object in a search, choosing it would mean the whole folder.
     .filter(({ key }) => !key.endsWith("/"))
-    .map(({ key, modifiedEpoch, size }) => ({ ...describe(key), folder: false, size, epoch: modifiedEpoch }))
+    .map(({ etag, key, modifiedEpoch, size }) => ({
+      ...describe(key),
+      folder: false,
+      size,
+      epoch: modifiedEpoch,
+      etag
+    }))
   return target._tag === "Folder" ? [...folder, ...object] : object
 }
 
@@ -267,6 +288,9 @@ const unsorted = {
   until: Number.POSITIVE_INFINITY,
   sorted: false
 } satisfies Pick<View, "order" | "group" | "until" | "sorted">
+
+const renewed = ({ revision }: View) =>
+  ({ revision: revision + 1, doubted: false }) satisfies Pick<View, "revision" | "doubted">
 
 const rowCount = (view: View) => (view.order ?? view.source.load.entry).length
 const entryAt = ({ order, source }: View, offset: number) => source.load.entry[order ? (order[offset] ?? -1) : offset]
@@ -394,6 +418,13 @@ const make = Effect.fnUntraced(function* (cache: number) {
     return { order: found, ...none }
   })
 
+  const hasSameRow = Effect.fnUntraced(function* ({ entry: left }: Load, { entry: right }: Load) {
+    if (left.length !== right.length) return false
+    let same = true
+    yield* sweep(left.length, (index) => (same = isSameEntry(left[index], right[index])))
+    return same
+  })
+
   const hasSameOrder = Effect.fnUntraced(function* (left: View["order"], right: View["order"]) {
     if (left === undefined || right === undefined || left.length !== right.length) return false
     let same = true
@@ -420,7 +451,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
           if (sorted && load.entry.length !== size) continue
           // `same` was found by comparing with an order that a finished load has replaced since.
           if (keep && view.revision !== revision) continue
-          Object.assign(view, { ...next, sorted, revision: same ? view.revision : view.revision + 1 })
+          Object.assign(view, { ...next, sorted, ...(same ? {} : renewed(view)) })
           if (!sorted) extend(view, size)
           return
         }
@@ -453,7 +484,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
 
   /**
    * Ends a load. The orders of a finished reload are worked out beside the old rows, then the rows and the orders of
-   * every view change in one step, so nobody ever reads new rows at old offsets.
+   * every view change in one step, so nobody ever reads new rows at old offsets. When it found the same rows, nothing
+   * changes but their age, so that no client loads or checks them again.
    */
   const settle = (source: Source) =>
     Effect.gen(function* () {
@@ -461,6 +493,14 @@ const make = Effect.fnUntraced(function* (cache: number) {
       const sorted = isSorted(source, load)
       if (load === source.load && !sorted) return
       source.settling = true
+      if (load !== source.load && (yield* hasSameRow(source.load, load))) {
+        const { cursor, epoch, read } = load
+        source.load = { ...source.load, cursor, epoch, read }
+        source.next = undefined
+        source.settling = false
+        for (const view of source.view) if (view.doubted) Object.assign(view, renewed(view))
+        return yield* align(source)
+      }
       const ready = new Map<View, Pick<View, "arrangement" | "order" | "group" | "until">>()
       for (;;) {
         // Views may be opened or rearranged while others are being sorted, so it looks again until none is left.
@@ -473,14 +513,18 @@ const make = Effect.fnUntraced(function* (cache: number) {
       source.load = load
       source.next = undefined
       source.settling = false
-      for (const view of source.view) Object.assign(view, { ...ready.get(view), sorted, revision: view.revision + 1 })
+      for (const view of source.view) Object.assign(view, { ...ready.get(view), sorted, ...renewed(view) })
     }).pipe(Effect.uninterruptible)
 
   /** Reads again from the first page. Holds `gate`. On failure the old rows stay. */
   const restart = Effect.fnUntraced(function* (source: Source) {
     const { change } = source
     source.dirty = false
+    source.reading = true
     const page = yield* fetch(source, Option.none()).pipe(
+      // Whoever comes next still has to read it.
+      Effect.onInterrupt(() => Effect.sync(() => (source.dirty = true))),
+      Effect.ensuring(Effect.sync(() => (source.reading = false))),
       Effect.tapError((error) =>
         Effect.suspend(() => {
           source.next = undefined
@@ -659,7 +703,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
         settling: false,
         change: 0,
         stale: false,
-        dirty: false
+        dirty: false,
+        reading: false
       }
       held.set(name, source)
       source.used = now
@@ -683,7 +728,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
         revision: 0,
         watching: 0,
         used: now,
-        gone: false
+        gone: false,
+        doubted: false
       }
       opened.set(listingId, view)
       source.view.add(view)
@@ -759,11 +805,11 @@ const make = Effect.fnUntraced(function* (cache: number) {
     }),
 
     check: Effect.fn("Listing.check")(function* ({ key, listingId, revision }) {
-      const { entry, finished, order } = yield* readExact(listingId, revision, ({ order, source }) => ({
-        order,
-        entry: source.load.entry,
-        finished: isFinished(source)
-      }))
+      const { entry, finished, order } = yield* readExact(listingId, revision, (view) => {
+        const finished = isFinished(view.source)
+        view.doubted ||= !finished
+        return { order: view.order, entry: view.source.load.entry, finished }
+      })
       const wanted = new Set<string>(key)
       const found = new Map<string, number>()
       yield* sweep((order ?? entry).length, (offset) => {
