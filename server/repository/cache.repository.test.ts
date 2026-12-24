@@ -85,6 +85,18 @@ it.effect("keeps a list of buckets apart from the folders", () =>
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("gives back the bytes of a preview as they were", () =>
+  Effect.gen(function* () {
+    const { preview } = yield* CacheRepository
+    // With line breaks, which also end the line before the bytes.
+    const copy = { version: '"a\n" 256', byte: Uint8Array.from({ length: 256 }, (_, index) => index) }
+    yield* preview.save(owner, ["b", "a.png", "256"], copy)
+    yield* rest
+    expect(yield* preview.read(owner, ["b", "a.png", "256"])).toEqual(Option.some(copy))
+    expect(yield* preview.read(owner, ["b", "a.png", "255"])).toEqual(Option.none())
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("knows what was used last", () =>
   Effect.gen(function* () {
     const { listing } = yield* CacheRepository

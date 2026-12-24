@@ -56,6 +56,30 @@ const slice = 2_048
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
 
+/** The bytes of a preview, and the version of the object that they belong to. */
+export interface PreviewCopy {
+  readonly version: string
+  readonly byte: Uint8Array
+}
+const VersionLine = Schema.fromJsonString(Schema.String)
+const lineBreak = 10
+
+/** One line for the version, then the bytes as they are. */
+export const EncodePreview = ({ byte, version }: PreviewCopy) =>
+  Effect.map(Schema.encodeEffect(VersionLine)(version), (text) => {
+    const line = encoder.encode(`${text}\n`)
+    const all = new Uint8Array(line.length + byte.length)
+    all.set(line)
+    all.set(byte, line.length)
+    return all
+  })
+export const DecodePreview = Effect.fnUntraced(function* (all: Uint8Array) {
+  const end = all.indexOf(lineBreak)
+  const text = yield* Effect.try(() => decoder.decode(all.subarray(0, end)))
+  const copy: PreviewCopy = { version: yield* Schema.decodeEffect(VersionLine)(text), byte: all.subarray(end + 1) }
+  return copy
+})
+
 export const EncodeBucket = (copy: BucketCopy) =>
   Effect.map(Schema.encodeEffect(BucketText)(copy), (text) => encoder.encode(text))
 export const DecodeBucket = (byte: Uint8Array) =>

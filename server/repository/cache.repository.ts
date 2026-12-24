@@ -10,10 +10,13 @@ import type { Connection } from "../entity/connection.entity"
 import {
   DecodeBucket,
   DecodeListing,
+  DecodePreview,
   EncodeBucket,
   EncodeListing,
+  EncodePreview,
   type BucketCopy,
-  type ListingCopy
+  type ListingCopy,
+  type PreviewCopy
 } from "./cache.mapper"
 
 /** Whose entries these are. A connection without a scope is only being tried out, and nothing is kept for it. */
@@ -38,6 +41,8 @@ export interface CacheRepositoryInterface {
   readonly listing: CacheShelf<ListingCopy>
   /** The buckets of a remote. There is one list, so the address is empty. */
   readonly bucket: CacheShelf<BucketCopy>
+  /** Previews by bucket, key and size, since the start of a long text is another preview than more of it. */
+  readonly preview: CacheShelf<PreviewCopy>
   /** Wipes all that was kept for a remote. */
   readonly clear: (remoteId: RemoteId) => Effect.Effect<void>
   /** Wipes what was kept for every other remote. */
@@ -153,6 +158,7 @@ export const CacheRepositoryLayer = Layer.effect(
     return CacheRepository.of({
       listing: shelf(CacheKind.LISTING, EncodeListing, DecodeListing),
       bucket: shelf(CacheKind.BUCKET, EncodeBucket, DecodeBucket),
+      preview: shelf(CacheKind.PREVIEW, EncodePreview, DecodePreview),
       clear: (remoteId) =>
         Effect.suspend(() => {
           cancel((_, task) => task.remoteId === remoteId)

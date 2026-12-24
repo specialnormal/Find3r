@@ -1,14 +1,15 @@
 import { Effect, Layer, Option } from "effect"
 
-import type { BucketCopy, ListingCopy } from "./cache.mapper"
+import type { BucketCopy, ListingCopy, PreviewCopy } from "./cache.mapper"
 import { CacheRepository, type CacheShelf } from "./cache.repository"
 
 /** What was kept, by owner and address. Two layers over one of these are two starts of Find3r. */
 export interface CacheKept {
   readonly listing: Map<string, ListingCopy>
   readonly bucket: Map<string, BucketCopy>
+  readonly preview: Map<string, PreviewCopy>
 }
-export const MakeCacheKept = (): CacheKept => ({ listing: new Map(), bucket: new Map() })
+export const MakeCacheKept = (): CacheKept => ({ listing: new Map(), bucket: new Map(), preview: new Map() })
 
 const shelf = <A>(kept: Map<string, A>): CacheShelf<A> => {
   const change = (scope: string | undefined, work: () => void) =>
@@ -39,6 +40,7 @@ export const CacheMemoryRepositoryFrom = (kept: CacheKept) => {
     CacheRepository.of({
       listing: shelf(kept.listing),
       bucket: shelf(kept.bucket),
+      preview: shelf(kept.preview),
       clear: (remoteId) => remove((name) => name.startsWith(`["${remoteId}"`)),
       retain: (remoteId) => remove((name) => !remoteId.some((id) => name.startsWith(`["${id}"`)))
     })
