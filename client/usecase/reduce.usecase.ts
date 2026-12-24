@@ -1421,9 +1421,14 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     case "SavedRemote": {
       const { id } = message.remote
       const edition = { ...model.edition, [id]: (model.edition[id] ?? 0) + 1 }
-      const next = { ...model, edition, sheet: null }
-      // New credentials may open what the old ones could not.
-      return stay({ ...next, pane: next.pane.map((pane) => (pane.problem === null ? pane : Sleep(pane))) })
+      // What the old settings showed goes, and with it all that was chosen there.
+      const isHere = model.pane.some(({ target }) => target.location.remoteId === id)
+      let { serial } = model
+      const pane = model.pane.map((one) => {
+        if (one.target.location.remoteId === id) return MakePane(++serial, one.target)
+        return one.problem === null ? one : Sleep(one)
+      })
+      return stay({ ...model, ...(isHere ? rest : {}), edition, serial, pane, sheet: null })
     }
     case "ConfirmedRemove": {
       const { sheet } = model

@@ -14,6 +14,7 @@ import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { CacheMemoryRepositoryFrom, MakeCacheKept, type CacheKept } from "../repository/cache.memory.repository"
 import { CacheRepository, type CacheOwner } from "../repository/cache.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
+import { ObjectRepository } from "../repository/object.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { ListingUsecase, ListingUsecaseFrom, ListingUsecaseLayer } from "./listing.usecase"
@@ -554,4 +555,72 @@ it.effect("remembers the changes of many folders, and trusts no copy once it for
       expect(kept.listing.size).toBe(1)
     })
   )
+)
+
+it.effect("reads a long folder on after a failure and a request of ours, and asks for each page once", () =>
+  twice(
+    Effect.gen(function* () {
+      yield* seed(...Array.from({ length: 2_500 }, (_, index) => `f${index}`))
+      const watched = yield* watch(yield* open)
+      yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+      yield* Fiber.interrupt(watched.fiber)
+    }),
+    () =>
+      Effect.gen(function* () {
+        const [listing, memory, remote] = [yield* ListingUsecase, yield* S3Memory, yield* RemoteRepository]
+        yield* memory.fail({ after: 0, reason: ProviderReason.UNREACHABLE })
+        const watched = yield* watch(yield* open)
+        yield* watched.until(({ phase }) => phase === ListingPhase.FAILED)
+        // The loader comes to rest.
+        yield* TestClock.adjust("1 second")
+        yield* memory.heal
+        const owner = yield* remote.connect(remoteId)
+        yield* listing.write(owner, { bucket, key: keyOf("f0") }, Effect.void)
+        const before = yield* pageCall
+        const now = yield* open
+        expect(now.seen).toBeUndefined()
+        yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+        expect((yield* pageCall) - before).toBe(3)
+        yield* Fiber.interrupt(watched.fiber)
+      })
+  )
+)
+
+it.effect("keeps no late rows over those that somebody else has read since", () =>
+  Effect.gen(function* () {
+    const kept = MakeCacheKept()
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    let first = true
+    const slow = Layer.effect(
+      ObjectRepository,
+      Effect.map(ObjectRepository, (own) => ({
+        ...own,
+        page: (...input: Parameters<typeof own.page>) =>
+          Effect.tap(own.page(...input), () => {
+            if (!first) return Effect.void
+            first = false
+            return Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold))
+          })
+      }))
+    )
+    const run = Layer.fresh(ListingUsecaseFrom(1)).pipe(Layer.provide([CacheMemoryRepositoryFrom(kept), slow]))
+    yield* Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      yield* seed("b")
+      const late = yield* Effect.forkChild(open)
+      yield* Deferred.await(arrived)
+      const elsewhere = ListingTarget.cases.Folder.make({
+        location: { remoteId, bucket, prefix: FolderPrefix.make("other/") }
+      })
+      yield* listing.open({ target: elsewhere, arrangement: byName })
+      yield* seed("c")
+      const watched = yield* watch(yield* open)
+      yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+      yield* Deferred.succeed(hold, undefined)
+      expect((yield* Fiber.join(late)).rowCount).toBe(2)
+      yield* Fiber.interrupt(watched.fiber)
+      const copy = Array.from(kept.listing).filter(([name]) => name.includes('"a/"'))
+      expect(copy.map(([, { row }]) => row.length)).toEqual([2])
+    }).pipe(Effect.provide(run))
+  }).pipe(Effect.provide(world))
 )

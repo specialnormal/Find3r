@@ -869,8 +869,7 @@ fn the_buckets_of_an_earlier_setting_are_not_shown(cx: &mut TestAppContext) {
     stage.until("the failure", |finder| finder.pane().fault.is_some());
     stage.steer("Recall", Value::Null);
     stage.finder.update(stage.cx, |finder, cx| {
-        finder.renew_bucket(CLOUD, cx);
-        finder.load_bucket(CLOUD, cx);
+        finder.renew(CLOUD, cx);
     });
     stage.steer("Flush", Value::Null);
     stage.until("the failure again", |finder| finder.pane().fault.is_some());
@@ -888,12 +887,28 @@ fn buckets_on_screen_go_when_their_remote_is_saved(cx: &mut TestAppContext) {
     assert_eq!(stage.name(), ["another-key"]);
     stage.steer("Recall", Value::Null);
     stage.finder.update(stage.cx, |finder, cx| {
-        finder.renew_bucket(CLOUD, cx);
-        finder.load_bucket(CLOUD, cx);
+        finder.renew(CLOUD, cx);
     });
     stage.until("the failure again", |finder| finder.pane().fault.is_some());
     assert_eq!(stage.name(), Vec::<String>::new());
     assert_eq!(stage.read(|finder| finder.pane().listing.count()), 0);
+}
+
+#[gpui::test]
+fn an_open_folder_is_read_anew_when_its_remote_is_saved(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.go_huge();
+    let old = stage.read(|finder| finder.pane().listing_id().map(str::to_owned));
+    assert!(old.is_some());
+    stage.finder.update(stage.cx, |finder, cx| {
+        let id = finder.place().unwrap().remote.clone();
+        finder.renew(&id, cx);
+        assert_eq!(finder.pane().listing.count(), 0);
+    });
+    stage.until("another listing", |finder| {
+        let now = finder.pane().listing_id();
+        now.is_some() && now != old.as_deref() && finder.pane().listing.count() > 0
+    });
 }
 
 #[gpui::test]

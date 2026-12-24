@@ -520,20 +520,14 @@ impl Finder {
         );
     }
 
-    /// Forgets the buckets of a remote that has other settings now.
-    pub fn renew_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Forgets what a remote showed under its earlier settings, and opens the place again if it is there.
+    pub fn renew(&mut self, id: &str, cx: &mut Context<Self>) {
         self.catalog.remove(id);
         *self.edition.entry(id.into()).or_default() += 1;
-        let place = Place::remote(id);
-        if self.place() == Some(&place) {
-            self.forget(cx);
+        if self.place().is_some_and(|place| place.remote == id) {
+            self.leave(cx);
+            self.load(cx);
         }
-        for pane in &mut self.pane {
-            if pane.place.as_ref() == Some(&place) {
-                pane.listing.announce(pane.listing.revision() + 1, 0);
-            }
-        }
-        self.show_bucket(cx);
     }
     pub fn load_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
         let edition = self.edition.get(id).copied();
@@ -899,7 +893,7 @@ impl Finder {
         let top = self.top(at);
         let same = self.pane[at].listing.revision() == next.revision;
         let above = same.then(|| self.layout(at).top(top));
-        if self.renew(at, next.revision, next.row_count, cx) {
+        if self.renumber(at, next.revision, next.row_count, cx) {
             self.pane[at].meta = Some(next);
             if let Some(above) = above {
                 let moved = self.layout(at).top(top) - above;
@@ -922,7 +916,7 @@ impl Finder {
     }
 
     /// The only way an open listing gets a new revision. What was selected must be shown to be in it.
-    fn renew(&mut self, at: usize, revision: u64, count: usize, cx: &mut Context<Self>) -> bool {
+    fn renumber(&mut self, at: usize, revision: u64, count: usize, cx: &mut Context<Self>) -> bool {
         let active = at == self.active;
         let top = self.top(at);
         let pane = &mut self.pane[at];
@@ -1003,7 +997,7 @@ impl Finder {
             return false;
         }
         if let Some((current, at)) = error["current"].as_u64().zip(self.pane_of(id)) {
-            self.renew(at, current, self.pane[at].listing.count(), cx);
+            self.renumber(at, current, self.pane[at].listing.count(), cx);
         }
         true
     }

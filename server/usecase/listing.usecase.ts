@@ -140,8 +140,8 @@ interface Change {
   pending: number
   /** When one of them last began or ended. */
   turn: number
-  /** Owners whose copy is known to be gone. A new set replaces it when one is kept, so that no late drop hides that. */
-  gone: Set<CacheOwner["scope"]>
+  /** The owner whose copy is known to be gone. Replaced when one is kept, so that no late drop hides that. */
+  gone: { scope?: CacheOwner["scope"] }
 }
 /** Folders whose changes are remembered one by one. */
 const remembered = 10_000
@@ -598,27 +598,24 @@ const make = Effect.fnUntraced(function* (cache: number) {
   const isShown = ({ load, loaded, stale, target }: Source) =>
     loaded && !stale && (!load.seen || isCurrent(target.location, load))
   /**
-   * Every owner that a remote had since the start, by scope. A job goes on with the credential it began with, and changes
-   * the folders of the present one as well.
+   * Whose copies there may be. Those of an earlier credential were wiped with it. A job may go on with one, but what it
+   * changes are the folders of the present credential.
    */
-  const known = new Map<RemoteId, Map<CacheOwner["scope"], CacheOwner>>()
-  const meet = (owner: CacheOwner) => {
-    const all = known.get(owner.remoteId) ?? new Map<CacheOwner["scope"], CacheOwner>()
-    known.set(owner.remoteId, all.set(owner.scope, owner))
-  }
+  const known = new Map<RemoteId, CacheOwner>()
 
   /** Keeps a copy of a folder for the next start, once it is read as far as anybody gets without asking for more. */
   const keep = (source: Source) =>
     Effect.suspend(() => {
-      const { limit, load, owner, stale, target } = source
+      const { limit, load, name, owner, stale, target } = source
       const { entry, epoch, read } = load
       const complete = isComplete(source, load)
       const isRead = limit === ListingLimit.PAUSE && (complete || read >= limit)
       if (target._tag !== "Folder" || stale || load.seen || !isRead) return Effect.void
-      if (!isCurrent(target.location, load)) return Effect.void
+      // Somebody else may have read the folder anew since this was evicted.
+      if (held.get(name) !== source || !isCurrent(target.location, load)) return Effect.void
       const { bucket, prefix } = target.location
       const change = changed.get(nameOf(target.location))
-      if (change) change.gone = new Set()
+      if (change) change.gone = {}
       return kept.listing.save(owner, [bucket, prefix], { seen: epoch, read, row: entry.slice() })
     })
 
@@ -629,7 +626,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
     const { bucket, prefix } = target.location
     const asked = { turn }
     const change = changed.get(nameOf(target.location))
-    if (change?.gone.has(owner.scope) || !isCurrent(target.location, asked)) return false
+    if ((change && change.gone.scope === owner.scope) || !isCurrent(target.location, asked)) return false
     const copy = yield* kept.listing.read(owner, [bucket, prefix])
     if (Option.isNone(copy)) return false
     const { read, row, seen } = copy.value
@@ -665,18 +662,18 @@ const make = Effect.fnUntraced(function* (cache: number) {
           .map((one) => `${one}/`)
           .join("")
       )
-      const own = Array.from(known.get(remoteId)?.values() ?? [])
+      const owner = known.get(remoteId)
       // All are noted before the first drop yields.
       const due = above.flatMap((prefix) => {
         const name = nameOf({ bucket, prefix, remoteId })
-        const change = changed.get(name) ?? { pending: 0, turn, gone: new Set() }
+        const change = changed.get(name) ?? { pending: 0, turn, gone: {} }
         changed.delete(name)
         changed.set(name, change)
         change.pending += pending
         change.turn = turn
         const { gone } = change
         // A job may change a folder many thousand times, and only the first one finds a copy.
-        return own.filter(({ scope }) => !gone.has(scope)).map((owner) => ({ gone, owner, prefix }))
+        return owner && gone.scope !== owner.scope ? [{ gone, owner, prefix }] : []
       })
       for (const [name, change] of changed) {
         if (changed.size <= remembered) break
@@ -689,7 +686,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
         ({ gone, owner, prefix }) =>
           Effect.andThen(
             kept.listing.drop(owner, [bucket, prefix]),
-            Effect.sync(() => gone.add(owner.scope))
+            Effect.sync(() => (gone.scope = owner.scope))
           ),
         { discard: true }
       )
@@ -723,8 +720,15 @@ const make = Effect.fnUntraced(function* (cache: number) {
     source.dirty = source.stale
     source.next = load
     append(source, load, page)
-    const long = Option.isSome(load.cursor) && source.watching > 0 && shown > load.entry.length
+    // A copy that nobody may be shown any more does not stay until the end of a long reload.
+    const long =
+      Option.isSome(load.cursor) &&
+      source.watching > 0 &&
+      shown > load.entry.length &&
+      isShown({ ...source, stale: false })
     if (!long) yield* settle(source)
+    // The loader may rest after a failure, and there may be more pages.
+    source.wake.openUnsafe()
     yield* source.signal.bump
   })
 
@@ -881,7 +885,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       const { bucket, remoteId } = target.location
       const { endpoint, scope: own } = yield* remote.connect(remoteId)
       const owner: CacheOwner = { remoteId, endpoint, ...(own === undefined ? {} : { scope: own }) }
-      meet(owner)
+      known.set(remoteId, owner)
       // What another credential saw is not for this one.
       for (const [name, source] of held) {
         if (source.owner.remoteId === remoteId && source.owner.scope !== own) yield* end(name, source)
@@ -1131,7 +1135,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       const { remoteId } = owner
       return Effect.acquireUseRelease(
         Effect.suspend(() => {
-          meet(owner)
+          if (!known.has(remoteId)) known.set(remoteId, owner)
           return note(remoteId, place, 1)
         }),
         () => request,

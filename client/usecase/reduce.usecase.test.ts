@@ -23,6 +23,7 @@ import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { ListingPhase, SortField } from "@/shared/config/listing.config"
+import { RemoteState } from "@/shared/config/remote.config"
 import { FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ManifestId, Revision, type Arrangement, type Listing } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
@@ -264,6 +265,25 @@ test("answers that arrive late", (it) => {
       expect(race.freed.size).toBe(1)
       expect(race.order).toContain("find3r/Notify")
       expectTruth(race)
+    })
+  )
+
+  it.effect("shows and chooses nothing of a remote's earlier settings once it is saved", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.act(Action.SELECT_ALL)
+      yield* race.settle
+      const old = ActivePane(race.model)
+      if (!old?.listing) throw new Error("not open")
+      yield* race.send(
+        M.SavedRemote({ remote: { state: RemoteState.BROKEN, id: old.target.location.remoteId, detail: "" } })
+      )
+      expect(ActivePane(race.model)).toMatchObject({ listing: null, page: [], target: old.target })
+      expect(ChoiceCount(race.model.choice)).toBe(0)
+      yield* race.settle
+      const now = ActivePane(race.model)?.listing
+      expect(now?.rowCount).toBe(count)
+      expect(now?.listingId).not.toBe(old.listing.listingId)
     })
   )
 

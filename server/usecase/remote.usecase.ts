@@ -163,6 +163,45 @@ export const RemoteUsecaseLayer = Layer.effect(
         Effect.map((all) => ({ bucket: all, pinned: false }))
       )
 
+    /** Answers for the setting that the remote has when it answers. Another window may save it meanwhile. */
+    const steady = <A, E>(
+      name: string,
+      read: (connection: Connection, pinned: ReadonlyArray<BucketName>) => Effect.Effect<A, E>
+    ) => {
+      type Answer = (remoteId: RemoteId) => Effect.Effect<A, E | Effect.Error<ReturnType<typeof remote.connect>>>
+      const answer: Answer = Effect.fn(name)(function* (remoteId) {
+        const connection = yield* remote.connect(remoteId)
+        const record = yield* remote.find(remoteId)
+        const found = yield* Effect.result(read(connection, record._tag === "Ready" ? record.setting.bucket : []))
+        const { endpoint, scope } = yield* remote.connect(remoteId)
+        if (endpoint !== connection.endpoint || scope !== connection.scope) return yield* answer(remoteId)
+        return yield* Effect.fromResult(found)
+      })
+      return answer
+    }
+
+    const recall = steady("RemoteUsecase.recall", (connection, pinned) =>
+      Effect.gen(function* () {
+        // Pinned ones are known without the provider, and an older copy is not what the user asked to see.
+        if (pinned.length > 0) return null
+        const copy = yield* kept.bucket.read(connection, [])
+        return Option.isSome(copy) ? yield* toCatalog(copy.value.bucket) : null
+      })
+    )
+
+    const bucketOf = steady("RemoteUsecase.bucket", (connection, pinned) =>
+      Effect.gen(function* () {
+        if (pinned.length > 0) return { bucket: pinned.map((name) => ({ name, created: null })), pinned: true }
+        const found = yield* object.bucket(connection)
+        const bucket = found
+          // Garage answers in another order each time. Bucket names are ASCII, so this is their natural order.
+          .toSorted((left, right) => (left.name < right.name ? -1 : 1))
+          .map(({ createdEpoch, name }) => ({ name, epoch: Option.getOrNull(createdEpoch) }))
+        yield* kept.bucket.save(connection, [], { bucket })
+        return yield* toCatalog(bucket)
+      })
+    )
+
     // A crash may have come between the end of a remote and that of its copies.
     yield* Effect.ignore(
       Effect.flatMap(remote.list, (record) =>
@@ -220,27 +259,8 @@ export const RemoteUsecaseLayer = Layer.effect(
       probe: Effect.fn("RemoteUsecase.probe")(function* ({ bucket, remoteId }) {
         return yield* object.probe(yield* remote.connect(remoteId), bucket)
       }),
-      recall: Effect.fn("RemoteUsecase.recall")(function* ({ remoteId }) {
-        const connection = yield* remote.connect(remoteId)
-        const record = yield* remote.find(remoteId)
-        // Pinned ones are known without the provider, and an older copy is not what the user asked to see.
-        if (record._tag === "Ready" && record.setting.bucket.length > 0) return null
-        const copy = yield* kept.bucket.read(connection, [])
-        return Option.isSome(copy) ? yield* toCatalog(copy.value.bucket) : null
-      }),
-      bucket: Effect.fn("RemoteUsecase.bucket")(function* ({ remoteId }) {
-        const connection = yield* remote.connect(remoteId)
-        const record = yield* remote.find(remoteId)
-        const pinned = record._tag === "Ready" ? record.setting.bucket : []
-        if (pinned.length > 0) return { bucket: pinned.map((name) => ({ name, created: null })), pinned: true }
-        const found = yield* object.bucket(connection)
-        const bucket = found
-          // Garage answers in another order each time. Bucket names are ASCII, so this is their natural order.
-          .toSorted((left, right) => (left.name < right.name ? -1 : 1))
-          .map(({ createdEpoch, name }) => ({ name, epoch: Option.getOrNull(createdEpoch) }))
-        yield* kept.bucket.save(connection, [], { bucket })
-        return yield* toCatalog(bucket)
-      })
+      recall: ({ remoteId }) => recall(remoteId),
+      bucket: ({ remoteId }) => bucketOf(remoteId)
     })
   })
 )

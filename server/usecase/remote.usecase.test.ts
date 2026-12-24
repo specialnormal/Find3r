@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { DateTime, Effect, Layer, Option, Redacted, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Stream } from "effect"
 
 import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
 import { JobKind, JobPhase, JobState } from "@/shared/config/job.config"
@@ -135,6 +135,23 @@ it.effect("remembers the buckets it listed, for as long as the credential and th
     expect(yield* remote.recall({ remoteId: id })).toEqual(list)
     yield* remote.save({ setting, credential })
     expect(yield* remote.recall({ remoteId: id })).toBeNull()
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("answers with the buckets of the setting that a remote has by then", () =>
+  Effect.gen(function* () {
+    const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
+    const endpoint = "https://another.test"
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* s3.seed(endpoint, BucketName.make("another"), [])
+    yield* remote.save({ setting, credential })
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* s3.before("listBucket", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)))
+    const asking = yield* Effect.forkChild(remote.bucket({ remoteId: id }))
+    yield* Deferred.await(arrived)
+    yield* remote.save({ setting: { ...setting, endpoint }, credential })
+    yield* Deferred.succeed(hold, undefined)
+    expect((yield* Fiber.join(asking)).bucket).toMatchObject([{ name: "another" }])
   }).pipe(Effect.provide(layer))
 )
 
