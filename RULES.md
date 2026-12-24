@@ -403,8 +403,7 @@ folder out of a repository of somebody's settings.
 **What only saves time is in `cache.db`, and it may vanish at any moment.** It holds the rows of whole folders. Damaged, of another version or
 unwritable means empty, never an error, and nothing waits for a write. Everything in it is sealed and compressed, and the
 names of its rows are keyed hashes, so the file tells no bucket and no key. An entry belongs to the `scope` in the
-remote's document: another address or credential, or removing the remote, drops it. The rows of a remote from environment
-variables are never written to disk. It is bounded by size, and the longest unused goes first. A folder that was changed from here is forgotten
+remote's document: another address or credential, or removing the remote, drops it. It is bounded by size, and the longest unused goes first. A folder that was changed from here is forgotten
 before the change begins. Enforced by [`cache.repository.test.ts`](server/repository/cache.repository.test.ts) and
 [`remote.usecase.test.ts`](server/usecase/remote.usecase.test.ts).
 
