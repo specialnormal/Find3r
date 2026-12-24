@@ -11,7 +11,14 @@ const { DESK, IGNORE, LOCK, REMOTE, STORE, VAULT } = DataPath
 const [current, former] = ["/new", "/old"]
 
 type Disk = Map<string, Map<string, string>>
-const start = (disk: Disk, option: { readonly fixed?: ReadonlyArray<string>; readonly refuse?: boolean } = {}) =>
+const start = (
+  disk: Disk,
+  option: {
+    readonly fixed?: ReadonlyArray<string>
+    readonly held?: ReadonlyArray<string>
+    readonly refuse?: boolean
+  } = {}
+) =>
   Effect.gen(function* () {
     const upgraded: string[] = []
     const directory = yield* (yield* PlaceUsecase)
@@ -27,7 +34,7 @@ const start = (disk: Disk, option: { readonly fixed?: ReadonlyArray<string>; rea
     return { directory, upgraded }
   }).pipe(
     Effect.provide(
-      PlaceUsecaseLayer.pipe(Layer.provide(PlaceLayer), Layer.provide(PlaceMemoryFrom(disk, option.fixed)))
+      PlaceUsecaseLayer.pipe(Layer.provide(PlaceLayer), Layer.provide(PlaceMemoryFrom(disk, option.fixed, option.held)))
     )
   )
 const old = () =>
@@ -90,6 +97,14 @@ it.effect("stops an older version that started empty before the mark was there, 
     ])
     expect(yield* start(used)).toEqual({ directory: current, upgraded: [] })
     expect(used.get(former)?.get(VAULT)).toBe("{}")
+
+    // It still runs and may save a remote at any moment. The next start tries again.
+    const busy: Disk = new Map([
+      [current, moved()],
+      [former, old()]
+    ])
+    expect(yield* start(busy, { held: [former] })).toEqual({ directory: current, upgraded: [] })
+    expect(busy.get(former)?.get(VAULT)).toBe("{}")
   })
 )
 

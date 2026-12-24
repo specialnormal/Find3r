@@ -37,6 +37,17 @@ export const PlaceSuite = <E>(
       }).pipe(Effect.provide(layer))
     )
 
+    it.effect("replaces nothing while another process runs in the directory", () =>
+      Effect.gen(function* () {
+        const place = yield* Place
+        const top = yield* root
+        yield* place.leave(top, "a", "1")
+        const held = Effect.andThen(place.hold(top), RefusalOf(Effect.scoped(place.hold(top))))
+        expect(yield* Effect.scoped(held)).toMatchObject({ _tag: "PlaceError" })
+        yield* Effect.scoped(place.hold(top))
+      }).pipe(Effect.provide(layer))
+    )
+
     it.effect("moves over nothing, and says when there is nothing to move", () =>
       Effect.gen(function* () {
         const place = yield* Place

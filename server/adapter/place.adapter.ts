@@ -1,4 +1,4 @@
-import { Context, Schema, type Effect, type Option } from "effect"
+import { Context, Schema, type Effect, type Option, type Scope } from "effect"
 
 export class PlaceError extends Schema.TaggedError<PlaceError>()("PlaceError", {
   /** The system's code, such as `EXDEV`. */
@@ -17,6 +17,8 @@ export interface PlaceInterface {
   readonly put: (directory: string, name: string, content: string) => Effect.Effect<void, PlaceError>
   readonly read: (directory: string, name: string) => Effect.Effect<Option.Option<string>, PlaceError>
   /** The files in a folder of the directory. Empty when there is no such folder. */
+  /** Keeps every version of Find3r out of the directory. Fails at once when one runs there. */
+  readonly hold: (directory: string) => Effect.Effect<void, PlaceError, Scope.Scope>
   readonly list: (directory: string, folder: string) => Effect.Effect<ReadonlyArray<string>, PlaceError>
 }
 

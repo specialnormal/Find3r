@@ -397,7 +397,7 @@ that nobody can change a remote between two tries. Then everything goes into the
 back, only after that the old files go, and at last the folder is renamed. A folder that cannot be renamed, such as one on
 another disk or with a file open on Windows, is used where it is. In the old place stays a `vault.json` of version 2: an older
 Find3r takes that for a damaged record and stops, instead of starting empty. Each start puts it back if it is missing, also over the
-record of an older version that started right after the rename, unless that one has remotes of its own by now. There is no way back other than to add the remotes again. Enforced by
+record of an older version that started right after the rename, unless that one still runs or has remotes of its own by now. There is no way back other than to add the remotes again. Enforced by
 [`place.usecase.test.ts`](server/usecase/place.usecase.test.ts), [`vault.repository.test.ts`](server/repository/vault.repository.test.ts) and, with a compiled
 helper, [`helper.bun.test.ts`](cmd/helper.bun.test.ts).
 

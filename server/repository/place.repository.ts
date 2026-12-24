@@ -39,11 +39,14 @@ export const PlaceLayer = Layer.effect(
       mark: Effect.fn("PlaceRepository.mark")(function* (directory) {
         const found = yield* place.read(directory, DataPath.VAULT)
         if (Option.exists(found, IsMoved)) return
+        if (Option.isNone(found)) return yield* place.leave(directory, DataPath.VAULT, MovedText)
+        // That version may still run, and it must not save a remote that nobody would see again.
+        yield* place.hold(directory)
         if ((yield* place.list(directory, DataPath.REMOTE)).length > 0) {
           return yield* new PlaceError({ code: `An older version of Find3r keeps remotes in ${directory}` })
         }
         yield* place.put(directory, DataPath.VAULT, MovedText)
-      }),
+      }, Effect.scoped),
       hide: (directory) => place.leave(directory, DataPath.IGNORE, "*\n")
     })
   )
