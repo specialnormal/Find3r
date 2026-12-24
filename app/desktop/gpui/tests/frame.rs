@@ -335,7 +335,6 @@ fn every_recorded_reply_can_be_read() {
                     "JobReport" => read::<JobReport>(value),
                     "RemoteList" => read::<Vec<Remote>>(value),
                     "RemoteSave" => read::<Remote>(value),
-                    "RemoteTest" => read::<RemoteCheck>(value),
                     "BucketList" => read::<BucketCatalog>(value),
                     "ListingOpen" | "ListingWatch" | "ListingArrange" | "ListingMore"
                     | "ListingRefresh" => read::<Listing>(value),

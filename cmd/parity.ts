@@ -19,7 +19,12 @@ import { Remote } from "@/shared/dto/remote.dto"
 
 /** `app/parity/README.md` explains the files, and what a player of them must do. */
 export const ParityFolder = join(import.meta.dirname, "../app/parity")
-export const ParityFile = { SCENARIO: "scenario.json", LISTING: "listing.json", SECTION: "section.json" } as const
+export const ParityFile = {
+  SCENARIO: "scenario.json",
+  LISTING: "listing.json",
+  SECTION: "section.json",
+  PROVIDER: "provider.json"
+} as const
 /** A player writes its report to the first path and repeats the second in it. */
 export const ParityEnvironment = { REPORT: "FIND3R_PARITY_REPORT", RUN: "FIND3R_PARITY_RUN" } as const
 
@@ -128,7 +133,7 @@ export type Hold = ValueOf<typeof Hold>
 export const Field = {
   NAME: "name",
   FILTER: "filter",
-  ENDPOINT: "endpoint",
+  REGION: "region",
   ACCESS_KEY: "access-key",
   SECRET_KEY: "secret-key",
   PASSWORD: "password"

@@ -75,8 +75,9 @@ impl Client {
     pub fn remote_save(&self, draft: &RemoteDraft) -> Ask<Remote> {
         self.ask("RemoteSave", json!(draft))
     }
-    pub fn remote_test(&self, draft: &RemoteDraft) -> Ask<RemoteCheck> {
-        self.ask("RemoteTest", json!(draft))
+    /// Asks the provider first, and saves only what it accepts.
+    pub fn remote_connect(&self, draft: &RemoteDraft) -> Ask<Remote> {
+        self.ask("RemoteConnect", json!(draft))
     }
     pub fn remote_remove(&self, id: &str) -> Ask<Done> {
         self.ask("RemoteRemove", json!({"remoteId":id}))

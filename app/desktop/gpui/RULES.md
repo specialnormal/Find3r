@@ -150,8 +150,11 @@ A conflict's tick and answer belong to one question of one job (`Board`). The sa
 target changed meanwhile, is a new question: unticked, and shown even if the panel was closed. Only the question's id
 tells them apart, since the new file may have the same size and time.
 
-**Secret.** Save empties the form's secret fields as soon as the request is sent, whatever the answer. Test keeps them
-in the open form so the user can save next; closing the form drops them.
+**Remote form.** One button asks the provider and saves what it accepts. The secret stays in its field until then, so a
+refusal does not cost it; saving or closing the form drops the fields with their undo history, and closing also takes
+back a question that is still open. "Save Anyway" shows only when the provider was the problem. What a provider asks for,
+and every word about it, is `app/parity/provider.json`, which `state/preset.rs` reads; `Draft::tidy` and the web's
+`TidyForm` pass the same vectors.
 
 **Untrusted name and content.** An image is refused by its header, also in Quick Look. Only the types in
 `look::safe_to_open` open in another app, because a preview copy has no quarantine flag on a Mac, and on Windows its mark

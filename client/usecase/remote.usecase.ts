@@ -1,10 +1,12 @@
 import { Effect, Redacted, Schema } from "effect"
 import { Command, Component, UiSchema } from "effect/ui"
 
-import { BucketCopyQuery, BucketQuery, SaveRemote, TestRemote } from "@/client/repository/remote.repository"
+import { BucketCopyQuery, BucketQuery, ConnectRemote, SaveRemote } from "@/client/repository/remote.repository"
 import { IsLoopback } from "@/shared/config/host.config"
 import {
   Addressing,
+  Ask,
+  ConnectAdvice,
   Provider,
   ProviderPreset,
   RemoteLimit,
@@ -14,18 +16,11 @@ import {
 import type { ValueOf } from "@/shared/config/value.config"
 import { BucketName } from "@/shared/dto/key.dto"
 import { Location } from "@/shared/dto/object.dto"
-import {
-  Credential,
-  Endpoint,
-  Remote,
-  RemoteCheck,
-  type RemoteDraft,
-  RemoteId,
-  RemoteSetting
-} from "@/shared/dto/remote.dto"
+import { Credential, Endpoint, Remote, type RemoteDraft, RemoteId, RemoteSetting } from "@/shared/dto/remote.dto"
 
+import { EndpointOf, TidyForm } from "./address.usecase"
 import { Carry } from "./carry.usecase"
-import { FailureText } from "./failure.usecase"
+import { FailureText, type FinderFailure } from "./failure.usecase"
 
 const Secret = Schema.Redacted(Schema.String)
 const blank = Redacted.make("")
@@ -58,13 +53,9 @@ export interface RemoteForm extends Schema.Schema.Type<typeof RemoteForm> {}
 
 export type RemoteProblem = Partial<Record<keyof RemoteForm, string>>
 
-/** The preset's address in this region. Braces that are left are for the user to fill in. */
-const endpointOf = (provider: Provider, region: string) =>
-  ProviderPreset[provider].endpoint.replace("{region}", region.trim())
-
 const preset = (provider: Provider): Pick<RemoteForm, "addressing" | "endpoint" | "provider" | "region"> => {
   const { addressing, region } = ProviderPreset[provider]
-  return { provider, addressing, region, endpoint: endpointOf(provider, region) }
+  return { provider, addressing, region, endpoint: EndpointOf(provider, region) }
 }
 
 export const FormOf = (remote: Remote | null): RemoteForm => {
@@ -76,18 +67,33 @@ export const FormOf = (remote: Remote | null): RemoteForm => {
 
 /** Fills in the preset's defaults, but never writes over an address the user has typed. */
 export const ChooseProvider = (form: RemoteForm, provider: Provider): RemoteForm => {
-  const untouched = form.endpoint === "" || form.endpoint === endpointOf(form.provider, form.region)
+  const untouched = form.endpoint === "" || form.endpoint === EndpointOf(form.provider, form.region)
   return { ...form, provider, ...(untouched ? preset(provider) : {}) }
 }
 
 /** The preset's address has the region in it, so it follows. One that the user has typed stays. */
 export const ChangeText = (form: RemoteForm, field: ValueOf<typeof TextField>, value: string): RemoteForm => {
-  const follows = field === TextField.REGION && form.endpoint === endpointOf(form.provider, form.region)
-  return { ...form, ...(follows ? { endpoint: endpointOf(form.provider, value) } : {}), [field]: value }
+  const follows = field === TextField.REGION && form.endpoint === EndpointOf(form.provider, form.region)
+  return { ...form, ...(follows ? { endpoint: EndpointOf(form.provider, value) } : {}), [field]: value }
 }
 
 const nameOf = (text: string) => text.split(/[\s,]+/).filter((one) => one !== "")
-const filled = (secret: Redacted.Redacted<string>) => Redacted.value(secret) !== ""
+const trimmed = (secret: Redacted.Redacted<string>) => Redacted.make(Redacted.value(secret).trim())
+const filled = (secret: Redacted.Redacted<string>) => Redacted.value(trimmed(secret)) !== ""
+
+/** Whether something that is not asked for differs from what the provider needs, so that it has to be seen. */
+export const HasOwn = ({ addressing, endpoint, provider, region, sessionToken }: RemoteForm): boolean => {
+  const { addressing: usual, ask, region: common } = ProviderPreset[provider]
+  const isAsked = (one: Ask) => ask.some((each) => each === one)
+  return (
+    addressing !== usual ||
+    filled(sessionToken) ||
+    (!isAsked(Ask.ENDPOINT) && endpoint !== EndpointOf(provider, region)) ||
+    (!isAsked(Ask.REGION) &&
+      region !== common &&
+      region !== TidyForm({ provider, endpoint, region, name: "", bucket: "" }).region)
+  )
+}
 
 /** Whether the stored secret no longer fits, so it has to be typed again. */
 export const NeedSecret = (form: RemoteForm, remote: Remote | null): boolean => {
@@ -133,7 +139,10 @@ export const DraftOf = (id: RemoteId, form: RemoteForm): RemoteDraft => {
     bucket: nameOf(form.bucket).map((name) => BucketName.make(name))
   })
   if (!filled(form.accessKeyId)) return { setting }
-  const { accessKeyId, secretAccessKey, sessionToken } = form
+  // White space around it comes from copying, and none belongs to a key.
+  const accessKeyId = trimmed(form.accessKeyId)
+  const secretAccessKey = trimmed(form.secretAccessKey)
+  const sessionToken = trimmed(form.sessionToken)
   return {
     setting,
     credential: Credential.make({ accessKeyId, secretAccessKey, ...(filled(sessionToken) ? { sessionToken } : {}) })
@@ -141,22 +150,17 @@ export const DraftOf = (id: RemoteId, form: RemoteForm): RemoteDraft => {
 }
 
 export const WarningOf = {
-  [RemoteWarning.PLAIN_HTTP]: "Files travel unencrypted, because this address uses plain HTTP.",
-  [RemoteWarning.BUCKET_LIST_DENIED]: "This key may not list buckets. Add their names under Buckets."
+  [RemoteWarning.PLAIN_HTTP]: "Files travel unencrypted, because this address uses plain HTTP."
 } as const satisfies Record<RemoteWarning, string>
 
-export const CheckText = ({ bucketCount, region, warning }: RemoteCheck): string =>
-  [
-    bucketCount === null
-      ? "Connected."
-      : `Connected. ${bucketCount === 1 ? "1 bucket" : `${bucketCount} buckets`} found.`,
-    region === null ? "" : `The provider says the region is ${region}.`,
-    ...warning.map((one) => WarningOf[one])
-  ]
-    .filter((text) => text !== "")
-    .join(" ")
-
-const Busy = { TEST: "test", SAVE: "save" } as const
+/** What went wrong, for whoever still has the form open. */
+export const ConnectText = (failure: FinderFailure, { endpoint, provider }: RemoteForm): string => {
+  if (failure._tag !== "ProviderError") return FailureText(failure)
+  const advice = Object.entries(ConnectAdvice).find(([reason]) => reason === failure.reason)?.[1].web
+  if (advice === undefined) return FailureText(failure)
+  const host = URL.canParse(endpoint) ? new URL(endpoint).hostname : endpoint
+  return advice.replace("{provider}", ProviderPreset[provider].called).replace("{host}", host)
+}
 
 export const RemoteFormMessage = UiSchema.TaggedEnum({
   Identified: { id: RemoteId },
@@ -164,11 +168,13 @@ export const RemoteFormMessage = UiSchema.TaggedEnum({
   ChoseAddressing: { addressing: Schema.Enum(Addressing) },
   ChangedText: { field: Schema.Enum(TextField), value: Schema.String },
   ChangedSecret: { field: Schema.Enum(SecretField), value: Secret },
-  RequestedTest: {},
+  ToggledAdvanced: {},
+  /** Saves what the provider has accepted. */
   RequestedSave: {},
-  Tested: { check: RemoteCheck },
+  /** Saves although the provider could not be asked, as with a VPN that is off. */
+  RequestedAnyway: {},
   Saved: { remote: Remote },
-  Failed: { text: Schema.String },
+  Failed: { text: Schema.String, anyway: Schema.Boolean },
   Expired: {}
 })
 
@@ -187,9 +193,11 @@ const RemoteFormDef = Component.define({
     form: RemoteForm,
     /** Problems show only after the first attempt. */
     tried: Schema.Boolean,
-    busy: Schema.NullOr(Schema.Enum(Busy)),
+    busy: Schema.Boolean,
     problem: Schema.NullOr(Schema.String),
-    check: Schema.NullOr(Schema.String)
+    /** The provider was the problem, so it may still be saved. */
+    anyway: Schema.Boolean,
+    advanced: Schema.Boolean
   }),
   message: RemoteFormMessage,
   events: RemoteFormEvent,
@@ -197,29 +205,22 @@ const RemoteFormDef = Component.define({
 })
 
 const submit = RemoteFormDef.update(($, message) => {
-  const { busy, form, id } = $.model
-  if (busy !== null || id === null) return $.model
-  if (Object.keys(CheckForm(form, $.props.remote)).length > 0) {
-    return $.evolve({ tried: true, problem: null, check: null })
-  }
+  const { busy, id } = $.model
+  if (busy || id === null) return $.model
+  const { remote } = $.props
+  const form = TidyForm($.model.form, remote?.state === RemoteState.READY ? remote.setting.endpoint : null)
+  const next = $.evolve({ tried: true, problem: null, anyway: false, form: () => form })
+  if (Object.keys(CheckForm(form, remote)).length > 0) return next
   const draft = DraftOf(id, form)
-  const onFailure = (failure: Parameters<typeof FailureText>[0]) =>
+  const onSuccess = (saved: Remote) => RemoteFormMessage.Saved({ remote: saved })
+  const onFailure = (failure: FinderFailure) =>
     failure._tag === "SessionExpired"
       ? RemoteFormMessage.Expired()
-      : RemoteFormMessage.Failed({ text: FailureText(failure) })
-  const next = $.evolve({
-    tried: true,
-    problem: null,
-    check: null,
-    busy: message._tag === "RequestedTest" ? Busy.TEST : Busy.SAVE
-  })
-  return message._tag === "RequestedTest"
-    ? next.run(
-        Command.match(TestRemote.make(draft), { onSuccess: (check) => RemoteFormMessage.Tested({ check }), onFailure })
-      )
-    : next.run(
-        Command.match(SaveRemote.make(draft), { onSuccess: (remote) => RemoteFormMessage.Saved({ remote }), onFailure })
-      )
+      : RemoteFormMessage.Failed({ text: ConnectText(failure, form), anyway: failure._tag === "ProviderError" })
+  const asked = next.evolve({ busy: true })
+  return message._tag === "RequestedAnyway"
+    ? asked.run(Command.match(SaveRemote.make(draft), { onSuccess, onFailure }))
+    : asked.run(Command.match(ConnectRemote.make(draft), { onSuccess, onFailure }))
 })
 
 /** Adding and editing a remote. The secret goes one way: it is typed, sent and forgotten, never shown again. */
@@ -230,28 +231,29 @@ export const RemoteFormLogic = RemoteFormDef.logic({
       id: remote?.id ?? null,
       form: FormOf(remote),
       tried: false,
-      busy: null,
+      busy: false,
       problem: null,
-      check: null
+      anyway: false,
+      advanced: false
     })
     return remote ? start : start.run(IdentifyRemote.make())
   },
   update: {
     Identified: ($, { id }) => $.evolve({ id }),
-    ChoseProvider: ($, { provider }) => $.evolve({ form: (form) => ChooseProvider(form, provider), check: null }),
-    ChoseAddressing: ($, { addressing }) => $.evolve({ form: (form) => ({ ...form, addressing }), check: null }),
-    ChangedText: ($, { field, value }) => $.evolve({ form: (form) => ChangeText(form, field, value), check: null }),
-    ChangedSecret: ($, { field, value }) => $.evolve({ form: (form) => ({ ...form, [field]: value }), check: null }),
-    RequestedTest: submit,
+    ChoseProvider: ($, { provider }) => $.evolve({ form: (form) => ChooseProvider(form, provider), anyway: false }),
+    ChoseAddressing: ($, { addressing }) => $.evolve({ form: (form) => ({ ...form, addressing }), anyway: false }),
+    ChangedText: ($, { field, value }) => $.evolve({ form: (form) => ChangeText(form, field, value), anyway: false }),
+    ChangedSecret: ($, { field, value }) => $.evolve({ form: (form) => ({ ...form, [field]: value }), anyway: false }),
+    ToggledAdvanced: ($) => $.evolve({ advanced: (open) => !open }),
     RequestedSave: submit,
-    Tested: ($, { check }) => $.evolve({ busy: null, check: CheckText(check) }),
+    RequestedAnyway: submit,
     Saved: ($, { remote }) =>
       $.evolve({
-        busy: null,
+        busy: false,
         form: (form) => ({ ...form, accessKeyId: blank, secretAccessKey: blank, sessionToken: blank })
       }).emit(RemoteFormEvent.Saved({ remote })),
-    Failed: ($, { text }) => $.evolve({ busy: null, problem: text }),
-    Expired: ($) => $.evolve({ busy: null }).emit(RemoteFormEvent.Expired())
+    Failed: ($, { anyway, text }) => $.evolve({ busy: false, problem: text, anyway }),
+    Expired: ($) => $.evolve({ busy: false }).emit(RemoteFormEvent.Expired())
   }
 })
 

@@ -7,13 +7,15 @@ use find3r_gpui::{
         ConflictChoice, JobRequest, JobSource, JobState, ListingPhase, Location, PathRequest,
         Picked, Row, SortField, SortOrder, ViewMode,
     },
-    finder::Finder,
-    state::{listing::Row as _, place::Place},
-    view::{look::Scene, sheet::Sheet},
+    finder::{Catalog, Finder},
+    host::Host,
+    state::{draft::Draft, listing::Row as _, place::Place},
+    view::{form::Outcome, look::Scene, sheet::Sheet},
+    window,
 };
 use gpui::{TestAppContext, px, size};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[gpui::test]
 fn walks_in_and_out_of_folders_with_the_keyboard(cx: &mut TestAppContext) {
@@ -407,50 +409,156 @@ fn a_dead_helper_is_announced_and_restart_brings_the_place_back(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
-fn saving_a_remote_clears_the_secret_and_a_refusal_keeps_the_form(cx: &mut TestAppContext) {
-    let mut stage = Stage::open(cx);
-    stage.cx.dispatch_action(action::NewRemote);
-    assert!(stage.read(|finder| finder.form.is_some()));
-    let submit = |stage: &mut Stage, save: bool| {
-        let finder = stage.finder.clone();
-        stage
-            .cx
-            .update(|window, cx| finder.update(cx, |finder, cx| finder.submit(save, window, cx)));
-    };
-    submit(&mut stage, true);
-    assert!(
-        stage.read(|finder| finder.form.is_some()),
-        "an empty form is refused here"
-    );
-
+/// Types into the open form.
+fn fill(stage: &mut Stage, value: &[(&str, &str)]) {
     let finder = stage.finder.clone();
     stage.cx.update(|window, cx| {
         finder.update(cx, |finder, cx| {
             let form = finder.form.as_ref().unwrap();
-            for (field, value) in [
-                (&form.name, "Office"),
-                (&form.endpoint, "http://localhost:9000"),
-                (&form.access, "AK"),
-                (&form.secret, "SK"),
-            ] {
-                field.update(cx, |field, cx| field.set_value(value, window, cx));
+            for (name, value) in value {
+                let field = match *name {
+                    "name" => &form.name,
+                    "endpoint" => &form.endpoint,
+                    "region" => &form.region,
+                    "bucket" => &form.bucket,
+                    "access" => &form.access,
+                    _ => &form.secret,
+                };
+                field.update(cx, |field, cx| {
+                    field.set_value(value.to_string(), window, cx)
+                });
             }
         })
     });
-    submit(&mut stage, true);
-    let left = stage.finder.read_with(stage.cx, |finder, cx| {
-        finder.form.as_ref().map(|form| form.draft(cx).secret)
+}
+fn typed(stage: &mut Stage) -> Option<Draft> {
+    let finder = stage.finder.clone();
+    finder.read_with(stage.cx, |finder, cx| {
+        finder.form.as_ref().map(|form| form.draft(cx))
+    })
+}
+fn refused(finder: &Finder) -> Option<(&str, bool)> {
+    match &finder.form.as_ref()?.outcome {
+        Outcome::Refused { why, anyway } => Some((why, *anyway)),
+        Outcome::Editing | Outcome::Waiting(_) => None,
+    }
+}
+
+#[gpui::test]
+fn a_remote_is_saved_once_the_provider_agrees_and_a_refusal_costs_nothing(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.cx.dispatch_action(action::NewRemote);
+    stage.press("save");
+    assert!(
+        stage.read(|finder| refused(finder).is_some_and(|(_, anyway)| !anyway)),
+        "a form without a key is refused here"
+    );
+    assert!(!stage.has("anyway"));
+
+    let key = [("access", " AK "), ("secret", "SK\n")];
+    fill(&mut stage, &[("name", "refuse")]);
+    fill(&mut stage, &key);
+    stage.press("save");
+    stage.until("the refusal", |finder| {
+        refused(finder).is_some_and(|(_, anyway)| anyway)
     });
-    assert_eq!(left.as_deref(), Some(""), "cleared as soon as it is sent");
+    assert_eq!(
+        stage.read(|finder| refused(finder).map(|(why, _)| why.to_owned())),
+        Some("Amazon S3 did not accept this key. Copy both parts again.".into())
+    );
+    let kept = typed(&mut stage).unwrap();
+    assert!(!kept.secret.is_empty(), "it need not be pasted again");
+
+    assert!(stage.has("anyway"));
+    stage.press("anyway");
     stage.until("the new remote", |finder| {
-        finder.form.is_none() && finder.remote.iter().any(|remote| remote.name() == "Office")
+        finder.form.is_none() && finder.remote.iter().any(|remote| remote.name() == "refuse")
     });
     stage.key("secondary-f");
     assert!(
         stage.read(|finder| finder.filtering),
         "the window has the keyboard back"
     );
+}
+
+#[gpui::test]
+fn an_address_is_understood_as_it_was_pasted(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.cx.dispatch_action(action::NewRemote);
+    let finder = stage.finder.clone();
+    stage.cx.update(|window, cx| {
+        finder.update(cx, |finder, cx| {
+            finder.form.as_mut().unwrap().choose(1, window, cx)
+        })
+    });
+    let account = "0123456789abcdef0123456789abcdef";
+    let host = format!("https://{account}.r2.cloudflarestorage.com");
+    fill(&mut stage, &[("endpoint", &format!("{host}/photo"))]);
+    stage.press("save");
+    let read = typed(&mut stage).unwrap();
+    assert_eq!(
+        (read.endpoint, read.bucket, read.name),
+        (host, "photo".into(), "Cloudflare R2".into()),
+        "and shown, so that it can be corrected"
+    );
+}
+
+#[gpui::test]
+fn closing_the_form_takes_the_question_back(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.cx.dispatch_action(action::NewRemote);
+    fill(
+        &mut stage,
+        &[("name", "wait"), ("access", "AK"), ("secret", "SK")],
+    );
+    stage.press("save");
+    assert!(stage.has("save off") && !stage.has("save"));
+    stage.press("cancel");
+    assert!(stage.read(|finder| finder.form.is_none()));
+    let end = Instant::now() + Duration::from_secs(10);
+    while stage.steer("Interrupted", Value::Null) != 1 {
+        assert!(Instant::now() < end, "the helper is told");
+    }
+    stage.cx.dispatch_action(action::NewRemote);
+    stage.press("save");
+    assert!(
+        stage.read(|finder| refused(finder).is_some()),
+        "the next form is not the one that waits"
+    );
+}
+
+#[gpui::test]
+fn the_form_can_be_sent_from_the_smallest_window(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    let small = window::smallest(Host::OWN);
+    stage.cx.simulate_resize(small);
+    stage.cx.dispatch_action(action::NewRemote);
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.form.as_mut().unwrap().advanced = true;
+        cx.notify();
+    });
+    let name = ["save", "cancel"].map(str::to_owned);
+    for (name, seen) in name.iter().zip(stage.seen(&name)) {
+        let bottom = seen.unwrap().bottom();
+        assert!(bottom <= small.height, "{name} ends at {bottom:?}");
+    }
+}
+
+#[gpui::test]
+fn a_key_for_certain_buckets_leads_to_their_names(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.steer("Deny", Value::Null);
+    stage.cx.dispatch_action(action::NewRemote);
+    fill(
+        &mut stage,
+        &[("name", "Office"), ("access", "AK"), ("secret", "SK")],
+    );
+    stage.press("save");
+    stage.until("its buckets are refused", |finder| {
+        (finder.catalog.values()).any(|one| matches!(one, Catalog::Denied))
+    });
+    stage.press("name-bucket-Office");
+    assert_eq!(typed(&mut stage).unwrap().name, "Office");
 }
 
 #[gpui::test]
@@ -483,11 +591,10 @@ fn a_preset_is_ready_to_use_and_its_address_follows_the_region(cx: &mut TestAppC
         let draft = finder.read_with(stage.cx, |finder, cx| {
             finder.form.as_ref().unwrap().draft(cx)
         });
-        let ready = draft.check(None).map(|draft| draft.setting.endpoint);
-        (ready, draft.region)
+        (draft.endpoint, draft.region)
     };
     let own = [("name", "Photos"), ("access", "AK"), ("secret", "SK")];
-    let wanted = |endpoint: &str, region: &str| (Ok(endpoint.to_owned()), region.to_owned());
+    let wanted = |endpoint: &str, region: &str| (endpoint.to_owned(), region.to_owned());
     assert_eq!(
         act(None, &own),
         wanted("https://s3.us-east-1.amazonaws.com", "us-east-1")
@@ -498,18 +605,12 @@ fn a_preset_is_ready_to_use_and_its_address_follows_the_region(cx: &mut TestAppC
     );
     assert_eq!(
         act(Some(2), &[]),
-        wanted("https://s3.us-west-004.backblazeb2.com", "us-west-004")
-    );
-    assert_eq!(
-        act(None, &[("region", "eu-central-003")]),
-        wanted(
-            "https://s3.eu-central-003.backblazeb2.com",
-            "eu-central-003"
-        )
+        (String::new(), "us-west-004".into()),
+        "only the user knows the address"
     );
     assert_eq!(
         act(None, &[("endpoint", "https://s3.example.com")]),
-        wanted("https://s3.example.com", "eu-central-003")
+        wanted("https://s3.example.com", "us-west-004")
     );
     assert_eq!(
         act(Some(3), &[("region", "eu-west-1")]),

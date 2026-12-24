@@ -40,7 +40,7 @@ import {
 import { Count } from "./number.dto"
 import { Location, ObjectDetail, ObjectRef } from "./object.dto"
 import { Preview, PreviewFile, PreviewRequest } from "./preview.dto"
-import { BucketCatalog, Guard, Remote, RemoteCheck, RemoteDraft, RemoteId } from "./remote.dto"
+import { BucketCatalog, Guard, Remote, RemoteDraft, RemoteId } from "./remote.dto"
 import { AppStatus } from "./status.dto"
 import { UploadId, UploadRequest, UploadTicket } from "./upload.dto"
 
@@ -80,10 +80,14 @@ export const FinderRpc = RpcGroup.make(
     success: Remote,
     error: Schema.Union([RemoteInvalid, StateError])
   }),
-  /** Tries a draft without saving it. Read-only: it never writes to the provider or to disk. */
-  Rpc.make("RemoteTest", {
+  /**
+   * Checks with the provider that this draft can be used, and only then saves it like `RemoteSave`. Asks for the bucket
+   * list, or for one object of the first named bucket. Reads only. A failure saves nothing, and `bucket` means that the
+   * names are missing or wrong. A draft with the same address, credential and buckets as before is not checked.
+   */
+  Rpc.make("RemoteConnect", {
     payload: RemoteDraft,
-    success: RemoteCheck,
+    success: Remote,
     error: Schema.Union([RemoteInvalid, ProviderError, StateError])
   }),
   /** Deletes the remote and its sealed credential. Objects are untouched. Refused while a job uses it. */

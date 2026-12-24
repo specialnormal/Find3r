@@ -8,7 +8,7 @@ use crate::{
     contract::Remote,
     finder::{Catalog, Finder},
     press::{named, named_by},
-    state::{place::Place, text},
+    state::{place::Place, preset, text},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -241,6 +241,26 @@ impl Finder {
                     .collect(),
                 Some(Catalog::Failed(why)) => {
                     vec![note(why.clone(), tone.danger).into_any_element()]
+                }
+                Some(Catalog::Denied) => {
+                    let word = preset::word();
+                    let act = div()
+                        .id(named("name-bucket", &id))
+                        .debug_selector(|| format!("name-bucket-{}", remote.name()))
+                        .ml(px(30.))
+                        .pb(px(4.))
+                        .text_size(SMALL)
+                        .text_color(tone.accent)
+                        .cursor_pointer()
+                        .hover(|d| d.underline())
+                        .child(word.name_bucket.as_str())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.edit_remote(&id, window, cx)
+                        }));
+                    vec![
+                        note(word.list_denied.clone(), tone.dim).into_any_element(),
+                        act.into_any_element(),
+                    ]
                 }
                 _ => vec![note("Loading…".into(), tone.dim).into_any_element()],
             }

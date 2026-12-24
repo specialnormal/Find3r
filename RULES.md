@@ -362,6 +362,20 @@ A remote that a running or interrupted job uses keeps its address and cannot be 
 because each is bound to the addresses it was planned for (see [Jobs](#jobs)). [`address.usecase.ts`](server/usecase/address.usecase.ts) blocks metadata hosts by
 name and by number, but not a public name that resolves to one.
 
+**One button connects and saves.** `RemoteConnect` asks the provider with what is in the form and saves only when that
+worked. There was a separate Test before, and people saved without it and then met an empty sidebar. With bucket names it
+lists one object of the first bucket, because a key for certain buckets may do nothing else; without, it lists the
+buckets, and a refusal there asks for names instead of saving a remote that shows nothing. A new name alone needs no
+network. "Save Anyway" uses `RemoteSave`, and shows only when the provider was the problem: a VPN may be off. The call
+runs outside the lock, so that a slow provider holds up no other remote.
+
+The form asks for what a provider needs beside the key and folds away the rest, unless it differs from the usual. Presets,
+help and advice exist once, in [`remote.config.ts`](shared/config/remote.config.ts), and the desktop app reads them from
+[`provider.json`](app/parity/provider.json). What people paste is made into what is meant before it is checked
+([`address.usecase.ts`](client/usecase/address.usecase.ts)): a bare host, a Cloudflare account ID, a bucket behind an
+address. The form then shows what was understood. Signing in through the provider's site was left out: S3 has no such way,
+and each provider would need its own app registration.
+
 A login attempt is counted before the password is compared, because parallel guesses would all pass a later count.
 
 **No key goes into the system's password store any more.** macOS ties a Keychain item to the signature of the app that

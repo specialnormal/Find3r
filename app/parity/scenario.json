@@ -3398,7 +3398,7 @@
         {
           "do": [
             {"_tag":"Fill","field":"name","text":"Lab"},
-            {"_tag":"Fill","field":"endpoint","text":"https://lab.test"},
+            {"_tag":"Fill","field":"region","text":"eu-west-1"},
             {"_tag":"Fill","field":"access-key","text":"sample-key"},
             {"_tag":"Fill","field":"secret-key","text":"sample-secret"},
             {"_tag":"Submit"}

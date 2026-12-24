@@ -76,7 +76,7 @@ it.effect("forwards every call to its own usecase method", () =>
       AppStatus: [client.AppStatus(), "Status.get"],
       RemoteList: [client.RemoteList(), "Remote.list"],
       RemoteSave: [client.RemoteSave({ setting }), "Remote.save"],
-      RemoteTest: [client.RemoteTest({ setting }), "Remote.test"],
+      RemoteConnect: [client.RemoteConnect({ setting }), "Remote.connect"],
       RemoteRemove: [client.RemoteRemove({ remoteId }), "Remote.remove"],
       RemoteProbe: [client.RemoteProbe({ remoteId, bucket }), "Remote.probe"],
       BucketRecall: [client.BucketRecall({ remoteId }), "Remote.recall"],

@@ -73,6 +73,8 @@ const Page = Effect.gen(function* () {
     )
     if (!Array.isArray(box)) return yield* new PageError({ message: `no place for ${text}` })
     const [x, y] = box.map(Number)
+    // A mouse sends the first click of a double click too.
+    if (count === 2) yield* act(`click ${text}`, () => view.click(x ?? 0, y ?? 0))
     yield* act(`click ${text}`, () => view.click(x ?? 0, y ?? 0, { clickCount: count }))
   })
   const key = (name: string) => act(`key ${name}`, () => view.press(name))
@@ -149,13 +151,16 @@ const Page = Effect.gen(function* () {
     )
     yield* fill("name", name)
     yield* fill("endpoint", remote.inside)
-    yield* fill("region", remote.region)
+    // Garage's own is known, so it is not asked for.
+    if (preset === "custom") yield* fill("region", remote.region)
     yield* fill("accessKeyId", remote.accessKeyId)
-    yield* fill("secretAccessKey", remote.secretAccessKey)
-    yield* click(".remote-form button", "Test Connection")
-    yield* seen("the result", '/Connected/.test(document.querySelector(".form-result")?.textContent)')
+    yield* fill("secretAccessKey", "0".repeat(64))
+    yield* click(".remote-form button", "Connect")
+    yield* seen("the refusal", '/did not accept this key/.test(document.querySelector(".form-result")?.textContent)')
+    yield* seen("another way", find(".remote-form button", "Save Anyway"))
     yield* shot(`remote-${name.toLowerCase()}`)
-    yield* click(".remote-form button", "Save")
+    yield* fill("secretAccessKey", remote.secretAccessKey)
+    yield* click(".remote-form button", "Connect")
     yield* seen("the closed form", '!document.querySelector(".remote-form")')
   }
 

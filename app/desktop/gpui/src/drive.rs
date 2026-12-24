@@ -2,12 +2,16 @@
 //! `deploy/drive.sh` uses it, because sending keys from outside needs a permission only the user can grant.
 use crate::{
     action,
-    contract::{Job, JobState, Listing, ListingPhase, PRESET},
+    contract::{Job, JobState, Listing, ListingPhase},
     finder::Finder,
     native::{self, Held, Pointer},
     pane::Pane,
-    state::{job, place::Place},
-    view::{sheet::Sheet, tone},
+    state::{job, place::Place, preset},
+    view::{
+        form::{Outcome, Way},
+        sheet::Sheet,
+        tone,
+    },
 };
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, ThemeMode};
@@ -162,7 +166,7 @@ impl Stage<'_> {
                     let Some(form) = &mut finder.form else {
                         return;
                     };
-                    if let Some(at) = PRESET.iter().position(|preset| preset.1 == *provider) {
+                    if let Some(at) = preset::all().iter().position(|one| one.label == *provider) {
                         form.choose(at, window, cx);
                     }
                     for (field, value) in [
@@ -176,17 +180,19 @@ impl Stage<'_> {
                     }
                 })
             }
-            ["test"] => {
-                self.act(|finder, window, cx| finder.submit(false, window, cx))?;
+            // The provider is asked, and does not agree.
+            ["refused"] => {
+                self.act(|finder, window, cx| finder.submit(Way::Connect, window, cx))?;
                 self.until(|finder| {
-                    finder.form.as_ref().is_some_and(|form| {
-                        matches!(form.outcome, crate::view::form::Outcome::Passed(_))
-                    })
+                    finder
+                        .form
+                        .as_ref()
+                        .is_some_and(|form| matches!(form.outcome, Outcome::Refused { .. }))
                 })
                 .await
             }
             ["save", name] => {
-                self.act(|finder, window, cx| finder.submit(true, window, cx))?;
+                self.act(|finder, window, cx| finder.submit(Way::Connect, window, cx))?;
                 self.until(|finder| {
                     finder.form.is_none() && finder.remote.iter().any(|remote| remote.name() == *name)
                 })

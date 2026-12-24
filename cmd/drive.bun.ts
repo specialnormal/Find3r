@@ -53,7 +53,6 @@ const Seed = Effect.gen(function* () {
     { accessKeyId, endpoint, region, secretAccessKey }: typeof garage
   ) => [
     line("remote", provider, name, endpoint, region, accessKeyId, secretAccessKey),
-    line("test"),
     line("shot", `${out}/form-${name}.png`),
     line("save", name)
   ]
@@ -75,6 +74,10 @@ const Seed = Effect.gen(function* () {
       line("status"),
       line("wait", "300"),
       line("shot", `${out}/welcome.png`),
+      // The form stays open with what was typed, and the next one replaces it.
+      ...remote("Garage", "Mistyped", { ...garage, secretAccessKey: "0".repeat(64) }).slice(0, 1),
+      line("refused"),
+      line("shot", `${out}/refused.png`),
       ...remote("Garage", "Garage", garage),
       ...remote("Other S3", "Versity", versity),
       line("go", "Garage", "archive", `${run}/album/`, String(file.length)),

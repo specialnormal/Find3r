@@ -197,43 +197,67 @@ it.effect("asks for the secret again when the address changes, and for a new rem
       { addressing: Addressing.VIRTUAL_HOST }
     ]) {
       expect(yield* refusal(change, null)).toBe(RemoteReason.SECRET_REQUIRED)
-      const test = remote.test({ setting: { ...setting, ...change } })
-      expect(yield* Effect.flip(test)).toMatchObject({ reason: RemoteReason.SECRET_REQUIRED })
+      const connect = remote.connect({ setting: { ...setting, ...change } })
+      expect(yield* Effect.flip(connect)).toMatchObject({ reason: RemoteReason.SECRET_REQUIRED })
     }
     const renamed = yield* remote.save({ setting: { ...setting, name: "Attic", bucket: [photo] } })
     expect(renamed).toMatchObject({ setting: { name: "Attic" }, hasSecret: true })
   }).pipe(Effect.provide(layer))
 )
 
-it.effect("tests a draft without saving it, with the stored secret when none is typed", () =>
+it.effect("connects with the key it was given, and only then saves", () =>
   Effect.gen(function* () {
     const [remote, store, s3] = [yield* RemoteUsecase, yield* RemoteRepository, yield* S3Memory]
     yield* s3.seed(setting.endpoint, photo, [])
-    yield* s3.configure(setting.endpoint, { region: "eu-west-1" })
-    const check = { bucketCount: 1, region: "eu-west-1", warning: [RemoteWarning.PLAIN_HTTP] }
-    expect(yield* remote.test({ setting, credential })).toEqual(check)
+    yield* s3.fail({ after: 0, reason: ProviderReason.INVALID_CREDENTIAL })
+    expect(yield* Effect.flip(remote.connect({ setting, credential }))).toMatchObject({
+      reason: ProviderReason.INVALID_CREDENTIAL
+    })
     expect((yield* Effect.flip(store.find(id)))._tag).toBe("RemoteNotFound")
-    yield* saved
-    expect(yield* remote.test({ setting: { ...setting, name: "Draft" } })).toEqual(check)
-    expect(yield* store.find(id)).toMatchObject({ setting: { name: "NAS" } })
-    const operation = (yield* s3.call).map((call) => call.operation)
-    expect(new Set(operation)).toEqual(new Set(["listBucket", "headBucket"]))
+    yield* s3.heal
+    expect(yield* remote.connect({ setting, credential })).toMatchObject({ setting, hasSecret: true })
+    expect((yield* s3.call).map(({ operation }) => operation)).toEqual(["listBucket", "listBucket"])
   }).pipe(Effect.provide(layer))
 )
 
-it.effect("explains a key that may not list buckets and reports real failures", () =>
+it.effect("asks for the names of buckets that a key may not list, and tries the first of them", () =>
+  Effect.gen(function* () {
+    const [remote, store, s3] = [yield* RemoteUsecase, yield* RemoteRepository, yield* S3Memory]
+    const connect = (...bucket: ReadonlyArray<string>) =>
+      remote.connect({ setting: { ...setting, bucket: bucket.map((name) => BucketName.make(name)) }, credential })
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* s3.configure(setting.endpoint, { denied: ["listBucket", "headBucket"] })
+    const unnamed = yield* Effect.flip(connect())
+    expect(unnamed).toMatchObject({ _tag: "RemoteInvalid", reason: RemoteReason.BUCKET })
+    expect(yield* Effect.flip(connect("absent", "photo"))).toMatchObject({
+      reason: RemoteReason.BUCKET,
+      detail: "There is no bucket named “absent”."
+    })
+    expect((yield* Effect.flip(store.find(id)))._tag).toBe("RemoteNotFound")
+    expect(yield* connect("photo")).toMatchObject({ setting: { bucket: ["photo"] } })
+    yield* s3.configure(setting.endpoint, { denied: ["listObject"] })
+    expect(yield* Effect.flip(connect("photo"))).toMatchObject({
+      reason: RemoteReason.BUCKET,
+      detail: expect.stringContaining("may not list the files in “photo”")
+    })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("renames without a network, but tries what else has changed", () =>
   Effect.gen(function* () {
     const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
     yield* s3.seed(setting.endpoint, photo, [])
-    yield* s3.fail({ after: 0, operation: ["listBucket"], reason: ProviderReason.ACCESS_DENIED })
-    const denied = { bucketCount: null, warning: [RemoteWarning.PLAIN_HTTP, RemoteWarning.BUCKET_LIST_DENIED] }
-    expect(yield* remote.test({ setting, credential })).toMatchObject(denied)
-    expect(yield* remote.test({ setting: { ...setting, bucket: [photo] }, credential })).toMatchObject(denied)
-    const absent = remote.test({ setting: { ...setting, bucket: [BucketName.make("absent")] }, credential })
-    expect(yield* Effect.flip(absent)).toMatchObject({ reason: ProviderReason.NO_SUCH_BUCKET })
-    yield* s3.fail({ after: 0, reason: ProviderReason.INVALID_CREDENTIAL })
-    expect(yield* Effect.flip(remote.test({ setting, credential }))).toMatchObject({
-      reason: ProviderReason.INVALID_CREDENTIAL
+    yield* saved
+    yield* s3.fail({ after: 0, reason: ProviderReason.UNREACHABLE })
+    expect(yield* remote.connect({ setting: { ...setting, name: "Attic" } })).toMatchObject({
+      setting: { name: "Attic" }
+    })
+    expect(yield* s3.call).toEqual([])
+    expect(yield* Effect.flip(remote.connect({ setting: { ...setting, bucket: [photo] } }))).toMatchObject({
+      reason: ProviderReason.UNREACHABLE
+    })
+    expect(yield* Effect.flip(remote.connect({ setting, credential }))).toMatchObject({
+      reason: ProviderReason.UNREACHABLE
     })
   }).pipe(Effect.provide(layer))
 )

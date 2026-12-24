@@ -28,6 +28,8 @@ pub enum Flow {
     Watch(String),
     Jobs,
     Plan(Vec<Value>),
+    /// A provider that never answers.
+    Silence,
 }
 
 struct Listing {
@@ -87,6 +89,7 @@ pub struct Demo {
     /// The one bucket that every remote had when it was seen last, for tests.
     recall: Option<String>,
     emptied: bool,
+    denied: bool,
     /// Folders opened from now on show a copy first, in this phase, for tests.
     copy: Option<String>,
     change: u64,
@@ -145,6 +148,7 @@ impl Demo {
             fault: (String::new(), 0),
             recall: None,
             emptied: false,
+            denied: false,
             copy: None,
             change: 1,
             next: 0,
@@ -646,6 +650,7 @@ impl Demo {
     pub fn advance(&mut self, flow: &mut Flow, seen: &mut u64) -> Option<Result<Value, bool>> {
         match flow {
             Flow::Plan(rest) => Some(rest.pop().ok_or(true)),
+            Flow::Silence => None,
             Flow::Jobs => {
                 if *seen == self.change {
                     return None;
@@ -781,7 +786,15 @@ impl Demo {
                 now(Value::Null)
             }
             "RemoteList" => now(json!(self.remote)),
-            "RemoteSave" => {
+            "RemoteSave" | "RemoteConnect" => {
+                if tag == "RemoteConnect" && payload["setting"]["name"] == "wait" {
+                    return Some(Answer::Stream(Flow::Silence));
+                }
+                if tag == "RemoteConnect" && payload["setting"]["name"] == "refuse" {
+                    return Some(Answer::Fail(
+                        json!({"_tag":"ProviderError","reason":"invalid-credential","detail":"","status":403}),
+                    ));
+                }
                 let setting = payload["setting"].clone();
                 self.done.push(act(
                     "remote-save",
@@ -792,14 +805,6 @@ impl Demo {
                 self.remote.retain(|old| old["id"] != remote["id"]);
                 self.remote.push(remote.clone());
                 now(remote)
-            }
-            "RemoteTest" => {
-                if payload["setting"]["name"] == "refuse" {
-                    return Some(Answer::Fail(
-                        json!({"_tag":"ProviderError","reason":"invalid-credential","detail":"","status":403}),
-                    ));
-                }
-                now(json!({"bucketCount":3,"region":null,"warning":[]}))
             }
             "RemoteRemove" => {
                 let name = self.remote_name(&payload["remoteId"]);
@@ -812,6 +817,11 @@ impl Demo {
                 Some(name) => json!({"bucket":[{"name":name,"created":null}],"pinned":false}),
                 None => Value::Null,
             }),
+            // The key turns out to be for certain buckets only.
+            "Deny" => {
+                self.denied = true;
+                now(Value::Null)
+            }
             // Somebody else removed every bucket but one.
             "Empty" => {
                 self.emptied = true;
@@ -830,6 +840,11 @@ impl Demo {
                     return now(
                         json!({"bucket":world.bucket(&payload["remoteId"]),"pinned":false}),
                     );
+                }
+                if self.denied {
+                    return Some(Answer::Fail(
+                        json!({"_tag":"ProviderError","reason":"access-denied","detail":"","status":403}),
+                    ));
                 }
                 if payload["remoteId"] == CLOUD {
                     return Some(Answer::Fail(

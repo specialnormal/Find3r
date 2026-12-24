@@ -211,6 +211,10 @@ the same fields in either direction. The three menus are in the toolbar, and in 
 
 ![The web app with icons grouped by kind](docs/screenshot/web.png)
 
+To add a remote, choose your provider. The form says where to find the key and asks only for what that provider needs. It
+connects before it saves, and says what to check when that fails. If your key is for certain buckets only, enter their
+names.
+
 Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
 your provider. The other views read a file only when you ask.
 

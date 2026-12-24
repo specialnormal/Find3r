@@ -132,7 +132,7 @@ enum Choice {
 enum Field {
     Name,
     Filter,
-    Endpoint,
+    Region,
     AccessKey,
     SecretKey,
     Password,
@@ -811,7 +811,7 @@ impl Player {
                 .find(|name| self.has(name))
                 .ok_or(Missing)?,
             Field::Filter => "field-Filter",
-            Field::Endpoint => "field-Endpoint",
+            Field::Region => "field-Region",
             Field::AccessKey => "field-Access key",
             Field::SecretKey => "field-Secret key",
             Field::Password => "field-Password",

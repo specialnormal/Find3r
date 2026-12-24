@@ -50,10 +50,12 @@ export class SaveRemote extends UiRpc.CommandService<SaveRemote>()("find3r/SaveR
   invalidates: () => [RemoteQuery, BucketQuery, BucketCopyQuery]
 }) {}
 
-export class TestRemote extends UiRpc.CommandService<TestRemote>()("find3r/TestRemote", {
+/** Asks the provider first, and saves only what works. */
+export class ConnectRemote extends UiRpc.CommandService<ConnectRemote>()("find3r/ConnectRemote", {
   ...target,
-  tag: "RemoteTest",
-  mode: "switch"
+  tag: "RemoteConnect",
+  mode: "switch",
+  invalidates: () => [RemoteQuery, BucketQuery, BucketCopyQuery]
 }) {}
 
 export class RemoveRemote extends UiRpc.CommandService<RemoveRemote>()("find3r/RemoveRemote", {
@@ -69,6 +71,6 @@ export const RemoteRepositoryLayer = Layer.mergeAll(
   BucketQuery.layer,
   BucketCopyQuery.layer,
   SaveRemote.layer,
-  TestRemote.layer,
+  ConnectRemote.layer,
   RemoveRemote.layer
 )

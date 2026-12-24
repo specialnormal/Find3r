@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect"
 import { ParityFile, ScenarioFile, World } from "./parity"
 import { MakeScenario } from "./parity-scenario"
 import { RecordWorld } from "./parity-world"
+import { RecordProvider } from "./provider"
 import { RecordSection } from "./section"
 
 /** Fits a row, a gesture or a cell. */
@@ -34,6 +35,7 @@ export const RecordParity = Effect.gen(function* () {
   return {
     [ParityFile.LISTING]: yield* Schema.encodeEffect(World)(world),
     [ParityFile.SCENARIO]: yield* Schema.encodeEffect(ScenarioFile)({ scenario: MakeScenario(world) }),
-    [ParityFile.SECTION]: RecordSection()
+    [ParityFile.SECTION]: RecordSection(),
+    [ParityFile.PROVIDER]: RecordProvider()
   }
 })

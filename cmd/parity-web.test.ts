@@ -429,9 +429,9 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
           return yield* memory.JobDismiss(request)
         }).pipe(Effect.orDie)
       ),
-      FinderRpc.toLayerHandler("RemoteSave", (request) => {
+      FinderRpc.toLayerHandler("RemoteConnect", (request) => {
         note(Act.REMOTE_SAVE, request.setting.name)
-        return Effect.orDie(memory.RemoteSave(request))
+        return Effect.orDie(memory.RemoteConnect(request))
       }),
       FinderRpc.toLayerHandler("RemoteRemove", (request) =>
         Effect.gen(function* () {
@@ -613,7 +613,7 @@ const jobButtonOf: Partial<Record<Command, string>> = {
 const labelOf = {
   [Field.NAME]: "Name",
   [Field.FILTER]: "Search this folder",
-  [Field.ENDPOINT]: "Endpoint",
+  [Field.REGION]: "Region",
   [Field.ACCESS_KEY]: "Access key ID",
   [Field.SECRET_KEY]: "Secret access key",
   [Field.PASSWORD]: "Password"

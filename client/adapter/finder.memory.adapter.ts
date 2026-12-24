@@ -36,7 +36,7 @@ import {
 import { ObjectDetail, type Location, type Row, type Selection } from "@/shared/dto/object.dto"
 import type { Preview } from "@/shared/dto/preview.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
-import { RemoteId, type Remote } from "@/shared/dto/remote.dto"
+import { RemoteId, type Remote, type RemoteDraft } from "@/shared/dto/remote.dto"
 import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { FinderClient } from "./finder.adapter"
@@ -381,6 +381,15 @@ const makeHandler = Effect.gen(function* () {
   const move = (jobId: JobId, state: JobState, action: ReadonlyArray<JobAction>) =>
     Effect.flatMap(findJob(jobId), (found) => put({ ...found, state, action }))
 
+  const store = ({ credential, setting }: RemoteDraft) =>
+    Effect.sync(() => {
+      const old = remote.get(setting.id)
+      const hasSecret = credential !== undefined || (old?.state === RemoteState.READY && old.hasSecret)
+      const saved: Remote = { state: RemoteState.READY, id: setting.id, setting, hasSecret, warning: [] }
+      remote.set(setting.id, saved)
+      return saved
+    })
+
   const handler = FinderRpc.of({
     AppStatus: () =>
       Effect.as(note("AppStatus"), {
@@ -391,16 +400,8 @@ const makeHandler = Effect.gen(function* () {
         timeZone: "UTC"
       }),
     RemoteList: () => Effect.map(note("RemoteList"), () => Array.from(remote.values())),
-    RemoteSave: ({ credential, setting: next }) =>
-      Effect.map(note("RemoteSave"), () => {
-        const old = remote.get(next.id)
-        const hasSecret = credential !== undefined || (old?.state === RemoteState.READY && old.hasSecret)
-        const saved: Remote = { state: RemoteState.READY, id: next.id, setting: next, hasSecret, warning: [] }
-        remote.set(next.id, saved)
-        return saved
-      }),
-    RemoteTest: () =>
-      Effect.andThen(note("RemoteTest"), Effect.as(down, { bucketCount: 1, region: null, warning: [] })),
+    RemoteSave: (draft) => Effect.andThen(note("RemoteSave"), store(draft)),
+    RemoteConnect: (draft) => Effect.andThen(note("RemoteConnect"), Effect.andThen(down, store(draft))),
     RemoteRemove: ({ remoteId }) =>
       Effect.andThen(
         note("RemoteRemove"),

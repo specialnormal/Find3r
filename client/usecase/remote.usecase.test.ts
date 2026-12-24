@@ -3,19 +3,20 @@ import { Effect, Redacted } from "effect"
 import { Story } from "effect/ui/testing"
 
 import { SampleRemoteId } from "@/client/adapter/finder.memory.adapter"
-import { SaveRemote, TestRemote } from "@/client/repository/remote.repository"
-import { ProviderReason } from "@/shared/config/error.config"
-import { Addressing, Provider, RemoteState, RemoteWarning } from "@/shared/config/remote.config"
-import { ProviderError, SessionExpired } from "@/shared/dto/error.dto"
+import { ConnectRemote, SaveRemote } from "@/client/repository/remote.repository"
+import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
+import { Addressing, Provider, RemoteState } from "@/shared/config/remote.config"
+import { ProviderError, RemoteInvalid, SessionExpired } from "@/shared/dto/error.dto"
 import type { Remote } from "@/shared/dto/remote.dto"
 
 import {
   CheckForm,
-  CheckText,
   ChangeText,
   ChooseProvider,
+  ConnectText,
   DraftOf,
   FormOf,
+  HasOwn,
   IsPlain,
   NeedSecret,
   RemoteFormEvent,
@@ -54,7 +55,7 @@ it("fills in a preset but keeps an address the user typed", () => {
   const start = FormOf(null)
   expect(start.endpoint).toBe("https://s3.us-east-1.amazonaws.com")
   const minio = ChooseProvider(start, Provider.MINIO)
-  expect(minio).toMatchObject({ endpoint: "http://{host}:9000", addressing: Addressing.PATH })
+  expect(minio).toMatchObject({ endpoint: "", addressing: Addressing.PATH })
   const typed = { ...minio, endpoint: "http://10.0.0.2:9000" }
   expect(ChooseProvider(typed, Provider.GARAGE)).toMatchObject({ provider: Provider.GARAGE, endpoint: typed.endpoint })
 })
@@ -67,7 +68,7 @@ it("keeps the region in a preset's address, and leaves a typed address alone", (
   expect(typing.endpoint).toBe("https://s3.eu-west-1.amazonaws.com")
   expect(ChooseProvider(typing, Provider.BACKBLAZE_B2)).toMatchObject({
     region: "us-west-004",
-    endpoint: "https://s3.us-west-004.backblazeb2.com"
+    endpoint: ""
   })
   const typed = ChangeText(start, TextField.ENDPOINT, "https://s3.example.com")
   expect(ChangeText(typed, TextField.REGION, "eu-west-1").endpoint).toBe("https://s3.example.com")
@@ -115,39 +116,65 @@ it("warns about plain HTTP beyond this machine", () => {
   expect(IsPlain({ endpoint: "nas" })).toBe(false)
 })
 
-it("sums up a successful test", () => {
-  expect(CheckText({ bucketCount: 1, region: null, warning: [] })).toBe("Connected. 1 bucket found.")
-  expect(CheckText({ bucketCount: null, region: "eu-west-1", warning: [RemoteWarning.BUCKET_LIST_DENIED] })).toBe(
-    "Connected. The provider says the region is eu-west-1. This key may not list buckets. Add their names under Buckets."
+it("says what a failure means for the form", () => {
+  const failed = (reason: ProviderReason) => new ProviderError({ reason, detail: "Raw.", status: null })
+  const form = { ...complete, provider: Provider.WASABI, endpoint: "https://s3.eu-central-1.wasabisys.com" }
+  expect(ConnectText(failed(ProviderReason.INVALID_CREDENTIAL), form)).toBe(
+    "Wasabi did not accept this key. Copy both parts again."
   )
+  expect(ConnectText(failed(ProviderReason.UNREACHABLE), form)).toContain("s3.eu-central-1.wasabisys.com")
+  expect(ConnectText(failed(ProviderReason.UNREACHABLE), { ...form, endpoint: "odd" })).toContain("reach odd.")
+  expect(ConnectText(failed(ProviderReason.PROTOCOL), form)).toBe("Raw.")
+  expect(ConnectText(new RemoteInvalid({ reason: RemoteReason.BUCKET, detail: "Name them." }), form)).toBe("Name them.")
 })
 
-it.effect("tests without saving, saves once, and forgets the secret", () =>
+it("shows what is not asked for only when it is unusual", () => {
+  const start = FormOf(null)
+  expect(HasOwn(start)).toBe(false)
+  expect(HasOwn(ChangeText(start, TextField.REGION, "eu-west-1"))).toBe(false)
+  expect(HasOwn({ ...start, endpoint: "https://s3.example.com" })).toBe(true)
+  expect(HasOwn({ ...start, addressing: Addressing.PATH })).toBe(true)
+  expect(HasOwn({ ...start, sessionToken: secret })).toBe(true)
+  const backblaze = {
+    ...ChooseProvider(start, Provider.BACKBLAZE_B2),
+    endpoint: "https://s3.eu-central-003.backblazeb2.com"
+  }
+  expect(HasOwn({ ...backblaze, region: "eu-central-003" })).toBe(false)
+  expect(HasOwn({ ...backblaze, region: "elsewhere" })).toBe(true)
+})
+
+it.effect("connects once and forgets the secret, but keeps it after a failure", () =>
   Effect.gen(function* () {
     const story = yield* Story.make(RemoteFormLogic, { remote })
-    story.send(M.ChangedText({ field: TextField.ENDPOINT, value: "https://nas.local" }))
+    story.send(M.ChangedText({ field: TextField.ENDPOINT, value: "nas.local " }))
     story.send(M.RequestedSave())
-    expect(story.model).toMatchObject({ tried: true, busy: null })
+    expect(story.model).toMatchObject({ tried: true, busy: false, form: { endpoint: "https://nas.local" } })
     story.send(M.ChangedSecret({ field: SecretField.ACCESS_KEY, value: Redacted.make("AK") }))
     story.send(M.ChangedSecret({ field: SecretField.SECRET_KEY, value: secret }))
 
-    story.send(M.RequestedTest()).send(M.RequestedSave()).expectExact(TestRemote)
-    story.resolve(TestRemote, { bucketCount: 3, region: null, warning: [] })
-    expect(story.model).toMatchObject({ busy: null, check: "Connected. 3 buckets found." })
+    story.send(M.RequestedSave()).send(M.RequestedSave()).expectExact(ConnectRemote)
+    story.fail(
+      ConnectRemote,
+      new ProviderError({ reason: ProviderReason.UNREACHABLE, detail: "No route.", status: null })
+    )
+    expect(story.model).toMatchObject({ busy: false, anyway: true, problem: expect.stringContaining("nas.local") })
+    expect(story.model.form.secretAccessKey).toEqual(secret)
 
-    story.send(M.RequestedSave())
+    story.send(M.RequestedAnyway())
     story.resolve(SaveRemote, remote).emitted(RemoteFormEvent.Saved({ remote }))
     expect(Redacted.value(story.model.form.secretAccessKey)).toBe("")
   })
 )
 
-it.effect("explains a failed test and hands an ended session on", () =>
+it.effect("offers to save anyway only when the provider was the problem", () =>
   Effect.gen(function* () {
     const story = yield* Story.make(RemoteFormLogic, { remote })
     story
-      .send(M.RequestedTest())
-      .fail(TestRemote, new ProviderError({ reason: ProviderReason.UNREACHABLE, detail: "No route.", status: null }))
-    expect(story.model.problem).toBe("The provider cannot be reached.")
-    story.send(M.RequestedTest()).fail(TestRemote, new SessionExpired()).emitted(RemoteFormEvent.Expired())
+      .send(M.RequestedSave())
+      .fail(ConnectRemote, new RemoteInvalid({ reason: RemoteReason.BUCKET, detail: "Name them." }))
+    expect(story.model).toMatchObject({ problem: "Name them.", anyway: false })
+    story.send(M.ToggledAdvanced())
+    expect(story.model.advanced).toBe(true)
+    story.send(M.RequestedSave()).fail(ConnectRemote, new SessionExpired()).emitted(RemoteFormEvent.Expired())
   })
 )

@@ -3,9 +3,9 @@ import { Mount, UiSchema } from "effect/ui"
 import { Html, HtmlSubscription } from "effect/ui/html"
 import { ToasterRelay, ToastProvider } from "effect/ui/kit"
 
-import { ProductName } from "@/client/config/transfer.config"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { ActivePane, FinderMessage, type FinderModel } from "@/client/usecase/state.usecase"
+import { RemoteText } from "@/shared/config/remote.config"
 
 import { Footer } from "./bar.controller"
 import { Files } from "./files.controller"
@@ -105,18 +105,14 @@ export const Workspace = Html.component({
                         .class("welcome")
                         .children(
                           h.span.class("gate-mark").children(GlyphIcon(h, Glyph.BUCKET)),
-                          h.h2(empty ? `Welcome to ${ProductName}` : "Choose a bucket"),
-                          h.p(
-                            empty
-                              ? "Add an S3 remote to see its buckets and files here."
-                              : "Open a bucket in the sidebar to see its files."
-                          ),
+                          h.h2(empty ? RemoteText.WELCOME_TITLE : "Choose a bucket"),
+                          h.p(empty ? RemoteText.WELCOME : "Open a bucket in the sidebar to see its files."),
                           empty &&
                             h.button
                               .class("button", "primary")
                               .attrs({ type: "button" })
                               .on("click", FinderMessage.AskedRemote({ remote: null }))
-                              .children("Add Remote…")
+                              .children(RemoteText.ADD)
                         ),
                   Look(h, { key: "look" }),
                   JobPanel(h, { key: "panel" })

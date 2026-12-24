@@ -18,6 +18,7 @@ use crate::{
         layout::{Layout, Metric, Step},
         listing::{self, PAGE, Row as _},
         place::Place,
+        preset,
         seek::Seek,
         selection::Selection,
         strip::Strip,
@@ -61,6 +62,18 @@ pub enum Catalog {
     Loading,
     Ready(Vec<Bucket>),
     Failed(String),
+    /// Common with a key for certain buckets, and naming them helps.
+    Denied,
+}
+impl Catalog {
+    /// Why there are no buckets to show.
+    fn why(&self) -> Option<&str> {
+        match self {
+            Self::Loading | Self::Ready(_) => None,
+            Self::Failed(why) => Some(why),
+            Self::Denied => Some(&preset::word().list_denied),
+        }
+    }
 }
 
 /// Waits a moment for a reply when nothing else is left to run.
@@ -554,8 +567,8 @@ impl Finder {
                 match this.catalog.get(&own) {
                     Some(Catalog::Loading) => {}
                     // The provider was faster to fail. What was seen last is better than nothing.
-                    Some(Catalog::Failed(why)) => this.note = Some(why.clone()),
-                    _ => return,
+                    Some(Catalog::Ready(_)) | None => return,
+                    Some(other) => this.note = other.why().map(str::to_owned),
                 }
                 this.list_bucket(&own, Catalog::Ready(copy.bucket), cx);
             });
@@ -573,6 +586,11 @@ impl Finder {
                 // What was seen last is better than nothing.
                 Err(failure) if matches!(this.catalog.get(&id), Some(Catalog::Ready(_))) => {
                     return this.report(&failure);
+                }
+                Err(Failure::Typed(error))
+                    if error["_tag"] == "ProviderError" && error["reason"] == "access-denied" =>
+                {
+                    Catalog::Denied
                 }
                 Err(failure) => Catalog::Failed(text::failure(&failure)),
             };
@@ -635,8 +653,8 @@ impl Finder {
                     self.lead(at, cx);
                 }
             }
-            Some(Catalog::Failed(why)) => {
-                pane.fault = Some(why.clone());
+            Some(other) if other.why().is_some() => {
+                pane.fault = other.why().map(str::to_owned);
                 pane.opening = false;
             }
             _ => pane.opening = true,

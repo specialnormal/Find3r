@@ -9,7 +9,8 @@ import { Finder } from "@/client/usecase/finder.usecase"
 import { BucketListLogic, BucketListMessage, WarningOf } from "@/client/usecase/remote.usecase"
 import { Session, SessionMessage } from "@/client/usecase/session.usecase"
 import { ActivePlace, FinderMessage } from "@/client/usecase/state.usecase"
-import { RemoteState } from "@/shared/config/remote.config"
+import { ProviderReason } from "@/shared/config/error.config"
+import { RemoteState, RemoteText } from "@/shared/config/remote.config"
 import { FolderPrefix } from "@/shared/dto/key.dto"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
@@ -102,9 +103,24 @@ const RemoteGroup = Html.component(BucketListLogic, {
     // Without an answer from the provider, what it said the last time is better than nothing.
     const list = AsyncResult.isSuccess(bucket) ? bucket.value.bucket : seen
     const failure = AsyncResult.isFailure(bucket) ? AsyncResult.error(bucket) : undefined
+    // Common with a key for certain buckets, and the user can do something about it.
+    const denied =
+      failure?._tag === "Some" &&
+      failure.value._tag === "ProviderError" &&
+      failure.value.reason === ProviderReason.ACCESS_DENIED
     return h.li.children(
       header,
-      failure?._tag === "Some" && h.p.class("side-note").attrs({ role: "alert" }).children(FailureText(failure.value)),
+      failure?._tag === "Some" &&
+        h.p
+          .class("side-note")
+          .attrs({ role: "alert" })
+          .children(denied ? RemoteText.LIST_DENIED : FailureText(failure.value)),
+      denied &&
+        h.button
+          .class("link", "side-act")
+          .attrs({ type: "button" })
+          .on("click", FinderMessage.AskedRemote({ remote }))
+          .children(RemoteText.NAME_BUCKET),
       !list && !failure && h.p.class("side-note").children("Loading buckets…"),
       list?.length === 0 && h.p.class("side-note").children("No buckets"),
       list &&

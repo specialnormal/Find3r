@@ -29,7 +29,7 @@ import { RemoteMemoryFrom } from "@/server/repository/remote.memory.repository"
 import { JobUsecaseLayer } from "@/server/usecase/job.usecase"
 import { ListingUsecase, ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { RemoteUsecase, RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
-import { ProviderReason } from "@/shared/config/error.config"
+import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
 import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
@@ -304,14 +304,14 @@ const Live = Effect.gen(function* () {
     })
 
     const login = Effect.fnUntraced(function* ({ path: draft }: Side) {
-      const { region, warning } = yield* remote.test(draft)
+      yield* remote.connect(draft)
       const wrong = { ...draft.credential, secretAccessKey: Redacted.make("0".repeat(40)) }
-      const { _tag, ...error } = yield* Effect.flip(remote.test({ ...draft, credential: wrong }))
+      const { _tag, ...error } = yield* Effect.flip(remote.connect({ ...draft, credential: wrong }))
       const reason = "reason" in error ? error.reason : _tag
-      if (reason !== ProviderReason.INVALID_CREDENTIAL && reason !== ProviderReason.ACCESS_DENIED) {
+      if (reason !== ProviderReason.INVALID_CREDENTIAL && reason !== RemoteReason.BUCKET) {
         return yield* fail(`a wrong secret answers ${reason}`)
       }
-      return `region ${region ?? "as given"}, warnings ${warning.length}, a wrong secret is ${reason}`
+      return `a wrong secret is ${reason}`
     })
 
     const region = Effect.fnUntraced(function* ({ bucket, connection, elsewhere }: Side) {

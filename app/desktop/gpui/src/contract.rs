@@ -174,10 +174,7 @@ choice!(ConflictChoice {
     Skip
 });
 choice!(Addressing { Path, VirtualHost });
-choice!(RemoteWarning {
-    PlainHttp,
-    BucketListDenied
-});
+choice!(RemoteWarning { PlainHttp });
 choice!(AppWarning {
     KeyBesideData,
     KeychainUnavailable,
@@ -212,51 +209,6 @@ pub enum Provider {
     Garage,
     Custom,
 }
-
-/// Form defaults: label, endpoint, region, addressing.
-pub type Preset = (
-    Provider,
-    &'static str,
-    &'static str,
-    &'static str,
-    Addressing,
-);
-pub const PRESET: [Preset; 7] = {
-    use {Addressing::*, Provider::*};
-    [
-        (
-            Aws,
-            "Amazon S3",
-            "https://s3.{region}.amazonaws.com",
-            "us-east-1",
-            VirtualHost,
-        ),
-        (
-            CloudflareR2,
-            "Cloudflare R2",
-            "https://{account}.r2.cloudflarestorage.com",
-            "auto",
-            Path,
-        ),
-        (
-            BackblazeB2,
-            "Backblaze B2",
-            "https://s3.{region}.backblazeb2.com",
-            "us-west-004",
-            Path,
-        ),
-        (
-            Wasabi,
-            "Wasabi",
-            "https://s3.{region}.wasabisys.com",
-            "us-east-1",
-            Path,
-        ),
-        (Minio, "MinIO", "http://{host}:9000", "us-east-1", Path),
-        (Garage, "Garage", "http://{host}:3900", "garage", Path),
-        (Custom, "Other S3", "https://", "us-east-1", Path),
-    ]
-};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Moment {
@@ -331,13 +283,6 @@ pub struct RemoteDraft {
     pub setting: RemoteSetting,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential: Option<Credential>,
-}
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteCheck {
-    pub bucket_count: Option<u64>,
-    pub region: Option<String>,
-    pub warning: Vec<RemoteWarning>,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Bucket {

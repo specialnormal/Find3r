@@ -1,7 +1,8 @@
 //! What a failure or a notice says to a person.
 use crate::{
-    contract::{AppWarning, JobNotice, RemoteWarning},
+    contract::{AppWarning, JobNotice, Provider, RemoteWarning},
     host::Host,
+    state::preset,
     wire::Failure,
 };
 use serde_json::Value;
@@ -41,6 +42,8 @@ pub fn typed(error: &Value) -> String {
             "Enter the secret again. It is required after changing the endpoint, region or addressing."
         }
         ("RemoteInvalid", "in-use") => "A job still uses this remote.",
+        // Said in full by the helper, because only it knows the name.
+        ("RemoteInvalid", "bucket") => return error["detail"].as_str().unwrap_or_default().into(),
         ("RemoteInvalid", _) => "The remote's settings are not valid.",
         ("ObjectNotFound", _) => "This item no longer exists.",
         ("ObjectConflict", _) => "An item with this name already exists.",
@@ -85,6 +88,24 @@ pub fn typed(error: &Value) -> String {
     }
 }
 
+/// What went wrong, for whoever still has the form open.
+pub fn connect(refusal: &Failure, provider: Provider, endpoint: &str) -> String {
+    let advice = match refusal {
+        Failure::Typed(error) if error["_tag"] == "ProviderError" => {
+            preset::advice(error["reason"].as_str().unwrap_or_default())
+        }
+        _ => None,
+    };
+    let Some(advice) = advice else {
+        return failure(refusal);
+    };
+    let url = url::Url::parse(endpoint).ok();
+    let host = url.as_ref().and_then(|url| url.host_str());
+    advice
+        .replace("{provider}", &preset::of(provider).called)
+        .replace("{host}", host.unwrap_or(endpoint))
+}
+
 pub fn notice(notice: JobNotice) -> &'static str {
     match notice {
         JobNotice::Race => {
@@ -107,9 +128,6 @@ pub fn remote_warning(warning: RemoteWarning) -> &'static str {
     match warning {
         RemoteWarning::PlainHttp => {
             "Plain HTTP: files travel unencrypted and can be read on the network."
-        }
-        RemoteWarning::BucketListDenied => {
-            "This key may not list buckets. Enter the bucket names it can use."
         }
     }
 }
@@ -141,6 +159,33 @@ mod test {
             failure(&Failure::Typed(error)),
             "Access was denied by the storage provider. (ListObjectsV2)"
         );
+    }
+
+    #[test]
+    fn a_failed_connection_says_what_to_do_about_it() {
+        let refused = |reason: &str| {
+            let error = json!({"_tag":"ProviderError","reason":reason,"detail":"GET","status":403});
+            connect(
+                &Failure::Typed(error),
+                Provider::Custom,
+                "https://nas.local:9000",
+            )
+        };
+        assert_eq!(
+            refused("invalid-credential"),
+            "The server did not accept this key. Copy both parts again."
+        );
+        assert_eq!(
+            refused("unreachable"),
+            "Find3r could not reach nas.local. Check the address and your internet connection."
+        );
+        assert_eq!(
+            refused("throttled"),
+            "The provider is limiting requests. Try again shortly. (GET)"
+        );
+        let why = "There is no bucket named “photo”.";
+        let error = json!({"_tag":"RemoteInvalid","reason":"bucket","detail":why});
+        assert_eq!(connect(&Failure::Typed(error), Provider::Aws, ""), why);
     }
 
     /// Everything this file can say that names the computer.
