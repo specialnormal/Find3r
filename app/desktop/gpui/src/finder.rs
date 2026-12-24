@@ -151,6 +151,10 @@ pub struct Finder {
     pub status: Option<AppStatus>,
     pub remote: Vec<Remote>,
     pub catalog: HashMap<String, Catalog>,
+    /// Counts the requests for buckets.
+    bucket_turn: u64,
+    /// The request by remote whose buckets are shown. Answers to earlier ones are out of date.
+    bucket_heard: HashMap<String, u64>,
     pub expanded: BTreeSet<String>,
 
     pub history: History<Place>,
@@ -254,6 +258,8 @@ impl Finder {
             status: None,
             remote: Vec::new(),
             catalog: HashMap::new(),
+            bucket_turn: 0,
+            bucket_heard: HashMap::new(),
             expanded: BTreeSet::new(),
             history: History::default(),
             pane: vec![Pane::new(0, None)],
@@ -517,24 +523,68 @@ impl Finder {
         );
     }
 
+    /// Forgets what a remote showed under its earlier settings, and opens the place again if it is there.
+    pub fn renew(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.catalog.remove(id);
+        self.bucket_heard.insert(id.into(), self.bucket_turn);
+        if self.place().is_some_and(|place| place.remote == id) {
+            // It was meant for an object of the earlier settings, and leaving would send it.
+            self.rename = None;
+            self.leave(cx);
+            self.load(cx);
+        }
+    }
+    fn is_late(&self, id: &str, turn: u64) -> bool {
+        self.bucket_heard
+            .get(id)
+            .is_some_and(|heard| *heard >= turn)
+    }
     pub fn load_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.catalog.entry(id.into()).or_insert(Catalog::Loading);
+        self.bucket_turn += 1;
+        let turn = self.bucket_turn;
+        if !self.catalog.contains_key(id) {
+            self.catalog.insert(id.into(), Catalog::Loading);
+            let own = id.to_owned();
+            self.ask(self.client.bucket_recall(id), cx, move |this, reply, cx| {
+                // Whatever goes wrong here, the provider's own answer says it.
+                let Ok(Some(copy)) = reply else { return };
+                if this.is_late(&own, turn) {
+                    return;
+                }
+                match this.catalog.get(&own) {
+                    Some(Catalog::Loading) => {}
+                    // The provider was faster to fail. What was seen last is better than nothing.
+                    Some(Catalog::Failed(why)) => this.note = Some(why.clone()),
+                    _ => return,
+                }
+                this.list_bucket(&own, Catalog::Ready(copy.bucket), cx);
+            });
+        }
         let id = id.to_owned();
         self.ask(self.client.bucket_list(&id), cx, move |this, reply, cx| {
+            if this.is_late(&id, turn) {
+                return;
+            }
             let catalog = match reply {
-                Ok(catalog) => Catalog::Ready(catalog.bucket),
+                Ok(catalog) => {
+                    this.bucket_heard.insert(id.clone(), turn);
+                    Catalog::Ready(catalog.bucket)
+                }
+                // What was seen last is better than nothing.
+                Err(failure) if matches!(this.catalog.get(&id), Some(Catalog::Ready(_))) => {
+                    return this.report(&failure);
+                }
                 Err(failure) => Catalog::Failed(text::failure(&failure)),
             };
-            this.catalog.insert(id.clone(), catalog);
-            let place = Place::remote(&id);
-            if this
-                .pane
-                .iter()
-                .any(|pane| pane.place.as_ref() == Some(&place))
-            {
-                this.show_bucket(cx);
-            }
+            this.list_bucket(&id, catalog, cx);
         });
+    }
+    fn list_bucket(&mut self, id: &str, catalog: Catalog, cx: &mut Context<Self>) {
+        self.catalog.insert(id.into(), catalog);
+        let place = Place::remote(id);
+        if (self.pane.iter()).any(|pane| pane.place.as_ref() == Some(&place)) {
+            self.show_bucket(cx);
+        }
     }
 
     pub fn expand(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -848,11 +898,16 @@ impl Finder {
         let Some(at) = self.pane_of(&next.listing_id) else {
             return;
         };
+        let copy = self.pane[at].listing.is_copy();
+        if !self.pane[at].listing.admit(next.seen.is_some()) {
+            return;
+        }
+        let fresh = copy && next.seen.is_none();
         // At midnight the groups may change and no row with them. What is in sight then stays there.
         let top = self.top(at);
         let same = self.pane[at].listing.revision() == next.revision;
         let above = same.then(|| self.layout(at).top(top));
-        if self.renew(at, next.revision, next.row_count, cx) {
+        if self.renumber(at, next.revision, next.row_count, cx) {
             self.pane[at].meta = Some(next);
             if let Some(above) = above {
                 let moved = self.layout(at).top(top) - above;
@@ -861,6 +916,9 @@ impl Finder {
             if at == self.active {
                 if same {
                     self.hear(cx);
+                }
+                if fresh {
+                    self.limit_freeze(cx);
                 }
                 self.locate(cx);
                 self.make_room(cx);
@@ -872,7 +930,7 @@ impl Finder {
     }
 
     /// The only way an open listing gets a new revision. What was selected must be shown to be in it.
-    fn renew(&mut self, at: usize, revision: u64, count: usize, cx: &mut Context<Self>) -> bool {
+    fn renumber(&mut self, at: usize, revision: u64, count: usize, cx: &mut Context<Self>) -> bool {
         let active = at == self.active;
         let top = self.top(at);
         let pane = &mut self.pane[at];
@@ -953,7 +1011,7 @@ impl Finder {
             return false;
         }
         if let Some((current, at)) = error["current"].as_u64().zip(self.pane_of(id)) {
-            self.renew(at, current, self.pane[at].listing.count(), cx);
+            self.renumber(at, current, self.pane[at].listing.count(), cx);
         }
         true
     }

@@ -12,6 +12,7 @@ import { BucketName, EncodeKey, EntryName, FolderPrefix, ObjectKey } from "@/sha
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory } from "../adapter/s3.memory.adapter"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { GiftAbsentLayer } from "../repository/gift.repository"
 import { JobMemoryLayer } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
@@ -53,6 +54,7 @@ const world = Layer.mergeAll(JobUsecaseLayer, ObjectUsecaseLayer, PreviewUsecase
   Layer.provideMerge(ListingUsecaseLayer),
   Layer.provideMerge(
     Layer.mergeAll(
+      CacheMemoryRepositoryLayer,
       RemoteMemoryFrom({
         // The first is R2 by its host alone, the second by its setting alone.
         remote: [setting(r2, Provider.CUSTOM), setting(twin, Provider.CLOUDFLARE_R2), setting(garage, Provider.GARAGE)]

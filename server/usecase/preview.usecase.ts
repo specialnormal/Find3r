@@ -17,6 +17,7 @@ import { RemoteRepository } from "../repository/remote.repository"
 import { BoundSize, DescribePreview, SameMeaning } from "./bound.usecase"
 import { MakeGiver } from "./gift.usecase"
 import { SafeName } from "./media.usecase"
+import { MakeShown } from "./shown.usecase"
 import { MakeMutex } from "./signal.usecase"
 
 export interface PreviewUsecaseInterface {
@@ -57,6 +58,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
   const path = yield* PathRepository
   const scope = yield* Scope.Scope
   const give = yield* MakeGiver
+  const read = yield* MakeShown
   const mutex = MakeMutex<string>()
   /**
    * Copies by object address, and a cut one by its length too: whoever asks for the whole object never gets the start
@@ -145,16 +147,15 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     const { version } = described
     /** Whether a copy of `known` still has the bytes of the object. */
     const isCurrent = (known: string | undefined) => known === version && IsStrongEtag(head.etag)
-    const range = cut ? { range: { start: 0, end: size - 1 } } : {}
-    const read = object.read(connection, { bucket, key, version: head, show: true, ...range }).pipe(
-      Effect.flatMap((found) => SameMeaning(head, found)),
-      Effect.map(({ body }) => body)
-    )
     const fileIn = (directory: string) => Effect.map(path.exist(directory, [name]), ([found]) => found)
 
     if (request.bound === PreviewBound.NONE) {
       // It belongs to the user from then on and may hold their edits, so nothing here shows it, writes to it or gives it
       // again. `gift.usecase.ts` decides what becomes of it when the program ends.
+      const read = object.read(connection, { bucket, key, version: head, show: true }).pipe(
+        Effect.flatMap((found) => SameMeaning(head, found)),
+        Effect.map(({ body }) => body)
+      )
       const { directory } = yield* give(name, size, read)
       return { path: JoinPath(directory, name), preview }
     }
@@ -169,8 +170,9 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
           const found = yield* fileIn(directory)
           if (!isCurrent(own.version) || found?.size !== size) {
             own.version = undefined
+            const { body } = yield* read(connection, { bucket, key, head, size })
             // It writes exactly `size` bytes or fails.
-            yield* path.save({ directory, name, size, replace: found ?? null, private: true }, yield* read)
+            yield* path.save({ directory, name, size, replace: found ?? null, private: true }, body)
             own.version = version
             own.size = size
           }

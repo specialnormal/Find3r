@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { DateTime, Effect, Fiber, Layer, Redacted, Stream } from "effect"
+import { DateTime, Effect, Fiber, Layer, Option, Redacted, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
@@ -11,6 +11,8 @@ import { ListingTarget } from "@/shared/dto/listing.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Fault } from "../adapter/s3.memory.adapter"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
+import { CacheRepository } from "../repository/cache.repository"
 import { JobMemoryLayer } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { ObjectRepository } from "../repository/object.repository"
@@ -36,6 +38,7 @@ const layer = ObjectUsecaseLayer.pipe(
   Layer.provideMerge(ListingUsecaseLayer),
   Layer.provideMerge(
     Layer.mergeAll(
+      CacheMemoryRepositoryLayer,
       RemoteMemoryFrom({ remote: [{ setting, credential }] }),
       ObjectMemoryLayer,
       JobMemoryLayer,
@@ -99,6 +102,18 @@ check(
     expect(yield* stat("a/")).toMatchObject({ _tag: "Folder", name: "a", marker: true })
     expect(yield* stat("b/")).toMatchObject({ _tag: "Folder", name: "b", marker: false })
     expect(yield* Effect.flip(stat("c/"))).toMatchObject({ _tag: "ObjectNotFound" })
+  })
+)
+
+check(
+  "a folder whose request got no answer leaves no older copy of its place",
+  Effect.gen(function* () {
+    const { listing } = yield* CacheRepository
+    const owner = yield* Effect.flatMap(RemoteRepository, (remote) => remote.connect(remoteId))
+    yield* listing.save(owner, [bucket, "a/"], { seen: 0, read: 0, row: [] })
+    yield* fault({ after: 0, operation: ["putObject"], reason: ProviderReason.ACCESS_DENIED })
+    yield* Effect.flip(create("new", "a/"))
+    expect(Option.isNone(yield* listing.read(owner, [bucket, "a/"]))).toBe(true)
   })
 )
 

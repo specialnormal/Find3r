@@ -6,6 +6,7 @@ import { TestClock } from "effect/testing"
 import { S3, S3Error } from "@/server/adapter/s3.adapter"
 import { ConditionMode, S3Memory, type S3Operation, type S3Seed } from "@/server/adapter/s3.memory.adapter"
 import type { Journal, JournalEntry } from "@/server/entity/job.entity"
+import { CacheMemoryRepositoryLayer } from "@/server/repository/cache.memory.repository"
 import { DecodeJournal, EncodeLine } from "@/server/repository/job.mapper"
 import { JobMemory, JobMemoryFrom } from "@/server/repository/job.memory.repository"
 import { JobRepository } from "@/server/repository/job.repository"
@@ -48,6 +49,7 @@ const setting = {
 const twin = { ...setting, id: RemoteId.make("1b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"), name: "Twin" }
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const world = Layer.mergeAll(
+  CacheMemoryRepositoryLayer,
   RemoteMemoryFrom({
     remote: [
       { setting, credential },

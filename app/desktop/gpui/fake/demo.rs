@@ -48,6 +48,8 @@ struct Listing {
     change: u64,
     /// No room for more rows, until another listing closes.
     crowded: bool,
+    /// The phase of rows that are a copy from an earlier look.
+    copy: Option<String>,
 }
 
 struct Work {
@@ -82,6 +84,11 @@ pub struct Demo {
     race: (u64, u64),
     /// How many of the next calls with this name fail, for tests.
     fault: (String, u64),
+    /// The one bucket that every remote had when it was seen last, for tests.
+    recall: Option<String>,
+    emptied: bool,
+    /// Folders opened from now on show a copy first, in this phase, for tests.
+    copy: Option<String>,
     change: u64,
     next: u64,
 }
@@ -136,6 +143,9 @@ impl Demo {
             refused: Vec::new(),
             race: (0, 0),
             fault: (String::new(), 0),
+            recall: None,
+            emptied: false,
+            copy: None,
             change: 1,
             next: 0,
         };
@@ -347,6 +357,7 @@ impl Demo {
             sent: 0,
             change: 1,
             crowded: false,
+            copy: self.copy.clone(),
         };
         listing.arrange();
         let value = listing.value(&id);
@@ -796,6 +807,20 @@ impl Demo {
                 self.remote.retain(|old| old["id"] != payload["remoteId"]);
                 now(Value::Null)
             }
+            // The cloud was reached once, and cannot be by now, if a test says so.
+            "BucketRecall" => now(match &self.recall {
+                Some(name) => json!({"bucket":[{"name":name,"created":null}],"pinned":false}),
+                None => Value::Null,
+            }),
+            // Somebody else removed every bucket but one.
+            "Empty" => {
+                self.emptied = true;
+                now(Value::Null)
+            }
+            "Recall" => {
+                self.recall = payload.as_str().map(str::to_owned);
+                now(Value::Null)
+            }
             "BucketList" => {
                 if !self.listed.insert(text(&payload["remoteId"])) {
                     let name = self.remote_name(&payload["remoteId"]);
@@ -811,9 +836,10 @@ impl Demo {
                         json!({"_tag":"ProviderError","reason":"unreachable","detail":"","status":null}),
                     ));
                 }
-                let bucket: Vec<_> = ["backup", "huge", "photo"]
+                let mut bucket: Vec<_> = ["backup", "huge", "photo"]
                     .map(|name| json!({"name":name,"created":null}))
                     .into();
+                bucket.retain(|bucket| !self.emptied || bucket["name"] == "photo");
                 now(json!({"bucket":bucket,"pinned":false}))
             }
             "ListingOpen" => {
@@ -911,6 +937,9 @@ impl Demo {
                 let listing = self.listing.get(&id)?;
                 let offset: Vec<_> = (payload["key"].as_array()?.iter())
                     .map(|key| {
+                        if listing.copy.is_some() {
+                            return None;
+                        }
                         (listing.view.iter()).position(|at| listing.source[*at]["key"] == *key)
                     })
                     .collect();
@@ -1023,6 +1052,15 @@ impl Demo {
             }
             "Expire" => {
                 self.listing.remove(&text(&payload));
+                now(Value::Null)
+            }
+            // The phase of a copy, or null once the provider was asked again and has the same rows.
+            "Copy" => {
+                self.copy = payload.as_str().map(str::to_owned);
+                for listing in self.listing.values_mut().filter(|one| one.copy.is_some()) {
+                    listing.copy.clone_from(&self.copy);
+                    listing.change += 1;
+                }
                 now(Value::Null)
             }
             "Crowd" => {
@@ -1146,12 +1184,18 @@ impl Demo {
 
 impl Listing {
     fn complete(&self) -> bool {
+        if self.copy.is_some() {
+            return false;
+        }
         match self.stage.first() {
             Some(stage) => stage["phase"] == "complete",
             None => self.loaded == self.source.len(),
         }
     }
     fn phase(&self) -> &str {
+        if let Some(phase) = &self.copy {
+            return phase;
+        }
         if let Some(stage) = self.stage.first() {
             return stage["phase"].as_str().unwrap_or_default();
         }
@@ -1173,7 +1217,7 @@ impl Listing {
         }
     }
     fn load(&mut self) {
-        if self.complete() || self.crowded || self.loaded >= self.limit {
+        if self.complete() || self.crowded || self.copy.is_some() || self.loaded >= self.limit {
             return;
         }
         let from = self.loaded;
@@ -1243,9 +1287,13 @@ impl Listing {
             .iter()
             .map(|(label, count)| json!({"label":label,"count":count}))
             .collect();
-        json!({"listingId":id,"revision":self.revision,"target":self.target,
+        let mut value = json!({"listingId":id,"revision":self.revision,"target":self.target,
             "arrangement":self.arrangement,"phase":phase,"rowCount":self.view.len(),"loadedCount":self.loaded,
-            "complete":self.complete(),"sorted":phase != "loading","group":group,"failure":null})
+            "complete":self.complete(),"sorted":self.copy.is_some() || phase != "loading","group":group,"failure":null});
+        if self.copy.is_some() {
+            value["seen"] = moment(1_795_000_000_000);
+        }
+        value
     }
 }
 

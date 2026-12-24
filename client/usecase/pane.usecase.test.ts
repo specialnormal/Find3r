@@ -50,6 +50,15 @@ const offsetOf = (pane: Pane) => Ask(pane)[1].map(({ offset }) => offset)
 const see = (pane: Pane, first: number, last: number): Pane => ({ ...pane, first, last })
 const live = { ...MakePane(1, target), state: PaneState.LIVE }
 
+it("never takes rows that were read again for a copy again", () => {
+  const copy = { ...listing(3, 1, ListingPhase.LOADING), seen: { epoch: 0, label: "24 Dec 2026, 14:02" } }
+  expect(Adopt(Adopt(live, copy), listing(3)).listing?.seen).toBeUndefined()
+  expect(Adopt(Adopt(live, listing(3)), copy).listing).toEqual(listing(3))
+  // A folder that was opened again is another listing.
+  const next = { ...copy, listingId: ListingId.make("00000001-0000-4000-8000-000000000002") }
+  expect(Adopt(Adopt(live, listing(3)), next).listing).toEqual(next)
+})
+
 it("asks for the visible window and its neighbours only", () => {
   const pane = see(opened(100_000), 50_000, 50_040)
   expect(offsetOf(pane)).toEqual([49_800, 50_000])

@@ -101,6 +101,16 @@ export const FinderRpc = RpcGroup.make(
     error: Schema.Union(RemoteFailure)
   }),
 
+  /**
+   * The provider's list as it was seen last, to show while `BucketList` is on its way. Null when there is none. Nobody
+   * asks the provider, and it never fails for want of a copy.
+   */
+  Rpc.make("BucketRecall", {
+    payload: { remoteId: RemoteId },
+    success: Schema.NullOr(BucketCatalog),
+    error: Schema.Union(RemoteFailure)
+  }),
+
   /** Pinned buckets when the remote has any, otherwise the provider's list. */
   Rpc.make("BucketList", {
     payload: { remoteId: RemoteId },
@@ -196,7 +206,8 @@ export const FinderRpc = RpcGroup.make(
       range: Schema.NullOr(Schema.Struct({ start: Count, end: Count }))
     },
     success: Manifest,
-    error: Schema.Union([ListingExpired, RevisionStale])
+    /** On rows that are a copy it waits until they are read again, and fails as that does. */
+    error: Schema.Union([ListingExpired, RevisionStale, ProviderError])
   }),
   /** Lets go of a manifest. Safe to repeat. A planned job keeps its own copy. */
   Rpc.make("SelectionRelease", { payload: { manifestId: ManifestId } }),

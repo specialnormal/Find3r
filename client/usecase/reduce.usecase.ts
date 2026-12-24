@@ -104,6 +104,7 @@ import {
   IsSearching,
   CheckState,
   type Check,
+  IsCopy,
   IsSettled,
   LookOf,
   RefOf,
@@ -1122,7 +1123,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     }
     case "LostPick": {
       const { awaited, quest } = message
-      if (!isPicking(model) || (model.quest?.id ?? null) !== quest || model.awaited !== awaited) return stay(model)
+      if (!isSeeking(model) || (model.quest?.id ?? null) !== quest || model.awaited !== awaited) return stay(model)
       const said = { title: "The server did not answer", detail: "Nothing else was selected. Try again." }
       return [{ ...model, quest: null, awaited: null }, [Notify.make(said)]]
     }
@@ -1418,9 +1419,16 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       })
     }
     case "SavedRemote": {
-      const next = { ...model, sheet: null }
-      // New credentials may open what the old ones could not.
-      return stay({ ...next, pane: next.pane.map((pane) => (pane.problem === null ? pane : Sleep(pane))) })
+      const { id } = message.remote
+      const edition = { ...model.edition, [id]: (model.edition[id] ?? 0) + 1 }
+      // What the old settings showed goes, and with it all that was chosen there.
+      const isHere = model.pane.some(({ target }) => target.location.remoteId === id)
+      let { serial } = model
+      const pane = model.pane.map((one) => {
+        if (one.target.location.remoteId === id) return MakePane(++serial, one.target)
+        return one.problem === null ? one : Sleep(one)
+      })
+      return stay({ ...model, ...(isHere ? rest : {}), edition, serial, pane, sheet: null })
     }
     case "ConfirmedRemove": {
       const { sheet } = model
@@ -1582,17 +1590,20 @@ const verify = (before: FinderModel, after: FinderModel): Next => {
 }
 
 /** Whether actions wait for the server to say what was chosen. A row looked for while nothing is selected stops none. */
-const isPicking = ({ awaited, choice, quest }: FinderModel) =>
+const isSeeking = ({ awaited, choice, quest }: FinderModel) =>
   awaited !== null || (quest !== null && (quest.seek?._tag !== "Key" || ChoiceCount(choice) > 0))
+
+const isFreezing = ({ quest }: FinderModel) => quest !== null && quest.seek === null
+
+/** A copy is frozen only once it is read again, which may take long and ends by itself. The clock starts after that. */
+const isLimited = (model: FinderModel) => isSeeking(model) && !(isFreezing(model) && IsCopy(model))
 
 const limitPick = (before: FinderModel, after: FinderModel): Order[] => {
   const { awaited } = after
   const quest = after.quest?.id ?? null
   const same = (before.quest?.id ?? null) === quest && before.awaited === awaited
-  return !isPicking(after) || (same && isPicking(before)) ? [] : [LimitPick.make({ quest, awaited })]
+  return !isLimited(after) || (same && isLimited(before)) ? [] : [LimitPick.make({ quest, awaited })]
 }
-
-const isFreezing = ({ quest }: FinderModel) => quest !== null && quest.seek === null
 
 /** Ends the requests whose answer nobody waits for any more. A newer request of the same kind ends the older by itself. */
 const cut = (before: FinderModel, after: FinderModel): Order[] => {

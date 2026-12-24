@@ -51,15 +51,18 @@ export const Freeze = (choice: Choice, manifest: Manifest): Choice => ({
   frozen: { manifest, except: [] }
 })
 
-/** Whether all of these rows are listed in `listing`. A frozen selection always is, because it ends with its rows. */
+/**
+ * Whether all of these rows are listed in `listing`. A frozen selection always is, because it ends with its rows. A copy
+ * from an earlier look lists nothing: what is there by now may be something else under the same name.
+ */
 export const IsSeen = ({ frozen, row, seen }: Choice, listing: Listing | null | undefined) =>
   frozen !== null ||
   row.length === 0 ||
-  (seen !== null && seen.listingId === listing?.listingId && seen.revision === listing.revision)
+  (seen !== null && !listing?.seen && seen.listingId === listing?.listingId && seen.revision === listing.revision)
 
-/** Notes that all of these rows are listed in `listing`. */
+/** Notes that all of these rows are listed in `listing`, unless that is a copy. */
 export const See = (choice: Choice, listing: Listing | null | undefined): Choice =>
-  listing ? { ...choice, seen: { listingId: listing.listingId, revision: listing.revision } } : choice
+  listing && !listing.seen ? { ...choice, seen: { listingId: listing.listingId, revision: listing.revision } } : choice
 
 const isInside = ({ end, start }: Manifest, index: number) => index >= start && index < end
 

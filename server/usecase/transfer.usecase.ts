@@ -3,6 +3,7 @@ import { Digest, SecureRandom } from "effect/crypto"
 
 import { ProviderReason, RemoteReason, UploadReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobKind, JobState, JournalStep } from "@/shared/config/job.config"
+import { PreviewBound } from "@/shared/config/preview.config"
 import { ConflictPolicy, ContentMode, TransferLimit } from "@/shared/config/transfer.config"
 import {
   ObjectConflict,
@@ -43,6 +44,7 @@ import { ListingUsecase } from "./listing.usecase"
 import { AlternateName, CompressionOf, ContentTypeOf, Disposition, InlineTypeOf } from "./media.usecase"
 import { SameRequest } from "./plan.usecase"
 import { JobRegistry, JobRegistryLayer, type JobRecord } from "./registry.usecase"
+import { MakeShown } from "./shown.usecase"
 import { Ending, MakeMutex } from "./signal.usecase"
 import {
   Carries,
@@ -170,6 +172,7 @@ const make = Effect.gen(function* () {
   const object = yield* ObjectRepository
   const listing = yield* ListingUsecase
   const registry = yield* JobRegistry
+  const show = yield* MakeShown
   const budget = yield* ByteBudget
   const digest = yield* Digest.Digest
   const random = yield* SecureRandom.SecureRandom
@@ -364,9 +367,14 @@ const make = Effect.gen(function* () {
     const [item] = record.fold.item
     if (!item) return yield* new UploadNotFound({ uploadId: request.uploadId })
     const sending = send((one) =>
-      Effect.andThen(
-        claim(ref, record.fold.jobId),
-        OnRecord(item, (line) => registry.write(record, [line]), one, { stays })
+      claim(ref, record.fold.jobId).pipe(
+        Effect.andThen(
+          listing.write(
+            connection,
+            ref,
+            OnRecord(item, (line) => registry.write(record, [line]), one, { stays })
+          )
+        )
       )
     )
     const find = Effect.suspend(() => (item.attempted ? recover(upload, connection, same) : Effect.undefined))
@@ -773,21 +781,18 @@ const make = Effect.gen(function* () {
       const detail = `The range is outside the ${size} bytes of this object.`
       return yield* new ProviderError({ reason: ProviderReason.INVALID_RANGE, detail, status: 416 })
     }
-    const asked = Option.getOrUndefined(wanted) ?? (cut ? { start: 0, end: size - 1 } : undefined)
+    const asked = Option.getOrUndefined(wanted)
+    const part = asked ? { range: asked } : {}
     // Asked for by version, so a range can never come from another object than the size and type.
     const {
       body,
       head: sent,
       length
-    } = yield* object
-      .read(connection, {
-        bucket,
-        key,
-        version: head.value,
-        show: true,
-        ...(asked ? { range: asked } : {})
-      })
-      .pipe(Effect.flatMap((found) => SameMeaning(head.value, found)))
+    } = yield* query.bound === PreviewBound.NONE
+      ? object
+          .read(connection, { bucket, key, version: head.value, show: true, ...part })
+          .pipe(Effect.flatMap((found) => SameMeaning(head.value, found)))
+      : show(connection, { bucket, key, head: head.value, size, ...part })
     // The headers announce what HEAD said, so an answer about anything else would be cut short or joined wrongly.
     if (sent.size !== head.value.size || length !== (asked ? RangeSize(asked) : size)) {
       const detail = "The provider sent another range than it was asked for."

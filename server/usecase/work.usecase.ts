@@ -181,13 +181,17 @@ export const MakeWorker = Effect.gen(function* () {
     (request) => {
       const { source, target } = item.entry
       const place = step === JournalStep.DELETE ? source : target
-      const free = place?._tag === "Remote" ? claim(run, place.ref) : Effect.void
       const going = Effect.andThen(
         Effect.sync(() => (ticket.sent = true)),
         request
       )
       const sent = OnRecord(item, (line) => write(run, line), going, { step, isLeft: () => ticket.left })
-      return Effect.uninterruptible(Effect.andThen(free, sent))
+      if (place?._tag !== "Remote") return Effect.uninterruptible(sent)
+      return claim(run, place.ref).pipe(
+        Effect.andThen(connect(run, place.ref.remoteId)),
+        Effect.flatMap((owner) => listing.write(owner, place.ref, sent)),
+        Effect.uninterruptible
+      )
     }
 
   /**

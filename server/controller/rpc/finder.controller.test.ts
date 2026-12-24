@@ -79,6 +79,7 @@ it.effect("forwards every call to its own usecase method", () =>
       RemoteTest: [client.RemoteTest({ setting }), "Remote.test"],
       RemoteRemove: [client.RemoteRemove({ remoteId }), "Remote.remove"],
       RemoteProbe: [client.RemoteProbe({ remoteId, bucket }), "Remote.probe"],
+      BucketRecall: [client.BucketRecall({ remoteId }), "Remote.recall"],
       BucketList: [client.BucketList({ remoteId }), "Remote.bucket"],
       ListingOpen: [
         client.ListingOpen({ target: ListingTarget.cases.Folder.make({ location }), arrangement }),

@@ -175,6 +175,8 @@ export const FinderModel = Schema.Struct({
   download: Schema.Array(Schema.Struct({ id: Schema.Int, url: Schema.String })),
   remote: Schema.NullOr(Schema.Array(Remote)),
   remoteProblem: Schema.NullOr(Schema.String),
+  /** How often each remote was saved here. */
+  edition: Schema.Record(Schema.String, Schema.Int),
   status: Schema.NullOr(AppStatus),
   online: Schema.Boolean,
   epoch: Schema.Int
@@ -360,6 +362,7 @@ export const StartModel: FinderModel = {
   download: [],
   remote: null,
   remoteProblem: null,
+  edition: {},
   status: null,
   online: true,
   epoch: 0
@@ -377,11 +380,16 @@ export const IsSearching = (model: FinderModel) => ActivePane(model)?.target._ta
  * a row to select, or has not said yet which of the selected rows are still there. No action may use it before that, because it could touch something
  * else than what is highlighted a moment later.
  */
-export const IsSettled = (model: FinderModel) => {
+export const IsSettled = (model: FinderModel) => !IsPicking(model) && IsSeen(model.choice, ActivePane(model)?.listing)
+
+/** Whether another selection or another order of the rows is on its way. */
+export const IsPicking = (model: FinderModel) => {
   const pane = ActivePane(model)
-  if (model.quest !== null || model.awaited !== null || (pane && IsMoving(pane))) return false
-  return IsSeen(model.choice, pane?.listing)
+  return model.quest !== null || model.awaited !== null || (pane !== undefined && IsMoving(pane))
 }
+
+/** Whether the rows are a copy from an earlier look, which the server still has to read again. */
+export const IsCopy = (model: FinderModel) => ActivePane(model)?.listing?.seen !== undefined
 
 export const LookOf = ({ arrangement, detail, iconSize, itemInfo, mode }: FinderModel): Look => ({
   view: mode,

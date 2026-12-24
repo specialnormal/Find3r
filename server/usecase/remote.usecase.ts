@@ -1,4 +1,4 @@
-import { Context, DateTime, Effect, Layer, Option, Redacted, Semaphore } from "effect"
+import { Context, DateTime, Effect, Equal, Layer, Option, Redacted, Semaphore } from "effect"
 
 import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
 import { IsLoopback } from "@/shared/config/host.config"
@@ -12,6 +12,7 @@ import type { Call } from "../entity/call.entity"
 import type { Connection } from "../entity/connection.entity"
 import type { Journal } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
+import { CacheRepository } from "../repository/cache.repository"
 import { JobRepository } from "../repository/job.repository"
 import { ObjectRepository } from "../repository/object.repository"
 import { RemoteRecord, RemoteRepository } from "../repository/remote.repository"
@@ -24,6 +25,7 @@ export interface RemoteUsecaseInterface {
   readonly test: Call<"RemoteTest">
   readonly remove: Call<"RemoteRemove">
   readonly probe: Call<"RemoteProbe">
+  readonly recall: Call<"BucketRecall">
   readonly bucket: Call<"BucketList">
 }
 
@@ -91,6 +93,7 @@ export const RemoteUsecaseLayer = Layer.effect(
     const remote = yield* RemoteRepository
     const object = yield* ObjectRepository
     const job = yield* JobRepository
+    const kept = yield* CacheRepository
     const zone = yield* DateTime.CurrentTimeZone
     /** Makes each check and the write it allows one step. */
     const gate = yield* Semaphore.make(1)
@@ -100,6 +103,10 @@ export const RemoteUsecaseLayer = Layer.effect(
         Effect.asSome,
         Effect.catchTag("RemoteNotFound", () => Effect.succeedNone)
       )
+
+    /** What is kept for a remote is kept for this. A remote that cannot be read has none in use. */
+    const scopeOf = (remoteId: RemoteId) =>
+      Effect.map(Effect.option(remote.connect(remoteId)), (found) => Option.getOrUndefined(found)?.scope)
 
     const refuseInUse = Effect.fnUntraced(function* (remoteId: RemoteId) {
       for (const jobId of yield* job.list) {
@@ -116,7 +123,7 @@ export const RemoteUsecaseLayer = Layer.effect(
     const secretRequired = invalid(RemoteReason.SECRET_REQUIRED, "Enter the credential for this address.")
 
     /** The stored credential, for a draft that brings none and keeps the address. */
-    const recall = Effect.fnUntraced(function* (setting: RemoteSetting) {
+    const reuse = Effect.fnUntraced(function* (setting: RemoteSetting) {
       const old = yield* stored(setting.id)
       if (Option.isNone(old)) return yield* secretRequired
       if (old.value._tag === "Broken") return yield* invalid(RemoteReason.BROKEN, old.value.detail)
@@ -145,13 +152,72 @@ export const RemoteUsecaseLayer = Layer.effect(
       return Effect.orElseSucceed(object.region(connection, listed), () => connection.region)
     }
 
+    const toCatalog = (bucket: ReadonlyArray<{ readonly name: BucketName; readonly epoch: number | null }>) =>
+      Effect.forEach(
+        bucket,
+        Effect.fnUntraced(function* ({ epoch, name }) {
+          return { name, created: epoch === null ? null : yield* ToMoment(epoch) }
+        })
+      ).pipe(
+        Effect.provideService(DateTime.CurrentTimeZone, zone),
+        Effect.map((all) => ({ bucket: all, pinned: false }))
+      )
+
+    /** Answers for the setting that the remote has when it answers. Another window may save it meanwhile. */
+    const steady = <A, E>(
+      name: string,
+      read: (connection: Connection, pinned: ReadonlyArray<BucketName>) => Effect.Effect<A, E>
+    ) => {
+      type Answer = (remoteId: RemoteId) => Effect.Effect<A, E | Effect.Error<ReturnType<typeof remote.connect>>>
+      const answer: Answer = Effect.fn(name)(function* (remoteId) {
+        const connection = yield* remote.connect(remoteId)
+        const record = yield* remote.find(remoteId)
+        const found = yield* Effect.result(read(connection, record._tag === "Ready" ? record.setting.bucket : []))
+        const { endpoint, scope } = yield* remote.connect(remoteId)
+        const isSame = endpoint === connection.endpoint && scope === connection.scope
+        // Pinned buckets may be saved without another scope.
+        if (!isSame || !Equal.equals(record, yield* remote.find(remoteId))) return yield* answer(remoteId)
+        return yield* Effect.fromResult(found)
+      })
+      return answer
+    }
+
+    const recall = steady("RemoteUsecase.recall", (connection, pinned) =>
+      Effect.gen(function* () {
+        // Pinned ones are known without the provider, and an older copy is not what the user asked to see.
+        if (pinned.length > 0) return null
+        const copy = yield* kept.bucket.read(connection, [])
+        return Option.isSome(copy) ? yield* toCatalog(copy.value.bucket) : null
+      })
+    )
+
+    const bucketOf = steady("RemoteUsecase.bucket", (connection, pinned) =>
+      Effect.gen(function* () {
+        if (pinned.length > 0) return { bucket: pinned.map((name) => ({ name, created: null })), pinned: true }
+        const found = yield* object.bucket(connection)
+        const bucket = found
+          // Garage answers in another order each time. Bucket names are ASCII, so this is their natural order.
+          .toSorted((left, right) => (left.name < right.name ? -1 : 1))
+          .map(({ createdEpoch, name }) => ({ name, epoch: Option.getOrNull(createdEpoch) }))
+        yield* kept.bucket.save(connection, [], { bucket })
+        return yield* toCatalog(bucket)
+      })
+    )
+
+    // A crash may have come between the end of a remote and that of its copies.
+    yield* Effect.ignore(
+      Effect.flatMap(remote.list, (record) =>
+        kept.retain(record.map((one) => (one._tag === "Ready" ? one.setting.id : one.remoteId)))
+      )
+    )
+
     return RemoteUsecase.of({
       list: () => Effect.map(remote.list, (record) => record.map((item) => toRemote(item))),
       save: Effect.fn("RemoteUsecase.save")(function* (draft) {
         const setting = yield* checked(draft)
         return yield* gate.withPermit(
           Effect.gen(function* () {
-            if (!draft.credential) yield* recall(setting)
+            if (!draft.credential) yield* reuse(setting)
             const old = yield* stored(setting.id)
             const moved = Option.exists(
               old,
@@ -159,7 +225,11 @@ export const RemoteUsecaseLayer = Layer.effect(
             )
             // A resumed move would otherwise delete from a server that never received the copies.
             if (moved) yield* refuseInUse(setting.id)
-            return toRemote(yield* remote.save(setting, draft.credential))
+            const scope = yield* scopeOf(setting.id)
+            const saved = toRemote(yield* remote.save(setting, draft.credential))
+            // Another credential may not see what the old one saw.
+            if (draft.credential) yield* kept.clear(setting.id, scope)
+            return saved
           })
         )
       }),
@@ -168,7 +238,7 @@ export const RemoteUsecaseLayer = Layer.effect(
         const { addressing, endpoint, id: remoteId, provider, region } = setting
         const connection: Connection = draft.credential
           ? { remoteId, provider, endpoint, region, addressing, credential: draft.credential }
-          : yield* recall(setting)
+          : yield* reuse(setting)
         const bucket = Option.getOrUndefined(yield* listBucket(connection))
         const found = yield* learnRegion(connection, setting.bucket[0], bucket?.[0]?.name)
         const check: RemoteCheck = {
@@ -179,26 +249,20 @@ export const RemoteUsecaseLayer = Layer.effect(
         return check
       }),
       remove: Effect.fn("RemoteUsecase.remove")(function* ({ remoteId }) {
-        yield* gate.withPermit(Effect.andThen(refuseInUse(remoteId), remote.remove(remoteId)))
+        yield* gate.withPermit(
+          Effect.gen(function* () {
+            yield* refuseInUse(remoteId)
+            const scope = yield* scopeOf(remoteId)
+            yield* remote.remove(remoteId)
+            yield* kept.clear(remoteId, scope)
+          })
+        )
       }),
       probe: Effect.fn("RemoteUsecase.probe")(function* ({ bucket, remoteId }) {
         return yield* object.probe(yield* remote.connect(remoteId), bucket)
       }),
-      bucket: Effect.fn("RemoteUsecase.bucket")(function* ({ remoteId }) {
-        const connection = yield* remote.connect(remoteId)
-        const record = yield* remote.find(remoteId)
-        const pinned = record._tag === "Ready" ? record.setting.bucket : []
-        if (pinned.length > 0) return { bucket: pinned.map((name) => ({ name, created: null })), pinned: true }
-        const found = yield* object.bucket(connection)
-        const bucket = yield* Effect.forEach(
-          // Garage answers in another order each time. Bucket names are ASCII, so this is their natural order.
-          found.toSorted((left, right) => (left.name < right.name ? -1 : 1)),
-          Effect.fnUntraced(function* ({ createdEpoch, name }) {
-            return { name, created: Option.isSome(createdEpoch) ? yield* ToMoment(createdEpoch.value) : null }
-          })
-        ).pipe(Effect.provideService(DateTime.CurrentTimeZone, zone))
-        return { bucket, pinned: false }
-      })
+      recall: ({ remoteId }) => recall(remoteId),
+      bucket: ({ remoteId }) => bucketOf(remoteId)
     })
   })
 )

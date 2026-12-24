@@ -42,7 +42,7 @@ import {
 } from "@/shared/dto/error.dto"
 import { FinderRpc, SessionGuard, WebRpc } from "@/shared/dto/finder.dto"
 import { JobId, PlanEvent, type Job } from "@/shared/dto/job.dto"
-import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
+import { BucketName, EntryName, ObjectKey } from "@/shared/dto/key.dto"
 import type { Row } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
@@ -828,6 +828,31 @@ test("the web window", (it) => {
     })
   )
 
+  it.effect("takes nothing into a folder of a copy, nor into the folder around it", () =>
+    Effect.gen(function* () {
+      const sent: UploadRequest[] = []
+      const { play } = yield* openBucket({
+        change: (client) =>
+          Layer.merge(
+            recordStart(sent)(client),
+            Layer.merge(
+              FinderRpc.toLayerHandler("ListingOpen", (request) =>
+                Effect.map(Effect.orDie(client.ListingOpen(request)), (listing) => ({
+                  ...listing,
+                  seen: { epoch: 0, label: "1 Jan 1970, 07:00" }
+                }))
+              ),
+              FinderRpc.toLayerHandler("ListingWatch", () => Stream.never)
+            )
+          )
+      })
+      yield* play.drop(row("trip"), { files: [new File(["x"], "e.txt")] })
+      yield* play.drop(files, { files: [new File(["x"], "f.txt")] })
+      yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/f\.txt/)
+      expect(sent.map(({ name }) => String(name))).toEqual(["f.txt"])
+    })
+  )
+
   it.effect("selects by pointer, clears on empty space, and jumps to typed letters", () =>
     Effect.gen(function* () {
       const { later, play } = yield* openBucket()
@@ -889,6 +914,49 @@ test("the web window", (it) => {
       yield* play.expect(sidebar).toHaveText(/saved file cannot be read/)
       yield* play.click(role("button", { name: "NAS" }))
       yield* play.expect(role("button", { name: "NAS" })).toHaveAttribute("aria-expanded", "false")
+    })
+  )
+
+  it.effect("shows the buckets of the last look while the provider cannot be reached", () =>
+    Effect.gen(function* () {
+      const down = new ProviderError({ reason: ProviderReason.UNREACHABLE, detail: "No route.", status: null })
+      const seen = { bucket: [{ name: BucketName.make("seen-before"), created: null }], pinned: false }
+      const { play } = yield* open({
+        change: () =>
+          Layer.merge(
+            FinderRpc.toLayerHandler("BucketRecall", () => Effect.succeed(seen)),
+            FinderRpc.toLayerHandler("BucketList", () => Effect.fail(down))
+          )
+      })
+      const sidebar = role("navigation", { name: "Remotes" })
+      yield* play.expect(sidebar).toHaveText(/provider cannot be reached/)
+      yield* play.expect(sidebar).toHaveText(/seen-before/)
+    })
+  )
+
+  it.effect("shows no buckets of an earlier setting once a remote is saved", () =>
+    Effect.gen(function* () {
+      const down = new ProviderError({ reason: ProviderReason.UNREACHABLE, detail: "No route.", status: null })
+      const seen = { bucket: [{ name: BucketName.make("seen-before"), created: null }], pinned: false }
+      let saved = false
+      const { play } = yield* open({
+        change: () =>
+          Layer.merge(
+            FinderRpc.toLayerHandler("BucketRecall", () =>
+              Effect.suspend(() => (saved ? Effect.never : Effect.succeed(seen)))
+            ),
+            FinderRpc.toLayerHandler("BucketList", () => Effect.fail(down))
+          )
+      })
+      const sidebar = role("navigation", { name: "Remotes" })
+      yield* play.expect(sidebar).toHaveText(/seen-before/)
+      saved = true
+      yield* play.click(role("button", { name: "Options for NAS" }))
+      yield* play.click(role("menuitem", { name: "Edit…" }))
+      yield* play.click(role("button", { name: "Save" }))
+      yield* play.expect(role("dialog")).toBeAbsent()
+      yield* play.expect(sidebar).toHaveText(/provider cannot be reached/)
+      yield* play.expect(role("button", { name: "seen-before" })).toBeAbsent()
     })
   )
 

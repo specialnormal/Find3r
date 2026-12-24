@@ -1,5 +1,6 @@
 import { GroupField, ListingLimit, ListingPhase } from "@/shared/config/listing.config"
 import type { Row } from "@/shared/dto/object.dto"
+import type { Moment } from "@/shared/dto/time.dto"
 
 import { RowCount, type Pane } from "./pane.usecase"
 import { ChoiceCount, type Choice } from "./selection.usecase"
@@ -47,6 +48,10 @@ const progress = {
   [ListingPhase.FAILED]: "the rest could not be read"
 } as const satisfies Record<ListingPhase, string>
 
+/** How old the rows of a copy are, and whether newer ones are on their way. */
+export const CopyText = ({ label }: Moment, phase: ListingPhase) =>
+  phase === ListingPhase.FAILED ? `as of ${label}, not updated` : `as of ${label}, checking…`
+
 /** The status bar's middle: what is selected, or how much of the folder is here. */
 export const StatusText = (pane: Pane, choice: Choice): string => {
   const { listing } = pane
@@ -58,12 +63,13 @@ export const StatusText = (pane: Pane, choice: Choice): string => {
       : `${CountText(listing.rowCount)} of ${ItemText(listing.loadedCount)}`
   const rest = progress[listing.phase]
   if (selected !== undefined) return selected
+  if (listing.seen) return `${count}, ${CopyText(listing.seen, listing.phase)}`
   return rest === "" ? count : `${count} loaded, ${rest}`
 }
 
 /** Whether the rows shown are only part of the folder, and which way out to offer. */
 export const PartialOf = ({ listing }: Pane) => ({
-  partial: listing !== null && !listing.complete,
+  partial: listing !== null && !listing.complete && !listing.seen,
   more: listing?.phase === ListingPhase.PAUSED,
   retry: listing?.phase === ListingPhase.FAILED,
   search: listing?.phase === ListingPhase.PAUSED || listing?.phase === ListingPhase.FULL,

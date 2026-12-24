@@ -244,6 +244,16 @@ thousand times. "Not there" may only mean "not there yet", so the answer also sa
 it is in one of `FinishedPhase` and no reload is due, not even one that has yet to begin. A client lets go of a key
 only on a "not there" from a finished listing. A failure says nothing about any key.
 
+**A folder opens at once with the rows of the last look, and those prove nothing.** `Listing.seen` says when they were
+read. The provider is asked again as soon as somebody watches; until it has answered, `ListingCheck` finds nothing and a
+freeze waits. If the rows are the same, the revision stays, so that nothing on screen moves. A client therefore asks
+again when `seen` goes, whatever the revision says, and starts the clock of a freeze only then. On a copy one may open,
+preview and select, and nothing else: an object may be another one by now under the same name. A folder of a
+copy also refuses what is dropped on it, and does not pass it on to the folder around it. Rows that were read again
+are never a copy again under one listing, so a client drops such news as late. Enforced by
+[`listing-copy.usecase.test.ts`](server/usecase/listing-copy.usecase.test.ts), `reduce.usecase.test.ts` and the window's
+`tests/proof.rs`.
+
 A listing is sorted whenever loading rests: complete, paused, full, crowded or failed. While it loads it is in the
 provider's order and has no groups. One predicate says so for every caller, because two of them once disagreed.
 
@@ -390,6 +400,33 @@ folder out of a repository of somebody's settings.
   [`adapter.bun.test.ts`](cmd/adapter.bun.test.ts).
 - **The scope in a remote's document** changes when the remote is made, moved or gets another credential, so that nothing kept for
   the old one can ever show up for the new one.
+
+**What only saves time is in `cache.db`, and it may vanish at any moment.** It holds the rows of whole folders, the bucket lists and small previews. Damaged, of another version or
+unwritable means empty, never an error, and nothing waits for a write. Everything in it is sealed and compressed, and the
+names of its rows are keyed hashes, so the file tells no bucket and no key. An entry belongs to the `scope` in the
+remote's document: another address or credential, or removing the remote, drops it. It is bounded by size, and the longest unused goes first. Enforced by [`cache.repository.test.ts`](server/repository/cache.repository.test.ts) and
+[`remote.usecase.test.ts`](server/usecase/remote.usecase.test.ts).
+
+A bucket list has no revision and nothing is done to its rows, so `BucketRecall` is a call of its own beside `BucketList`: a
+client sends both, shows the older answer until the provider's is there, and keeps it when that one fails.
+
+A preview of up to 8 MiB is reused only when a HEAD of just now names the same version with a strong ETag
+([`shown.usecase.ts`](server/usecase/shown.usecase.ts)), so it is never older than the row beside it. Downloads and Open
+in App always read from the provider. Browsers still keep nothing.
+
+Each request of ours that may change a folder runs inside `ListingUsecase.write`. The copies of the folder and of all
+above it go before the request, since Find3r may end before the answer comes. They are those of
+the present credential, even when a job goes on with the one it began with. Rows that were asked for before such a request
+ended are neither kept nor shown as a copy, however late they arrive: every load remembers the turn at which it was asked
+for. Only the last 10,000 changed folders are remembered; for all others the latest forgotten turn counts. A request that
+was given up may still take effect. A copy read in between is then as old as after a change by anybody else, which is
+what `seen` says, and the next look corrects it.
+
+A scope that ended is refused from then on, and is looked at again after each wait, because a late answer would otherwise
+bring back what was wiped. A list of buckets is asked for again when the remote was saved meanwhile. Both clients count
+the editions of a remote for the same reason, and saving one takes its buckets and folders off the screen and opens the
+place anew. Another window learns of it with its next request. Enforced by [`listing-copy.usecase.test.ts`](server/usecase/listing-copy.usecase.test.ts),
+`main.test.ts` and the window's `tests/window.rs`.
 
 **An older version's data moves at the first start, and each step can be the last one before a crash.** In its old
 folder, under its own lock, `vault.json` first becomes a mark that stops older versions and keeps the record it replaces, so

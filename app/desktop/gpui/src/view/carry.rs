@@ -90,7 +90,8 @@ pub fn target(
             cx.listener(move |this, event: &DragMoveEvent<Load>, _, cx| {
                 let at = event.event.position;
                 if event.bounds.contains(&at) && pane.is_none_or(|pane| this.sighted(pane, at)) {
-                    this.hover(Some(place.clone()), cx);
+                    let takes = pane.is_none_or(|pane| this.takes(pane));
+                    this.hover(takes.then(|| place.clone()), cx);
                 }
             }),
         )
@@ -101,6 +102,10 @@ pub fn target(
 }
 
 impl Finder {
+    /// Whether the folders in a pane take what is dropped on them. One of a copy may be gone by now.
+    pub fn takes(&self, at: usize) -> bool {
+        !self.pane[at].listing.is_copy()
+    }
     /// Rows that would land here are over it now.
     pub(super) fn lands(&self, place: &Place, window: &Window, cx: &App) -> bool {
         let copy = self.outside.host.copies(window.modifiers());

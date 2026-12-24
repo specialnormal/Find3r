@@ -6,6 +6,8 @@ import { DateTime, Effect, FileSystem, Layer, Option, Redacted, Schema } from "e
 import { HttpRouter } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 
+import { CacheBunFrom } from "@/server/adapter/cache.bun.adapter"
+import { CompressBunLayer } from "@/server/adapter/compress.bun.adapter"
 import { File } from "@/server/adapter/file.adapter"
 import { FileBunFrom } from "@/server/adapter/file.bun.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
@@ -23,6 +25,7 @@ import { SessionControllerLayer } from "@/server/controller/http/session.control
 import { SocketControllerLayer } from "@/server/controller/http/socket.controller"
 import { FinderControllerLayer } from "@/server/controller/rpc/finder.controller"
 import { SessionGuardLayer } from "@/server/controller/rpc/session.controller"
+import { CacheRepositoryLayer } from "@/server/repository/cache.repository"
 import { GiftAbsentLayer } from "@/server/repository/gift.repository"
 import { JobLayer } from "@/server/repository/job.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
@@ -112,6 +115,7 @@ const MainLayer = Layer.unwrap(
     )
     const repository = Layer.mergeAll(
       RemoteLayer,
+      CacheRepositoryLayer.pipe(Layer.provide([CacheBunFrom(directory), CompressBunLayer])),
       JobLayer,
       SessionLayer,
       ObjectLayer.pipe(Layer.provide(S3Layer), Layer.provide(S3HttpLayer)),

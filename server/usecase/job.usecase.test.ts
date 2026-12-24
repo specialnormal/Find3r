@@ -16,6 +16,7 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import { JournalEntry, ToLine, type Journal } from "../entity/job.entity"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { JobMemoryFrom, type JobMemory } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { PathAbsentLayer } from "../repository/path.repository"
@@ -42,6 +43,7 @@ const setting = {
 }
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const world = Layer.mergeAll(
+  CacheMemoryRepositoryLayer,
   RemoteMemoryFrom({ remote: [{ setting, credential }] }),
   ObjectMemoryLayer,
   PathAbsentLayer,
