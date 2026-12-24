@@ -544,11 +544,16 @@ test("answers that arrive late", (it) => {
         }
         const show = (own: Partial<Listing>) =>
           send(M.ChangedListing({ listing: { ...listing, phase: ListingPhase.LOADING, complete: false, ...own } }))
-        const seen = { epoch: 0, label: "24 Dec 2026, 14:02" }
+        /** The folder was opened again, and shows what it had the last time. */
+        const recall = () => {
+          const seen = { epoch: 0, label: "24 Dec 2026, 14:02" }
+          const copy = { ...listing, phase: ListingPhase.LOADING, complete: false, seen }
+          model = { ...model, pane: model.pane.map((pane) => ({ ...pane, listing: copy })) }
+        }
         const can = () =>
           [Action.OPEN, Action.LOOK, Action.RENAME, Action.DELETE, Action.COPY].filter((one) => CanDo(model, one))
 
-        show({ seen })
+        recall()
         send(M.PointedRow({ ...at, pick: true }))
         expect([nameOf(model.choice.row), can()]).toEqual([["008.txt"], [Action.OPEN, Action.LOOK]])
         send(M.CheckedRow({ check: model.check?.id ?? -1, gone: [at.row.key], finished: false }))
@@ -560,7 +565,7 @@ test("answers that arrive late", (it) => {
         expect(can()).toEqual([Action.OPEN, Action.LOOK, Action.RENAME, Action.DELETE, Action.COPY])
 
         // The server answers Select All once it has read the rows again. Only from then on may it be late.
-        show({ seen })
+        recall()
         send(M.Acted({ action: Action.SELECT_ALL }))
         expect([order.includes("find3r/FreezeSelection"), order.includes("LimitPick")]).toEqual([true, false])
         show({ phase: ListingPhase.COMPLETE, complete: true })
