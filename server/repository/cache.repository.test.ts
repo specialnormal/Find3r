@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Option, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 
-import { ObjectKey } from "@/shared/dto/key.dto"
+import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { CacheMemory, CacheMemoryLayer } from "../adapter/cache.memory.adapter"
@@ -65,6 +65,35 @@ it.effect("gives back exactly what was kept, for the same address and owner only
     expect(yield* memory.content).toHaveLength(1)
     yield* memory.spoil
     expect(yield* listing.read(owner, ["b", "a/"])).toEqual(Option.none())
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("keeps a list of buckets apart from the folders", () =>
+  Effect.gen(function* () {
+    const { bucket, listing } = yield* CacheRepository
+    const copy = {
+      bucket: [
+        { name: BucketName.make("photo"), epoch: 1_790_000_000_000 },
+        { name: BucketName.make("video"), epoch: null }
+      ]
+    }
+    yield* bucket.save(owner, [], copy)
+    yield* rest
+    expect(yield* bucket.read(owner, [])).toEqual(Option.some(copy))
+    expect(yield* bucket.read(other, [])).toEqual(Option.none())
+    expect(yield* listing.read(owner, [])).toEqual(Option.none())
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("gives back the bytes of a preview as they were", () =>
+  Effect.gen(function* () {
+    const { preview } = yield* CacheRepository
+    // With line breaks, which also end the line before the bytes.
+    const copy = { version: '"a\n" 256', byte: Uint8Array.from({ length: 256 }, (_, index) => index) }
+    yield* preview.save(owner, ["b", "a.png", "256"], copy)
+    yield* rest
+    expect(yield* preview.read(owner, ["b", "a.png", "256"])).toEqual(Option.some(copy))
+    expect(yield* preview.read(owner, ["b", "a.png", "255"])).toEqual(Option.none())
   }).pipe(Effect.provide(layer))
 )
 

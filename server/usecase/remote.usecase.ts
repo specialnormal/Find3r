@@ -25,6 +25,7 @@ export interface RemoteUsecaseInterface {
   readonly test: Call<"RemoteTest">
   readonly remove: Call<"RemoteRemove">
   readonly probe: Call<"RemoteProbe">
+  readonly recall: Call<"BucketRecall">
   readonly bucket: Call<"BucketList">
 }
 
@@ -122,7 +123,7 @@ export const RemoteUsecaseLayer = Layer.effect(
     const secretRequired = invalid(RemoteReason.SECRET_REQUIRED, "Enter the credential for this address.")
 
     /** The stored credential, for a draft that brings none and keeps the address. */
-    const recall = Effect.fnUntraced(function* (setting: RemoteSetting) {
+    const reuse = Effect.fnUntraced(function* (setting: RemoteSetting) {
       const old = yield* stored(setting.id)
       if (Option.isNone(old)) return yield* secretRequired
       if (old.value._tag === "Broken") return yield* invalid(RemoteReason.BROKEN, old.value.detail)
@@ -151,6 +152,17 @@ export const RemoteUsecaseLayer = Layer.effect(
       return Effect.orElseSucceed(object.region(connection, listed), () => connection.region)
     }
 
+    const toCatalog = (bucket: ReadonlyArray<{ readonly name: BucketName; readonly epoch: number | null }>) =>
+      Effect.forEach(
+        bucket,
+        Effect.fnUntraced(function* ({ epoch, name }) {
+          return { name, created: epoch === null ? null : yield* ToMoment(epoch) }
+        })
+      ).pipe(
+        Effect.provideService(DateTime.CurrentTimeZone, zone),
+        Effect.map((all) => ({ bucket: all, pinned: false }))
+      )
+
     // A crash may have come between the end of a remote and that of its copies.
     yield* Effect.ignore(
       Effect.flatMap(remote.list, (record) =>
@@ -164,7 +176,7 @@ export const RemoteUsecaseLayer = Layer.effect(
         const setting = yield* checked(draft)
         return yield* gate.withPermit(
           Effect.gen(function* () {
-            if (!draft.credential) yield* recall(setting)
+            if (!draft.credential) yield* reuse(setting)
             const old = yield* stored(setting.id)
             const moved = Option.exists(
               old,
@@ -185,7 +197,7 @@ export const RemoteUsecaseLayer = Layer.effect(
         const { addressing, endpoint, id: remoteId, provider, region } = setting
         const connection: Connection = draft.credential
           ? { remoteId, provider, endpoint, region, addressing, credential: draft.credential }
-          : yield* recall(setting)
+          : yield* reuse(setting)
         const bucket = Option.getOrUndefined(yield* listBucket(connection))
         const found = yield* learnRegion(connection, setting.bucket[0], bucket?.[0]?.name)
         const check: RemoteCheck = {
@@ -208,20 +220,26 @@ export const RemoteUsecaseLayer = Layer.effect(
       probe: Effect.fn("RemoteUsecase.probe")(function* ({ bucket, remoteId }) {
         return yield* object.probe(yield* remote.connect(remoteId), bucket)
       }),
+      recall: Effect.fn("RemoteUsecase.recall")(function* ({ remoteId }) {
+        const connection = yield* remote.connect(remoteId)
+        const record = yield* remote.find(remoteId)
+        // Pinned ones are known without the provider, and an older copy is not what the user asked to see.
+        if (record._tag === "Ready" && record.setting.bucket.length > 0) return null
+        const copy = yield* kept.bucket.read(connection, [])
+        return Option.isSome(copy) ? yield* toCatalog(copy.value.bucket) : null
+      }),
       bucket: Effect.fn("RemoteUsecase.bucket")(function* ({ remoteId }) {
         const connection = yield* remote.connect(remoteId)
         const record = yield* remote.find(remoteId)
         const pinned = record._tag === "Ready" ? record.setting.bucket : []
         if (pinned.length > 0) return { bucket: pinned.map((name) => ({ name, created: null })), pinned: true }
         const found = yield* object.bucket(connection)
-        const bucket = yield* Effect.forEach(
+        const bucket = found
           // Garage answers in another order each time. Bucket names are ASCII, so this is their natural order.
-          found.toSorted((left, right) => (left.name < right.name ? -1 : 1)),
-          Effect.fnUntraced(function* ({ createdEpoch, name }) {
-            return { name, created: Option.isSome(createdEpoch) ? yield* ToMoment(createdEpoch.value) : null }
-          })
-        ).pipe(Effect.provideService(DateTime.CurrentTimeZone, zone))
-        return { bucket, pinned: false }
+          .toSorted((left, right) => (left.name < right.name ? -1 : 1))
+          .map(({ createdEpoch, name }) => ({ name, epoch: Option.getOrNull(createdEpoch) }))
+        yield* kept.bucket.save(connection, [], { bucket })
+        return yield* toCatalog(bucket)
       })
     })
   })

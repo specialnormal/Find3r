@@ -1,7 +1,7 @@
 import { Effect, Redacted, Schema } from "effect"
 import { Command, Component, UiSchema } from "effect/ui"
 
-import { BucketQuery, SaveRemote, TestRemote } from "@/client/repository/remote.repository"
+import { BucketCopyQuery, BucketQuery, SaveRemote, TestRemote } from "@/client/repository/remote.repository"
 import { IsLoopback } from "@/shared/config/host.config"
 import {
   Addressing,
@@ -258,6 +258,11 @@ export const BucketListLogic = Component.define({
   queries: {
     bucket: {
       query: BucketQuery,
+      args: ({ model, props }) =>
+        model.open && props.remote.state === RemoteState.READY ? { remoteId: props.remote.id } : undefined
+    },
+    copy: {
+      query: BucketCopyQuery,
       args: ({ model, props }) =>
         model.open && props.remote.state === RemoteState.READY ? { remoteId: props.remote.id } : undefined
     }

@@ -828,3 +828,34 @@ fn a_long_folder_scrolls_to_the_row_the_keyboard_reaches(cx: &mut TestAppContext
         assert!(at > Some(8), "{view}: {at:?}");
     }
 }
+
+const CLOUD: &str = "1c9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22";
+
+#[gpui::test]
+fn the_buckets_of_the_last_look_stay_when_the_provider_cannot_be_reached(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.steer("Recall", json!("seen-before"));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.go(Place::remote(CLOUD), cx));
+    stage.until("the failure", |finder| finder.note.is_some());
+    assert_eq!(stage.name(), ["seen-before"]);
+    assert!(stage.read(|finder| finder.pane().fault.is_none()));
+}
+
+#[gpui::test]
+fn the_buckets_of_the_last_look_never_replace_newer_ones(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    let id = stage
+        .read(|finder| finder.catalog.keys().next().cloned())
+        .unwrap();
+    stage.steer("Recall", json!("seen-before"));
+    stage.steer("Stall", json!("BucketRecall"));
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.catalog.clear();
+        finder.go(Place::remote(&id), cx);
+    });
+    stage.until("the list", |finder| finder.pane().listing.count() == 3);
+    stage.steer("Flush", Value::Null);
+    assert_eq!(stage.name(), ["backup", "huge", "photo"]);
+}

@@ -84,6 +84,8 @@ pub struct Demo {
     race: (u64, u64),
     /// How many of the next calls with this name fail, for tests.
     fault: (String, u64),
+    /// The one bucket that every remote had when it was seen last, for tests.
+    recall: Option<String>,
     /// Folders opened from now on show a copy first, in this phase, for tests.
     copy: Option<String>,
     change: u64,
@@ -140,6 +142,7 @@ impl Demo {
             refused: Vec::new(),
             race: (0, 0),
             fault: (String::new(), 0),
+            recall: None,
             copy: None,
             change: 1,
             next: 0,
@@ -800,6 +803,15 @@ impl Demo {
                 let name = self.remote_name(&payload["remoteId"]);
                 self.done.push(act("remote-remove", name, Value::Null));
                 self.remote.retain(|old| old["id"] != payload["remoteId"]);
+                now(Value::Null)
+            }
+            // The cloud was reached once, and cannot be by now, if a test says so.
+            "BucketRecall" => now(match &self.recall {
+                Some(name) => json!({"bucket":[{"name":name,"created":null}],"pinned":false}),
+                None => Value::Null,
+            }),
+            "Recall" => {
+                self.recall = payload.as_str().map(str::to_owned);
                 now(Value::Null)
             }
             "BucketList" => {

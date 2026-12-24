@@ -980,6 +980,34 @@ within("a download is an attachment, and only harmless types are shown", () =>
   })
 )
 
+within("a preview is read once while the object stays, and any part of it comes from that", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const reads = Effect.map(memory.call, (call) => call.filter((one) => one.operation === "getObject").length)
+    const look = (range?: string) => open("a.txt", ContentMode.INLINE, range, PreviewBound.LOOK)
+    yield* seed(text("a.txt", "0123456789", "text/plain"))
+    // A part alone says nothing about the rest.
+    expect((yield* look("bytes=2-4")).body).toBe("234")
+    expect((yield* look()).body).toBe("0123456789")
+    const before = yield* reads
+    expect(yield* look("bytes=2-4")).toMatchObject({ body: "234", length: 3, size: 10 })
+    expect(yield* look()).toMatchObject({ body: "0123456789", length: 10 })
+    expect(yield* reads).toBe(before)
+    yield* open("a.txt")
+    expect(yield* reads).toBe(before + 1)
+
+    yield* seed(text("a.txt", "another 10", "text/plain"))
+    expect((yield* look()).body).toBe("another 10")
+    // The same weak ETag may stand for other bytes.
+    const weak = (value: string) =>
+      memory.seed(endpoint, bucket, [{ ...text("a.txt", value, "text/plain"), etag: 'W/"same"' }])
+    yield* weak("9876543210")
+    expect((yield* look()).body).toBe("9876543210")
+    yield* weak("abcdefghij")
+    expect((yield* look()).body).toBe("abcdefghij")
+  })
+)
+
 within("a weak ETag stops no download, also from a server that never matches such a one", () =>
   Effect.gen(function* () {
     const memory = yield* S3Memory

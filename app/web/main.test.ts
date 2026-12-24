@@ -42,7 +42,7 @@ import {
 } from "@/shared/dto/error.dto"
 import { FinderRpc, SessionGuard, WebRpc } from "@/shared/dto/finder.dto"
 import { JobId, PlanEvent, type Job } from "@/shared/dto/job.dto"
-import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
+import { BucketName, EntryName, ObjectKey } from "@/shared/dto/key.dto"
 import type { Row } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
@@ -889,6 +889,23 @@ test("the web window", (it) => {
       yield* play.expect(sidebar).toHaveText(/saved file cannot be read/)
       yield* play.click(role("button", { name: "NAS" }))
       yield* play.expect(role("button", { name: "NAS" })).toHaveAttribute("aria-expanded", "false")
+    })
+  )
+
+  it.effect("shows the buckets of the last look while the provider cannot be reached", () =>
+    Effect.gen(function* () {
+      const down = new ProviderError({ reason: ProviderReason.UNREACHABLE, detail: "No route.", status: null })
+      const seen = { bucket: [{ name: BucketName.make("seen-before"), created: null }], pinned: false }
+      const { play } = yield* open({
+        change: () =>
+          Layer.merge(
+            FinderRpc.toLayerHandler("BucketRecall", () => Effect.succeed(seen)),
+            FinderRpc.toLayerHandler("BucketList", () => Effect.fail(down))
+          )
+      })
+      const sidebar = role("navigation", { name: "Remotes" })
+      yield* play.expect(sidebar).toHaveText(/provider cannot be reached/)
+      yield* play.expect(sidebar).toHaveText(/seen-before/)
     })
   )
 

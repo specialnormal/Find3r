@@ -16,6 +16,8 @@ export type CacheRoom = ValueOf<typeof CacheRoom>
 export const CacheLimit = {
   /** Work that may wait to be written. Beyond that the oldest is given up, since it is only a cache. */
   WAITING: 32,
+  /** The largest preview that is kept. A longer one is read again each time. */
+  PREVIEW: 8 * mebibyte,
   /** What one entry may take once it is unpacked. */
   UNPACKED: 128 * mebibyte
 } as const

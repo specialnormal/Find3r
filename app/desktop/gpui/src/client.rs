@@ -81,6 +81,10 @@ impl Client {
     pub fn remote_remove(&self, id: &str) -> Ask<Done> {
         self.ask("RemoteRemove", json!({"remoteId":id}))
     }
+    /// The list as it was seen last, which nobody asks the provider for. `None` when there is none.
+    pub fn bucket_recall(&self, id: &str) -> Ask<Option<BucketCatalog>> {
+        self.ask("BucketRecall", json!({"remoteId":id}))
+    }
     pub fn bucket_list(&self, id: &str) -> Ask<BucketCatalog> {
         self.ask("BucketList", json!({"remoteId":id}))
     }

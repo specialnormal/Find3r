@@ -400,12 +400,21 @@ folder out of a repository of somebody's settings.
 - **The scope in a remote's document** changes when the remote is made, moved or gets another credential, so that nothing kept for
   the old one can ever show up for the new one.
 
-**What only saves time is in `cache.db`, and it may vanish at any moment.** It holds the rows of whole folders. Damaged, of another version or
+**What only saves time is in `cache.db`, and it may vanish at any moment.** It holds the rows of whole folders, the bucket lists and small previews. Damaged, of another version or
 unwritable means empty, never an error, and nothing waits for a write. Everything in it is sealed and compressed, and the
 names of its rows are keyed hashes, so the file tells no bucket and no key. An entry belongs to the `scope` in the
-remote's document: another address or credential, or removing the remote, drops it. It is bounded by size, and the longest unused goes first. A folder that was changed from here is forgotten
-before the change begins. Enforced by [`cache.repository.test.ts`](server/repository/cache.repository.test.ts) and
+remote's document: another address or credential, or removing the remote, drops it. It is bounded by size, and the longest unused goes first. Enforced by [`cache.repository.test.ts`](server/repository/cache.repository.test.ts) and
 [`remote.usecase.test.ts`](server/usecase/remote.usecase.test.ts).
+
+A bucket list has no revision and nothing is done to its rows, so `BucketRecall` is a call of its own beside `BucketList`: a
+client sends both, shows the older answer until the provider's is there, and keeps it when that one fails.
+
+A preview of up to 8 MiB is reused only when a HEAD of just now names the same version with a strong ETag
+([`shown.usecase.ts`](server/usecase/shown.usecase.ts)), so it is never older than the row beside it. Downloads and Open
+in App always read from the provider. Browsers still keep nothing.
+
+A copy of a folder goes before each request of ours that may change it (`ListingUsecase.forget`), since the answer may
+never come. A scope that ended is refused from then on, because a late answer would otherwise bring back what was wiped.
 
 **An older version's data moves at the first start, and each step can be the last one before a crash.** In its old
 folder, under its own lock, `vault.json` first becomes a mark that stops older versions and keeps the record it replaces, so

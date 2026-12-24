@@ -279,7 +279,7 @@ Drop files on the window or on a folder to upload them. The desktop apps also ta
 enough to read your credentials**. Back it up only to places you trust. The app never asks the Keychain or the Windows
 Credential Manager.
 
-`cache.db` holds the rows of folders you opened, encrypted with the same key, so that they show at once the next time. It
+`cache.db` holds the folders, bucket lists and small previews you looked at, encrypted with the same key, so that they show at once the next time. It
 may be deleted at any time and need not be in a backup.
 
 On a Windows domain with roaming profiles this folder travels between computers. Set `FIND3R_DATA_DIR` to a folder below
