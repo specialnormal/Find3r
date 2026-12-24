@@ -173,6 +173,9 @@ it.effect("does not ask again when a start stopped after the key was moved", () 
       outcome: StateReason.KEY_UNAVAILABLE,
       source: undefined
     })
+    // The operator's mistake shows before the move, not at the start after it.
+    const named = { ...option, supported: [ENV, ...option.supported], key: { [DATA_FILE]: key(5), [ENV]: null } }
+    expect(yield* start(named)).toMatchObject({ outcome: StateReason.KEY_INVALID, source: undefined })
   })
 )
 

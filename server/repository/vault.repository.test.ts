@@ -14,7 +14,7 @@ import { Vault } from "../adapter/vault.adapter"
 import { VaultMemoryLayer } from "../adapter/vault.memory.adapter"
 import { CredentialText, FormerToText, SealContext } from "./remote.mapper"
 import { RemoteLayer, RemoteRepository } from "./remote.repository"
-import { MovedText, VaultRepository, VaultRepositoryLayer } from "./vault.repository"
+import { IsMoved, VaultRepository, VaultRepositoryLayer } from "./vault.repository"
 import { VaultRepositorySuite } from "./vault.suite.repository"
 
 const layerWith = (key: typeof KeyMemoryLayer) =>
@@ -102,36 +102,43 @@ it.effect("moves the files of an older version into the database, whole and seal
     expect(yield* vault.former).toEqual(Option.some(record))
     expect(yield* remote.list).toEqual([])
     yield* vault.adopt(record)
-    expect([yield* vault.record, yield* vault.former]).toEqual([Option.some(record), Option.none()])
+    expect(yield* vault.record).toEqual(Option.some(record))
     expect(yield* remote.list).toMatchObject([
       { _tag: "Ready", setting, hasSecret: true },
       { _tag: "Broken", remoteId: broken }
     ])
     expect(Redacted.value((yield* remote.connect(setting.id)).credential.secretAccessKey)).toBe("SECRET")
     // What is not ours stays, and what is left stops the older version.
-    expect(yield* (yield* FileMemory).content).toEqual({
-      [`${DataPath.REMOTE}/note.txt`]: "mine",
-      [DataPath.VAULT]: MovedText
-    })
+    const { [DataPath.VAULT]: mark = "", ...left } = yield* (yield* FileMemory).content
+    expect(left).toEqual({ [`${DataPath.REMOTE}/note.txt`]: "mine" })
+    expect([IsMoved(mark), IsMoved(JSON.stringify(record))]).toEqual([true, false])
     const stored = JSON.stringify(yield* (yield* StoreMemory).content)
     for (const text of ["NAS", "a.test", "SECRET"]) expect(stored).not.toContain(text)
   }).pipe(Effect.provide(layerWith(KeyMemoryLayer)))
 )
 
-it.effect("deletes nothing when the database refuses, and finishes a move that stopped half way", () =>
+it.effect("stops the older version before anything is taken from it, and goes on from any step", () =>
   Effect.gen(function* () {
     yield* plantFormer
     const [vault, file, store] = [yield* VaultRepository, yield* FileMemory, yield* StoreMemory]
-    const before = yield* file.content
+    const { [DataPath.VAULT]: _, ...before } = yield* file.content
+    const markNow = Effect.map(file.content, (content) => IsMoved(content[DataPath.VAULT] ?? ""))
+    yield* file.failAfter(0)
+    expect((yield* Effect.flip(vault.adopt(record))).reason).toBe(StateReason.WRITE)
+    expect([yield* markNow, yield* vault.record]).toEqual([false, Option.none()])
+    yield* file.heal
+    // Were the mark to come after the database, an edit made in between with the older version would be lost.
     yield* store.failAfter(0)
     expect((yield* Effect.flip(vault.adopt(record))).reason).toBe(StateReason.WRITE)
-    expect(yield* file.content).toEqual(before)
+    expect(yield* markNow).toBe(true)
+    expect(yield* file.content).toMatchObject(before)
+    // The next start still knows which key the older version used.
+    expect(yield* vault.former).toEqual(Option.some(record))
     yield* store.failAfter(Number.POSITIVE_INFINITY)
     yield* file.failAfter(1)
     expect((yield* Effect.flip(vault.adopt(record))).reason).toBe(StateReason.WRITE)
+    expect(yield* vault.record).toEqual(Option.some(record))
     yield* file.heal
-    // The older version is stopped before the first file goes, or it would open with only some of the remotes.
-    expect((yield* file.content)[DataPath.VAULT]).toBe(MovedText)
     expect((yield* file.content)[fileOf(setting.id)]).toBeDefined()
     yield* vault.tidy
     yield* vault.tidy

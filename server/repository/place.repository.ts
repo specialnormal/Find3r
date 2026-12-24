@@ -1,9 +1,9 @@
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Option } from "effect"
 
 import { DataPath } from "@/shared/config/app.config"
 
-import { Place, type PlaceError } from "../adapter/place.adapter"
-import { MovedText } from "./vault.repository"
+import { Place, PlaceError } from "../adapter/place.adapter"
+import { IsMoved, MovedText } from "./vault.repository"
 
 /** Data directories as wholes, by absolute path. */
 export interface PlaceRepositoryInterface {
@@ -14,7 +14,10 @@ export interface PlaceRepositoryInterface {
   /** Whether what lies here came from a version before 0.4. */
   readonly isMoved: (directory: string) => Effect.Effect<boolean>
   readonly move: (from: string, to: string) => Effect.Effect<void, PlaceError>
-  /** Tells a version before 0.4 that the data went elsewhere, so that it stops rather than start empty. */
+  /**
+   * Tells a version before 0.4 that the data went elsewhere, so that it stops rather than start empty. One that did start
+   * before the mark was there is stopped too, unless it has remotes of its own here: those are somebody's.
+   */
   readonly mark: (directory: string) => Effect.Effect<void, PlaceError>
   /** Keeps the directory out of a Git repository around it. */
   readonly hide: (directory: string) => Effect.Effect<void, PlaceError>
@@ -33,7 +36,14 @@ export const PlaceLayer = Layer.effect(
       isUsed: (directory) => place.holds(directory, DataPath.LOCK),
       isMoved: (directory) => place.holds(directory, DataPath.VAULT),
       move: place.move,
-      mark: (directory) => place.leave(directory, DataPath.VAULT, MovedText),
+      mark: Effect.fn("PlaceRepository.mark")(function* (directory) {
+        const found = yield* place.read(directory, DataPath.VAULT)
+        if (Option.exists(found, IsMoved)) return
+        if ((yield* place.list(directory, DataPath.REMOTE)).length > 0) {
+          return yield* new PlaceError({ code: `An older version of Find3r keeps remotes in ${directory}` })
+        }
+        yield* place.put(directory, DataPath.VAULT, MovedText)
+      }),
       hide: (directory) => place.leave(directory, DataPath.IGNORE, "*\n")
     })
   )

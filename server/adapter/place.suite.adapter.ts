@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, type Layer, type Scope } from "effect"
+import { Effect, Option, type Layer, type Scope } from "effect"
 import { describe } from "vitest"
 
 import { Place } from "./place.adapter"
@@ -22,6 +22,18 @@ export const PlaceSuite = <E>(
         yield* place.leave(from, "a", "2")
         yield* place.move(from, to)
         expect([yield* place.holds(from, "a"), yield* place.holds(to, "a")]).toEqual([false, true])
+      }).pipe(Effect.provide(layer))
+    )
+
+    it.effect("reads, lists and replaces files of a directory it does not hold", () =>
+      Effect.gen(function* () {
+        const place = yield* Place
+        const top = yield* root
+        expect([yield* place.read(top, "a"), yield* place.list(top, "in")]).toEqual([Option.none(), []])
+        yield* place.leave(top, "a", "1")
+        yield* place.put(top, "a", "2")
+        yield* place.put(top, "in/b", "3")
+        expect([yield* place.read(top, "a"), yield* place.list(top, "in")]).toEqual([Option.some("2"), ["b"]])
       }).pipe(Effect.provide(layer))
     )
 

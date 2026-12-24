@@ -4,12 +4,19 @@ import { dirname, join } from "node:path"
 import { Effect, Layer } from "effect"
 
 import { CodeOf, SyncFolder, WhileShared } from "./durable.bun.adapter"
-import { File, FileReason } from "./file.adapter"
+import { File, FileReason, type FileError } from "./file.adapter"
 import { FileBunFrom } from "./file.bun.adapter"
 import { Place, PlaceError } from "./place.adapter"
 
 const step = <A>(work: () => Promise<A>) =>
   Effect.tryPromise({ try: work, catch: (error) => new PlaceError({ code: CodeOf(error) }) })
+
+/** Without the lock: nobody but Find3r uses these files, and each of them changes as a whole. */
+const within = <A>(directory: string, work: (file: File["Service"]) => Effect.Effect<A, FileError>) =>
+  Effect.flatMap(File, work).pipe(
+    Effect.mapError(({ detail }) => new PlaceError({ code: detail })),
+    Effect.provide(FileBunFrom(directory))
+  )
 
 export const PlaceBunLayer = Layer.succeed(
   Place,
@@ -31,13 +38,15 @@ export const PlaceBunLayer = Layer.succeed(
         })
       ),
     leave: (directory, name, content) =>
-      Effect.flatMap(File, (file) => file.create(name, content)).pipe(
+      within(directory, (file) =>
         Effect.catchIf(
+          file.create(name, content),
           ({ reason }) => reason === FileReason.EXISTS,
           () => Effect.void
-        ),
-        Effect.mapError(({ detail }) => new PlaceError({ code: detail })),
-        Effect.provide(FileBunFrom(directory))
-      )
+        )
+      ),
+    put: (directory, name, content) => within(directory, (file) => file.write(name, content)),
+    read: (directory, name) => within(directory, (file) => file.read(name)),
+    list: (directory, folder) => within(directory, (file) => file.list(folder))
   })
 )

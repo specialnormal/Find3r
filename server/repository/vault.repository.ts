@@ -27,7 +27,7 @@ export interface VaultRepositoryInterface {
   readonly supported: ReadonlyArray<KeySourceName>
   /** An unreadable record fails with `corrupt`. It never counts as absent. */
   readonly record: Effect.Effect<Option.Option<VaultRecord>, StateError>
-  /** The record of a version before 0.4, while its remotes have not moved into the database. */
+  /** The record of a version before 0.4, also after `adopt` has stopped that version but before it was done. */
   readonly former: Effect.Effect<Option.Option<VaultRecord>, StateError>
   /** Fails when a record exists. */
   readonly saveRecord: (record: VaultRecord) => Effect.Effect<void, StateError>
@@ -42,7 +42,7 @@ export interface VaultRepositoryInterface {
   readonly unlock: (key: Redacted.Redacted<Uint8Array>) => Effect.Effect<void, StateError>
   /**
    * Moves what a version before 0.4 left into the database, together with `record`, and reads it back before anything is
-   * deleted. The vault must be unlocked.
+   * deleted. It stops that version first, since what it changed later would be lost. The vault must be unlocked.
    */
   readonly adopt: (record: VaultRecord) => Effect.Effect<void, StateError>
   /** Deletes what `adopt` has moved, also when an earlier start stopped before it could. */
@@ -54,9 +54,16 @@ export class VaultRepository extends Context.Service<VaultRepository, VaultRepos
 ) {}
 
 const RecordText = Schema.fromJsonString(VaultRecord)
-/** An older version takes this for a damaged record and stops. Without it, it would start empty and lose the way back. */
-const Moved = Schema.fromJsonString(Schema.Struct({ version: Schema.tag(2), moved: Schema.String }), { space: 2 })
+/**
+ * An older version takes this for a damaged record and stops. Without it, it would start empty and lose the way back.
+ * `former` is the record it replaced, by which a move that stopped half way goes on.
+ */
+const Moved = Schema.fromJsonString(
+  Schema.Struct({ version: Schema.tag(2), moved: Schema.String, former: Schema.optionalKey(VaultRecord) }),
+  { space: 2 }
+)
 export const MovedText = Schema.encodeSync(Moved)({ version: 2, moved: DataPath.STORE })
+export const IsMoved = (text: string) => Option.isSome(Schema.decodeOption(Moved)(text))
 const corrupt = (name: DataPath) => () =>
   new StateError({ reason: StateReason.CORRUPT, detail: `${name} cannot be read.` })
 
@@ -70,10 +77,11 @@ export const VaultRepositoryLayer = Layer.effect(
     const random = yield* SecureRandom.SecureRandom
 
     const formerName = Effect.mapError(file.list(DataPath.REMOTE), FileToState)
-    const formerText = Effect.mapError(file.read(DataPath.VAULT), FileToState)
     const former = Effect.gen(function* () {
-      const text = yield* formerText
-      if (Option.isNone(text) || Option.isSome(Schema.decodeOption(Moved)(text.value))) return Option.none()
+      const text = yield* Effect.mapError(file.read(DataPath.VAULT), FileToState)
+      if (Option.isNone(text)) return Option.none()
+      const mark = Schema.decodeOption(Moved)(text.value)
+      if (Option.isSome(mark)) return Option.fromUndefinedOr(mark.value.former)
       return Option.some(yield* Effect.mapError(Schema.decodeEffect(RecordText)(text.value), corrupt(DataPath.VAULT)))
     })
     const list = Effect.mapError(store.list, StoreToState)
@@ -95,8 +103,6 @@ export const VaultRepositoryLayer = Layer.effect(
     })
 
     const tidy = Effect.gen(function* () {
-      // First, or an older version could start in between and show only the remotes that are left.
-      if (Option.isSome(yield* former)) yield* Effect.mapError(file.write(DataPath.VAULT, MovedText), FileToState)
       const moved = new Set(yield* list)
       for (const name of yield* formerName) {
         const id = FileRemote(name)
@@ -130,6 +136,11 @@ export const VaultRepositoryLayer = Layer.effect(
       adopt: Effect.fn("VaultRepository.adopt")(function* (record) {
         const row = yield* gather
         const text = yield* Effect.orDie(Schema.encodeEffect(RecordText)(record))
+        const old = yield* former
+        if (Option.isSome(old)) {
+          const mark = Schema.encodeEffect(Moved)({ version: 2, moved: DataPath.STORE, former: old.value })
+          yield* Effect.mapError(file.write(DataPath.VAULT, yield* Effect.orDie(mark)), FileToState)
+        }
         yield* Effect.mapError(store.begin(text, row), StoreToState)
         for (const { id, sealed } of row) {
           const found = yield* Effect.mapError(store.read(id), StoreToState)

@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { closeSync, openSync, readSync } from "node:fs"
 import { join, resolve } from "node:path"
 
 import { Effect, Layer, Option, Schema } from "effect"
@@ -52,8 +53,26 @@ const step = <A>(reason: StoreError["reason"], work: () => A) =>
     }
   })
 
+/** Where the header of an SQLite file keeps its identity, which never changes. */
+const Header = { SIZE: 100, APPLICATION: 68 } as const
+
+/** Opens no database, because closing one that another program left half way would finish its work. */
+const inspect = (path: string) => {
+  const byte = Buffer.alloc(Header.SIZE)
+  const handle = openSync(path, "r")
+  try {
+    const size = readSync(handle, byte, 0, Header.SIZE, 0)
+    // Empty is what a first start leaves that stopped here.
+    if (size === 0) return
+    if (size === Header.SIZE && byte.readInt32BE(Header.APPLICATION) === Format.APPLICATION) return
+  } finally {
+    closeSync(handle)
+  }
+  throw corrupt(`${DataPath.STORE} is not a database of Find3r.`)
+}
+
 const prepare = (database: Database) => {
-  // Asked first: the settings below would already change a database that is not ours.
+  // Asked first: the settings below would already change a database of a newer version.
   const { application, count, version } = Schema.decodeUnknownSync(Identity)(
     database
       .query(
@@ -63,7 +82,6 @@ const prepare = (database: Database) => {
       )
       .get()
   )
-  // Empty is what a first start leaves that stopped here.
   const isNew = application === 0 && version === 0 && count === 0
   if (!isNew && application !== Format.APPLICATION) throw corrupt(`${DataPath.STORE} is not a database of Find3r.`)
   if (!isNew && version !== Format.VERSION) {
@@ -87,8 +105,10 @@ export const StoreBunFrom = (directory: string) =>
         ),
         Effect.mapError(({ detail }) => new StoreError({ reason: StoreReason.WRITE, detail }))
       )
+      const path = join(resolve(directory), DataPath.STORE)
+      yield* step(StoreReason.READ, () => inspect(path))
       const database = yield* Effect.acquireRelease(
-        step(StoreReason.READ, () => new Database(join(resolve(directory), DataPath.STORE), { strict: true })),
+        step(StoreReason.READ, () => new Database(path, { strict: true })),
         (held) => Effect.sync(() => held.close())
       )
       yield* step(StoreReason.WRITE, () => prepare(database))

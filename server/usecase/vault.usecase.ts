@@ -58,13 +58,17 @@ export const VaultUsecaseLayer = Layer.effect(
       return Option.isSome(key) ? key.value : yield* absent(source)
     })
 
-    /** The recorded source, checked against the recorded fingerprint. Nothing here creates or switches a key. */
-    const recall = Effect.fnUntraced(function* (record: VaultRecord) {
+    /** Another configured key is not used, but one that is no key at all means the operator made a mistake. */
+    const inspect = Effect.fnUntraced(function* (record: VaultRecord) {
       for (const source of configured.filter((value) => value !== record.source)) {
-        // Another configured key is not used, but one that is no key at all means the operator made a mistake.
         const other = yield* Effect.result(vault.readKey(source))
         if (Result.isFailure(other) && other.failure.reason === StateReason.KEY_INVALID) return yield* other.failure
       }
+    })
+
+    /** The recorded source, checked against the recorded fingerprint. Nothing here creates or switches a key. */
+    const recall = Effect.fnUntraced(function* (record: VaultRecord) {
+      yield* inspect(record)
       const key = yield* required(record.source)
       if ((yield* vault.fingerprint(key)) !== record.fingerprint) {
         const detail = `The key from "${record.source}" is not the one that protects this directory.`
@@ -112,6 +116,7 @@ export const VaultUsecaseLayer = Layer.effect(
     /** The key of an older version, in a place where it may stay. */
     const moveKey = Effect.fnUntraced(function* (record: VaultRecord) {
       if (record.source !== KeySourceName.KEYCHAIN) return { ...record, key: yield* recall(record) }
+      yield* inspect(record)
       // An earlier start may have stopped after it kept the key. Then nobody is asked a second time.
       const kept = yield* Effect.option(vault.readKey(KeySourceName.DATA_FILE))
       const mine = Option.getOrUndefined(Option.flatten(kept))

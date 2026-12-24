@@ -7,7 +7,7 @@ import { PlaceMemoryFrom } from "../adapter/place.memory.adapter"
 import { PlaceLayer } from "../repository/place.repository"
 import { PlaceUsecase, PlaceUsecaseLayer } from "./place.usecase"
 
-const { DESK, IGNORE, LOCK, STORE, VAULT } = DataPath
+const { DESK, IGNORE, LOCK, REMOTE, STORE, VAULT } = DataPath
 const [current, former] = ["/new", "/old"]
 
 type Disk = Map<string, Map<string, string>>
@@ -72,6 +72,24 @@ it.effect("leaves the mark at the next start when the last one stopped right aft
     const fresh: Disk = new Map([[current, new Map([[STORE, ""]])]])
     yield* start(fresh)
     expect(nameIn(fresh, former)).toEqual([])
+  })
+)
+
+it.effect("stops an older version that started empty before the mark was there, but never takes remotes from it", () =>
+  Effect.gen(function* () {
+    const moved = () => new Map([...old(), [STORE, ""]])
+    const empty: Disk = new Map([
+      [current, moved()],
+      [former, old()]
+    ])
+    expect(yield* start(empty)).toEqual({ directory: current, upgraded: [] })
+    expect(JSON.parse(empty.get(former)?.get(VAULT) ?? "")).toMatchObject({ version: 2 })
+    const used: Disk = new Map([
+      [current, moved()],
+      [former, new Map([...old(), [`${REMOTE}/a.json`, "{}"]])]
+    ])
+    expect(yield* start(used)).toEqual({ directory: current, upgraded: [] })
+    expect(used.get(former)?.get(VAULT)).toBe("{}")
   })
 )
 

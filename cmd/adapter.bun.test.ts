@@ -169,6 +169,25 @@ it.effect("opens no database of another program, of a newer version or that is d
       expect(failed).toMatchObject({ _tag: "StoreError", reason: StoreReason.CORRUPT })
       expect(yield* Effect.promise(() => fs.readFile(path))).toEqual(before)
     }
+
+    // The other program may be in the middle of its work. Even closing such a database would move its log into it.
+    const directory = yield* Folder
+    const path = join(directory, DataPath.STORE)
+    const other = yield* Effect.acquireRelease(
+      Effect.sync(() => new Database(join(directory, "other.db"))),
+      (database) => Effect.sync(() => database.close())
+    )
+    other.run("PRAGMA journal_mode = WAL; CREATE TABLE note (text TEXT); INSERT INTO note VALUES ('a')")
+    const part = ["", "-wal"]
+    const read = Effect.promise(() => Promise.all(part.map((end) => fs.readFile(path + end))))
+    yield* Effect.promise(() =>
+      Promise.all(part.map((end) => fs.copyFile(join(directory, `other.db${end}`), path + end)))
+    )
+    const [before, left] = [yield* read, (yield* Effect.promise(() => fs.readdir(directory))).toSorted()]
+    const failed = yield* RefusalOf(Effect.scoped(Layer.build(storeIn(directory))))
+    expect(failed).toMatchObject({ _tag: "StoreError", reason: StoreReason.CORRUPT })
+    expect(yield* read).toEqual(before)
+    expect((yield* Effect.promise(() => fs.readdir(directory))).toSorted()).toEqual(left)
   }).pipe(Effect.scoped)
 )
 

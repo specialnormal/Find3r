@@ -1,11 +1,11 @@
-import { Context, Schema, type Effect } from "effect"
+import { Context, Schema, type Effect, type Option } from "effect"
 
 export class PlaceError extends Schema.TaggedError<PlaceError>()("PlaceError", {
   /** The system's code, such as `EXDEV`. */
   code: Schema.String
 }) {}
 
-/** Whole data directories, by absolute path. What is in one belongs to `File`, once its lock is held. */
+/** Whole data directories, by absolute path. What is in the one in use belongs to `File`, once its lock is held. */
 export interface PlaceInterface {
   /** Whether the directory holds a file of this name. What cannot be looked at counts as absent. */
   readonly holds: (directory: string, name: string) => Effect.Effect<boolean>
@@ -13,6 +13,11 @@ export interface PlaceInterface {
   readonly move: (from: string, to: string) => Effect.Effect<void, PlaceError>
   /** Puts a private file there and makes the folder if need be. A file of that name stays as it is. */
   readonly leave: (directory: string, name: string, content: string) => Effect.Effect<void, PlaceError>
+  /** The same, in place of any file of that name. */
+  readonly put: (directory: string, name: string, content: string) => Effect.Effect<void, PlaceError>
+  readonly read: (directory: string, name: string) => Effect.Effect<Option.Option<string>, PlaceError>
+  /** The files in a folder of the directory. Empty when there is no such folder. */
+  readonly list: (directory: string, folder: string) => Effect.Effect<ReadonlyArray<string>, PlaceError>
 }
 
 export class Place extends Context.Service<Place, PlaceInterface>()("find3r/Place") {}

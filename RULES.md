@@ -385,16 +385,19 @@ folder out of a repository of somebody's settings.
   writes plain text.
 - **`synchronous = EXTRA`, `fullfsync` and `journal_mode = DELETE`**: a save that returned survives a power cut and leaves one
   file to copy. It costs about 1 ms. `secure_delete` wipes what was removed.
-- **A database of a newer version, of another program or a damaged one is refused and left alone**, never made anew. Enforced by
+- **A database of a newer version, of another program or a damaged one is refused and left alone**, never made anew. Whose it
+  is, is read from the file's header without opening it, since closing a database already moves its log into it. Enforced by
   [`adapter.bun.test.ts`](cmd/adapter.bun.test.ts).
 - **The scope in a remote's document** changes when the remote is made, moved or gets another credential, so that nothing kept for
   the old one can ever show up for the new one.
 
 **An older version's data moves at the first start, and each step can be the last one before a crash.** In its old
-folder, under its own lock, everything goes into the database in one transaction and is read back; then
-`vault.json` becomes a mark that stops older versions, and only after that the old files go; then the folder is renamed. A folder that cannot be renamed, such as one on another disk or
-with a file open on Windows, is used where it is. In the old place stays a `vault.json` of version 2: an older Find3r takes that for a damaged
-record and stops, instead of starting empty. There is no way back other than to add the remotes again. Enforced by
+folder, under its own lock, `vault.json` first becomes a mark that stops older versions and keeps the record it replaces, so
+that nobody can change a remote between two tries. Then everything goes into the database in one transaction and is read
+back, only after that the old files go, and at last the folder is renamed. A folder that cannot be renamed, such as one on
+another disk or with a file open on Windows, is used where it is. In the old place stays a `vault.json` of version 2: an older
+Find3r takes that for a damaged record and stops, instead of starting empty. Each start puts it back if it is missing, also over the
+record of an older version that started right after the rename, unless that one has remotes of its own by now. There is no way back other than to add the remotes again. Enforced by
 [`place.usecase.test.ts`](server/usecase/place.usecase.test.ts), [`vault.repository.test.ts`](server/repository/vault.repository.test.ts) and, with a compiled
 helper, [`helper.bun.test.ts`](cmd/helper.bun.test.ts).
 

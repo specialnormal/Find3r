@@ -1,10 +1,12 @@
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Option } from "effect"
 
 import { Place, PlaceError } from "./place.adapter"
 
 /** Directories by path, each with its files. `fixed` ones cannot be moved, as when they lie on another disk. */
-export const PlaceMemoryFrom = (disk: Map<string, Map<string, string>>, fixed: ReadonlyArray<string> = []) =>
-  Layer.succeed(
+export const PlaceMemoryFrom = (disk: Map<string, Map<string, string>>, fixed: ReadonlyArray<string> = []) => {
+  const put = (directory: string, name: string, content: string) =>
+    Effect.sync(() => void disk.set(directory, new Map([...(disk.get(directory) ?? []), [name, content]])))
+  return Layer.succeed(
     Place,
     Place.of({
       holds: (directory, name) => Effect.sync(() => disk.get(directory)?.has(name) ?? false),
@@ -19,10 +21,15 @@ export const PlaceMemoryFrom = (disk: Map<string, Map<string, string>>, fixed: R
           return Effect.void
         }),
       leave: (directory, name, content) =>
-        Effect.sync(() => {
-          const file = disk.get(directory) ?? new Map<string, string>()
-          if (!file.has(name)) file.set(name, content)
-          disk.set(directory, file)
-        })
+        Effect.suspend(() => (disk.get(directory)?.has(name) ? Effect.void : put(directory, name, content))),
+      put,
+      read: (directory, name) => Effect.sync(() => Option.fromUndefinedOr(disk.get(directory)?.get(name))),
+      list: (directory, folder) =>
+        Effect.sync(() =>
+          Array.from(disk.get(directory)?.keys() ?? [])
+            .filter((name) => name.startsWith(`${folder}/`))
+            .map((name) => name.slice(folder.length + 1))
+        )
     })
   )
+}
