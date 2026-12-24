@@ -1,5 +1,13 @@
 # @homelab/find3r
 
+## 0.5.0
+
+### Minor Changes
+
+- 6d762b7: The buckets of a remote show at once from the last look, and stay on screen when the provider cannot be reached.
+- 8c5da0b: A folder you have opened before now shows its rows at once, also after a restart, while Find3r checks it for changes. The status bar says how old the rows are until then. You can open, preview and select right away; deleting, moving and downloading wait for the check. The rows are kept encrypted beside your remotes, and Find3r works the same when that file is deleted.
+- An image or text you looked at before opens without loading it again, as long as it has not changed. Previews of up to 8 MB are kept, encrypted, in at most 256 MB.
+
 ## 0.4.0
 
 ### Minor Changes
