@@ -1,5 +1,13 @@
 //! Rules of the remote form. The helper checks everything again.
-use crate::contract::{Addressing, Credential, Provider, RemoteDraft, RemoteSetting};
+use crate::contract::{Addressing, Credential, PRESET, Provider, RemoteDraft, RemoteSetting};
+
+/// The preset's address in this region. Braces that are left are for the user to fill in.
+pub fn endpoint_of(provider: Provider, region: &str) -> String {
+    let preset = PRESET.iter().find(|preset| preset.0 == provider);
+    preset.map_or_else(String::new, |preset| {
+        preset.2.replace("{region}", region.trim())
+    })
+}
 
 #[derive(Clone)]
 pub struct Draft {

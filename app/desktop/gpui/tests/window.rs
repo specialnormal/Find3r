@@ -454,6 +454,71 @@ fn saving_a_remote_clears_the_secret_and_a_refusal_keeps_the_form(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_preset_is_ready_to_use_and_its_address_follows_the_region(cx: &mut TestAppContext) {
+    let stage = Stage::open(cx);
+    stage.cx.dispatch_action(action::NewRemote);
+    let finder = stage.finder.clone();
+    let mut act = |choose: Option<usize>, field: &[(&str, &str)]| {
+        stage.cx.update(|window, cx| {
+            finder.update(cx, |finder, cx| {
+                let form = finder.form.as_mut().unwrap();
+                if let Some(at) = choose {
+                    form.choose(at, window, cx);
+                }
+                for (name, value) in field {
+                    let input = match *name {
+                        "name" => &form.name,
+                        "endpoint" => &form.endpoint,
+                        "region" => &form.region,
+                        "access" => &form.access,
+                        _ => &form.secret,
+                    };
+                    input.update(cx, |input, cx| {
+                        input.set_value(value.to_string(), window, cx)
+                    });
+                }
+            })
+        });
+        stage.cx.run_until_parked();
+        let draft = finder.read_with(stage.cx, |finder, cx| {
+            finder.form.as_ref().unwrap().draft(cx)
+        });
+        let ready = draft.check(None).map(|draft| draft.setting.endpoint);
+        (ready, draft.region)
+    };
+    let own = [("name", "Photos"), ("access", "AK"), ("secret", "SK")];
+    let wanted = |endpoint: &str, region: &str| (Ok(endpoint.to_owned()), region.to_owned());
+    assert_eq!(
+        act(None, &own),
+        wanted("https://s3.us-east-1.amazonaws.com", "us-east-1")
+    );
+    assert_eq!(
+        act(None, &[("region", "eu-west-1")]),
+        wanted("https://s3.eu-west-1.amazonaws.com", "eu-west-1")
+    );
+    assert_eq!(
+        act(Some(2), &[]),
+        wanted("https://s3.us-west-004.backblazeb2.com", "us-west-004")
+    );
+    assert_eq!(
+        act(None, &[("region", "eu-central-003")]),
+        wanted(
+            "https://s3.eu-central-003.backblazeb2.com",
+            "eu-central-003"
+        )
+    );
+    assert_eq!(
+        act(None, &[("endpoint", "https://s3.example.com")]),
+        wanted("https://s3.example.com", "eu-central-003")
+    );
+    assert_eq!(
+        act(Some(3), &[("region", "eu-west-1")]),
+        wanted("https://s3.example.com", "eu-west-1"),
+        "a typed address stays"
+    );
+}
+
+#[gpui::test]
 fn icons_move_by_line_and_long_names_are_drawn(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.cx.simulate_resize(size(px(900.), px(640.)));

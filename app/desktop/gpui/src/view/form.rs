@@ -6,10 +6,13 @@ use super::{
 use crate::{
     contract::*,
     finder::Finder,
-    state::{draft::Draft, place, text},
+    state::{
+        draft::{Draft, endpoint_of},
+        place, text,
+    },
 };
 use gpui::{prelude::*, *};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 
 #[derive(Clone, PartialEq)]
 pub enum Outcome {
@@ -32,6 +35,22 @@ pub struct Form {
     pub secret: Entity<InputState>,
     token: Entity<InputState>,
     pub outcome: Outcome,
+    /// The preset's address for the region as it is now. An endpoint that differs was typed.
+    offered: String,
+    /// Keeps the region in the address.
+    _follow: Subscription,
+}
+
+fn follow(
+    region: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut Context<Finder>,
+) -> Subscription {
+    cx.subscribe_in(region, window, |this, _, event, window, cx| {
+        if let (InputEvent::Change, Some(form)) = (event, &mut this.form) {
+            form.offer(window, cx);
+        }
+    })
 }
 
 fn input(
@@ -60,12 +79,12 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<Finder>,
     ) -> Self {
-        let (provider, _, endpoint, region, addressing) = PRESET[0];
+        let (provider, _, _, region, addressing) = PRESET[0];
         let start = saved.clone().unwrap_or(RemoteSetting {
             id: uuid::Uuid::new_v4().to_string(),
             name: String::new(),
             provider,
-            endpoint: endpoint.into(),
+            endpoint: endpoint_of(provider, region),
             region: region.into(),
             addressing,
             bucket: Vec::new(),
@@ -73,10 +92,13 @@ impl Form {
         let kept = if saved.is_some() { "Unchanged" } else { "" };
         let name = input(&start.name, "My storage", window, cx);
         name.update(cx, |name, cx| name.focus(window, cx));
+        let region = input(&start.region, "", window, cx);
         Self {
             name,
             endpoint: input(&start.endpoint, "https://", window, cx),
-            region: input(&start.region, "", window, cx),
+            offered: endpoint_of(start.provider, &start.region),
+            _follow: follow(&region, window, cx),
+            region,
             bucket: input(&start.bucket.join(", "), "All buckets", window, cx),
             access: input("", kept, window, cx),
             secret: masked(kept, window, cx),
@@ -111,18 +133,28 @@ impl Form {
         self.token = masked("Optional", window, cx);
     }
 
-    /// Fills in a provider's defaults, but never over something the user typed.
+    /// The region changed, and the address with it unless the user typed that.
+    fn offer(&mut self, window: &mut Window, cx: &mut Context<Finder>) {
+        let next = endpoint_of(self.provider, &self.region.read(cx).value());
+        if self.endpoint.read(cx).value() == self.offered {
+            self.endpoint = input(&next, "https://", window, cx);
+            cx.notify();
+        }
+        self.offered = next;
+    }
+
+    /// Fills in a provider's defaults, but never over an address the user typed.
     pub fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Finder>) {
-        let (provider, _, endpoint, region, addressing) = PRESET[at];
-        let draft = self.draft(cx);
-        if PRESET.iter().any(|preset| preset.2 == draft.endpoint) || draft.endpoint.is_empty() {
-            self.endpoint = input(endpoint, "https://", window, cx);
-        }
-        if PRESET.iter().any(|preset| preset.3 == draft.region) || draft.region.is_empty() {
-            self.region = input(region, "", window, cx);
-        }
+        let (provider, _, _, region, addressing) = PRESET[at];
+        let endpoint = self.endpoint.read(cx).value();
         self.provider = provider;
-        self.addressing = addressing;
+        if endpoint.is_empty() || endpoint == self.offered {
+            self.endpoint = input(&endpoint_of(provider, region), "https://", window, cx);
+            self.region = input(region, "", window, cx);
+            self._follow = follow(&self.region, window, cx);
+            self.addressing = addressing;
+        }
+        self.offered = endpoint_of(provider, &self.region.read(cx).value());
         self.outcome = Outcome::Editing;
         cx.notify();
     }

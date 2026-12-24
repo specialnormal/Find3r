@@ -12,6 +12,7 @@ import type { Remote } from "@/shared/dto/remote.dto"
 import {
   CheckForm,
   CheckText,
+  ChangeText,
   ChooseProvider,
   DraftOf,
   FormOf,
@@ -56,6 +57,20 @@ it("fills in a preset but keeps an address the user typed", () => {
   expect(minio).toMatchObject({ endpoint: "http://{host}:9000", addressing: Addressing.PATH })
   const typed = { ...minio, endpoint: "http://10.0.0.2:9000" }
   expect(ChooseProvider(typed, Provider.GARAGE)).toMatchObject({ provider: Provider.GARAGE, endpoint: typed.endpoint })
+})
+
+it("keeps the region in a preset's address, and leaves a typed address alone", () => {
+  const start = FormOf(null)
+  const near = ChangeText(start, TextField.REGION, "ap-southeast-1 ")
+  expect(near).toMatchObject({ region: "ap-southeast-1 ", endpoint: "https://s3.ap-southeast-1.amazonaws.com" })
+  const typing = ["", "e", "eu-west-1"].reduce((form, value) => ChangeText(form, TextField.REGION, value), near)
+  expect(typing.endpoint).toBe("https://s3.eu-west-1.amazonaws.com")
+  expect(ChooseProvider(typing, Provider.BACKBLAZE_B2)).toMatchObject({
+    region: "us-west-004",
+    endpoint: "https://s3.us-west-004.backblazeb2.com"
+  })
+  const typed = ChangeText(start, TextField.ENDPOINT, "https://s3.example.com")
+  expect(ChangeText(typed, TextField.REGION, "eu-west-1").endpoint).toBe("https://s3.example.com")
 })
 
 it("names every problem next to its field", () => {

@@ -11,6 +11,7 @@ import {
   RemoteState,
   RemoteWarning
 } from "@/shared/config/remote.config"
+import type { ValueOf } from "@/shared/config/value.config"
 import { BucketName } from "@/shared/dto/key.dto"
 import { Location } from "@/shared/dto/object.dto"
 import {
@@ -57,9 +58,13 @@ export interface RemoteForm extends Schema.Schema.Type<typeof RemoteForm> {}
 
 export type RemoteProblem = Partial<Record<keyof RemoteForm, string>>
 
+/** The preset's address in this region. Braces that are left are for the user to fill in. */
+const endpointOf = (provider: Provider, region: string) =>
+  ProviderPreset[provider].endpoint.replace("{region}", region.trim())
+
 const preset = (provider: Provider): Pick<RemoteForm, "addressing" | "endpoint" | "provider" | "region"> => {
-  const { addressing, endpoint, region } = ProviderPreset[provider]
-  return { provider, addressing, region, endpoint: endpoint.replace("{region}", region) }
+  const { addressing, region } = ProviderPreset[provider]
+  return { provider, addressing, region, endpoint: endpointOf(provider, region) }
 }
 
 export const FormOf = (remote: Remote | null): RemoteForm => {
@@ -71,10 +76,14 @@ export const FormOf = (remote: Remote | null): RemoteForm => {
 
 /** Fills in the preset's defaults, but never writes over an address the user has typed. */
 export const ChooseProvider = (form: RemoteForm, provider: Provider): RemoteForm => {
-  const old = preset(form.provider)
-  const next = preset(provider)
-  const untouched = form.endpoint === "" || form.endpoint === old.endpoint
-  return { ...form, provider, ...(untouched ? next : {}) }
+  const untouched = form.endpoint === "" || form.endpoint === endpointOf(form.provider, form.region)
+  return { ...form, provider, ...(untouched ? preset(provider) : {}) }
+}
+
+/** The preset's address has the region in it, so it follows. One that the user has typed stays. */
+export const ChangeText = (form: RemoteForm, field: ValueOf<typeof TextField>, value: string): RemoteForm => {
+  const follows = field === TextField.REGION && form.endpoint === endpointOf(form.provider, form.region)
+  return { ...form, ...(follows ? { endpoint: endpointOf(form.provider, value) } : {}), [field]: value }
 }
 
 const nameOf = (text: string) => text.split(/[\s,]+/).filter((one) => one !== "")
@@ -231,7 +240,7 @@ export const RemoteFormLogic = RemoteFormDef.logic({
     Identified: ($, { id }) => $.evolve({ id }),
     ChoseProvider: ($, { provider }) => $.evolve({ form: (form) => ChooseProvider(form, provider), check: null }),
     ChoseAddressing: ($, { addressing }) => $.evolve({ form: (form) => ({ ...form, addressing }), check: null }),
-    ChangedText: ($, { field, value }) => $.evolve({ form: (form) => ({ ...form, [field]: value }), check: null }),
+    ChangedText: ($, { field, value }) => $.evolve({ form: (form) => ChangeText(form, field, value), check: null }),
     ChangedSecret: ($, { field, value }) => $.evolve({ form: (form) => ({ ...form, [field]: value }), check: null }),
     RequestedTest: submit,
     RequestedSave: submit,
