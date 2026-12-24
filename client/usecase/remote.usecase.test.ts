@@ -93,6 +93,8 @@ it("builds the request from trimmed text and separate bucket names", () => {
 
 it("warns about plain HTTP beyond this machine", () => {
   expect(IsPlain({ endpoint: "http://nas.local:9000" })).toBe(true)
+  expect(IsPlain({ endpoint: "http://localhost.evil.test" })).toBe(true)
+  expect(IsPlain({ endpoint: "http://127.0.0.1.evil.test" })).toBe(true)
   expect(IsPlain({ endpoint: "http://127.0.0.1:9000" })).toBe(false)
   expect(IsPlain({ endpoint: "https://nas.local" })).toBe(false)
   expect(IsPlain({ endpoint: "nas" })).toBe(false)

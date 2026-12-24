@@ -6,7 +6,7 @@ use super::{
 use crate::{
     contract::*,
     finder::Finder,
-    state::{draft::Draft, text},
+    state::{draft::Draft, place, text},
 };
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputState};
@@ -181,10 +181,7 @@ impl Finder {
                 .child(Input::new(state).h(px(28.)).mask_toggle())
         };
         let endpoint = form.endpoint.read(cx).value();
-        let plain = endpoint.starts_with("http://")
-            && !["localhost", "127.0.0.1", "[::1]"]
-                .iter()
-                .any(|host| endpoint[7..].starts_with(host));
+        let plain = place::is_exposed(&endpoint);
         let outcome = match &form.outcome {
             Outcome::Editing => None,
             Outcome::Waiting => Some(div().text_color(tone.dim).child("Contacting the service…")),
