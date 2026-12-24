@@ -89,6 +89,12 @@ freely; a part is repeated only after a clear refusal. Garage answers 503 under 
 - A HEAD refused for its region has no body to name the right one, so the client asks for the bucket's location.
 - [`s3.bun.adapter.ts`](server/adapter/s3.bun.adapter.ts) turns off redirects and decompression. Its tests are live.
 
+**Each HTTP client is a layer of its own.** Effect builds a layer once for each app, so two clients made from
+`FetchHttpClient.layer` are one client with the options of whichever came first. The look for updates once took the place
+of the S3 client this way: gzip objects were inflated on their way and every download of them broke. `Layer.fresh` in
+[`s3.bun.adapter.ts`](server/adapter/s3.bun.adapter.ts) and [`link.bun.adapter.ts`](server/adapter/link.bun.adapter.ts) keeps them apart, and
+[`adapter.bun.test.ts`](cmd/adapter.bun.test.ts) makes both in either order.
+
 ## Jobs
 
 A job freezes its manifest before the user confirms, and `JobStart` repeats the count so that the confirmed job is the

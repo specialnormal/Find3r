@@ -6,7 +6,8 @@ import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
+import { Context, Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
+import { HttpClient } from "effect/http"
 import { vi } from "vitest"
 
 import { Cache } from "@/server/adapter/cache.adapter"
@@ -25,6 +26,7 @@ import { HostBun } from "@/server/adapter/host.bun.adapter"
 import { KeyReason, KeySource } from "@/server/adapter/key.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
 import { KeySuite } from "@/server/adapter/key.suite.adapter"
+import { LinkHttpLayer } from "@/server/adapter/link.bun.adapter"
 import type { LockMark } from "@/server/adapter/lock-mark.adapter"
 import { PlaceBunLayer } from "@/server/adapter/place.bun.adapter"
 import { PlaceSuite } from "@/server/adapter/place.suite.adapter"
@@ -32,6 +34,7 @@ import { Privacy, PrivacyCode, PrivacyError, PrivacyKind, SecretSize } from "@/s
 import { PrivacyBunLayer } from "@/server/adapter/privacy.bun.adapter"
 import { PrivacySuite } from "@/server/adapter/privacy.suite.adapter"
 import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
+import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
 import { Store, StoreReason } from "@/server/adapter/store.adapter"
 import { StoreBunFrom } from "@/server/adapter/store.bun.adapter"
 import { StoreSuite } from "@/server/adapter/store.suite.adapter"
@@ -52,6 +55,31 @@ it("makes PNG samples a browser can open", () => {
     expect(pixel.length, key).toBe(row * png.readUInt32BE(20))
   }
 })
+
+it.effect(
+  "reads stored bytes as they are, whatever other client the app has, and in whatever order they are made",
+  () =>
+    Effect.gen(function* () {
+      const body = Bun.gzipSync(new TextEncoder().encode("a line of a log\n".repeat(50)))
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({ port: 0, fetch: () => new Response(body, { headers: { "content-encoding": "gzip" } }) })
+        ),
+        (open) => Effect.promise(() => open.stop(true))
+      )
+      class Stored extends Context.Service<Stored, HttpClient.HttpClient>()("find3r/test/Stored") {}
+      class Asked extends Context.Service<Asked, HttpClient.HttpClient>()("find3r/test/Asked") {}
+      const stored = Layer.effect(Stored, HttpClient.HttpClient).pipe(Layer.provide(S3HttpLayer))
+      const asked = Layer.effect(Asked, HttpClient.HttpClient).pipe(Layer.provide(LinkHttpLayer))
+      for (const both of [Layer.provideMerge(stored, asked), Layer.provideMerge(asked, stored)]) {
+        const length = Effect.gen(function* () {
+          const answer = yield* (yield* Stored).get(server.url)
+          return (yield* answer.arrayBuffer).byteLength
+        })
+        expect(yield* Effect.provide(length, both)).toBe(body.byteLength)
+      }
+    }).pipe(Effect.scoped)
+)
 
 /** The suites the memory layers pass, against the real disk and key store. Run by `bun run test:live`. */
 
