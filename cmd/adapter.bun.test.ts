@@ -1,10 +1,12 @@
 import { dlopen } from "bun:ffi"
+import { Database } from "bun:sqlite"
+import { writeFileSync } from "node:fs"
 import fs from "node:fs/promises"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Logger, Option, Stream } from "effect"
+import { Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
 import { vi } from "vitest"
 
 import { Disk } from "@/server/adapter/disk.adapter"
@@ -19,10 +21,15 @@ import { KeyReason, KeySource } from "@/server/adapter/key.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
 import { KeySuite } from "@/server/adapter/key.suite.adapter"
 import type { LockMark } from "@/server/adapter/lock-mark.adapter"
+import { PlaceBunLayer } from "@/server/adapter/place.bun.adapter"
+import { PlaceSuite } from "@/server/adapter/place.suite.adapter"
 import { Privacy, PrivacyCode, PrivacyError, PrivacyKind, SecretSize } from "@/server/adapter/privacy.adapter"
 import { PrivacyBunLayer } from "@/server/adapter/privacy.bun.adapter"
 import { PrivacySuite } from "@/server/adapter/privacy.suite.adapter"
 import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
+import { Store, StoreReason } from "@/server/adapter/store.adapter"
+import { StoreBunFrom } from "@/server/adapter/store.bun.adapter"
+import { StoreSuite } from "@/server/adapter/store.suite.adapter"
 import { WindowsMark } from "@/server/adapter/windows.bun.adapter"
 import { DiskReason } from "@/server/entity/disk.entity"
 import { DataFolder, DataPath, KeySourceName } from "@/shared/config/app.config"
@@ -47,6 +54,10 @@ const none = { masterKey: Option.none(), masterKeyFile: Option.none() }
 
 DiskSuite("Bun", DiskBunLayer, HostBun)
 FileSuite("Bun", fileLayer)
+const storeIn = (directory: string) => StoreBunFrom(directory).pipe(Layer.provideMerge(FileBunFrom(directory)))
+
+PlaceSuite("Bun", PlaceBunLayer, Folder)
+StoreSuite("Bun", Layer.unwrap(Effect.map(Folder, storeIn)))
 KeySuite("data file", KeyBunFrom({ ...none, keychain: false }).pipe(Layer.provide(fileLayer)), KeySourceName.DATA_FILE)
 PrivacySuite(
   "Bun",
@@ -113,13 +124,60 @@ it.effect("shares nothing private, also in folders that are there already", () =
   }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
 )
 
+it.effect("keeps the database private and across starts, and nothing of what was removed", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const directory = yield* Folder
+    yield* Effect.gen(function* () {
+      const store = yield* Store
+      yield* store.begin("record", [
+        { id: "a", sealed: "kept" },
+        { id: "b", sealed: "gone-gone-gone" }
+      ])
+      yield* store.remove("b")
+    }).pipe(Effect.provide(storeIn(directory)))
+    yield* expectPrivate(directory, DataPath.STORE, "600")
+    const byte = yield* Effect.promise(() => fs.readFile(join(directory, DataPath.STORE), "latin1"))
+    expect(byte).not.toContain("gone-gone-gone")
+    expect((yield* Effect.promise(() => fs.readdir(directory))).filter((name) => name.includes("-journal"))).toEqual([])
+    yield* Effect.gen(function* () {
+      const store = yield* Store
+      expect([yield* store.record, yield* store.read("a")]).toEqual([Option.some("record"), Option.some("kept")])
+    }).pipe(Effect.provide(storeIn(directory)))
+  }).pipe(Effect.scoped)
+)
+
+it.effect("opens no database of another program, of a newer version or that is damaged, and leaves it as it is", () =>
+  Effect.gen(function* () {
+    const make = (change: string) => (path: string) => {
+      const database = new Database(path)
+      database.run(change)
+      database.close()
+    }
+    const plant = [
+      make("CREATE TABLE note (text TEXT)"),
+      make("PRAGMA application_id = 1181627250; PRAGMA user_version = 2; CREATE TABLE vault (id INTEGER)"),
+      (path: string) => writeFileSync(path, "not a database, and longer than its header would be ".repeat(40))
+    ]
+    for (const put of plant) {
+      const directory = yield* Folder
+      const path = join(directory, DataPath.STORE)
+      put(path)
+      const before = yield* Effect.promise(() => fs.readFile(path))
+      const failed = yield* RefusalOf(Effect.scoped(Layer.build(storeIn(directory))))
+      expect(failed).toMatchObject({ _tag: "StoreError", reason: StoreReason.CORRUPT })
+      expect(yield* Effect.promise(() => fs.readFile(path))).toEqual(before)
+    }
+  }).pipe(Effect.scoped)
+)
+
 it.effect("closes a data directory that was open to others", () =>
   Effect.gen(function* () {
     yield* usual
     const directory = yield* Folder
     const [inner, own] = [
       Object.values(DataFolder),
-      [DataPath.VAULT, DataPath.MASTER_KEY, DataPath.DESK, DataPath.LOCK]
+      [DataPath.STORE, DataPath.VAULT, DataPath.MASTER_KEY, DataPath.DESK, DataPath.LOCK]
     ]
     yield* Effect.promise(async () => {
       for (const name of inner) {
@@ -575,10 +633,19 @@ if (IsWindows) {
 if (process.platform !== "linux" && process.env["SSH_CONNECTION"] === undefined) {
   /** Never the app's own item, which holds the key to real credentials. */
   const keychainItem = { service: "homelab.find3r.test", name: crypto.randomUUID() }
-  const cleaned = Layer.effectDiscard(Effect.addFinalizer(() => Effect.promise(() => Bun.secrets.delete(keychainItem))))
-  KeySuite(
-    "password store",
-    KeyBunFrom({ ...none, keychain: true, keychainItem }).pipe(Layer.provide(fileLayer), Layer.merge(cleaned)),
-    KeySourceName.KEYCHAIN
+  it.effect("reads the key that an older version left in the password store, and writes none there", () =>
+    Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => Bun.secrets.delete(keychainItem)))
+      const key = yield* KeySource
+      expect(yield* key.read(KeySourceName.KEYCHAIN)).toEqual(Option.none())
+      expect((yield* RefusalOf(key.create(KeySourceName.KEYCHAIN))).reason).toBe(KeyReason.REFUSED)
+      const value = Buffer.from(new Uint8Array(32).fill(7)).toString("base64")
+      yield* Effect.promise(() => Bun.secrets.set({ ...keychainItem, value }))
+      const found = Option.getOrThrow(yield* key.read(KeySourceName.KEYCHAIN))
+      expect(Redacted.value(found)).toEqual(new Uint8Array(32).fill(7))
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(KeyBunFrom({ ...none, keychain: true, keychainItem }).pipe(Layer.provide(fileLayer)))
+    )
   )
 }

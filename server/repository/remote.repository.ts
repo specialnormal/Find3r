@@ -1,15 +1,23 @@
 import { Context, Data, Effect, Layer, Option, Redacted, Result, Schema } from "effect"
+import { SecureRandom } from "effect/crypto"
 
-import { DataPath } from "@/shared/config/app.config"
 import { RemoteReason } from "@/shared/config/error.config"
 import { RemoteInvalid, RemoteNotFound, type StateError } from "@/shared/dto/error.dto"
 import type { Credential, RemoteId, RemoteSetting } from "@/shared/dto/remote.dto"
 
-import { File } from "../adapter/file.adapter"
+import { Store } from "../adapter/store.adapter"
 import { Vault, VaultReason, type Sealed } from "../adapter/vault.adapter"
 import type { Connection } from "../entity/connection.entity"
-import { CredentialText, FileRemote, RemoteFile, RemoteText, SealContext, type RemoteDocument } from "./remote.mapper"
-import { FileToState, VaultToState } from "./state.mapper"
+import {
+  CredentialText,
+  DecodeRemoteId,
+  DocumentContext,
+  RemoteText,
+  SealContext,
+  SealedText,
+  type RemoteDocument
+} from "./remote.mapper"
+import { StoreToState, VaultToState } from "./state.mapper"
 
 export type RemoteRecord = Data.TaggedEnum<{
   Ready: { readonly setting: RemoteSetting; readonly hasSecret: boolean }
@@ -19,9 +27,8 @@ export type RemoteRecord = Data.TaggedEnum<{
 export const RemoteRecord = Data.taggedEnum<RemoteRecord>()
 
 /**
- * Remotes in `DATA_DIR/remote/<id>.json`, with credentials sealed by the vault. The vault must be unlocked.
- * The seal is bound to the remote's id and endpoint, so a credential cannot be moved to another server by
- * editing the file.
+ * Remotes in `DATA_DIR/find3r.db`, each sealed as a whole by the vault, which must be unlocked. The credential in it has
+ * a seal of its own, bound to the remote's id and endpoint, so nothing here can ever send it to another server.
  */
 export interface RemoteRepositoryInterface {
   /** Every document, sorted by name with broken ones last. */
@@ -56,6 +63,7 @@ const Damage = {
   READ: "The document cannot be read.",
   DECODE: "The document is damaged or was written by a newer version.",
   ID: "The document belongs to another remote.",
+  BOX: "The document was altered or sealed for another remote.",
   SEAL: "The credential was altered or sealed for another remote or endpoint."
 } as const
 
@@ -65,28 +73,36 @@ const invalid = (reason: RemoteReason, detail: string) => new RemoteInvalid({ re
 export const RemoteLayer = Layer.effect(
   RemoteRepository,
   Effect.gen(function* () {
-    const file = yield* File
+    const store = yield* Store
+    const random = yield* SecureRandom.SecureRandom
     const vault = yield* Vault
 
-    /** None when the credential does not open. A locked vault is the server's fault, not the document's. */
-    const unseal = Effect.fnUntraced(function* (sealed: Sealed, setting: RemoteSetting) {
-      const text = yield* Effect.result(vault.open(sealed, SealContext(setting)))
-      if (Result.isSuccess(text)) return Schema.decodeOption(CredentialText)(Redacted.value(text.success))
+    /** None when it does not open. A locked vault is the server's fault, not the document's. */
+    const unseal = Effect.fnUntraced(function* (sealed: Sealed, context: string) {
+      const text = yield* Effect.result(vault.open(sealed, context))
+      if (Result.isSuccess(text)) return Option.some(Redacted.value(text.success))
       if (text.failure.reason !== VaultReason.REJECTED) return yield* VaultToState(text.failure)
-      return Option.none<Credential>()
+      return Option.none<string>()
     })
+
+    const sealText = (text: string, context: string) =>
+      Effect.mapError(vault.seal(Redacted.make(text), context), VaultToState)
 
     /** One unreadable document must not hide the others, so a failed read is damage as well. */
     const load = Effect.fnUntraced(function* (remoteId: RemoteId) {
-      const text = yield* Effect.option(file.read(RemoteFile(remoteId)))
-      if (Option.isNone(text)) return damaged(Damage.READ)
-      if (Option.isNone(text.value)) return Option.none<Stored>()
-      const document = Schema.decodeOption(RemoteText)(text.value.value)
+      const box = yield* Effect.option(store.read(remoteId))
+      if (Option.isNone(box)) return damaged(Damage.READ)
+      if (Option.isNone(box.value)) return Option.none<Stored>()
+      const outer = Schema.decodeOption(SealedText)(box.value.value)
+      const text = Option.isSome(outer) ? yield* unseal(outer.value, DocumentContext(remoteId)) : Option.none<string>()
+      if (Option.isNone(text)) return damaged(Damage.BOX)
+      const document = Schema.decodeOption(RemoteText)(text.value)
       if (Option.isNone(document)) return damaged(Damage.DECODE)
       const { credential: sealed, setting } = document.value
       if (setting.id !== remoteId) return damaged(Damage.ID)
       if (!sealed) return Option.some(Stored.Whole({ document: document.value, credential: Option.none() }))
-      const credential = yield* unseal(sealed, setting)
+      const open = yield* unseal(sealed, SealContext(setting))
+      const credential = Option.flatMap(open, Schema.decodeOption(CredentialText))
       return Option.isNone(credential)
         ? damaged(Damage.SEAL)
         : Option.some(Stored.Whole({ document: document.value, credential }))
@@ -114,7 +130,7 @@ export const RemoteLayer = Layer.effect(
     ) {
       if (credential) {
         const text = yield* Effect.orDie(Schema.encodeEffect(CredentialText)(credential))
-        return yield* Effect.mapError(vault.seal(Redacted.make(text), SealContext(setting)), VaultToState)
+        return yield* sealText(text, SealContext(setting))
       }
       if (Option.isNone(old) || old.value._tag === "Damaged" || !old.value.document.credential) return null
       // The seal would no longer open. Sealing it again is what the binding exists to prevent.
@@ -126,9 +142,9 @@ export const RemoteLayer = Layer.effect(
 
     return RemoteRepository.of({
       list: Effect.gen(function* () {
-        const name = yield* Effect.mapError(file.list(DataPath.REMOTE), FileToState)
+        const id = yield* Effect.mapError(store.list, StoreToState)
         const record = yield* Effect.forEach(
-          name.flatMap((value) => Option.toArray(FileRemote(value))),
+          id.flatMap((value) => Option.toArray(DecodeRemoteId(value))),
           (remoteId) => Effect.map(load(remoteId), Option.map(toRecord(remoteId))),
           { concurrency: 8 }
         )
@@ -154,13 +170,22 @@ export const RemoteLayer = Layer.effect(
           return yield* invalid(RemoteReason.BROKEN, "A broken document is never overwritten. Remove it first.")
         }
         const sealed = yield* sealFor(setting, old, credential)
-        const text = yield* Effect.orDie(Schema.encodeEffect(RemoteText)({ version: 1, setting, credential: sealed }))
-        yield* Effect.mapError(file.write(RemoteFile(setting.id), text), FileToState)
+        // Without a new credential the address is the old one too, or `sealFor` had refused.
+        const scope =
+          !credential && Option.isSome(old) && old.value._tag === "Whole" && old.value.document.credential
+            ? old.value.document.scope
+            : yield* random.uuidV4()
+        const text = yield* Effect.orDie(
+          Schema.encodeEffect(RemoteText)({ version: 2, setting, credential: sealed, scope })
+        )
+        const box = yield* sealText(text, DocumentContext(setting.id))
+        const row = { id: setting.id, sealed: yield* Effect.orDie(Schema.encodeEffect(SealedText)(box)) }
+        yield* Effect.mapError(store.write(row), StoreToState)
         return RemoteRecord.Ready({ setting, hasSecret: sealed !== null })
       }),
       remove: Effect.fn("RemoteRepository.remove")(function* (remoteId) {
         yield* get(remoteId)
-        yield* Effect.mapError(file.remove(RemoteFile(remoteId)), FileToState)
+        yield* Effect.mapError(store.remove(remoteId), StoreToState)
       })
     })
   })

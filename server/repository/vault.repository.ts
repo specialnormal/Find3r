@@ -1,4 +1,5 @@
-import { Context, Effect, Layer, Option, Schema, type Redacted } from "effect"
+import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
+import { SecureRandom } from "effect/crypto"
 
 import { AppWarning, DataPath, KeySourceName } from "@/shared/config/app.config"
 import { StateReason } from "@/shared/config/error.config"
@@ -6,10 +7,12 @@ import { StateError } from "@/shared/dto/error.dto"
 
 import { File } from "../adapter/file.adapter"
 import { KeySource } from "../adapter/key.adapter"
+import { Store, type StoreRow } from "../adapter/store.adapter"
 import { Vault } from "../adapter/vault.adapter"
-import { FileToState, KeyToState, VaultToState } from "./state.mapper"
+import { DocumentContext, FileRemote, FormerToText, IsRemoteFile, RemoteFile, SealedText } from "./remote.mapper"
+import { FileToState, KeyToState, StoreToState, VaultToState } from "./state.mapper"
 
-/** `DATA_DIR/vault.json`: which key protects this directory. Written once, at first setup. */
+/** Which key protects this directory. Written once, at first setup. */
 export const VaultRecord = Schema.Struct({
   version: Schema.tag(1),
   source: Schema.Enum(KeySourceName),
@@ -24,50 +27,117 @@ export interface VaultRepositoryInterface {
   readonly supported: ReadonlyArray<KeySourceName>
   /** An unreadable record fails with `corrupt`. It never counts as absent. */
   readonly record: Effect.Effect<Option.Option<VaultRecord>, StateError>
+  /** The record of a version before 0.4, while its remotes have not moved into the database. */
+  readonly former: Effect.Effect<Option.Option<VaultRecord>, StateError>
   /** Fails when a record exists. */
   readonly saveRecord: (record: VaultRecord) => Effect.Effect<void, StateError>
-  /** Whether any remote document exists. Broken documents count. */
+  /** Whether any remote document exists, in the database or from before it. Broken documents count. */
   readonly hasCiphertext: Effect.Effect<boolean, StateError>
   /** Fails with `key-invalid` or `key-unavailable`. */
   readonly readKey: (source: KeySourceName) => Effect.Effect<Option.Option<Redacted.Redacted<Uint8Array>>, StateError>
   readonly createKey: (source: KeySourceName) => Effect.Effect<Redacted.Redacted<Uint8Array>, StateError>
+  /** Puts a key from elsewhere into the data directory, which must hold no other one. */
+  readonly keepKey: (key: Redacted.Redacted<Uint8Array>) => Effect.Effect<void, StateError>
   readonly fingerprint: (key: Redacted.Redacted<Uint8Array>) => Effect.Effect<string, StateError>
   readonly unlock: (key: Redacted.Redacted<Uint8Array>) => Effect.Effect<void, StateError>
+  /**
+   * Moves what a version before 0.4 left into the database, together with `record`, and reads it back before anything is
+   * deleted. The vault must be unlocked.
+   */
+  readonly adopt: (record: VaultRecord) => Effect.Effect<void, StateError>
+  /** Deletes what `adopt` has moved, also when an earlier start stopped before it could. */
+  readonly tidy: Effect.Effect<void, StateError>
 }
 
 export class VaultRepository extends Context.Service<VaultRepository, VaultRepositoryInterface>()(
   "find3r/VaultRepository"
 ) {}
 
-const RecordText = Schema.fromJsonString(VaultRecord, { space: 2 })
-const corrupt = () => new StateError({ reason: StateReason.CORRUPT, detail: `${DataPath.VAULT} cannot be read.` })
+const RecordText = Schema.fromJsonString(VaultRecord)
+/** An older version takes this for a damaged record and stops. Without it, it would start empty and lose the way back. */
+const Moved = Schema.fromJsonString(Schema.Struct({ version: Schema.tag(2), moved: Schema.String }), { space: 2 })
+export const MovedText = Schema.encodeSync(Moved)({ version: 2, moved: DataPath.STORE })
+const corrupt = (name: DataPath) => () =>
+  new StateError({ reason: StateReason.CORRUPT, detail: `${name} cannot be read.` })
 
 export const VaultRepositoryLayer = Layer.effect(
   VaultRepository,
   Effect.gen(function* () {
     const file = yield* File
+    const store = yield* Store
     const key = yield* KeySource
     const vault = yield* Vault
+    const random = yield* SecureRandom.SecureRandom
+
+    const formerName = Effect.mapError(file.list(DataPath.REMOTE), FileToState)
+    const formerText = Effect.mapError(file.read(DataPath.VAULT), FileToState)
+    const former = Effect.gen(function* () {
+      const text = yield* formerText
+      if (Option.isNone(text) || Option.isSome(Schema.decodeOption(Moved)(text.value))) return Option.none()
+      return Option.some(yield* Effect.mapError(Schema.decodeEffect(RecordText)(text.value), corrupt(DataPath.VAULT)))
+    })
+    const list = Effect.mapError(store.list, StoreToState)
+
+    /** The former documents as rows. One that cannot be read stays where it is, since it may be readable again later. */
+    const gather = Effect.gen(function* () {
+      const row: StoreRow[] = []
+      for (const id of (yield* formerName).flatMap((name) => Option.toArray(FileRemote(name)))) {
+        const text = yield* Effect.option(file.read(RemoteFile(id)))
+        if (Option.isNone(text) || Option.isNone(text.value)) {
+          yield* Effect.logWarning(`A remote could not be moved, and its file stays: ${RemoteFile(id)}`)
+          continue
+        }
+        const plain = FormerToText(text.value.value, yield* random.uuidV4())
+        const box = yield* Effect.mapError(vault.seal(Redacted.make(plain), DocumentContext(id)), VaultToState)
+        row.push({ id, sealed: yield* Effect.orDie(Schema.encodeEffect(SealedText)(box)) })
+      }
+      return row
+    })
+
+    const tidy = Effect.gen(function* () {
+      const moved = new Set(yield* list)
+      for (const name of yield* formerName) {
+        const id = FileRemote(name)
+        if (Option.isSome(id) && moved.has(id.value)) {
+          yield* Effect.mapError(file.remove(RemoteFile(id.value)), FileToState)
+        }
+      }
+      // Last, since it is what tells that there may be more to delete.
+      if (Option.isSome(yield* former)) yield* Effect.mapError(file.write(DataPath.VAULT, MovedText), FileToState)
+    })
 
     return VaultRepository.of({
       supported: key.supported,
       record: Effect.gen(function* () {
-        const text = yield* Effect.mapError(file.read(DataPath.VAULT), FileToState)
+        const text = yield* Effect.mapError(store.record, StoreToState)
         if (Option.isNone(text)) return Option.none()
-        return Option.some(yield* Effect.mapError(Schema.decodeEffect(RecordText)(text.value), corrupt))
+        return Option.some(yield* Effect.mapError(Schema.decodeEffect(RecordText)(text.value), corrupt(DataPath.STORE)))
       }),
+      former,
       saveRecord: Effect.fn("VaultRepository.saveRecord")(function* (record) {
         const text = yield* Effect.orDie(Schema.encodeEffect(RecordText)(record))
-        yield* Effect.mapError(file.create(DataPath.VAULT, text), FileToState)
+        yield* Effect.mapError(store.begin(text, []), StoreToState)
       }),
       // Wider than what `RemoteRepository` lists: a renamed document is still ciphertext that needs its key.
-      hasCiphertext: Effect.map(Effect.mapError(file.list(DataPath.REMOTE), FileToState), (name) =>
-        name.some((value) => value.endsWith(".json"))
-      ),
+      hasCiphertext: Effect.gen(function* () {
+        return (yield* list).length > 0 || (yield* formerName).some(IsRemoteFile)
+      }),
       readKey: (source) => Effect.mapError(key.read(source), KeyToState),
       createKey: (source) => Effect.mapError(key.create(source), KeyToState),
+      keepKey: (value) => Effect.mapError(key.keep(value), KeyToState),
       fingerprint: (value) => Effect.mapError(vault.fingerprint(value), VaultToState),
-      unlock: (value) => Effect.mapError(vault.unlock(value), VaultToState)
+      unlock: (value) => Effect.mapError(vault.unlock(value), VaultToState),
+      adopt: Effect.fn("VaultRepository.adopt")(function* (record) {
+        const row = yield* gather
+        const text = yield* Effect.orDie(Schema.encodeEffect(RecordText)(record))
+        yield* Effect.mapError(store.begin(text, row), StoreToState)
+        for (const { id, sealed } of row) {
+          const found = yield* Effect.mapError(store.read(id), StoreToState)
+          if (!Option.contains(found, sealed)) return yield* corrupt(DataPath.STORE)()
+        }
+        yield* tidy
+      }),
+      tidy
     })
   })
 )

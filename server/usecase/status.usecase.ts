@@ -21,11 +21,13 @@ export const StatusUsecaseLayer = Layer.effect(
     const { source, warning } = yield* (yield* VaultUsecase).unlock
     const zone = yield* DateTime.CurrentTimeZone
     const open = host === AppHost.WEB && Option.isNone(password)
+    // On a person's own computer the key always lies beside the data, and nobody there could do anything about it.
+    const known = host === AppHost.WEB ? warning : []
     const status = {
       version,
       host,
       keySource: source,
-      warning: open ? [...warning, AppWarning.NO_PASSWORD] : warning,
+      warning: open ? [...known, AppWarning.NO_PASSWORD] : known,
       timeZone: DateTime.zoneToString(zone)
     }
     return StatusUsecase.of({ get: () => Effect.succeed(status) })

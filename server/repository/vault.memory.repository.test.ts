@@ -14,7 +14,7 @@ it.effect("can start with an invalid key and an unreachable Keychain", () =>
   Effect.gen(function* () {
     const vault = yield* VaultRepository
     expect((yield* Effect.flip(vault.readKey(KeySourceName.ENV))).reason).toBe(StateReason.KEY_INVALID)
-    expect((yield* Effect.flip(vault.createKey(KeySourceName.KEYCHAIN))).reason).toBe(StateReason.KEY_UNAVAILABLE)
+    expect((yield* Effect.flip(vault.createKey(KeySourceName.KEYCHAIN))).reason).toBe(StateReason.WRITE)
   }).pipe(
     Effect.provide(
       VaultMemoryRepositoryFrom({

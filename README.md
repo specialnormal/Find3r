@@ -35,7 +35,7 @@ because the servers need glibc.
 4. Choose Open Anyway beside Find3r and enter your password. The button is there for about an hour after step 2.
 
 Or, in Terminal, remove the mark that the browser put on it: `xattr -dr com.apple.quarantine /Applications/Find3r.app`.
-A new version is a new app to macOS: it needs these steps again, and asks before it reads its key in the Keychain.
+A new version is a new app to macOS, so it needs these steps again.
 
 **Open the Windows app.** This version was checked on GitHub's Windows runner and has not been tried on a physical PC yet.
 
@@ -88,7 +88,8 @@ bun run build:gpui
 open .build/gpui/Find3r.app
 ```
 
-macOS keeps the key to your credentials in the Keychain. After a rebuild it asks once whether the new app may read it.
+Its data is in `~/.config/find3r`. To try something with other data, name another folder:
+`open -n --env FIND3R_DATA_DIR=/tmp/find3r-test .build/gpui/Find3r.app`.
 
 **Remotes to add.** These credentials are public and only good for the two test servers.
 
@@ -214,7 +215,7 @@ Gallery previews images up to 8 MB and the start of a text when the selection re
 your provider. The other views read a file only when you ask.
 
 On the Mac, Open in App gives the other app a fresh read-only copy each time, so save your changes elsewhere and upload
-them. If an app changes the copy all the same, Find3r keeps it in `~/Library/Application Support/Find3r/kept` when it
+them. If an app changes the copy all the same, Find3r keeps it in `~/.config/find3r/kept` when it
 quits. It refuses a copy that would leave less than 1 GB free on your disk.
 
 Drag rows onto a folder, a column, a bucket or a step of the path. Within a bucket this moves them, to another bucket it
@@ -266,13 +267,31 @@ opens the menu that a Mac has at the top of the screen.
 
 Drop files on the window or on a folder to upload them. The desktop apps also take folders; browsers hand over files only.
 
+## Where your data is
+
+| | Folder |
+|---|---|
+| Mac and Windows app | `.config/find3r` in your home folder |
+| Docker | the volume at `/data` |
+| Any other place | what `FIND3R_DATA_DIR` names, for the desktop apps too |
+
+`find3r.db` holds your remotes, encrypted. `master.key` in the same folder opens it, so **a copy of the whole folder is
+enough to read your credentials**. Back it up only to places you trust. The app never asks the Keychain or the Windows
+Credential Manager.
+
+On a Windows domain with roaming profiles this folder travels between computers. Set `FIND3R_DATA_DIR` to a folder below
+`%LOCALAPPDATA%` if you do not want that.
+
+**Coming from version 0.3 or earlier:** the first start moves everything here. If your Mac has remotes, macOS asks for the
+old key in the Keychain once, and never again. An older version does not open after that.
+
 ## Configure the server
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `FIND3R_HOST`, `FIND3R_PORT` | `127.0.0.1`, `8080` | Address to listen on. |
 | `FIND3R_ORIGIN` | none | Public origin, such as `https://files.example.com`. HTTPS makes the cookie Secure. |
-| `FIND3R_DATA_DIR` | required | Remotes, job journals and the vault record. One process at a time. |
+| `FIND3R_DATA_DIR` | required | Remotes, job journals and the key. One process at a time. |
 | `FIND3R_PASSWORD_FILE` or `FIND3R_PASSWORD` | none | Operator password. Required unless the host is loopback. |
 | `FIND3R_MASTER_KEY_FILE` or `FIND3R_MASTER_KEY` | generated | 32-byte key, in base64 or hex, that seals S3 credentials. |
 | `TZ` | this machine's zone, `UTC` in Docker | The one time zone every date is shown in. |

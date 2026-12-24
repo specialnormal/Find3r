@@ -1,17 +1,23 @@
 import fs from "node:fs/promises"
 import { join, resolve } from "node:path"
 
+import { BunCrypto } from "@effect/platform-bun"
 import { expect, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect, Layer, Redacted, Schema } from "effect"
 import { TestClock } from "effect/testing"
 
-import { AppConfig, DataPath } from "@/shared/config/app.config"
+import { File } from "@/server/adapter/file.adapter"
+import { FileBunFrom } from "@/server/adapter/file.bun.adapter"
+import { HostBun } from "@/server/adapter/host.bun.adapter"
+import { Vault, VaultLayer } from "@/server/adapter/vault.adapter"
+import { DataDirectoryOf, FormerDirectoryOf } from "@/server/config/data.config"
+import { DataPath } from "@/shared/config/app.config"
 import { JobNotice, JobState } from "@/shared/config/job.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { Job, PlanEvent } from "@/shared/dto/job.dto"
 import { AppStatus } from "@/shared/dto/status.dto"
 
-import { Folder, Helper, IsWindows, ObjectText, Provider, SettingOf } from "./stage.bun"
+import { Folder, Helper, IsPrivate, IsWindows, ObjectText, Provider, SettingOf } from "./stage.bun"
 
 const remoteId = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
 const jobId = "3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
@@ -62,29 +68,61 @@ it.effect(
   120_000
 )
 
-// The helper knows only the app's own item. On a person's computer that one opens real credentials, so this runs only
-// on a machine that is thrown away afterwards.
-if (IsWindows && process.env["GITHUB_ACTIONS"] === "true") {
-  it.effect(
-    "the compiled helper keeps its key in the Credential Manager, and finds it again",
-    () =>
-      Effect.gen(function* () {
-        const item = { service: AppConfig.KEYCHAIN_SERVICE, name: AppConfig.KEYCHAIN_NAME }
-        const key = Effect.promise(() => Bun.secrets.get(item))
-        expect((yield* key) === null, "no key is there before").toBe(true)
-        yield* Effect.addFinalizer(() => Effect.promise(() => Bun.secrets.delete(item)))
-        const [command, data] = [yield* compiled, yield* Folder]
-        const start = Effect.gen(function* () {
-          const { ask } = yield* Helper([command], data, {})
-          const status = yield* Schema.decodeUnknownEffect(AppStatus)((yield* ask("AppStatus", null)).value)
-          expect(status).toMatchObject({ keySource: "keychain", warning: [] })
-          return yield* key
-        }).pipe(Effect.scoped)
-        const first = yield* start
-        // Compared here, so that a failure prints no key.
-        expect(first !== null && (yield* start) === first, "the key is there and stays").toBe(true)
-        expect(yield* Effect.promise(() => fs.readdir(data))).not.toContain(DataPath.MASTER_KEY)
-      }).pipe(TestClock.withLive),
-    120_000
-  )
-}
+/** What version 0.3 left on this disk: the key and a record, both in the folder of that time, and one remote. */
+const plantFormer = Effect.fnUntraced(function* (home: string, setting: ReturnType<typeof SettingOf>) {
+  const former = FormerDirectoryOf(HostBun, home, join(home, "AppData", "Local"))
+  yield* Effect.gen(function* () {
+    const [file, vault] = [yield* File, yield* Vault]
+    const key = Redacted.make(new Uint8Array(32).fill(9))
+    yield* vault.unlock(key)
+    const text = JSON.stringify({ accessKeyId: "key", secretAccessKey: "secret" })
+    const credential = yield* vault.seal(Redacted.make(text), `${setting.id}|${setting.endpoint}`)
+    const fingerprint = yield* vault.fingerprint(key)
+    yield* file.create(DataPath.LOCK, "")
+    yield* file.create(DataPath.MASTER_KEY, `${Buffer.from(Redacted.value(key)).toString("base64")}\n`)
+    yield* file.create(DataPath.VAULT, JSON.stringify({ version: 1, source: "data-file", fingerprint, warning: [] }))
+    yield* file.create(`${DataPath.REMOTE}/${setting.id}.json`, JSON.stringify({ version: 1, setting, credential }))
+  }).pipe(Effect.provide([FileBunFrom(former), VaultLayer.pipe(Layer.provide(BunCrypto.layer))]))
+  return former
+})
+
+it.effect(
+  "the compiled helper moves the data of version 0.3 to the new folder, and works with it from then on",
+  () =>
+    Effect.gen(function* () {
+      const [command, home] = [yield* compiled, yield* Folder]
+      const setting = SettingOf(remoteId, (yield* Provider).port)
+      const former = yield* plantFormer(home, setting)
+      const own = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "AppData", "Local") }
+      const current = DataDirectoryOf(home)
+      const start = Effect.gen(function* () {
+        const { ask } = yield* Helper([command], undefined, own)
+        const status = yield* Schema.decodeUnknownEffect(AppStatus)((yield* ask("AppStatus", null)).value)
+        expect(status).toMatchObject({ keySource: "data-file", warning: [] })
+        expect((yield* ask("RemoteList", null)).value).toMatchObject([{ setting: { id: remoteId }, hasSecret: true }])
+      }).pipe(Effect.scoped)
+      yield* start
+      yield* start
+      expect(yield* Effect.promise(() => fs.readdir(former))).toEqual([DataPath.VAULT])
+      const name = yield* Effect.promise(() => fs.readdir(current))
+      expect(name).toEqual(expect.arrayContaining([DataPath.IGNORE, DataPath.STORE, DataPath.MASTER_KEY]))
+      expect(yield* Effect.promise(() => fs.readdir(join(current, DataPath.REMOTE)))).toEqual([])
+      expect(yield* IsPrivate(join(current, DataPath.STORE))).toBe(true)
+    }).pipe(TestClock.withLive),
+  120_000
+)
+
+it.effect(
+  "the compiled helper makes its key in the new folder of somebody who starts for the first time",
+  () =>
+    Effect.gen(function* () {
+      const [command, home] = [yield* compiled, yield* Folder]
+      const own = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "AppData", "Local") }
+      const { ask } = yield* Helper([command], undefined, own)
+      yield* ask("AppStatus", null)
+      const key = yield* Effect.promise(() => fs.readFile(join(DataDirectoryOf(home), DataPath.MASTER_KEY), "utf8"))
+      expect(/^[0-9a-f]{64}\n$/.test(key)).toBe(true)
+      expect(yield* IsPrivate(join(DataDirectoryOf(home), DataPath.MASTER_KEY))).toBe(true)
+    }).pipe(TestClock.withLive),
+  120_000
+)

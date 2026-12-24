@@ -12,6 +12,7 @@ import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
 import { S3Layer } from "@/server/adapter/s3.adapter"
 import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
 import { StopBunLayer } from "@/server/adapter/stop.bun.adapter"
+import { StoreBunFrom } from "@/server/adapter/store.bun.adapter"
 import { VaultLayer } from "@/server/adapter/vault.adapter"
 import { EnvConfig } from "@/server/config/env.config"
 import { RuntimeConfig } from "@/server/config/runtime.config"
@@ -106,6 +107,7 @@ const MainLayer = Layer.unwrap(
       Layer.provide(VaultRepositoryLayer),
       Layer.provide(KeyBunFrom({ masterKey: env.masterKey, masterKeyFile: env.masterKeyFile, keychain: false })),
       Layer.provideMerge(VaultLayer),
+      Layer.provideMerge(StoreBunFrom(directory)),
       Layer.provideMerge(held)
     )
     const repository = Layer.mergeAll(

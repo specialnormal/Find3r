@@ -18,6 +18,8 @@ export interface VaultState {
  * - An explicitly configured key that is invalid is `key-invalid`, even when another source would work.
  * - Without a record but with stored remotes it refuses with `key-missing`.
  * - Only an empty data directory may get a new key, from the first supported source that works.
+ * - What a version before 0.4 left is moved with its own key. A key in the system's password store is read once and then
+ *   lies in the data directory. If the system refuses, nothing has changed. Without remotes it is not even asked.
  */
 export interface VaultUsecaseInterface {
   /** Repeatable. Later calls return the same state. */
@@ -49,7 +51,9 @@ export const VaultUsecaseLayer = Layer.effect(
     let state: VaultState | undefined
 
     const required = Effect.fnUntraced(function* (source: KeySourceName) {
-      if (!vault.supported.includes(source)) return yield* absent(source)
+      // The password store is no choice any more, but the key of an older version may be in it.
+      const known = source === KeySourceName.KEYCHAIN || vault.supported.includes(source)
+      if (!known) return yield* absent(source)
       const key = yield* vault.readKey(source)
       return Option.isSome(key) ? key.value : yield* absent(source)
     })
@@ -92,7 +96,6 @@ export const VaultUsecaseLayer = Layer.effect(
         // Only a place that cannot be reached may be passed over. A damaged key or a full disk must be seen.
         if (key.failure.reason !== StateReason.KEY_UNAVAILABLE) return yield* key.failure
         failure = key.failure
-        if (source === KeySourceName.KEYCHAIN) warning.push(AppWarning.KEYCHAIN_UNAVAILABLE)
       }
       return yield* failure
     })
@@ -106,11 +109,37 @@ export const VaultUsecaseLayer = Layer.effect(
       return { source, key, warning }
     })
 
+    /** The key of an older version, in a place where it may stay. */
+    const moveKey = Effect.fnUntraced(function* (record: VaultRecord) {
+      const key = yield* recall(record)
+      if (record.source !== KeySourceName.KEYCHAIN) return { ...record, key }
+      yield* vault.keepKey(key)
+      return { ...record, key, source: KeySourceName.DATA_FILE, warning: [AppWarning.KEY_BESIDE_DATA] }
+    })
+
+    const takeOver = Effect.fnUntraced(function* (former: VaultRecord) {
+      // Nothing is sealed with a key in the password store that no remote uses, so nobody has to be asked for it.
+      const idle = former.source === KeySourceName.KEYCHAIN && !(yield* vault.hasCiphertext)
+      const { key, source, warning } = idle ? yield* choose : yield* moveKey(former)
+      yield* vault.unlock(key)
+      yield* vault.adopt({ version: 1, source, fingerprint: yield* vault.fingerprint(key), warning })
+      return { source, key, warning }
+    })
+
+    const resume = Effect.fnUntraced(function* (record: VaultRecord) {
+      const key = yield* recall(record)
+      yield* vault.tidy
+      return { ...record, key }
+    })
+
     const open = Effect.gen(function* () {
       const record = yield* vault.record
+      const former = Option.isSome(record) ? Option.none() : yield* vault.former
       const { key, source, warning } = Option.isSome(record)
-        ? { ...record.value, key: yield* recall(record.value) }
-        : yield* setUp
+        ? yield* resume(record.value)
+        : Option.isSome(former)
+          ? yield* takeOver(former.value)
+          : yield* setUp
       yield* vault.unlock(key)
       state = { source, warning }
       return state
