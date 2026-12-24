@@ -1,11 +1,12 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Option, Redacted } from "effect"
+import { Deferred, Effect, Fiber, Layer, Option, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 
 import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { CacheMemory, CacheMemoryLayer } from "../adapter/cache.memory.adapter"
+import { Compress } from "../adapter/compress.adapter"
 import { CompressMemoryLayer } from "../adapter/compress.memory.adapter"
 import { Vault } from "../adapter/vault.adapter"
 import { VaultMemoryLayer } from "../adapter/vault.memory.adapter"
@@ -30,7 +31,6 @@ const other: CacheOwner = { ...owner, remoteId: two }
 const copyOf = (size: number, seen = 5): ListingCopy => ({
   seen,
   read: size + 2,
-  complete: false,
   row: [
     { key: ObjectKey.make("a/%E0%B9%81/"), folder: true, size: 0, epoch: 0, etag: "" },
     ...Array.from({ length: size }, (_, index) => ({
@@ -144,6 +144,32 @@ it.effect("keeps nothing for a remote that ended, however late it comes", () =>
     yield* rest
     expect(yield* (yield* CacheMemory).content).toHaveLength(1)
   }).pipe(Effect.provide(layer))
+)
+
+it.effect("gives nothing of a remote that ended while its copy was unpacked", () =>
+  Effect.gen(function* () {
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    const slow = Layer.effect(
+      Compress,
+      Effect.map(Compress, (own) => ({
+        ...own,
+        unpack: (...input: Parameters<typeof own.unpack>) =>
+          Effect.tap(own.unpack(...input), () =>
+            Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold))
+          )
+      }))
+    ).pipe(Layer.provide(CompressMemoryLayer))
+    yield* Effect.gen(function* () {
+      const { bucket, clear } = yield* CacheRepository
+      yield* bucket.save(owner, [], { bucket: [{ name: BucketName.make("photo"), epoch: null }] })
+      yield* rest
+      const reading = yield* Effect.forkChild(bucket.read(owner, []))
+      yield* Deferred.await(arrived)
+      yield* clear(one, "s1")
+      yield* Deferred.succeed(hold, undefined)
+      expect(yield* Fiber.join(reading)).toEqual(Option.none())
+    }).pipe(Effect.provide(CacheRepositoryLayer.pipe(Layer.provide([CacheMemoryLayer, slow, unlocked]))))
+  })
 )
 
 it.effect("gives up the oldest work when too much waits, and forgets remotes that are gone", () =>

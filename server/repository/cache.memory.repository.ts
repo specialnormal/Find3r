@@ -19,7 +19,11 @@ const shelf = <A>(kept: Map<string, A>, ended: ReadonlySet<string>): CacheShelf<
   const nameOf = (...part: ReadonlyArray<string | undefined>) => JSON.stringify(part)
   return {
     read: ({ endpoint, remoteId, scope }, address) =>
-      Effect.sync(() => Option.fromUndefinedOr(kept.get(nameOf(remoteId, scope, endpoint, ...address)))),
+      Effect.sync(() =>
+        scope === undefined || ended.has(scope)
+          ? Option.none()
+          : Option.fromUndefinedOr(kept.get(nameOf(remoteId, scope, endpoint, ...address)))
+      ),
     save: ({ endpoint, remoteId, scope }, address, copy) =>
       change(scope, () => kept.set(nameOf(remoteId, scope, endpoint, ...address), copy)),
     drop: ({ endpoint, remoteId, scope }, address) =>

@@ -368,8 +368,13 @@ const make = Effect.gen(function* () {
     if (!item) return yield* new UploadNotFound({ uploadId: request.uploadId })
     const sending = send((one) =>
       claim(ref, record.fold.jobId).pipe(
-        Effect.andThen(listing.forget(connection, ref)),
-        Effect.andThen(OnRecord(item, (line) => registry.write(record, [line]), one, { stays }))
+        Effect.andThen(
+          listing.write(
+            connection,
+            ref,
+            OnRecord(item, (line) => registry.write(record, [line]), one, { stays })
+          )
+        )
       )
     )
     const find = Effect.suspend(() => (item.attempted ? recover(upload, connection, same) : Effect.undefined))

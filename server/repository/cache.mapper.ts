@@ -25,12 +25,10 @@ export interface ListingCopy {
   readonly seen: number
   /** Keys that were read, which is more than the rows when markers were left out. */
   readonly read: number
-  /** The provider had no more. */
-  readonly complete: boolean
   readonly row: ReadonlyArray<ListingCopyRow>
 }
 
-const Head = Schema.Struct({ seen: Schema.Int, read: Count, complete: Schema.Boolean })
+const Head = Schema.Struct({ seen: Schema.Int, read: Count })
 
 /**
  * A column of many values, looked at in one go. A schema for each value took nine seconds for the 100,000 rows of a large

@@ -134,6 +134,8 @@ export const CacheRepositoryLayer = Layer.effect(
             const sealed = yield* Effect.flatMap(cache.read(place), Effect.fromOption)
             const packed = yield* vault.unwrap(sealed, name)
             const copy = yield* decode(yield* compress.unpack(packed, CacheLimit.UNPACKED))
+            // Its scope may have ended meanwhile.
+            yield* Effect.fromOption(nameOf(owner, address))
             yield* cache.touch(place, yield* Clock.currentTimeMillis)
             return copy
           }).pipe(Effect.option),

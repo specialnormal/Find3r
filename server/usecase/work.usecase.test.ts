@@ -100,17 +100,18 @@ const start = (ready: JobPlan, conflict: ConflictPolicy = ConflictPolicy.ASK) =>
   Effect.flatMap(JobUsecase, (job) => job.start({ jobId, count: ready.count, conflict }))
 
 const busy: ReadonlySet<JobState> = new Set([JobState.QUEUED, JobState.RUNNING])
-/** Lets time pass until the job settles or asks something. */
-const settle = Effect.gen(function* () {
+/** Lets time pass until the job settles or asks something, so many milliseconds with every look. */
+const settleBy = Effect.fnUntraced(function* (step: number) {
   const job = yield* JobUsecase
   for (let turn = 0; turn < 5_000; turn++) {
     const [found] = yield* job.list()
     if (found && !busy.has(found.state)) return found
     yield* Effect.yieldNow
-    yield* TestClock.adjust(200)
+    yield* TestClock.adjust(step)
   }
   return yield* Effect.die("The job never settled.")
 })
+const settle = settleBy(200)
 
 /** What a user may never see: an object that is neither where it was nor, complete, where it should be. */
 const expectNothingLost = Effect.fnUntraced(function* (target: RemoteId, note: string) {
@@ -615,7 +616,7 @@ check("the copies of both folders are gone before the request that changes them"
     )
     const seen: Array<ReadonlyArray<boolean>> = []
     for (const address of place) {
-      yield* listing.save(owner, address, { seen: 0, read: 0, complete: true, row: [] })
+      yield* listing.save(owner, address, { seen: 0, read: 0, row: [] })
     }
     expect(yield* left).toEqual([true, true])
     const note = Effect.map(left, (found) => void seen.push(found))
@@ -876,7 +877,8 @@ check("the same object seen at both ends keeps the source", () =>
       JobRequest.cases.Move.make({ ...single, target: { remoteId: two, bucket, prefix: FolderPrefix.make("") } })
     )
     yield* start(ready)
-    expect(yield* settle).toMatchObject({
+    // On a busy computer the clock would leave the second in which the source was written.
+    expect(yield* settleBy(0)).toMatchObject({
       state: JobState.FAILED,
       phase: JobPhase.DELETE,
       keptCount: 1,

@@ -53,10 +53,14 @@ export interface ListingUsecaseInterface {
   /** The chosen keys. Folder keys end in `/`; the caller enumerates them at the provider. */
   readonly expand: (selection: Selection) => Effect.Effect<ReadonlyArray<ObjectKey>, ManifestExpired>
   /**
-   * Goes right before a request of ours that may put this object in place or delete it. No copy from before that is shown
-   * again, even when the answer never comes or Find3r ends first.
+   * Sends a request of ours that may put this object in place or delete it. No copy from before that is shown again, even
+   * when the answer never comes or Find3r ends first, and none is made of what is read before the answer is here.
    */
-  readonly forget: (owner: CacheOwner, ref: Pick<ObjectRef, "bucket" | "key">) => Effect.Effect<void>
+  readonly write: <A, E, R>(
+    owner: CacheOwner,
+    ref: Pick<ObjectRef, "bucket" | "key">,
+    request: Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R>
   /** Marks a location and its ancestors stale after our own change. Watched listings reload at once. */
   readonly invalidate: (location: Location) => Effect.Effect<void>
 }
@@ -82,6 +86,8 @@ interface Load {
   readonly entry: Array<Entry>
   /** When the first page arrived. */
   readonly epoch: number
+  /** Our own changes, up to the moment when the first page or the copy was asked for. */
+  readonly turn: number
   /** Keys the provider sent, hidden markers included. The limits count these. */
   read: number
   cursor: Option.Option<string>
@@ -122,6 +128,19 @@ interface Source {
   dirty: boolean
   /** The first page of a reload is on its way. */
   reading: boolean
+  /** The remote has another credential now. Nobody may be shown this any more. */
+  ended: boolean
+}
+
+/** What we did to one folder. */
+interface Change {
+  /** Requests of ours whose answer is still out. */
+  pending: number
+  /** When one of them last began or ended. */
+  turn: number
+  /** How many copies of the folder were handed over to be kept, and how many of them are known to be gone again. */
+  kept: number
+  gone: number
 }
 
 interface View {
@@ -152,6 +171,7 @@ const tick = 60_000
 const emptyLoad = (): Load => ({
   entry: [],
   epoch: 0,
+  turn: 0,
   read: 0,
   cursor: Option.none(),
   byName: undefined
@@ -384,6 +404,13 @@ const make = Effect.fnUntraced(function* (cache: number) {
       return Effect.forEach(Array.from(source.view), dropView, { discard: true })
     })
 
+  /** As `expire`, also for whoever is only about to open it. */
+  const end = (name: string, source: Source) =>
+    Effect.suspend(() => {
+      source.ended = true
+      return expire(name, source)
+    })
+
   const fetch = Effect.fnUntraced(function* ({ owner, target }: Source, cursor: Option.Option<string>) {
     const { bucket, remoteId } = target.location
     const connection = yield* remote.connect(remoteId)
@@ -395,7 +422,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       })
     }
     if (connection.scope !== owner.scope) {
-      for (const [name, source] of held) if (source.owner === owner) yield* expire(name, source)
+      for (const [name, source] of held) if (source.owner === owner) yield* end(name, source)
       return yield* new ProviderError({
         reason: ProviderReason.UNREACHABLE,
         detail: "The remote has another credential now. Open the location again.",
@@ -553,8 +580,14 @@ const make = Effect.fnUntraced(function* (cache: number) {
 
   const nameOf = ({ bucket, prefix, remoteId }: Pick<Location, "bucket" | "remoteId"> & { readonly prefix: string }) =>
     JSON.stringify([remoteId, bucket, prefix])
-  /** Folders that we changed since they were last read. A job may change one of them many thousand times. */
-  const forgotten = new Set<string>()
+  const changed = new Map<string, Change>()
+  /** Counts what is noted in `changed`. */
+  let turn = 0
+  /** Whether what was asked for at that moment holds all that we did to the folder. */
+  const isCurrent = (location: Parameters<typeof nameOf>[0], { turn }: Pick<Load, "turn">) => {
+    const change = changed.get(nameOf(location))
+    return !change || (change.pending === 0 && change.turn <= turn)
+  }
   /** Remotes as they were when something of them was last opened or changed. */
   const known = new Map<RemoteId, CacheOwner>()
 
@@ -566,9 +599,11 @@ const make = Effect.fnUntraced(function* (cache: number) {
       const complete = isComplete(source, load)
       const isRead = limit === ListingLimit.PAUSE && (complete || read >= limit)
       if (target._tag !== "Folder" || stale || load.seen || !isRead) return Effect.void
+      if (!isCurrent(target.location, load)) return Effect.void
       const { bucket, prefix } = target.location
-      forgotten.delete(nameOf(target.location))
-      return kept.listing.save(owner, [bucket, prefix], { seen: epoch, read, complete, row: entry.slice() })
+      const change = changed.get(nameOf(target.location))
+      if (change) change.kept++
+      return kept.listing.save(owner, [bucket, prefix], { seen: epoch, read, row: entry.slice() })
     })
 
   /** Shows the copy of an earlier look, if there is one. The provider is asked as soon as somebody watches. */
@@ -576,14 +611,16 @@ const make = Effect.fnUntraced(function* (cache: number) {
     const { owner, target } = source
     if (target._tag !== "Folder") return false
     const { bucket, prefix } = target.location
-    const isForgotten = () => forgotten.has(nameOf(target.location))
-    if (isForgotten()) return false
+    const asked = { turn }
+    const change = changed.get(nameOf(target.location))
+    if ((change && change.kept === change.gone) || !isCurrent(target.location, asked)) return false
     const copy = yield* kept.listing.read(owner, [bucket, prefix])
     if (Option.isNone(copy)) return false
     const { read, row, seen } = copy.value
     if (!(yield* admit(row.length, source))) return false
     const load = {
       ...emptyLoad(),
+      ...asked,
       read,
       epoch: seen,
       seen: yield* Effect.provideService(ToMoment(seen), DateTime.CurrentTimeZone, zone)
@@ -593,18 +630,22 @@ const make = Effect.fnUntraced(function* (cache: number) {
       if (one) load.entry.push({ ...one, ...describe(one.key) })
     })
     // We may have changed the folder while its copy was unpacked.
-    if (isForgotten()) return false
+    if (!isCurrent(target.location, load)) return false
     source.load = load
     source.loaded = true
     source.dirty = true
     return true
   })
 
-  /** Drops the copies of a folder and of all above it, which may appear or go with it. */
-  const forget = (owner: CacheOwner, { bucket, prefix }: Pick<Location, "bucket" | "prefix">) =>
+  /**
+   * Notes that a request of ours begins (1) or ends (-1) in a folder, or that something was changed there (0). It counts
+   * for all folders above as well, which may appear or go with it.
+   */
+  const note = (owner: CacheOwner, { bucket, prefix }: Pick<Location, "bucket" | "prefix">, pending: -1 | 0 | 1) =>
     Effect.suspend(() => {
       const { remoteId } = owner
       known.set(remoteId, owner)
+      turn++
       const part = prefix.split("/").slice(0, -1)
       const above = [...part, ""].map((_, count) =>
         part
@@ -612,14 +653,31 @@ const make = Effect.fnUntraced(function* (cache: number) {
           .map((one) => `${one}/`)
           .join("")
       )
-      const news = above.filter((one) => !forgotten.has(nameOf({ bucket, prefix: one, remoteId })))
-      for (const one of news) forgotten.add(nameOf({ bucket, prefix: one, remoteId }))
-      return Effect.forEach(news, (one) => kept.listing.drop(owner, [bucket, one]), { discard: true })
+      // All are noted before the first drop yields.
+      const place = above.map((one) => {
+        const name = nameOf({ bucket, prefix: one, remoteId })
+        const change = changed.get(name) ?? { pending: 0, turn, kept: 1, gone: 0 }
+        changed.set(name, change)
+        change.pending += pending
+        change.turn = turn
+        return { change, count: change.kept, prefix: one }
+      })
+      return Effect.forEach(
+        // A job may change a folder many thousand times, and only the first one finds a copy.
+        place.filter(({ change, count }) => change.gone !== count),
+        ({ change, count, prefix }) =>
+          Effect.andThen(
+            kept.listing.drop(owner, [bucket, prefix]),
+            Effect.sync(() => (change.gone = count))
+          ),
+        { discard: true }
+      )
     })
 
   /** Reads again from the first page. Holds `gate`. On failure the old rows stay. */
   const restart = Effect.fnUntraced(function* (source: Source) {
     const { change } = source
+    const asked = { turn }
     source.dirty = false
     source.reading = true
     const page = yield* fetch(source, Option.none()).pipe(
@@ -635,7 +693,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       )
     )
     yield* admit(page.object.length + page.folder.length, source)
-    const load = { ...emptyLoad(), epoch: yield* Clock.currentTimeMillis }
+    const load = { ...emptyLoad(), ...asked, epoch: yield* Clock.currentTimeMillis }
     const shown = source.load.entry.length
     source.loaded = true
     source.failure = undefined
@@ -796,15 +854,16 @@ const make = Effect.fnUntraced(function* (cache: number) {
       } satisfies Row
     }).pipe(Effect.provideService(DateTime.CurrentTimeZone, zone))
 
-  return ListingUsecase.of({
-    open: Effect.fn("Listing.open")(function* ({ arrangement, target }) {
+  /** The rows of a location, as they are held, from their copy or from the provider. */
+  const sourceOf: (target: ListingTarget) => Effect.Effect<Source, Effect.Error<ReturnType<typeof fetch>>> =
+    Effect.fnUntraced(function* (target) {
       const { bucket, remoteId } = target.location
       const { endpoint, scope: own } = yield* remote.connect(remoteId)
       const owner: CacheOwner = { remoteId, endpoint, ...(own === undefined ? {} : { scope: own }) }
       known.set(remoteId, owner)
       // What another credential saw is not for this one.
       for (const [name, source] of held) {
-        if (source.owner.remoteId === remoteId && source.owner.scope !== own) yield* expire(name, source)
+        if (source.owner.remoteId === remoteId && source.owner.scope !== own) yield* end(name, source)
       }
       const now = yield* Clock.currentTimeMillis
       for (const view of Array.from(opened.values())) {
@@ -832,31 +891,46 @@ const make = Effect.fnUntraced(function* (cache: number) {
         change: 0,
         stale: false,
         dirty: false,
-        reading: false
+        reading: false,
+        ended: false
       }
       held.set(name, source)
       source.used = now
       // A copy is there to be shown at once, and not after the reload that holds the gate meanwhile.
-      if (!source.load.seen || source.stale) {
+      const isShown = () =>
+        source.loaded && !source.stale && (!source.load.seen || isCurrent(target.location, source.load))
+      if (!source.load.seen || !isShown()) {
         yield* source.gate.withPermit(
           Effect.gen(function* () {
-            if (source.loaded && !source.stale) return
+            if (isShown()) return
             if (source.loaded || source.stale || !(yield* recall(source))) yield* restart(source)
           })
         )
       }
+      // The credential may have changed while this waited. What the old one saw is not for whoever asks now.
+      const after = yield* remote.connect(remoteId)
+      if (source.ended || after.scope !== own || after.endpoint !== endpoint) return yield* sourceOf(target)
       // It may have been evicted while it waited for the provider.
       held.set(name, source)
       if (now - source.load.epoch > ListingLimit.REVALIDATE_MILLIS) {
         source.dirty = true
         source.wake.openUnsafe()
       }
+      return source
+    })
 
+  return ListingUsecase.of({
+    open: Effect.fn("Listing.open")(function* ({ arrangement, target }) {
       const listingId = ListingId.make(yield* random.uuidV4())
+      const gate = yield* Semaphore.make(1)
+      const now = yield* Clock.currentTimeMillis
+      let source = yield* sourceOf(target)
+      // From the last look at this to the view nothing yields.
+      while (source.ended) source = yield* sourceOf(target)
       const view: View = {
         listingId,
         source,
-        gate: yield* Semaphore.make(1),
+        gate,
         arrangement,
         ...unsorted,
         revision: 0,
@@ -1024,7 +1098,14 @@ const make = Effect.fnUntraced(function* (cache: number) {
       return found.value.filter((key) => !except.has(key))
     }),
 
-    forget: (owner, { bucket, key }) => forget(owner, { bucket, prefix: ParentPrefix(key) }),
+    write: (owner, { bucket, key }, request) => {
+      const place = { bucket, prefix: ParentPrefix(key) }
+      return Effect.acquireUseRelease(
+        note(owner, place, 1),
+        () => request,
+        () => note(owner, place, -1)
+      )
+    },
 
     invalidate: ({ bucket, remoteId, ...location }) =>
       Effect.suspend(() => {
@@ -1043,7 +1124,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
         }
         // A reload in the middle of our change may have kept what it saw.
         const owner = known.get(remoteId)
-        return owner ? forget(owner, { bucket, ...location }) : Effect.void
+        return owner ? note(owner, { bucket, ...location }, 0) : Effect.void
       })
   })
 })

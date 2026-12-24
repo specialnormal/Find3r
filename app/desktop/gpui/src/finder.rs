@@ -151,6 +151,8 @@ pub struct Finder {
     pub status: Option<AppStatus>,
     pub remote: Vec<Remote>,
     pub catalog: HashMap<String, Catalog>,
+    /// Counts the times a remote was saved. Buckets asked for before that are those of another setting.
+    pub(crate) edition: HashMap<String, u64>,
     pub expanded: BTreeSet<String>,
 
     pub history: History<Place>,
@@ -254,6 +256,7 @@ impl Finder {
             status: None,
             remote: Vec::new(),
             catalog: HashMap::new(),
+            edition: HashMap::new(),
             expanded: BTreeSet::new(),
             history: History::default(),
             pane: vec![Pane::new(0, None)],
@@ -517,21 +520,36 @@ impl Finder {
         );
     }
 
+    /// Forgets the buckets of a remote that has other settings now.
+    pub fn renew_bucket(&mut self, id: &str) {
+        self.catalog.remove(id);
+        *self.edition.entry(id.into()).or_default() += 1;
+    }
     pub fn load_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
+        let edition = self.edition.get(id).copied();
         if !self.catalog.contains_key(id) {
             self.catalog.insert(id.into(), Catalog::Loading);
             let own = id.to_owned();
             self.ask(self.client.bucket_recall(id), cx, move |this, reply, cx| {
-                // Only until the provider's own answer is here. Whatever goes wrong, that one says it.
-                if let Ok(Some(copy)) = reply
-                    && matches!(this.catalog.get(&own), Some(Catalog::Loading))
-                {
-                    this.list_bucket(&own, Catalog::Ready(copy.bucket), cx);
+                // Whatever goes wrong here, the provider's own answer says it.
+                let Ok(Some(copy)) = reply else { return };
+                if this.edition.get(&own).copied() != edition {
+                    return;
                 }
+                match this.catalog.get(&own) {
+                    Some(Catalog::Loading) => {}
+                    // The provider was faster to fail. What was seen last is better than nothing.
+                    Some(Catalog::Failed(why)) => this.note = Some(why.clone()),
+                    _ => return,
+                }
+                this.list_bucket(&own, Catalog::Ready(copy.bucket), cx);
             });
         }
         let id = id.to_owned();
         self.ask(self.client.bucket_list(&id), cx, move |this, reply, cx| {
+            if this.edition.get(&id).copied() != edition {
+                return;
+            }
             let catalog = match reply {
                 Ok(catalog) => Catalog::Ready(catalog.bucket),
                 // What was seen last is better than nothing.

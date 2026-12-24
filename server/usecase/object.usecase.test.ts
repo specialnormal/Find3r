@@ -110,7 +110,7 @@ check(
   Effect.gen(function* () {
     const { listing } = yield* CacheRepository
     const owner = yield* Effect.flatMap(RemoteRepository, (remote) => remote.connect(remoteId))
-    yield* listing.save(owner, [bucket, "a/"], { seen: 0, read: 0, complete: true, row: [] })
+    yield* listing.save(owner, [bucket, "a/"], { seen: 0, read: 0, row: [] })
     yield* fault({ after: 0, operation: ["putObject"], reason: ProviderReason.ACCESS_DENIED })
     yield* Effect.flip(create("new", "a/"))
     expect(Option.isNone(yield* listing.read(owner, [bucket, "a/"]))).toBe(true)

@@ -572,7 +572,7 @@ impl Finder {
             self.ask(ask, cx, move |this, reply, cx| match reply {
                 Ok(remote) => {
                     this.form = None;
-                    this.catalog.remove(remote.id());
+                    this.renew_bucket(remote.id());
                     this.expanded.insert(remote.id().into());
                     this.load_remote(cx);
                 }

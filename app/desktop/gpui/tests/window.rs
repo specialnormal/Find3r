@@ -844,6 +844,40 @@ fn the_buckets_of_the_last_look_stay_when_the_provider_cannot_be_reached(cx: &mu
 }
 
 #[gpui::test]
+fn the_buckets_of_the_last_look_show_after_the_failure_too(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.steer("Recall", json!("seen-before"));
+    stage.steer("Stall", json!("BucketRecall"));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.go(Place::remote(CLOUD), cx));
+    stage.until("the failure", |finder| finder.pane().fault.is_some());
+    stage.steer("Flush", Value::Null);
+    stage.until("the buckets", |finder| finder.pane().listing.count() == 1);
+    assert_eq!(stage.name(), ["seen-before"]);
+    assert!(stage.read(|finder| finder.note.is_some() && finder.pane().fault.is_none()));
+}
+
+#[gpui::test]
+fn the_buckets_of_an_earlier_setting_are_not_shown(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.steer("Recall", json!("another-key"));
+    stage.steer("Stall", json!("BucketRecall"));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.go(Place::remote(CLOUD), cx));
+    stage.until("the failure", |finder| finder.pane().fault.is_some());
+    stage.steer("Recall", Value::Null);
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.renew_bucket(CLOUD);
+        finder.load_bucket(CLOUD, cx);
+    });
+    stage.steer("Flush", Value::Null);
+    stage.until("the failure again", |finder| finder.pane().fault.is_some());
+    assert_eq!(stage.name(), Vec::<String>::new());
+}
+
+#[gpui::test]
 fn the_buckets_of_the_last_look_never_replace_newer_ones(cx: &mut TestAppContext) {
     let mut stage = Stage::open(cx);
     let id = stage

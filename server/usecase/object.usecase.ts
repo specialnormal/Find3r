@@ -131,12 +131,11 @@ const make = Effect.gen(function* () {
       yield* Effect.gen(function* () {
         const [item] = record.fold.item
         if (!item) return yield* Effect.die("The record of the folder is empty.")
-        yield* listing.forget(connection, ref)
         // Only a request that was sent can have made the marker. A failed look before it proves nothing.
         const attempt: Attempt<StateError> = (request) =>
           OnRecord(item, (line) => registry.write(record, [line]), request)
         const marker = { byte: new Uint8Array(), header: { metadata: {} }, expect: Expectation.Absent() }
-        yield* object.write(connection, { bucket, key, ...marker, attempt }).pipe(
+        const request = object.write(connection, { bucket, key, ...marker, attempt }).pipe(
           Effect.catchTag("ObjectChanged", () => new ObjectConflict({ key })),
           Steady,
           Effect.catch((error) =>
@@ -147,6 +146,7 @@ const make = Effect.gen(function* () {
             )
           )
         )
+        yield* listing.write(connection, ref, request)
         // It goes at once, unless a request without an answer still reserves the name.
       }).pipe(Effect.ensuring(Effect.ignore(registry.drop(record))))
     })

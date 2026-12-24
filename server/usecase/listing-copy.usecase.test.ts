@@ -12,11 +12,11 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { CacheMemoryRepositoryFrom, MakeCacheKept, type CacheKept } from "../repository/cache.memory.repository"
-import { CacheRepository } from "../repository/cache.repository"
+import { CacheRepository, type CacheOwner } from "../repository/cache.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
 import { RemoteRepository } from "../repository/remote.repository"
-import { ListingUsecase, ListingUsecaseLayer } from "./listing.usecase"
+import { ListingUsecase, ListingUsecaseFrom, ListingUsecaseLayer } from "./listing.usecase"
 
 const endpoint = "https://one.test"
 const remoteId = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
@@ -272,20 +272,36 @@ it.effect("drops the copy before a request of ours, even in a run that opened no
     yield* Effect.provide(Effect.andThen(seed("b"), open), run)
     expect(kept.listing.size).toBe(1)
     yield* Effect.provide(
-      Effect.flatMap(ListingUsecase, (listing) => listing.forget(owner, { bucket, key: keyOf("deep/new") })),
+      Effect.flatMap(ListingUsecase, (listing) =>
+        listing.write(
+          owner,
+          { bucket, key: keyOf("deep/new") },
+          Effect.sync(() => expect(kept.listing.size).toBe(0))
+        )
+      ),
       run
     )
     expect(kept.listing.size).toBe(0)
   }).pipe(Effect.provide(world))
 )
 
-it.effect("takes no copy that we changed while it was unpacked", () =>
+/** Runs `work` on a kept folder whose first copy is unpacked only when `go` runs. */
+const unpacking = <A, E>(
+  work: (page: {
+    readonly arrived: Effect.Effect<void>
+    readonly go: Effect.Effect<boolean>
+    readonly kept: CacheKept
+    readonly owner: CacheOwner
+  }) => Effect.Effect<A, E, ListingUsecase | RemoteRepository | S3Memory>,
+  room?: number
+) =>
   Effect.gen(function* () {
     const kept = MakeCacheKept()
     const cache = CacheMemoryRepositoryFrom(kept)
     yield* Effect.provide(Effect.andThen(seed("b"), open), Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(cache)))
     const owner = yield* Effect.flatMap(RemoteRepository, (remote) => remote.connect(remoteId))
     const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    let first = true
     const slow = Layer.effect(
       CacheRepository,
       Effect.map(CacheRepository, (own) => ({
@@ -293,20 +309,108 @@ it.effect("takes no copy that we changed while it was unpacked", () =>
         listing: {
           ...own.listing,
           read: (...input: Parameters<typeof own.listing.read>) =>
-            Effect.tap(own.listing.read(...input), () =>
-              Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold))
-            )
+            Effect.tap(own.listing.read(...input), () => {
+              if (!first) return Effect.void
+              first = false
+              return Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold))
+            })
         }
       }))
     ).pipe(Layer.provide(cache))
-    yield* Effect.gen(function* () {
+    const page = { arrived: Deferred.await(arrived), go: Deferred.succeed(hold, undefined), kept, owner }
+    const listing = room === undefined ? ListingUsecaseLayer : ListingUsecaseFrom(room)
+    yield* Effect.provide(work(page), Layer.fresh(listing).pipe(Layer.provide(slow)))
+  }).pipe(Effect.provide(world))
+
+it.effect("takes no copy that we changed while it was unpacked", () =>
+  unpacking(({ arrived, go, owner }) =>
+    Effect.gen(function* () {
       const listing = yield* ListingUsecase
       const opening = yield* Effect.forkChild(open)
-      yield* Deferred.await(arrived)
-      yield* listing.forget(owner, { bucket, key: keyOf("b") })
-      yield* Deferred.succeed(hold, undefined)
+      yield* arrived
+      yield* listing.write(owner, { bucket, key: keyOf("b") }, Effect.void)
+      yield* go
       expect((yield* Fiber.join(opening)).seen).toBeUndefined()
-    }).pipe(Effect.provide(Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(slow))))
+    })
+  )
+)
+
+it.effect("takes no copy that we changed while it was unpacked, even when a newer look was kept since", () =>
+  unpacking(
+    ({ arrived, go, kept, owner }) =>
+      Effect.gen(function* () {
+        const listing = yield* ListingUsecase
+        const opening = yield* Effect.forkChild(open)
+        yield* arrived
+        // Another folder needs the room, so the next look at this one starts afresh.
+        const elsewhere = ListingTarget.cases.Folder.make({
+          location: { remoteId, bucket, prefix: FolderPrefix.make("other/") }
+        })
+        yield* listing.open({ target: elsewhere, arrangement: byName })
+        yield* listing.write(owner, { bucket, key: keyOf("c") }, seed("c"))
+        expect(yield* open).toMatchObject({ rowCount: 2 })
+        expect(kept.listing.size).toBeGreaterThan(0)
+        yield* go
+        const late = yield* Fiber.join(opening)
+        expect([late.seen, late.rowCount]).toEqual([undefined, 2])
+      }),
+    1
+  )
+)
+
+it.effect("shows nothing of another credential to somebody who asked before it changed", () =>
+  unpacking(({ arrived, go }) =>
+    Effect.gen(function* () {
+      const [memory, remote] = [yield* S3Memory, yield* RemoteRepository]
+      const opening = yield* Effect.forkChild(open)
+      yield* arrived
+      yield* remote.save(setting, credential)
+      yield* open
+      const before = (yield* memory.call).length
+      yield* go
+      const late = yield* Fiber.join(opening)
+      expect(late.seen).toBeUndefined()
+      expect(yield* nameOf(late)).toEqual(["b"])
+      // It joined the listing of the new credential.
+      expect((yield* memory.call).length).toBe(before)
+    })
+  )
+)
+
+it.effect("neither shows nor keeps rows from before a request of ours while its answer is out", () =>
+  Effect.gen(function* () {
+    const kept = MakeCacheKept()
+    const run = Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(CacheMemoryRepositoryFrom(kept)))
+    yield* Effect.provide(Effect.andThen(seed("b"), open), run)
+    const owner = yield* Effect.flatMap(RemoteRepository, (remote) => remote.connect(remoteId))
+    yield* Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      const page = yield* holdPage
+      const copy = yield* open
+      expect(copy.seen).toBeDefined()
+      const watched = yield* watch(copy)
+      yield* page.arrived
+      const [sent, answer] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+      const request = Effect.andThen(Deferred.succeed(sent, undefined), Deferred.await(answer))
+      const writing = yield* Effect.forkChild(listing.write(owner, { bucket, key: keyOf("c") }, request))
+      yield* Deferred.await(sent)
+      expect(kept.listing.size).toBe(0)
+      const second = yield* Effect.forkChild(open)
+      yield* Effect.yieldNow
+      yield* page.go
+      expect((yield* Fiber.join(second)).seen).toBeUndefined()
+      yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+      expect(kept.listing.size).toBe(0)
+      // What is read meanwhile may be from before it as well.
+      yield* listing.refresh(copy)
+      expect(kept.listing.size).toBe(0)
+      yield* seed("c")
+      yield* Deferred.succeed(answer, undefined)
+      yield* Fiber.join(writing)
+      yield* listing.refresh(copy)
+      expect(Array.from(kept.listing.values(), ({ row }) => row.length)).toEqual([2])
+      yield* Fiber.interrupt(watched.fiber)
+    }).pipe(Effect.provide(run))
   }).pipe(Effect.provide(world))
 )
 
