@@ -12,6 +12,7 @@ import type { Call } from "../entity/call.entity"
 import type { Connection } from "../entity/connection.entity"
 import type { Journal } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
+import { CacheRepository } from "../repository/cache.repository"
 import { JobRepository } from "../repository/job.repository"
 import { ObjectRepository } from "../repository/object.repository"
 import { RemoteRecord, RemoteRepository } from "../repository/remote.repository"
@@ -91,6 +92,7 @@ export const RemoteUsecaseLayer = Layer.effect(
     const remote = yield* RemoteRepository
     const object = yield* ObjectRepository
     const job = yield* JobRepository
+    const kept = yield* CacheRepository
     const zone = yield* DateTime.CurrentTimeZone
     /** Makes each check and the write it allows one step. */
     const gate = yield* Semaphore.make(1)
@@ -145,6 +147,13 @@ export const RemoteUsecaseLayer = Layer.effect(
       return Effect.orElseSucceed(object.region(connection, listed), () => connection.region)
     }
 
+    // A crash may have come between the end of a remote and that of its copies.
+    yield* Effect.ignore(
+      Effect.flatMap(remote.list, (record) =>
+        kept.retain(record.map((one) => (one._tag === "Ready" ? one.setting.id : one.remoteId)))
+      )
+    )
+
     return RemoteUsecase.of({
       list: () => Effect.map(remote.list, (record) => record.map((item) => toRemote(item))),
       save: Effect.fn("RemoteUsecase.save")(function* (draft) {
@@ -159,7 +168,10 @@ export const RemoteUsecaseLayer = Layer.effect(
             )
             // A resumed move would otherwise delete from a server that never received the copies.
             if (moved) yield* refuseInUse(setting.id)
-            return toRemote(yield* remote.save(setting, draft.credential))
+            const saved = toRemote(yield* remote.save(setting, draft.credential))
+            // Another credential may not see what the old one saw.
+            if (draft.credential) yield* kept.clear(setting.id)
+            return saved
           })
         )
       }),
@@ -179,7 +191,9 @@ export const RemoteUsecaseLayer = Layer.effect(
         return check
       }),
       remove: Effect.fn("RemoteUsecase.remove")(function* ({ remoteId }) {
-        yield* gate.withPermit(Effect.andThen(refuseInUse(remoteId), remote.remove(remoteId)))
+        yield* gate.withPermit(
+          refuseInUse(remoteId).pipe(Effect.andThen(remote.remove(remoteId)), Effect.andThen(kept.clear(remoteId)))
+        )
       }),
       probe: Effect.fn("RemoteUsecase.probe")(function* ({ bucket, remoteId }) {
         return yield* object.probe(yield* remote.connect(remoteId), bucket)

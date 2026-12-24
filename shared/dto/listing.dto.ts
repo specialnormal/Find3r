@@ -6,6 +6,7 @@ import { ProviderError } from "./error.dto"
 import { KeyPrefix } from "./key.dto"
 import { Count } from "./number.dto"
 import { Location, Row } from "./object.dto"
+import { Moment } from "./time.dto"
 
 /** One opened view. Private to the client that opened it, even when the server shares cached entries. */
 export const ListingId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("ListingId"))
@@ -62,7 +63,13 @@ export const Listing = Schema.Struct({
    */
   group: Schema.Array(ListingGroup).check(Schema.isMaxLength(ListingLimit.GROUP)),
   /** Present only in the failed phase. */
-  failure: Schema.NullOr(ProviderError)
+  failure: Schema.NullOr(ProviderError),
+  /**
+   * The rows are a copy from an earlier look at this moment, and nobody has asked the provider since. They may be shown
+   * and opened, but nothing may be done to them. The copy goes under the SAME revision when the provider still has
+   * exactly these rows. A watched listing is always read again.
+   */
+  seen: Schema.optionalKey(Moment)
 })
 export interface Listing extends Schema.Schema.Type<typeof Listing> {}
 

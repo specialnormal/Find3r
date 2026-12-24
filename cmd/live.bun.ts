@@ -21,6 +21,7 @@ import { S3, S3Layer, type S3Error } from "@/server/adapter/s3.adapter"
 import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
 import { KeyIdentity, type Connection } from "@/server/entity/connection.entity"
 import type { ObjectHeader, UploadAddress } from "@/server/entity/object.entity"
+import { CacheMemoryRepositoryLayer } from "@/server/repository/cache.memory.repository"
 import { JobMemoryFrom } from "@/server/repository/job.memory.repository"
 import { Expectation, ObjectLayer, ObjectRepository } from "@/server/repository/object.repository"
 import { PathAbsentLayer } from "@/server/repository/path.repository"
@@ -215,6 +216,7 @@ const Live = Effect.gen(function* () {
     Layer.provideMerge(ListingUsecaseLayer),
     Layer.provideMerge(
       Layer.mergeAll(
+        CacheMemoryRepositoryLayer,
         RemoteMemoryFrom({ remote: side.flatMap((one) => [one.path, one.virtual]) }),
         JobMemoryFrom(new Map()),
         PathAbsentLayer,

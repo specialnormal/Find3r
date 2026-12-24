@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing"
 
 import { S3 } from "@/server/adapter/s3.adapter"
 import { S3Memory, S3MemoryLayer } from "@/server/adapter/s3.memory.adapter"
+import { CacheMemoryRepositoryLayer } from "@/server/repository/cache.memory.repository"
 import { JobMemoryFrom } from "@/server/repository/job.memory.repository"
 import { ObjectLayer, ObjectRepository } from "@/server/repository/object.repository"
 import { PathAbsentLayer } from "@/server/repository/path.repository"
@@ -99,7 +100,13 @@ const service = () =>
   JobUsecaseLayer.pipe(
     Layer.provideMerge(ListingUsecaseLayer),
     Layer.provideMerge(
-      Layer.mergeAll(RemoteMemoryFrom({ remote }), JobMemoryFrom(new Map()), PathAbsentLayer, ObjectLayer)
+      Layer.mergeAll(
+        CacheMemoryRepositoryLayer,
+        RemoteMemoryFrom({ remote }),
+        JobMemoryFrom(new Map()),
+        PathAbsentLayer,
+        ObjectLayer
+      )
     )
   )
 

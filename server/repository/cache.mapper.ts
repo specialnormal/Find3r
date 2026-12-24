@@ -8,7 +8,7 @@ export interface ListingCopyRow {
   readonly key: ObjectKey
   readonly folder: boolean
   readonly size: number
-  readonly modifiedEpoch: number
+  readonly epoch: number
   readonly etag: string
 }
 
@@ -58,7 +58,7 @@ export const EncodeListing = Effect.fnUntraced(function* ({ row, ...head }: List
       yield* Schema.encodeEffect(PartText)({
         key: part.map(({ key }) => key),
         size: part.map(({ folder, size }) => (folder ? null : size)),
-        epoch: part.map(({ modifiedEpoch }) => modifiedEpoch),
+        epoch: part.map(({ epoch }) => epoch),
         etag: part.map(({ etag }) => etag)
       })
     )
@@ -78,7 +78,7 @@ export const DecodeListing = Effect.fnUntraced(function* (byte: Uint8Array) {
         key: one,
         folder: length === null,
         size: length ?? 0,
-        modifiedEpoch: epoch[index] ?? 0,
+        epoch: epoch[index] ?? 0,
         etag: etag[index] ?? ""
       })
     })

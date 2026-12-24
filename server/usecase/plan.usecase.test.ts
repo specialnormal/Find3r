@@ -18,6 +18,7 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 import { DiskMemory, DiskMemoryFrom } from "../adapter/disk.memory.adapter"
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import type { Journal } from "../entity/job.entity"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { JobMemoryFrom } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { ObjectRepository } from "../repository/object.repository"
@@ -55,6 +56,7 @@ const layerOn = (host: HostName) =>
     Layer.provideMerge(ListingUsecaseLayer),
     Layer.provideMerge(
       Layer.mergeAll(
+        CacheMemoryRepositoryLayer,
         RemoteMemoryFrom({ remote }),
         ObjectMemoryLayer,
         JobMemoryFrom(store),

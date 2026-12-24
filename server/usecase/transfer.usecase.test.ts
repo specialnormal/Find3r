@@ -16,6 +16,7 @@ import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { ConditionMode, S3Memory, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import type { Journal } from "../entity/job.entity"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { JobMemoryFrom } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { ObjectRepository, type ObjectBody } from "../repository/object.repository"
@@ -49,6 +50,7 @@ const elsewhere = RemoteId.make("1c9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22")
 const away = "http://away.test"
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const world = Layer.mergeAll(
+  CacheMemoryRepositoryLayer,
   RemoteMemoryFrom({
     remote: [
       { setting, credential },

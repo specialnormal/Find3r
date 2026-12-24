@@ -12,6 +12,12 @@ import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { S3Memory } from "../adapter/s3.memory.adapter"
 import { JournalEntry } from "../entity/job.entity"
+import {
+  CacheMemoryRepositoryFrom,
+  CacheMemoryRepositoryLayer,
+  MakeCacheKept
+} from "../repository/cache.memory.repository"
+import { CacheRepository } from "../repository/cache.repository"
 import { JobMemory, JobMemoryLayer } from "../repository/job.memory.repository"
 import { JobRepository } from "../repository/job.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
@@ -36,6 +42,7 @@ const credential = { accessKeyId: Redacted.make("access"), secretAccessKey: Reda
 const layer = RemoteUsecaseLayer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
+      CacheMemoryRepositoryLayer,
       RemoteMemoryFrom({ broken: [broken] }),
       ObjectMemoryLayer,
       JobMemoryLayer,
@@ -72,6 +79,43 @@ it.effect("saves, lists and removes without ever returning a secret", () =>
     expect(yield* remote.list(undefined)).toEqual([])
     expect((yield* Effect.flip(remote.remove({ remoteId: id })))._tag).toBe("RemoteNotFound")
   }).pipe(Effect.provide(layer))
+)
+
+it.effect("keeps no copy for a remote that is gone or has another credential", () =>
+  Effect.gen(function* () {
+    const kept = MakeCacheKept()
+    const copy = { seen: 0, read: 0, complete: true, row: [] }
+    const gone = {
+      remoteId: RemoteId.make("3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"),
+      endpoint: "https://a.test",
+      scope: "a"
+    }
+    const own = { ...gone, remoteId: id }
+    const cache = CacheMemoryRepositoryFrom(kept)
+    const keep = (owner: typeof own) =>
+      Effect.flatMap(CacheRepository, ({ listing }) => listing.save(owner, ["photo", ""], copy)).pipe(
+        Effect.provide(cache)
+      )
+    yield* Effect.gen(function* () {
+      const remote = yield* RemoteUsecase
+      // Swept at the start already, since a crash may have left it.
+      expect(kept.listing.size).toBe(0)
+      yield* remote.save({ setting, credential })
+      yield* keep(own)
+      yield* remote.save({ setting: { ...setting, name: "Home" } })
+      expect(kept.listing.size).toBe(1)
+      yield* remote.save({ setting, credential })
+      expect(kept.listing.size).toBe(0)
+      yield* keep(own)
+      yield* remote.remove({ remoteId: id })
+      expect(kept.listing.size).toBe(0)
+    }).pipe(
+      Effect.provide(
+        Layer.provide(Layer.fresh(RemoteUsecaseLayer), Layer.effectDiscard(keep(gone)).pipe(Layer.provideMerge(cache)))
+      ),
+      Effect.provide(layer)
+    )
+  })
 )
 
 it.effect("warns about plain HTTP only off this machine", () =>
@@ -159,6 +203,7 @@ it.effect("lists buckets by name, because some providers shuffle them", () =>
       RemoteUsecaseLayer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            CacheMemoryRepositoryLayer,
             RemoteMemoryFrom({}),
             Layer.mock(ObjectRepository, {
               locate: () => "",

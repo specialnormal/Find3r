@@ -32,12 +32,12 @@ const copyOf = (size: number, seen = 5): ListingCopy => ({
   read: size + 2,
   complete: false,
   row: [
-    { key: ObjectKey.make("a/%E0%B9%81/"), folder: true, size: 0, modifiedEpoch: 0, etag: "" },
+    { key: ObjectKey.make("a/%E0%B9%81/"), folder: true, size: 0, epoch: 0, etag: "" },
     ...Array.from({ length: size }, (_, index) => ({
       key: ObjectKey.make(`a/${index}`),
       folder: false,
       size: index,
-      modifiedEpoch: 1_000 + index,
+      epoch: 1_000 + index,
       etag: `"${index}"`
     }))
   ]

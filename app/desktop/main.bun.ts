@@ -5,6 +5,8 @@ import { BunCrypto, BunRuntime, BunStdio } from "@effect/platform-bun"
 import { Cause, DateTime, Effect, Layer, Logger, Option } from "effect"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 
+import { CacheBunFrom } from "@/server/adapter/cache.bun.adapter"
+import { CompressBunLayer } from "@/server/adapter/compress.bun.adapter"
 import { DiskBunLayer } from "@/server/adapter/disk.bun.adapter"
 import { File } from "@/server/adapter/file.adapter"
 import { FileBunFrom } from "@/server/adapter/file.bun.adapter"
@@ -20,6 +22,7 @@ import { DataDirectoryOf, FormerDirectoryOf } from "@/server/config/data.config"
 import { EnvConfig } from "@/server/config/env.config"
 import { RuntimeConfig } from "@/server/config/runtime.config"
 import { FinderControllerLayer, NativeControllerLayer } from "@/server/controller/rpc/finder.controller"
+import { CacheRepositoryLayer } from "@/server/repository/cache.repository"
 import { DeskLayer } from "@/server/repository/desk.repository"
 import { GiftFrom } from "@/server/repository/gift.repository"
 import { JobLayer } from "@/server/repository/job.repository"
@@ -78,6 +81,7 @@ const MainLayer = Layer.unwrap(
     const repository = Layer.mergeAll(
       DeskLayer,
       RemoteLayer,
+      CacheRepositoryLayer.pipe(Layer.provide([CacheBunFrom(directory), CompressBunLayer])),
       JobLayer,
       ObjectLayer.pipe(Layer.provide(S3Layer), Layer.provide(S3HttpLayer)),
       PathLayer.pipe(Layer.provide(DiskBunLayer)),

@@ -14,6 +14,7 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
 import { ConditionMode, S3Memory, type S3Fault, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import type { Journal } from "../entity/job.entity"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { JobMemory, JobMemoryFrom } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { ObjectRepository } from "../repository/object.repository"
@@ -42,6 +43,7 @@ const remote = [one, two].map((id) => ({
   credential: { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 }))
 const world = Layer.mergeAll(
+  CacheMemoryRepositoryLayer,
   RemoteMemoryFrom({ remote }),
   ObjectMemoryLayer,
   PathLayer.pipe(Layer.provideMerge(DiskMemoryLayer)),

@@ -1,0 +1,246 @@
+import { expect, it } from "@effect/vitest"
+import { DateTime, Deferred, Effect, Fiber, Layer, Queue, Redacted, Stream } from "effect"
+import { SecureRandom } from "effect/crypto"
+import { TestClock } from "effect/testing"
+
+import { ProviderReason } from "@/shared/config/error.config"
+import { GroupField, ListingLimit, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
+import { Addressing, Provider } from "@/shared/config/remote.config"
+import { BucketName, FolderPrefix, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { ListingTarget, type Arrangement, type Listing } from "@/shared/dto/listing.dto"
+import { RemoteId } from "@/shared/dto/remote.dto"
+
+import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
+import { CacheMemoryRepositoryFrom, MakeCacheKept, type CacheKept } from "../repository/cache.memory.repository"
+import { ObjectMemoryLayer } from "../repository/object.memory.repository"
+import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
+import { ListingUsecase, ListingUsecaseLayer } from "./listing.usecase"
+
+const endpoint = "https://one.test"
+const remoteId = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
+const bucket = BucketName.make("photo")
+const setting = {
+  id: remoteId,
+  name: "NAS",
+  provider: Provider.MINIO,
+  endpoint,
+  region: "us-east-1",
+  addressing: Addressing.PATH,
+  bucket: []
+}
+const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
+const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
+const target = ListingTarget.cases.Folder.make({ location: { remoteId, bucket, prefix: FolderPrefix.make("a/") } })
+const keyOf = (name: string) => ObjectKey.make(`a/${name}`)
+
+/** Two runs of Find3r, one after the other, on one provider and one cache. */
+const twice = <A, E, B, F>(
+  first: Effect.Effect<A, E, ListingUsecase | S3Memory>,
+  second: (kept: CacheKept) => Effect.Effect<B, F, ListingUsecase | S3Memory>
+) =>
+  Effect.gen(function* () {
+    const kept = MakeCacheKept()
+    const run = Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(CacheMemoryRepositoryFrom(kept)))
+    yield* Effect.provide(first, run)
+    yield* TestClock.adjust("90 minutes")
+    return yield* Effect.provide(second(kept), run)
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        RemoteMemoryFrom({ remote: [{ setting, credential }] }),
+        ObjectMemoryLayer,
+        SecureRandom.layerWebCrypto,
+        DateTime.layerCurrentZoneNamed("Asia/Bangkok")
+      )
+    )
+  )
+
+const seed = (...name: ReadonlyArray<string | S3Seed>) =>
+  Effect.flatMap(S3Memory, (memory) =>
+    memory.seed(
+      endpoint,
+      bucket,
+      name.map((one) => (typeof one === "string" ? { key: keyOf(one), modifiedEpoch: 0 } : one))
+    )
+  )
+const open = Effect.flatMap(ListingUsecase, (listing) => listing.open({ target, arrangement: byName }))
+const nameOf = Effect.fnUntraced(function* ({ listingId, revision }: Listing) {
+  const { row } = yield* (yield* ListingUsecase).window({ listingId, revision, offset: 0, limit: 500 })
+  return row.map(({ name }) => name)
+})
+const pageCall = Effect.flatMap(S3Memory, (memory) =>
+  Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "listObject").length)
+)
+const watch = Effect.fnUntraced(function* ({ listingId }: Listing) {
+  const listing = yield* ListingUsecase
+  const state = yield* Queue.unbounded<Listing>()
+  const fiber = yield* Effect.forkChild(
+    Stream.runForEach(listing.watch({ listingId }), (value) => Queue.offer(state, value))
+  )
+  const until = (test: (value: Listing) => boolean) =>
+    Effect.gen(function* () {
+      for (;;) {
+        const value = yield* Queue.take(state)
+        if (test(value)) return value
+      }
+    })
+  return { fiber, until }
+})
+/** Holds the next page back until `go` runs. */
+const holdPage = Effect.gen(function* () {
+  const memory = yield* S3Memory
+  const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+  yield* memory.before("listObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)))
+  return { arrived: Deferred.await(arrived), go: Deferred.succeed(hold, undefined) }
+})
+const seen = { epoch: 0, label: "1 Jan 1970, 07:00" }
+
+it.effect("shows what a folder held last time at once, and reads it again as soon as it is watched", () =>
+  twice(Effect.andThen(seed("b10", "b2", "Z/x"), open), () =>
+    Effect.gen(function* () {
+      yield* seed("c")
+      const before = yield* pageCall
+      const copy = yield* open
+      expect(copy).toMatchObject({ phase: "idle", complete: false, sorted: true, rowCount: 3, seen })
+      expect(yield* nameOf(copy)).toEqual(["Z", "b2", "b10"])
+      expect(yield* pageCall).toBe(before)
+      const watched = yield* watch(copy)
+      expect(yield* watched.until(() => true)).toMatchObject({ phase: "loading", seen })
+      const now = yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+      expect(now).toMatchObject({ rowCount: 4, revision: copy.revision + 1, complete: true })
+      expect(now.seen).toBeUndefined()
+      expect(yield* pageCall).toBe(before + 1)
+      yield* Fiber.interrupt(watched.fiber)
+    })
+  )
+)
+
+it.effect("keeps the revision when nothing changed, over many pages too", () =>
+  twice(
+    Effect.gen(function* () {
+      yield* seed(...Array.from({ length: 2_500 }, (_, index) => `f${index}`))
+      const watched = yield* watch(yield* open)
+      yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+      yield* Fiber.interrupt(watched.fiber)
+    }),
+    () =>
+      Effect.gen(function* () {
+        const copy = yield* open
+        expect(copy).toMatchObject({ rowCount: 2_500, seen })
+        const watched = yield* watch(copy)
+        const now = yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+        expect([now.revision, now.seen]).toEqual([copy.revision, undefined])
+        yield* Fiber.interrupt(watched.fiber)
+      })
+  )
+)
+
+it.effect("proves nothing with a copy, and freezes rows only once they are read again", () =>
+  twice(Effect.andThen(seed("b", "c"), open), () =>
+    Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      const page = yield* holdPage
+      const copy = yield* open
+      const check = yield* listing.check({ ...copy, key: [keyOf("b")] })
+      expect(check).toMatchObject({ finished: false, offset: [null] })
+      // Nobody watches, so the freeze itself has the rows read. The provider may take as long as it likes.
+      const freeze = yield* Effect.forkChild(listing.freeze({ ...copy, range: null }))
+      yield* page.arrived
+      yield* TestClock.adjust("1 minute")
+      expect(freeze.pollUnsafe()).toBeUndefined()
+      yield* page.go
+      expect(yield* Fiber.join(freeze)).toMatchObject({ count: 2, revision: copy.revision })
+      expect(yield* listing.check({ ...copy, key: [keyOf("b")] })).toMatchObject({ finished: true, offset: [0] })
+    })
+  )
+)
+
+it.effect("freezes nothing when the rows are others by now, even under the same names", () =>
+  twice(Effect.andThen(seed("b"), open), () =>
+    Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      yield* seed({ key: keyOf("b"), modifiedEpoch: 0, etag: '"another"' })
+      const copy = yield* open
+      expect(yield* Effect.flip(listing.freeze({ ...copy, range: null }))).toMatchObject({ _tag: "RevisionStale" })
+    })
+  )
+)
+
+it.effect("ends a freeze that waits when the listing is closed or cannot be read", () =>
+  twice(Effect.andThen(seed("b"), open), () =>
+    Effect.gen(function* () {
+      const [listing, memory] = [yield* ListingUsecase, yield* S3Memory]
+      const page = yield* holdPage
+      const [closed, copy] = [yield* open, yield* open]
+      const freeze = yield* Effect.forkChild(Effect.flip(listing.freeze({ ...closed, range: null })))
+      yield* page.arrived
+      yield* listing.close(closed)
+      expect(yield* Fiber.join(freeze)).toMatchObject({ _tag: "ListingExpired" })
+      yield* memory.fail({ after: 0, reason: ProviderReason.UNREACHABLE })
+      yield* page.go
+      expect(yield* Effect.flip(listing.freeze({ ...copy, range: null }))).toMatchObject({ _tag: "ProviderError" })
+
+      // Offline, the copy stays on screen and says why.
+      const watched = yield* watch(copy)
+      const failed = yield* watched.until(({ phase }) => phase === ListingPhase.FAILED)
+      expect(failed).toMatchObject({ seen, rowCount: 1, failure: { reason: ProviderReason.UNREACHABLE } })
+      expect(yield* nameOf(failed)).toEqual(["b"])
+      yield* memory.heal
+      yield* listing.refresh(copy)
+      const now = yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+      expect(now.seen).toBeUndefined()
+      yield* Fiber.interrupt(watched.fiber)
+    })
+  )
+)
+
+it.effect("shows no copy from before our own change, in the folder or above it", () =>
+  twice(
+    Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      yield* seed("b")
+      yield* open
+      yield* listing.invalidate({ remoteId, bucket, prefix: FolderPrefix.make("a/deep/er/") })
+    }),
+    (kept) =>
+      Effect.gen(function* () {
+        expect(kept.listing.size).toBe(0)
+        expect((yield* open).seen).toBeUndefined()
+        expect(kept.listing.size).toBe(1)
+      })
+  )
+)
+
+it.effect("keeps folders only, whole or up to the pause, and for as long as the remote is the same", () =>
+  twice(
+    Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      yield* seed(...Array.from({ length: 1_500 }, (_, index) => `f${index}`))
+      // Its first page only, since nobody watches.
+      yield* open
+      const search = ListingTarget.cases.Search.make({ location: target.location, start: KeyPrefix.make("a/f1") })
+      yield* listing.open({ target: search, arrangement: byName })
+    }),
+    (kept) => Effect.sync(() => expect(kept.listing.size).toBe(0))
+  )
+)
+
+it.effect("keeps a very large folder up to the pause", () =>
+  twice(
+    Effect.gen(function* () {
+      yield* seed(...Array.from({ length: ListingLimit.PAUSE + 1 }, (_, index) => `f${index}`))
+      const watched = yield* watch(yield* open)
+      yield* watched.until(({ phase }) => phase === ListingPhase.PAUSED)
+      yield* Fiber.interrupt(watched.fiber)
+    }),
+    () =>
+      Effect.gen(function* () {
+        const copy = yield* open
+        expect(copy).toMatchObject({ rowCount: ListingLimit.PAUSE, seen })
+        const watched = yield* watch(copy)
+        const now = yield* watched.until(({ phase }) => phase === ListingPhase.PAUSED)
+        expect(now).toMatchObject({ revision: copy.revision, complete: false })
+        yield* Fiber.interrupt(watched.fiber)
+      })
+  )
+)

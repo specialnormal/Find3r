@@ -13,6 +13,7 @@ import { Selection } from "@/shared/dto/object.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -32,6 +33,7 @@ const setting = {
 }
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const base = Layer.mergeAll(
+  CacheMemoryRepositoryLayer,
   RemoteMemoryFrom({ remote: [{ setting, credential }] }),
   ObjectMemoryLayer,
   SecureRandom.layerWebCrypto,

@@ -196,7 +196,8 @@ export const FinderRpc = RpcGroup.make(
       range: Schema.NullOr(Schema.Struct({ start: Count, end: Count }))
     },
     success: Manifest,
-    error: Schema.Union([ListingExpired, RevisionStale])
+    /** On rows that are a copy it waits until they are read again, and fails as that does. */
+    error: Schema.Union([ListingExpired, RevisionStale, ProviderError])
   }),
   /** Lets go of a manifest. Safe to repeat. A planned job keeps its own copy. */
   Rpc.make("SelectionRelease", { payload: { manifestId: ManifestId } }),

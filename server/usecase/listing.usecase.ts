@@ -24,9 +24,12 @@ import {
   type ListingTarget
 } from "@/shared/dto/listing.dto"
 import type { Location, Row, Selection } from "@/shared/dto/object.dto"
+import type { RemoteId } from "@/shared/dto/remote.dto"
+import type { Moment } from "@/shared/dto/time.dto"
 
 import type { Call } from "../entity/call.entity"
 import { ToMoment } from "../entity/moment.entity"
+import { CacheRepository, type CacheOwner } from "../repository/cache.repository"
 import { ObjectRepository, type ObjectPage } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { GroupIndex } from "./group.usecase"
@@ -79,6 +82,10 @@ interface Load {
   cursor: Option.Option<string>
   /** Row numbers by natural name, made once per finished load. Every other order starts from it. */
   byName: Uint32Array | undefined
+  /** These are the rows of a copy, from this moment. */
+  readonly seen?: Moment
+  /** Whose rows these are. Undefined when the remote changed while they were read, so that no copy mixes two. */
+  owner: CacheOwner | undefined
 }
 
 /** A location shared by every view of it. */
@@ -143,23 +150,31 @@ const emptyLoad = (): Load => ({
   epoch: 0,
   read: 0,
   cursor: Option.none(),
-  byName: undefined
+  byName: undefined,
+  owner: undefined
 })
 
-const isComplete = (source: Source, load: Load) => source.loaded && Option.isNone(load.cursor)
+const isComplete = (source: Source, load: Load) =>
+  source.loaded && load.seen === undefined && Option.isNone(load.cursor)
 const isFinal = (source: Source, load: Load) => isComplete(source, load) || load.read >= ListingLimit.MAXIMUM
 
 /**
  * The one rule for when rows follow their arrangement: whenever no page is on its way. While pages arrive, and while
- * nobody watches a listing that has more, rows keep the provider's order and there are no groups.
+ * nobody watches a listing that has more, rows keep the provider's order and there are no groups. A copy is whole from the
+ * start.
  */
 const isSorted = (source: Source, load: Load) =>
-  isFinal(source, load) || load.read >= source.limit || source.crowded || source.failure !== undefined
+  load.seen !== undefined ||
+  isFinal(source, load) ||
+  load.read >= source.limit ||
+  source.crowded ||
+  source.failure !== undefined
 
 const phaseOf = (source: Source): ListingPhase => {
   const load = source.next ?? source.load
   if (source.failure) return ListingPhase.FAILED
   if (source.settling) return ListingPhase.LOADING
+  if (load.seen) return source.watching > 0 ? ListingPhase.LOADING : ListingPhase.IDLE
   if (isComplete(source, load)) return ListingPhase.COMPLETE
   if (load.read >= ListingLimit.MAXIMUM) return ListingPhase.FULL
   if (load.read >= source.limit) return ListingPhase.PAUSED
@@ -187,11 +202,12 @@ const matcher = (filter: string) => {
 
 const prefixOf = (target: ListingTarget): string => (target._tag === "Folder" ? target.location.prefix : target.start)
 
+const describe = (key: ObjectKey) => {
+  const name = DisplayName(key)
+  return { key, name, order: NaturalKey(name) }
+}
+
 const toEntry = (target: ListingTarget, page: ObjectPage): ReadonlyArray<Entry> => {
-  const describe = (key: ObjectKey) => {
-    const name = DisplayName(key)
-    return { key, name, order: NaturalKey(name) }
-  }
   const folder = page.folder.map((key) => ({ ...describe(key), folder: true, size: 0, epoch: 0, etag: "" }))
   const object = page.object
     // A marker is the folder itself. Offered as an object in a search, choosing it would mean the whole folder.
@@ -298,6 +314,7 @@ const entryAt = ({ order, source }: View, offset: number) => source.load.entry[o
 const make = Effect.fnUntraced(function* (cache: number) {
   const remote = yield* RemoteRepository
   const object = yield* ObjectRepository
+  const kept = yield* CacheRepository
   const random = yield* SecureRandom.SecureRandom
   const zone = yield* DateTime.CurrentTimeZone
   const scope = yield* Effect.scope
@@ -321,7 +338,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
       complete: isComplete(source, source.load) && !source.settling,
       sorted: view.sorted,
       group: view.group,
-      failure: source.failure ?? null
+      failure: source.failure ?? null,
+      ...(source.load.seen ? { seen: source.load.seen } : {})
     }
   }
 
@@ -367,16 +385,22 @@ const make = Effect.fnUntraced(function* (cache: number) {
         status: null
       })
     }
-    return yield* object.page(connection, {
+    const page = yield* object.page(connection, {
       bucket,
       prefix: KeyPrefix.make(prefixOf(target)),
       delimiter: target._tag === "Folder",
       ...(Option.isSome(cursor) ? { cursor: cursor.value } : {})
     })
+    const owner: CacheOwner = connection
+    return { ...page, owner }
   })
 
-  const append = (source: Source, load: Load, page: ObjectPage) => {
+  type Page = Effect.Success<ReturnType<typeof fetch>>
+
+  const append = (source: Source, load: Load, page: Page) => {
     const from = load.entry.length
+    const { owner } = page
+    load.owner = load.read === 0 || load.owner?.scope === owner.scope ? owner : undefined
     for (const entry of toEntry(source.target, page)) load.entry.push(entry)
     load.read += page.object.length + page.folder.length
     load.cursor = page.cursor
@@ -494,8 +518,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
       if (load === source.load && !sorted) return
       source.settling = true
       if (load !== source.load && (yield* hasSameRow(source.load, load))) {
-        const { cursor, epoch, read } = load
-        source.load = { ...source.load, cursor, epoch, read }
+        const { byName } = source.load
+        source.load = { ...load, byName: byName ?? load.byName }
         source.next = undefined
         source.settling = false
         for (const view of source.view) if (view.doubted) Object.assign(view, renewed(view))
@@ -514,7 +538,76 @@ const make = Effect.fnUntraced(function* (cache: number) {
       source.next = undefined
       source.settling = false
       for (const view of source.view) Object.assign(view, { ...ready.get(view), sorted, ...renewed(view) })
-    }).pipe(Effect.uninterruptible)
+    }).pipe(Effect.andThen(Effect.suspend(() => keep(source))), Effect.uninterruptible)
+
+  const nameOf = ({ bucket, prefix, remoteId }: Pick<Location, "bucket" | "remoteId"> & { readonly prefix: string }) =>
+    JSON.stringify([remoteId, bucket, prefix])
+  /** Folders that we changed since they were last read. A job may change one of them many thousand times. */
+  const forgotten = new Set<string>()
+  /** Remotes as they were when something of them was last opened. */
+  const known = new Map<RemoteId, CacheOwner>()
+
+  /** Keeps a copy of a folder for the next start, once it is read as far as anybody gets without asking for more. */
+  const keep = (source: Source) =>
+    Effect.suspend(() => {
+      const { limit, load, stale, target } = source
+      const { entry, epoch, owner, read } = load
+      const complete = isComplete(source, load)
+      const isRead = limit === ListingLimit.PAUSE && (complete || read >= limit)
+      if (target._tag !== "Folder" || !owner || stale || load.seen || !isRead) return Effect.void
+      const { bucket, prefix } = target.location
+      forgotten.delete(nameOf(target.location))
+      return kept.listing.save(owner, [bucket, prefix], { seen: epoch, read, complete, row: entry.slice() })
+    })
+
+  /** Shows the copy of an earlier look, if there is one. The provider is asked as soon as somebody watches. */
+  const recall = Effect.fnUntraced(function* (source: Source) {
+    const { target } = source
+    if (target._tag !== "Folder") return false
+    const { bucket, prefix, remoteId } = target.location
+    const owner = known.get(remoteId)
+    if (!owner || forgotten.has(nameOf(target.location))) return false
+    const copy = yield* kept.listing.read(owner, [bucket, prefix])
+    if (Option.isNone(copy)) return false
+    const { read, row, seen } = copy.value
+    if (!(yield* admit(row.length, source))) return false
+    const load = {
+      ...emptyLoad(),
+      read,
+      epoch: seen,
+      seen: yield* Effect.provideService(ToMoment(seen), DateTime.CurrentTimeZone, zone)
+    }
+    yield* sweep(row.length, (index) => {
+      const one = row[index]
+      if (one) load.entry.push({ ...one, ...describe(one.key) })
+    })
+    source.load = load
+    source.loaded = true
+    source.dirty = true
+    return true
+  })
+
+  /**
+   * Our own change is no news from the provider, so a copy from before it is not shown again. It does not look the remote
+   * up, which a job does once only: whoever has opened nothing of it yet sees the copy with its time, as after a change
+   * by somebody else.
+   */
+  const forget = ({ bucket, prefix, remoteId }: Location) =>
+    Effect.suspend(() => {
+      const owner = known.get(remoteId)
+      const part = prefix.split("/").slice(0, -1)
+      const above = [...part, ""].map((_, count) =>
+        part
+          .slice(0, count)
+          .map((one) => `${one}/`)
+          .join("")
+      )
+      const news = above.filter((one) => !forgotten.has(nameOf({ bucket, prefix: one, remoteId })))
+      for (const one of news) forgotten.add(nameOf({ bucket, prefix: one, remoteId }))
+      return owner
+        ? Effect.forEach(news, (one) => kept.listing.drop(owner, [bucket, one]), { discard: true })
+        : Effect.void
+    })
 
   /** Reads again from the first page. Holds `gate`. On failure the old rows stay. */
   const restart = Effect.fnUntraced(function* (source: Source) {
@@ -559,8 +652,9 @@ const make = Effect.fnUntraced(function* (cache: number) {
     source.gate.withPermit(
       Effect.gen(function* () {
         source.wake.closeUnsafe()
-        if (source.watching > 0 && phaseOf(source) === ListingPhase.LOADING) {
-          const load = source.next ?? source.load
+        const load = source.next ?? source.load
+        // Nothing is ever added to a copy. It is read again from the start, for which it is due.
+        if (source.watching > 0 && !load.seen && phaseOf(source) === ListingPhase.LOADING) {
           // Pages are appended, so rows go back to the provider's order until the load ends.
           if (load === source.load) {
             const sorted = Array.from(source.view).some((view) => view.sorted)
@@ -650,12 +744,32 @@ const make = Effect.fnUntraced(function* (cache: number) {
    * The only way to read rows for a client. The revision is compared and the rows are read in one step, because any
    * `yield*` in between may let another request or a finished load change them.
    */
-  const readExact = <A>(listingId: ListingId, revision: Revision, read: (view: View) => A) =>
-    Effect.flatMap(find(listingId), (view) =>
-      view.revision === revision
-        ? Effect.succeed(read(view))
-        : Effect.fail(new RevisionStale({ listingId, current: view.revision }))
+  const isExact = (view: View, revision: Revision) =>
+    view.revision === revision
+      ? Effect.void
+      : Effect.fail(new RevisionStale({ listingId: view.listingId, current: view.revision }))
+
+  /** Waits until the rows are no copy any more. The caller counts as a watcher, or nobody might read them again. */
+  const settled = (view: View, revision: Revision) =>
+    Effect.acquireUseRelease(
+      enter(view),
+      () =>
+        Effect.gen(function* () {
+          const { listingId, source } = view
+          for (;;) {
+            const now = source.signal.now()
+            if (view.gone) return yield* new ListingExpired({ listingId })
+            yield* isExact(view, revision)
+            if (!source.load.seen) return
+            if (source.failure) return yield* source.failure
+            yield* source.signal.after(now)
+          }
+        }),
+      () => leave(view)
     )
+
+  const readExact = <A>(listingId: ListingId, revision: Revision, read: (view: View) => A) =>
+    Effect.flatMap(find(listingId), (view) => Effect.map(isExact(view, revision), () => read(view)))
 
   const toRow = (entry: Entry) =>
     Effect.gen(function* () {
@@ -677,7 +791,9 @@ const make = Effect.fnUntraced(function* (cache: number) {
   return ListingUsecase.of({
     open: Effect.fn("Listing.open")(function* ({ arrangement, target }) {
       const { bucket, remoteId } = target.location
-      const { endpoint } = yield* remote.connect(remoteId)
+      const owner = yield* remote.connect(remoteId)
+      const { endpoint } = owner
+      known.set(remoteId, owner)
       const now = yield* Clock.currentTimeMillis
       for (const view of Array.from(opened.values())) {
         if (view.watching === 0 && now - view.used > JobLimit.PLAN_MILLIS) yield* dropView(view)
@@ -709,7 +825,10 @@ const make = Effect.fnUntraced(function* (cache: number) {
       held.set(name, source)
       source.used = now
       yield* source.gate.withPermit(
-        Effect.suspend(() => (source.loaded && !source.stale ? Effect.void : restart(source)))
+        Effect.gen(function* () {
+          if (source.loaded && !source.stale) return
+          if (source.loaded || source.stale || !(yield* recall(source))) yield* restart(source)
+        })
       )
       // It may have been evicted while it waited for the provider.
       held.set(name, source)
@@ -807,8 +926,10 @@ const make = Effect.fnUntraced(function* (cache: number) {
     check: Effect.fn("Listing.check")(function* ({ key, listingId, revision }) {
       const { entry, finished, order } = yield* readExact(listingId, revision, (view) => {
         const finished = isFinished(view.source)
-        view.doubted ||= !finished
-        return { order: view.order, entry: view.source.load.entry, finished }
+        const { entry, seen } = view.source.load
+        view.doubted ||= !finished && !seen
+        // A row of a copy may be another object by now, so none counts as found.
+        return { order: seen ? [] : view.order, entry, finished }
       })
       const wanted = new Set<string>(key)
       const found = new Map<string, number>()
@@ -844,6 +965,9 @@ const make = Effect.fnUntraced(function* (cache: number) {
 
     freeze: Effect.fn("Listing.freeze")(function* ({ listingId, range, revision }) {
       const manifestId = ManifestId.make(yield* random.uuidV4())
+      const view = yield* find(listingId)
+      yield* isExact(view, revision)
+      if (view.source.load.seen) yield* settled(view, revision)
       const { key, ...frozen } = yield* readExact(listingId, revision, (view) => {
         const key: ObjectKey[] = []
         let [folderCount, size] = [0, 0]
@@ -886,7 +1010,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
     }),
 
     invalidate: ({ bucket, remoteId, ...location }) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         // A listing may be open under another spelling of the folder. Reading one again for nothing does no harm.
         const prefix = NormalKey(location.prefix)
         for (const source of held.values()) {
@@ -900,6 +1024,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
           source.dirty = true
           source.wake.openUnsafe()
         }
+        return forget({ bucket, remoteId, ...location })
       })
   })
 })
