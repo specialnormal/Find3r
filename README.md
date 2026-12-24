@@ -215,6 +215,8 @@ To add a remote, choose your provider. The form says where to find the key and a
 connects before it saves, and says what to check when that fails. If your key is for certain buckets only, enter their
 names.
 
+![The form for a new remote: a row of providers, the fields that one needs, and Connect](docs/screenshot/connect.png)
+
 Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
 your provider. The other views read a file only when you ask.
 
@@ -282,6 +284,8 @@ clear the cache.
 version each day. If you agree, it asks github.com what the latest release is; github.com sees the address of your
 computer, or of your server for the web app, and nothing about you or your files. Find3r then shows a link to the download
 page. It never installs anything by itself.
+
+![Settings with the version, a daily look for new ones, and the size of the cache](docs/screenshot/setting.png)
 
 ## Where your data is
 
