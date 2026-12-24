@@ -271,12 +271,14 @@ it.effect("tries a key again that another window saved meanwhile", () =>
     yield* s3.before("listObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)))
     const connect = yield* Effect.forkChild(remote.connect({ setting: { ...setting, bucket: [photo] } }))
     yield* Deferred.await(arrived)
-    yield* remote.save({ setting, credential: { ...credential, secretAccessKey: Redacted.make("another") } })
+    const other = { ...credential, secretAccessKey: Redacted.make("another") }
+    // The same buckets too, which would otherwise need no question.
+    yield* remote.save({ setting: { ...setting, name: "Other", bucket: [photo] }, credential: other })
     // The first question has passed by now, and the second is about the new key.
     yield* s3.fail({ after: 1, reason: ProviderReason.INVALID_CREDENTIAL })
     yield* Deferred.succeed(hold, undefined)
     expect(yield* Effect.flip(Fiber.join(connect))).toMatchObject({ reason: ProviderReason.INVALID_CREDENTIAL })
-    expect((yield* remote.list(undefined))[0]).toMatchObject({ setting: { bucket: [] } })
+    expect((yield* remote.list(undefined))[0]).toMatchObject({ setting: { name: "Other" } })
   }).pipe(Effect.provide(layer))
 )
 

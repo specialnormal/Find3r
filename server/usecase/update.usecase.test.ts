@@ -8,7 +8,7 @@ import { Archive, ArchiveName, ReleaseUrl, UpdateState } from "@/shared/config/u
 import { FileMemory, FileMemoryLayer } from "../adapter/file.memory.adapter"
 import { LinkMemoryFrom, MakeLinkMemory } from "../adapter/link.memory.adapter"
 import { ReleaseLayer } from "../repository/release.repository"
-import { UpdateLayer } from "../repository/update.repository"
+import { UpdateLayer, UpdateRepository } from "../repository/update.repository"
 import { IsNewer, UpdateUsecase, UpdateUsecaseFrom, type UpdateSetting } from "./update.usecase"
 
 const world = (option: Partial<UpdateSetting> = {}, before: Layer.Layer<never, never, FileMemory> = Layer.empty) => {
@@ -152,6 +152,28 @@ it.effect("counts a look that was cut off", () => {
     yield* Fiber.interrupt(look)
     yield* usecase.check({ due: true })
     expect(link.asked).toHaveLength(1)
+  }).pipe(Effect.provide(layer))
+})
+
+it.effect("asks nobody once a no is kept, even when a daily look was about to", () => {
+  const link = MakeLinkMemory()
+  // The disk is slow, so the look waits behind the answer that is being written.
+  const slow = Layer.succeed(UpdateRepository, {
+    recall: Effect.succeed({ automatic: true, asked: null, found: null }),
+    save: () => Effect.sleep("1 second")
+  })
+  const layer = UpdateUsecaseFrom({ enabled: true, archive: Option.none() }).pipe(
+    Layer.provide(Layer.mergeAll(slow, ReleaseLayer.pipe(Layer.provide(LinkMemoryFrom(link))))),
+    Layer.provide(DateTime.layerCurrentZoneNamed("UTC"))
+  )
+  return Effect.gen(function* () {
+    const usecase = yield* UpdateUsecase
+    const no = yield* Effect.forkChild(usecase.choose({ automatic: false }), { startImmediately: true })
+    const look = yield* Effect.forkChild(usecase.check({ due: true }), { startImmediately: true })
+    yield* TestClock.adjust("1 minute")
+    expect(yield* Fiber.join(no)).toMatchObject({ automatic: false })
+    expect(yield* Fiber.join(look)).toMatchObject({ automatic: false })
+    expect(link.asked).toEqual([])
   }).pipe(Effect.provide(layer))
 })
 
