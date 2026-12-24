@@ -181,7 +181,13 @@ export const MakeWorker = Effect.gen(function* () {
     (request) => {
       const { source, target } = item.entry
       const place = step === JournalStep.DELETE ? source : target
-      const free = place?._tag === "Remote" ? claim(run, place.ref) : Effect.void
+      const free =
+        place?._tag === "Remote"
+          ? Effect.andThen(
+              claim(run, place.ref),
+              Effect.flatMap(connect(run, place.ref.remoteId), (owner) => listing.forget(owner, place.ref))
+            )
+          : Effect.void
       const going = Effect.andThen(
         Effect.sync(() => (ticket.sent = true)),
         request

@@ -154,7 +154,8 @@ const frameOf = (h: FilesHelper, { finder, over }: Scene, at: number, pane: Pane
       ...(row.addressable ? {} : { title: "This name cannot be reached safely, so it can only be looked at." })
     })
   const moved =
-    finder.rename?.row.key === row.key || !row.addressable
+    // A row of a copy may be something else by now.
+    finder.rename?.row.key === row.key || !row.addressable || pane.listing?.seen
       ? base
       : base
           .draggable({ [DragType]: CarryId(pane, row) }, { effectAllowed: DragEffect })

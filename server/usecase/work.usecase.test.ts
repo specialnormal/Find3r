@@ -15,6 +15,7 @@ import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
 import { ConditionMode, S3Memory, type S3Fault, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import type { Journal } from "../entity/job.entity"
 import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
+import { CacheRepository } from "../repository/cache.repository"
 import { JobMemory, JobMemoryFrom } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { ObjectRepository } from "../repository/object.repository"
@@ -599,6 +600,31 @@ check("one answer can settle every later conflict", () =>
     yield* answer(ConflictChoice.SKIP, conflict?.item ?? 0, true)
     expect(yield* settle).toMatchObject({ state: JobState.SUCCEEDED, skippedCount: 3 })
     expect(yield* content(one)).toMatchObject({ "a/1.txt": "first", "to/a/1.txt": "x", "to/a/b/3.txt": "z" })
+  })
+)
+
+check("the copies of both folders are gone before the request that changes them", () =>
+  Effect.gen(function* () {
+    yield* seed(one, { "a.txt": "a" })
+    const { listing } = yield* CacheRepository
+    const owner = yield* Effect.flatMap(RemoteRepository, (repository) => repository.connect(one))
+    const place = ["", "to/"].map((prefix) => [bucket, prefix])
+    const left = Effect.map(
+      Effect.forEach(place, (address) => listing.read(owner, address)),
+      (found) => found.map(Option.isSome)
+    )
+    const seen: Array<ReadonlyArray<boolean>> = []
+    for (const address of place) {
+      yield* listing.save(owner, address, { seen: 0, read: 0, complete: true, row: [] })
+    }
+    expect(yield* left).toEqual([true, true])
+    const note = Effect.map(left, (found) => void seen.push(found))
+    yield* Effect.andThen(interfere("copyObject", 0, note), interfere("deleteObject", 0, note))
+    yield* run(single)
+    expect(seen).toEqual([
+      [false, false],
+      [false, false]
+    ])
   })
 )
 

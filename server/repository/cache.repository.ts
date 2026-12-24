@@ -29,8 +29,11 @@ export interface CacheShelf<A> {
 export interface CacheRepositoryInterface {
   /** Folders by bucket and prefix. */
   readonly listing: CacheShelf<ListingCopy>
-  /** Wipes all that was kept for a remote. */
-  readonly clear: (remoteId: RemoteId) => Effect.Effect<void>
+  /**
+   * Wipes all that was kept for a remote whose connection had this scope. Nothing is kept for that one any more, because
+   * something that was asked before may be answered only later.
+   */
+  readonly clear: (remoteId: RemoteId, scope?: string) => Effect.Effect<void>
   /** Wipes what was kept for every other remote. */
   readonly retain: (remoteId: ReadonlyArray<RemoteId>) => Effect.Effect<void>
 }
@@ -57,6 +60,7 @@ export const CacheRepositoryLayer = Layer.effect(
     const waiting = new Map<string, Task>()
     let running: { readonly name: string; readonly task: Task } | undefined
     const wake = yield* Latch.make()
+    const ended = new Set<string>()
 
     const queue = (name: string, task: Omit<Task, "gone">) =>
       Effect.sync(() => {
@@ -105,7 +109,7 @@ export const CacheRepositoryLayer = Layer.effect(
     ): CacheShelf<A> => {
       /** Everything that decides whether a copy fits. It names the place, and the seal is bound to it as well. */
       const nameOf = ({ endpoint, remoteId, scope }: CacheOwner, address: ReadonlyArray<string>) =>
-        scope === undefined
+        scope === undefined || ended.has(scope)
           ? Option.none<string>()
           : Option.some(JSON.stringify([Format, kind, remoteId, scope, endpoint, ...address]))
       return {
@@ -143,8 +147,9 @@ export const CacheRepositoryLayer = Layer.effect(
 
     return CacheRepository.of({
       listing: shelf(CacheKind.LISTING, EncodeListing, DecodeListing),
-      clear: (remoteId) =>
+      clear: (remoteId, scope) =>
         Effect.suspend(() => {
+          if (scope !== undefined) ended.add(scope)
           cancel((_, task) => task.remoteId === remoteId)
           return cache.clear(remoteId)
         }),

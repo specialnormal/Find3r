@@ -142,8 +142,7 @@ impl Finder {
                 body.child(fact("Folder", self.title()))
                     .children(self.pane().meta.as_ref().map(|meta| {
                         fact(
-                            // A copy is of everything that was there.
-                            if meta.complete || meta.seen.is_some() {
+                            if meta.complete {
                                 "Contents"
                             } else {
                                 "Contents so far"

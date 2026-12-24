@@ -9,10 +9,10 @@ export interface CacheKept {
 }
 export const MakeCacheKept = (): CacheKept => ({ listing: new Map() })
 
-const shelf = <A>(kept: Map<string, A>): CacheShelf<A> => {
+const shelf = <A>(kept: Map<string, A>, ended: ReadonlySet<string>): CacheShelf<A> => {
   const change = (scope: string | undefined, work: () => void) =>
     Effect.sync(() => {
-      if (scope !== undefined) work()
+      if (scope !== undefined && !ended.has(scope)) work()
     })
   const nameOf = (...part: ReadonlyArray<string | undefined>) => JSON.stringify(part)
   return {
@@ -27,6 +27,7 @@ const shelf = <A>(kept: Map<string, A>): CacheShelf<A> => {
 
 /** Keeps every copy at once and for good. */
 export const CacheMemoryRepositoryFrom = (kept: CacheKept) => {
+  const ended = new Set<string>()
   const remove = (test: (name: string) => boolean) =>
     Effect.sync(() => {
       for (const own of Object.values(kept)) {
@@ -36,8 +37,12 @@ export const CacheMemoryRepositoryFrom = (kept: CacheKept) => {
   return Layer.succeed(
     CacheRepository,
     CacheRepository.of({
-      listing: shelf(kept.listing),
-      clear: (remoteId) => remove((name) => name.startsWith(`["${remoteId}"`)),
+      listing: shelf(kept.listing, ended),
+      clear: (remoteId, scope) =>
+        Effect.suspend(() => {
+          if (scope !== undefined) ended.add(scope)
+          return remove((name) => name.startsWith(`["${remoteId}"`))
+        }),
       retain: (remoteId) => remove((name) => !remoteId.some((id) => name.startsWith(`["${id}"`)))
     })
   )

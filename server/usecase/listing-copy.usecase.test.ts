@@ -12,8 +12,10 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { CacheMemoryRepositoryFrom, MakeCacheKept, type CacheKept } from "../repository/cache.memory.repository"
+import { CacheRepository } from "../repository/cache.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
+import { RemoteRepository } from "../repository/remote.repository"
 import { ListingUsecase, ListingUsecaseLayer } from "./listing.usecase"
 
 const endpoint = "https://one.test"
@@ -33,10 +35,17 @@ const byName: Arrangement = { field: SortField.NAME, order: SortOrder.ASCENDING,
 const target = ListingTarget.cases.Folder.make({ location: { remoteId, bucket, prefix: FolderPrefix.make("a/") } })
 const keyOf = (name: string) => ObjectKey.make(`a/${name}`)
 
+const world = Layer.mergeAll(
+  RemoteMemoryFrom({ remote: [{ setting, credential }] }),
+  ObjectMemoryLayer,
+  SecureRandom.layerWebCrypto,
+  DateTime.layerCurrentZoneNamed("Asia/Bangkok")
+)
+
 /** Two runs of Find3r, one after the other, on one provider and one cache. */
 const twice = <A, E, B, F>(
-  first: Effect.Effect<A, E, ListingUsecase | S3Memory>,
-  second: (kept: CacheKept) => Effect.Effect<B, F, ListingUsecase | S3Memory>
+  first: Effect.Effect<A, E, ListingUsecase | RemoteRepository | S3Memory>,
+  second: (kept: CacheKept) => Effect.Effect<B, F, ListingUsecase | RemoteRepository | S3Memory>
 ) =>
   Effect.gen(function* () {
     const kept = MakeCacheKept()
@@ -44,16 +53,7 @@ const twice = <A, E, B, F>(
     yield* Effect.provide(first, run)
     yield* TestClock.adjust("90 minutes")
     return yield* Effect.provide(second(kept), run)
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        RemoteMemoryFrom({ remote: [{ setting, credential }] }),
-        ObjectMemoryLayer,
-        SecureRandom.layerWebCrypto,
-        DateTime.layerCurrentZoneNamed("Asia/Bangkok")
-      )
-    )
-  )
+  }).pipe(Effect.provide(world))
 
 const seed = (...name: ReadonlyArray<string | S3Seed>) =>
   Effect.flatMap(S3Memory, (memory) =>
@@ -242,5 +242,84 @@ it.effect("keeps a very large folder up to the pause", () =>
         expect(now).toMatchObject({ revision: copy.revision, complete: false })
         yield* Fiber.interrupt(watched.fiber)
       })
+  )
+)
+
+it.effect("shows and proves nothing of what another credential saw", () =>
+  twice(Effect.andThen(seed("b"), open), () =>
+    Effect.gen(function* () {
+      const [listing, remote] = [yield* ListingUsecase, yield* RemoteRepository]
+      const old = yield* open
+      expect(old.seen).toEqual(seen)
+      yield* remote.save(setting, credential)
+      const now = yield* open
+      expect(now.seen).toBeUndefined()
+      expect(yield* Effect.flip(listing.check({ ...old, key: [keyOf("b")] }))).toMatchObject({ _tag: "ListingExpired" })
+      // Nobody opened anything since, and the reload finds out.
+      yield* remote.save(setting, credential)
+      expect(yield* Effect.flip(listing.refresh(now))).toMatchObject({ _tag: "ProviderError" })
+      expect(yield* Effect.flip(listing.check({ ...now, key: [keyOf("b")] }))).toMatchObject({ _tag: "ListingExpired" })
+    })
+  )
+)
+
+it.effect("drops the copy before a request of ours, even in a run that opened nothing", () =>
+  Effect.gen(function* () {
+    const remote = yield* RemoteRepository
+    const owner = yield* remote.connect(remoteId)
+    const kept = MakeCacheKept()
+    const run = Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(CacheMemoryRepositoryFrom(kept)))
+    yield* Effect.provide(Effect.andThen(seed("b"), open), run)
+    expect(kept.listing.size).toBe(1)
+    yield* Effect.provide(
+      Effect.flatMap(ListingUsecase, (listing) => listing.forget(owner, { bucket, key: keyOf("deep/new") })),
+      run
+    )
+    expect(kept.listing.size).toBe(0)
+  }).pipe(Effect.provide(world))
+)
+
+it.effect("takes no copy that we changed while it was unpacked", () =>
+  Effect.gen(function* () {
+    const kept = MakeCacheKept()
+    const cache = CacheMemoryRepositoryFrom(kept)
+    yield* Effect.provide(Effect.andThen(seed("b"), open), Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(cache)))
+    const owner = yield* Effect.flatMap(RemoteRepository, (remote) => remote.connect(remoteId))
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    const slow = Layer.effect(
+      CacheRepository,
+      Effect.map(CacheRepository, (own) => ({
+        ...own,
+        listing: {
+          ...own.listing,
+          read: (...input: Parameters<typeof own.listing.read>) =>
+            Effect.tap(own.listing.read(...input), () =>
+              Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold))
+            )
+        }
+      }))
+    ).pipe(Layer.provide(cache))
+    yield* Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      const opening = yield* Effect.forkChild(open)
+      yield* Deferred.await(arrived)
+      yield* listing.forget(owner, { bucket, key: keyOf("b") })
+      yield* Deferred.succeed(hold, undefined)
+      expect((yield* Fiber.join(opening)).seen).toBeUndefined()
+    }).pipe(Effect.provide(Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(slow))))
+  }).pipe(Effect.provide(world))
+)
+
+it.effect("shows a copy to a second look while the provider still works for the first", () =>
+  twice(Effect.andThen(seed("b"), open), () =>
+    Effect.gen(function* () {
+      const page = yield* holdPage
+      const watched = yield* watch(yield* open)
+      yield* page.arrived
+      expect(yield* open).toMatchObject({ seen, rowCount: 1 })
+      yield* page.go
+      yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+      yield* Fiber.interrupt(watched.fiber)
+    })
   )
 )

@@ -103,6 +103,10 @@ export const RemoteUsecaseLayer = Layer.effect(
         Effect.catchTag("RemoteNotFound", () => Effect.succeedNone)
       )
 
+    /** What is kept for a remote is kept for this. A remote that cannot be read has none in use. */
+    const scopeOf = (remoteId: RemoteId) =>
+      Effect.map(Effect.option(remote.connect(remoteId)), (found) => Option.getOrUndefined(found)?.scope)
+
     const refuseInUse = Effect.fnUntraced(function* (remoteId: RemoteId) {
       for (const jobId of yield* job.list) {
         const journal = yield* job.read(jobId).pipe(
@@ -168,9 +172,10 @@ export const RemoteUsecaseLayer = Layer.effect(
             )
             // A resumed move would otherwise delete from a server that never received the copies.
             if (moved) yield* refuseInUse(setting.id)
+            const scope = yield* scopeOf(setting.id)
             const saved = toRemote(yield* remote.save(setting, draft.credential))
             // Another credential may not see what the old one saw.
-            if (draft.credential) yield* kept.clear(setting.id)
+            if (draft.credential) yield* kept.clear(setting.id, scope)
             return saved
           })
         )
@@ -192,7 +197,12 @@ export const RemoteUsecaseLayer = Layer.effect(
       }),
       remove: Effect.fn("RemoteUsecase.remove")(function* ({ remoteId }) {
         yield* gate.withPermit(
-          refuseInUse(remoteId).pipe(Effect.andThen(remote.remove(remoteId)), Effect.andThen(kept.clear(remoteId)))
+          Effect.gen(function* () {
+            yield* refuseInUse(remoteId)
+            const scope = yield* scopeOf(remoteId)
+            yield* remote.remove(remoteId)
+            yield* kept.clear(remoteId, scope)
+          })
         )
       }),
       probe: Effect.fn("RemoteUsecase.probe")(function* ({ bucket, remoteId }) {

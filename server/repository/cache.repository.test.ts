@@ -106,6 +106,17 @@ it.effect("writes only the newest copy of an address, and none that was dropped 
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("keeps nothing for a remote that ended, however late it comes", () =>
+  Effect.gen(function* () {
+    const { clear, listing } = yield* CacheRepository
+    yield* clear(one, "s1")
+    yield* listing.save(owner, ["a"], copyOf(1))
+    yield* listing.save({ ...owner, scope: "s2" }, ["a"], copyOf(1))
+    yield* rest
+    expect(yield* (yield* CacheMemory).content).toHaveLength(1)
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("gives up the oldest work when too much waits, and forgets remotes that are gone", () =>
   Effect.gen(function* () {
     const { listing, retain } = yield* CacheRepository

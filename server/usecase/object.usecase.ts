@@ -131,6 +131,7 @@ const make = Effect.gen(function* () {
       yield* Effect.gen(function* () {
         const [item] = record.fold.item
         if (!item) return yield* Effect.die("The record of the folder is empty.")
+        yield* listing.forget(connection, ref)
         // Only a request that was sent can have made the marker. A failed look before it proves nothing.
         const attempt: Attempt<StateError> = (request) =>
           OnRecord(item, (line) => registry.write(record, [line]), request)
