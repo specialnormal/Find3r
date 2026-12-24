@@ -9,6 +9,8 @@ const BUNDLED: str = "find3r-backend"
 const FOLDER: str = ".config/find3r-edge"
 /// The newest release is one of the main line, so Edge offers none.
 const UPDATE_CHECK: str = "FIND3R_UPDATE_CHECK"
+/// Builds before 0.6.0-edge.1 kept a key in the Keychain. The helper would look for it under the name of the main line.
+const KEYCHAIN: str = "FIND3R_KEYCHAIN"
 /// No window uses such an id: theirs are numbers.
 const PROBE: str = "edge:ready"
 
@@ -76,14 +78,14 @@ fn read_backend(output: std.os.Fd, gate: view std.sync.Mutex<Gate>, out: view st
 
 /// The window hears of the backend's death by ours, and by its code why it did not start. The other task waits for the
 /// window, so only an exit ends it.
-fn follow(output: std.os.Fd, pid: i32, gate: view std.sync.Mutex<Gate>, out: view std.sync.Mutex<u64>) needs { DeskRepository, WaitSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn follow(output: std.os.Fd, pid: i32, gate: view std.sync.Mutex<Gate>, out: view std.sync.Mutex<u64>) needs { DeskRepository, std.sys.ProcSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try { read_backend(output, gate, out)? } catch {
         std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("find3r-service: $path: $kind"),
     }
     if !gate.with({ mut now => now.closing }) { std.sys.Process.exit(ended(pid)) }
 }
 
-fn serve(move backend: Backend) needs { DeskRepository, WaitSys, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn serve(move backend: Backend) needs { DeskRepository, std.sys.ProcSys, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let Backend { input, output } = move backend
     let pid = std.sys.PipeChild.pid(input).to_i32()
     let gate = std.sync.Mutex.new(Gate { open: false, closing: false, waiting: [] })
@@ -108,14 +110,17 @@ fn serve(move backend: Backend) needs { DeskRepository, WaitSys, std.sys.Fs, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, PipeSys, WaitSys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, PipeSys, std.sys.ProcSys, std.tasks.PoolTasks } {
         try {
+            // The window starts us with the signal on, and a backend that dies early would then end us without its code.
+            std.sys.Process.ignore_sigpipe()
             let home = std.sys.Env.var("HOME") ?? ""
             let directory = chosen_or(DATA_DIRECTORY, "$home/$FOLDER")
             let bundled = std.path.join(std.path.parent(std.sys.Process.self_path()?)?, BUNDLED)
             let backend = start_backend(chosen_or(BACKEND, bundled), [
                 (DATA_DIRECTORY, directory.clone()),
                 (UPDATE_CHECK, "false"),
+                (KEYCHAIN, "false"),
             ])?
             provide { DeskRepository.Disk(directory) } { serve(move backend)? }
             0u8

@@ -69,7 +69,7 @@ const MainLayer = Layer.unwrap(
           KeyBunFrom({
             masterKey: env.masterKey,
             masterKeyFile: env.masterKeyFile,
-            keychain: true
+            keychain: env.keychain
           })
         ),
         Layer.provideMerge(VaultLayer),

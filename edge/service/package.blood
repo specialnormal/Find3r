@@ -2,5 +2,5 @@ Package {
     name: "service"
     entry: "service.main"
     caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
-    ffi: Ffi { symbols: ["pipe", "waitpid"] }
+    ffi: Ffi { symbols: ["pipe"] }
 }

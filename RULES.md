@@ -685,11 +685,13 @@ goes. In Blood today: `DeskRecall` and `DeskSave`.
   for its status under the id `edge:ready`, and keeps calls of its own back until the answer comes. The window never
   sees that answer.
 - A payload that Blood refuses goes to the backend, which words the refusal as the contract does.
-- If the backend dies, the service exits with the same code, so the window tells the user why, as it does for the helper. If the window
+- If the backend dies, the service exits with the same code, so the window tells the user why, as it does for the helper. It ignores
+  `SIGPIPE`, or a write to a backend that is dying would end it first. If the window
   goes, the service closes the backend's input and waits for its orderly end.
 - The data directory, `~/.config/find3r-edge` with its own key, is Edge's own. An alpha compiler must not touch the
   credentials of the main line. What builds before 0.6.0-edge.1 kept in the Keychain and in Application Support is left
-  alone and not moved, or Edge would need a second way into the Keychain.
+  alone and not moved, or Edge would need a second way into the Keychain. The service sets `FIND3R_KEYCHAIN=false`,
+  because the helper would otherwise ask for the key of the main line when it is given such an old directory.
 - The service sets `FIND3R_UPDATE_CHECK=false`. `releases/latest` is never an Edge build.
 - S3 stays out of Blood until its TLS is audited or the system's TLS is called instead. Real credentials pass there.
 - [`edge.bun.test.ts`](cmd/edge.bun.test.ts) asks the packaged service and the helper alone the same questions and wants

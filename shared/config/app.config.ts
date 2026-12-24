@@ -21,6 +21,8 @@ export const EnvName = {
   TIME_ZONE: "TZ",
   /** "false" for a server that must ask nobody but the storage providers. */
   UPDATE_CHECK: "FIND3R_UPDATE_CHECK",
+  /** "false" where the key of a version before 0.4 must not be looked for, as in Find3r Edge. */
+  KEYCHAIN: "FIND3R_KEYCHAIN",
   /** Set by Windows. Versions before 0.4 kept their data below it. */
   LOCAL_DATA: "LOCALAPPDATA"
 } as const

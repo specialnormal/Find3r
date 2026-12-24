@@ -186,18 +186,44 @@ it.effect.skipIf(!resource)(
 )
 
 it.effect.skipIf(!resource)(
+  "tells that code also when the backend stopped listening before it ended",
+  () =>
+    Effect.gen(function* () {
+      const folder = yield* Folder
+      const fake = join(folder, "backend")
+      // The window's own launcher leaves SIGPIPE on, and Bun leaves it off.
+      const launcher = join(folder, "launcher")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(fake, "#!/bin/sh\nread probe\nexec 0<&-\necho deaf\nsleep 1\nexit 72\n", { mode: 0o755 })
+        await fs.writeFile(launcher, `#!/usr/bin/perl\n$SIG{PIPE} = "DEFAULT"; exec "${service}";\n`, { mode: 0o755 })
+      })
+      const { child, line, write } = yield* start(launcher, { FIND3R_BACKEND: fake, FIND3R_DATA_DIR: folder })
+      yield* Effect.promise(async () => {
+        expect(await line()).toBe("deaf")
+        await write(1, "RemoteList", null)
+        expect(await child.exited).toBe(StartCode.KEY)
+      })
+    }).pipe(TestClock.withLive),
+  60_000
+)
+
+it.effect.skipIf(!resource)(
   "keeps its data apart from that of the main line, and looks for no update of it",
   () =>
     Effect.gen(function* () {
       const home = yield* Folder
       const fake = join(home, "backend")
       yield* Effect.promise(() =>
-        fs.writeFile(fake, `#!/bin/sh\necho "$FIND3R_DATA_DIR|$FIND3R_UPDATE_CHECK"\ncat >/dev/null\n`, {
-          mode: 0o755
-        })
+        fs.writeFile(
+          fake,
+          `#!/bin/sh\necho "$FIND3R_DATA_DIR|$FIND3R_UPDATE_CHECK|$FIND3R_KEYCHAIN"\ncat >/dev/null\n`,
+          {
+            mode: 0o755
+          }
+        )
       )
       const { line } = yield* start(service, { HOME: home, FIND3R_BACKEND: fake })
-      expect(yield* Effect.promise(line)).toBe(`${home}/.config/find3r-edge|false`)
+      expect(yield* Effect.promise(line)).toBe(`${home}/.config/find3r-edge|false|false`)
     }).pipe(TestClock.withLive),
   60_000
 )
