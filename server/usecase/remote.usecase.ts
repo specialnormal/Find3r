@@ -249,7 +249,10 @@ export const RemoteUsecaseLayer = Layer.effect(
       )
     })
 
-    const connect: Call<"RemoteConnect"> = Effect.fn("RemoteUsecase.connect")(function* (draft) {
+    /** `again` when the key was replaced after the provider had accepted the one before. */
+    const attempt: (draft: RemoteDraft, again: boolean) => ReturnType<Call<"RemoteConnect">> = Effect.fn(
+      "RemoteUsecase.connect"
+    )(function* (draft, again) {
       const setting = yield* checked(draft)
       const { addressing, endpoint, id: remoteId, provider, region } = setting
       const connection: Connection = draft.credential
@@ -257,12 +260,12 @@ export const RemoteUsecaseLayer = Layer.effect(
         : yield* reuse(setting)
       // A new name needs no provider, so it can be given without a network.
       const old = draft.credential ? Option.none() : yield* stored(remoteId)
-      const known = Option.exists(old, (one) => one._tag === "Ready" && isSameBucket(one.setting, setting))
+      const known = !again && Option.exists(old, (one) => one._tag === "Ready" && isSameBucket(one.setting, setting))
       // Outside the gate, because a slow provider must not hold up another remote.
       if (!known) yield* reach(connection, setting.bucket[0])
       const saved = yield* store(draft, known ? undefined : connection)
       // Another window replaced the key meanwhile, so the new one is tried.
-      return Option.isSome(saved) ? saved.value : yield* connect(draft)
+      return Option.isSome(saved) ? saved.value : yield* attempt(draft, true)
     })
 
     return RemoteUsecase.of({
@@ -270,7 +273,7 @@ export const RemoteUsecaseLayer = Layer.effect(
       save: Effect.fn("RemoteUsecase.save")((draft) =>
         Effect.flatMap(store(draft), (saved) => Effect.orDie(Effect.fromOption(saved)))
       ),
-      connect,
+      connect: (draft) => attempt(draft, false),
       remove: Effect.fn("RemoteUsecase.remove")(function* ({ remoteId }) {
         yield* gate.withPermit(
           Effect.gen(function* () {

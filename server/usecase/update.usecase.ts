@@ -101,6 +101,8 @@ export const UpdateUsecaseFrom = ({ archive, enabled, version: own = version }: 
         // First, so that a look that is cut off counts too.
         const asked = yield* Clock.currentTimeMillis
         yield* note((old) => ({ ...old, asked }))
+        // Somebody may have said no while that was written.
+        if (due && (yield* SynchronizedRef.get(known)).automatic !== true) return yield* recall
         const found = yield* Effect.option(
           Effect.tapError(ask, ({ detail }) => Effect.logInfo(`github.com could not be asked: ${detail}`))
         )
