@@ -9,6 +9,11 @@ import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
 import { vi } from "vitest"
 
+import { Cache } from "@/server/adapter/cache.adapter"
+import { CacheBunFrom } from "@/server/adapter/cache.bun.adapter"
+import { CacheSuite } from "@/server/adapter/cache.suite.adapter"
+import { CompressBunLayer } from "@/server/adapter/compress.bun.adapter"
+import { CompressSuite } from "@/server/adapter/compress.suite.adapter"
 import { Disk } from "@/server/adapter/disk.adapter"
 import { DiskBunLayer } from "@/server/adapter/disk.bun.adapter"
 import { DiskSuite } from "@/server/adapter/disk.suite.adapter"
@@ -31,6 +36,7 @@ import { Store, StoreReason } from "@/server/adapter/store.adapter"
 import { StoreBunFrom } from "@/server/adapter/store.bun.adapter"
 import { StoreSuite } from "@/server/adapter/store.suite.adapter"
 import { WindowsMark } from "@/server/adapter/windows.bun.adapter"
+import { CacheKind } from "@/server/config/cache.config"
 import { DiskReason } from "@/server/entity/disk.entity"
 import { DataFolder, DataPath, KeySourceName } from "@/shared/config/app.config"
 
@@ -190,6 +196,75 @@ it.effect("opens no database of another program, of a newer version or that is d
     expect(yield* read).toEqual(before)
     expect((yield* Effect.promise(() => fs.readdir(directory))).toSorted()).toEqual(left)
   }).pipe(Effect.scoped)
+)
+
+CompressSuite("Bun", CompressBunLayer)
+
+const cacheIn = (directory: string) => CacheBunFrom(directory).pipe(Layer.provide(FileBunFrom(directory)))
+CacheSuite("Bun", Layer.unwrap(Effect.map(Folder, cacheIn)))
+
+it.effect("keeps the cache private and across starts, and wipes a remote that goes", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const directory = yield* Folder
+    const read = Effect.promise(() => fs.readFile(join(directory, DataPath.CACHE), "latin1"))
+    const row = (fill: number, remote: string, text: string) => ({
+      place: new Uint8Array(32).fill(fill),
+      remote,
+      kind: CacheKind.LISTING,
+      used: 1,
+      sealed: new TextEncoder().encode(text)
+    })
+    yield* Effect.gen(function* () {
+      const cache = yield* Cache
+      yield* cache.write(row(1, "one", "kept"))
+      yield* cache.write(row(2, "two", "gone-gone-gone"))
+      expect(yield* read).toContain("gone-gone-gone")
+      yield* cache.clear("two")
+      expect(yield* read).not.toContain("gone-gone-gone")
+    }).pipe(Effect.provide(cacheIn(directory)))
+    yield* expectPrivate(directory, DataPath.CACHE, "600")
+    const kept = Effect.flatMap(Cache, (cache) => cache.read(new Uint8Array(32).fill(1)))
+    expect(Option.isSome(yield* Effect.provide(kept, cacheIn(directory)))).toBe(true)
+  }).pipe(Effect.scoped)
+)
+
+it.effect("makes a cache anew that is damaged or has another format, at the start and later", () =>
+  Effect.gen(function* () {
+    const make = (change: string) => (path: string) => {
+      const database = new Database(path)
+      database.run(change)
+      database.close()
+    }
+    const plant = [
+      make("CREATE TABLE note (text TEXT)"),
+      make("PRAGMA application_id = 1177764657; PRAGMA user_version = 2; CREATE TABLE entry (place INTEGER)"),
+      (path: string) => writeFileSync(path, "not a database, and longer than its header would be ".repeat(40))
+    ]
+    const place = new Uint8Array(32).fill(1)
+    const works = Effect.gen(function* () {
+      const cache = yield* Cache
+      yield* cache.write({ place, remote: "one", kind: CacheKind.PREVIEW, used: 1, sealed: Uint8Array.of(1) })
+      expect(yield* cache.read(place)).toEqual(Option.some(Uint8Array.of(1)))
+    })
+    for (const put of plant) {
+      const directory = yield* Folder
+      put(join(directory, DataPath.CACHE))
+      yield* Effect.provide(works, cacheIn(directory))
+    }
+
+    const directory = yield* Folder
+    yield* Effect.gen(function* () {
+      yield* works
+      const cache = yield* Cache
+      // Longer than what SQLite holds in memory, so that it has to read the damaged part.
+      const sealed = new Uint8Array(6 * 1024 * 1024)
+      yield* cache.write({ place, remote: "one", kind: CacheKind.PREVIEW, used: 1, sealed })
+      writeFileSync(join(directory, DataPath.CACHE), "x".repeat(8 * 1024 * 1024))
+      expect(yield* cache.read(place)).toEqual(Option.none())
+      yield* works
+    }).pipe(Effect.provide(cacheIn(directory)))
+  }).pipe(Effect.scoped, Effect.provideService(Logger.CurrentLoggers, new Set()))
 )
 
 it.effect("closes a data directory that was open to others", () =>

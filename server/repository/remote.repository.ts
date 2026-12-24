@@ -162,7 +162,8 @@ export const RemoteLayer = Layer.effect(
           return yield* invalid(RemoteReason.BROKEN, "The remote has no credential.")
         }
         const { addressing, endpoint, provider, region } = found.document.setting
-        return { remoteId, provider, endpoint, region, addressing, credential: found.credential.value }
+        const { scope } = found.document
+        return { remoteId, provider, endpoint, region, addressing, credential: found.credential.value, scope }
       }),
       save: Effect.fn("RemoteRepository.save")(function* (setting, credential) {
         const old = yield* load(setting.id)

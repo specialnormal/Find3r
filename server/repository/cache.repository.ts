@@ -1,0 +1,154 @@
+import { Clock, Context, Effect, Latch, Layer, Option, type Schema } from "effect"
+
+import type { RemoteId } from "@/shared/dto/remote.dto"
+
+import { Cache, type CacheRow } from "../adapter/cache.adapter"
+import { Compress } from "../adapter/compress.adapter"
+import { Vault } from "../adapter/vault.adapter"
+import { CacheKind, CacheLimit, CacheRoom } from "../config/cache.config"
+import type { Connection } from "../entity/connection.entity"
+import { DecodeListing, EncodeListing, type ListingCopy } from "./cache.mapper"
+
+/** Whose entries these are. A connection without a scope is only being tried out, and nothing is kept for it. */
+export type CacheOwner = Pick<Connection, "remoteId" | "endpoint" | "scope">
+
+/** Copies of one kind, by address. */
+export interface CacheShelf<A> {
+  /** None when there is no copy or it is of no use. */
+  readonly read: (owner: CacheOwner, address: ReadonlyArray<string>) => Effect.Effect<Option.Option<A>>
+  /** Returns at once. The copy is written later, or given up when too much is waiting. */
+  readonly save: (owner: CacheOwner, address: ReadonlyArray<string>, copy: A) => Effect.Effect<void>
+  /** Also stops a copy that still waits to be written. */
+  readonly drop: (owner: CacheOwner, address: ReadonlyArray<string>) => Effect.Effect<void>
+}
+
+/**
+ * What was seen last, sealed in `cache.db`. It never fails: whatever goes wrong only means that something is not there.
+ * Nothing in it is proof of what the provider has now.
+ */
+export interface CacheRepositoryInterface {
+  /** Folders by bucket and prefix. */
+  readonly listing: CacheShelf<ListingCopy>
+  /** Wipes all that was kept for a remote. */
+  readonly clear: (remoteId: RemoteId) => Effect.Effect<void>
+  /** Wipes what was kept for every other remote. */
+  readonly retain: (remoteId: ReadonlyArray<RemoteId>) => Effect.Effect<void>
+}
+
+export class CacheRepository extends Context.Service<CacheRepository, CacheRepositoryInterface>()(
+  "find3r/CacheRepository"
+) {}
+
+/** Raise it with every change of what an entry holds. Older entries are then never found. */
+const Format = 1
+
+/** Work of the writer. `gone` means that its result is not wanted any more. */
+interface Task {
+  readonly remoteId: RemoteId
+  readonly run: Effect.Effect<CacheRow, unknown>
+  gone: boolean
+}
+
+export const CacheRepositoryLayer = Layer.effect(
+  CacheRepository,
+  Effect.gen(function* () {
+    const [cache, compress, vault] = [yield* Cache, yield* Compress, yield* Vault]
+    /** By address, so that a newer copy takes the place of one that still waits. */
+    const waiting = new Map<string, Task>()
+    let running: { readonly name: string; readonly task: Task } | undefined
+    const wake = yield* Latch.make()
+
+    const queue = (name: string, task: Omit<Task, "gone">) =>
+      Effect.sync(() => {
+        waiting.delete(name)
+        waiting.set(name, { ...task, gone: false })
+        const [oldest] = waiting.keys()
+        if (waiting.size > CacheLimit.WAITING && oldest !== undefined) waiting.delete(oldest)
+        wake.openUnsafe()
+      })
+
+    const cancel = (test: (name: string, task: Task) => boolean) => {
+      for (const [name, task] of waiting) if (test(name, task)) waiting.delete(name)
+      if (running && test(running.name, running.task)) running.task.gone = true
+    }
+
+    const makeRoom = Effect.gen(function* () {
+      for (const { kind, size } of Object.values(CacheRoom)) {
+        while (yield* cache.trim(kind, size)) yield* Effect.yieldNow
+      }
+    })
+
+    const writeNext = Effect.gen(function* () {
+      const [next] = waiting
+      if (!next) {
+        wake.closeUnsafe()
+        return yield* wake.await
+      }
+      const [name, task] = next
+      waiting.delete(name)
+      running = { name, task }
+      const row = yield* Effect.option(task.run)
+      // From here on nothing yields before the write, so what is dropped now cannot come back.
+      if (Option.isSome(row) && !task.gone) {
+        yield* cache.write(row.value)
+        yield* makeRoom
+      }
+      running = undefined
+      yield* Effect.yieldNow
+    })
+    yield* Effect.forkScoped(Effect.forever(writeNext))
+
+    const shelf = <A>(
+      kind: CacheKind,
+      encode: (copy: A) => Effect.Effect<Uint8Array, Schema.SchemaError>,
+      decode: (byte: Uint8Array) => Effect.Effect<A, unknown>
+    ): CacheShelf<A> => {
+      /** Everything that decides whether a copy fits. It names the place, and the seal is bound to it as well. */
+      const nameOf = ({ endpoint, remoteId, scope }: CacheOwner, address: ReadonlyArray<string>) =>
+        scope === undefined
+          ? Option.none<string>()
+          : Option.some(JSON.stringify([Format, kind, remoteId, scope, endpoint, ...address]))
+      return {
+        read: (owner, address) =>
+          Effect.gen(function* () {
+            const name = yield* Effect.fromOption(nameOf(owner, address))
+            const place = yield* vault.name(name)
+            const sealed = yield* Effect.flatMap(cache.read(place), Effect.fromOption)
+            const packed = yield* vault.unwrap(sealed, name)
+            const copy = yield* decode(yield* compress.unpack(packed, CacheLimit.UNPACKED))
+            yield* cache.touch(place, yield* Clock.currentTimeMillis)
+            return copy
+          }).pipe(Effect.option),
+        save: (owner, address, copy) =>
+          Option.match(nameOf(owner, address), {
+            onNone: () => Effect.void,
+            onSome: (name) => {
+              const { remoteId } = owner
+              const run = Effect.gen(function* () {
+                const place = yield* vault.name(name)
+                const sealed = yield* vault.wrap(yield* compress.pack(yield* encode(copy)), name)
+                return { place, remote: remoteId, kind, used: yield* Clock.currentTimeMillis, sealed }
+              })
+              return queue(name, { remoteId, run })
+            }
+          }),
+        drop: (owner, address) =>
+          Effect.gen(function* () {
+            const name = yield* Effect.fromOption(nameOf(owner, address))
+            cancel((one) => one === name)
+            yield* cache.drop(yield* vault.name(name))
+          }).pipe(Effect.ignore)
+      }
+    }
+
+    return CacheRepository.of({
+      listing: shelf(CacheKind.LISTING, EncodeListing, DecodeListing),
+      clear: (remoteId) =>
+        Effect.suspend(() => {
+          cancel((_, task) => task.remoteId === remoteId)
+          return cache.clear(remoteId)
+        }),
+      retain: (remoteId) => cache.retain(remoteId)
+    })
+  })
+)

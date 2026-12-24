@@ -58,6 +58,8 @@ export const WarningText = {
 export const DataPath = {
   /** The key's record and the remotes, each remote sealed as a whole. */
   STORE: "find3r.db",
+  /** What was seen last, sealed. It may be deleted at any time, and is made anew when anything is wrong with it. */
+  CACHE: "cache.db",
   /** Where versions before 0.4 kept a file per remote. They are moved into `STORE` at the first start. */
   REMOTE: "remote",
   JOB: "job",

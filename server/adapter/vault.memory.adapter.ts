@@ -30,6 +30,33 @@ export const VaultMemoryLayer = Layer.sync(Vault, () => {
       Effect.map(valid(key), (byte) => {
         held = byte.slice()
       }),
+    wrap: (plain, context) =>
+      Effect.map(unlocked, (key) => {
+        const head = encoder.encode(tag(key, context, `${++serial}`.padStart(9, "0")))
+        const byte = new Uint8Array(head.length + plain.length)
+        byte.set(head)
+        byte.set(plain, head.length)
+        return mask(byte, key)
+      }),
+    unwrap: (wrapped, context) =>
+      Effect.gen(function* () {
+        const key = yield* unlocked
+        const byte = mask(wrapped, key)
+        const size = encoder.encode(tag(key, context, "0".repeat(9))).length
+        const start = `${print(key)}|${context}|`
+        if (!new TextDecoder().decode(byte.subarray(0, size)).startsWith(start)) {
+          return yield* new VaultError({ reason: VaultReason.REJECTED })
+        }
+        return byte.slice(size)
+      }),
+    name: (text) =>
+      Effect.map(unlocked, (key) => {
+        const place = key.slice()
+        encoder.encode(text).forEach((value, index) => {
+          place[index % 32] = ((place[index % 32] ?? 0) * 31 + value + index) % 256
+        })
+        return place
+      }),
     seal: (plain, context) =>
       Effect.map(unlocked, (key) => {
         const nonce = Base64.encode(encoder.encode(`nonce-${++serial}`))

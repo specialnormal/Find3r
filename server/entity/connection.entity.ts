@@ -13,6 +13,8 @@ export interface Connection {
   readonly region: string
   readonly addressing: Addressing
   readonly credential: Credential
+  /** Changes whenever the remote leads somewhere else or as somebody else. A remote that is not saved yet has none. */
+  readonly scope?: string
 }
 
 /** What tells the kind of server. An address in an older journal has no provider. */
