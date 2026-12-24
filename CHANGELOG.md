@@ -1,5 +1,18 @@
 # @homelab/find3r
 
+## 0.6.0
+
+### Minor Changes
+
+- 7311b7d: Adding a remote is easier. The form asks only for what your provider needs, says where to find it, and understands what you paste, such as a Cloudflare account ID or an address with a bucket behind it. One button connects and saves. When the provider does not agree, Find3r says what to check and keeps what you typed.
+- bb8af16: Find3r has Settings. They show the version, look for a newer one, and show how much the cache holds and clear it. If you agree, Find3r looks for a new version once a day and shows a link when there is one. It asks github.com only, and only after you said yes. `FIND3R_UPDATE_CHECK=false` turns this off.
+- bb8af16: When a desktop app cannot start, it now says why and what to do: Find3r is already open, the key to your remotes is missing, a newer version has used your data, or the download was not unpacked.
+
+### Patch Changes
+
+- 59af49d: Adding Amazon S3 or Wasabi in the desktop app works with the address that the form fills in. In both apps that address now follows the region you type.
+- ad733b4: The desktop app also warns about unencrypted connections to addresses that only begin like this computer's own.
+
 ## 0.5.0
 
 ### Minor Changes
