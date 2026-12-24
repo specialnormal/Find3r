@@ -400,3 +400,10 @@ export const VerifyCoverageMap = Effect.fn("Ci.verifyCoverageMap")(function* (ma
   if (map.files().length === 0) return yield* new CiError({ message: "Merged coverage report is empty." })
   return yield* VerifyCoverageSummary(map.getCoverageSummary())
 })
+
+/**
+ * Whether a pull request to another line, such as `edge`, only brings the version that `main` has. It releases nothing,
+ * because only `main` does. A pull request to `main` never counts.
+ */
+export const IsMainVersion = (base: string, headVersion: string, mainVersion: string) =>
+  base !== "main" && headVersion === mainVersion

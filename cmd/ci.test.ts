@@ -9,6 +9,7 @@ import {
   BuildImportGraph,
   CheckVersionChange,
   CiError,
+  IsMainVersion,
   IsReleaseInput,
   IsSemverAbove,
   NeedsVersionTrial,
@@ -514,6 +515,12 @@ it.effect("refuses any version decrease or non-generated version edit in package
     expect(malformed).toBeInstanceOf(CiError)
   })
 )
+
+it("lets another line bring the version of main, and nothing else", () => {
+  expect(IsMainVersion("edge", "0.6.0", "0.6.0")).toBe(true)
+  expect(IsMainVersion("edge", "0.6.1", "0.6.0")).toBe(false)
+  expect(IsMainVersion("main", "0.6.0", "0.6.0")).toBe(false)
+})
 
 it("compares semantic versions numerically", () => {
   expect(IsSemverAbove("0.2.0", "0.1.1")).toBe(true)

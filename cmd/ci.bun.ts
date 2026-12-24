@@ -9,6 +9,7 @@ import {
   CheckVersionChange,
   CiError,
   CoverageSummaryFile,
+  IsMainVersion,
   IsReleaseInput,
   NeedsVersionTrial,
   PlanJob,
@@ -126,7 +127,9 @@ const plan = Effect.gen(function* () {
     const baseVersion = (yield* Schema.decodeEffect(PackageSchema)(basePackage)).version
     const change = yield* CheckVersionChange(baseVersion, headVersion)
 
-    if (change === VersionChange.INCREASE) {
+    const main = yield* Schema.decodeEffect(PackageSchema)(yield* Git("show", "origin/main:package.json"))
+
+    if (change === VersionChange.INCREASE && !IsMainVersion(baseRef, headVersion, main.version)) {
       const headTree = yield* Git("rev-parse", "HEAD^{tree}")
       const expected = yield* SimulateChangesetVersion(diffBase)
       if (expected.tree !== headTree || expected.after !== headVersion) {
