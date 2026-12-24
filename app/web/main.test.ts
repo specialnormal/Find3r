@@ -828,6 +828,31 @@ test("the web window", (it) => {
     })
   )
 
+  it.effect("takes nothing into a folder of a copy, nor into the folder around it", () =>
+    Effect.gen(function* () {
+      const sent: UploadRequest[] = []
+      const { play } = yield* openBucket({
+        change: (client) =>
+          Layer.merge(
+            recordStart(sent)(client),
+            Layer.merge(
+              FinderRpc.toLayerHandler("ListingOpen", (request) =>
+                Effect.map(Effect.orDie(client.ListingOpen(request)), (listing) => ({
+                  ...listing,
+                  seen: { epoch: 0, label: "1 Jan 1970, 07:00" }
+                }))
+              ),
+              FinderRpc.toLayerHandler("ListingWatch", () => Stream.never)
+            )
+          )
+      })
+      yield* play.drop(row("trip"), { files: [new File(["x"], "e.txt")] })
+      yield* play.drop(files, { files: [new File(["x"], "f.txt")] })
+      yield* play.expect(role("complementary", { name: "Activity" })).toHaveText(/f\.txt/)
+      expect(sent.map(({ name }) => String(name))).toEqual(["f.txt"])
+    })
+  )
+
   it.effect("selects by pointer, clears on empty space, and jumps to typed letters", () =>
     Effect.gen(function* () {
       const { later, play } = yield* openBucket()

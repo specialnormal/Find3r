@@ -451,6 +451,7 @@ fn the_rows_of_a_copy_are_shown_and_nothing_is_done_to_them_until_they_are_read_
         "{text}"
     );
     assert_eq!(more, None);
+    assert!(!stage.read(|finder| finder.takes(0)));
     stage.pick("sun", "sunset.jpg");
     refuses(&mut stage);
     for _ in 0..30 {

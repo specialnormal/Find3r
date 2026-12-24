@@ -248,7 +248,8 @@ only on a "not there" from a finished listing. A failure says nothing about any 
 read. The provider is asked again as soon as somebody watches; until it has answered, `ListingCheck` finds nothing and a
 freeze waits. If the rows are the same, the revision stays, so that nothing on screen moves. A client therefore asks
 again when `seen` goes, whatever the revision says, and starts the clock of a freeze only then. On a copy one may open,
-preview and select, and nothing else: an object may be another one by now under the same name. Rows that were read again
+preview and select, and nothing else: an object may be another one by now under the same name. A folder of a
+copy also refuses what is dropped on it, and does not pass it on to the folder around it. Rows that were read again
 are never a copy again under one listing, so a client drops such news as late. Enforced by
 [`listing-copy.usecase.test.ts`](server/usecase/listing-copy.usecase.test.ts), `reduce.usecase.test.ts` and the window's
 `tests/proof.rs`.

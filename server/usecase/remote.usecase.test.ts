@@ -152,6 +152,14 @@ it.effect("answers with the buckets of the setting that a remote has by then", (
     yield* remote.save({ setting: { ...setting, endpoint }, credential })
     yield* Deferred.succeed(hold, undefined)
     expect((yield* Fiber.join(asking)).bucket).toMatchObject([{ name: "another" }])
+    // Pinning a bucket changes neither address nor credential.
+    const [again, go] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* s3.before("listBucket", Effect.andThen(Deferred.succeed(again, undefined), Deferred.await(go)))
+    const pinning = yield* Effect.forkChild(remote.bucket({ remoteId: id }))
+    yield* Deferred.await(again)
+    yield* remote.save({ setting: { ...setting, endpoint, bucket: [photo] } })
+    yield* Deferred.succeed(go, undefined)
+    expect(yield* Fiber.join(pinning)).toMatchObject({ bucket: [{ name: photo }], pinned: true })
   }).pipe(Effect.provide(layer))
 )
 

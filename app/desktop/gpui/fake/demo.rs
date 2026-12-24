@@ -86,6 +86,7 @@ pub struct Demo {
     fault: (String, u64),
     /// The one bucket that every remote had when it was seen last, for tests.
     recall: Option<String>,
+    emptied: bool,
     /// Folders opened from now on show a copy first, in this phase, for tests.
     copy: Option<String>,
     change: u64,
@@ -143,6 +144,7 @@ impl Demo {
             race: (0, 0),
             fault: (String::new(), 0),
             recall: None,
+            emptied: false,
             copy: None,
             change: 1,
             next: 0,
@@ -810,6 +812,11 @@ impl Demo {
                 Some(name) => json!({"bucket":[{"name":name,"created":null}],"pinned":false}),
                 None => Value::Null,
             }),
+            // Somebody else removed every bucket but one.
+            "Empty" => {
+                self.emptied = true;
+                now(Value::Null)
+            }
             "Recall" => {
                 self.recall = payload.as_str().map(str::to_owned);
                 now(Value::Null)
@@ -829,9 +836,10 @@ impl Demo {
                         json!({"_tag":"ProviderError","reason":"unreachable","detail":"","status":null}),
                     ));
                 }
-                let bucket: Vec<_> = ["backup", "huge", "photo"]
+                let mut bucket: Vec<_> = ["backup", "huge", "photo"]
                     .map(|name| json!({"name":name,"created":null}))
                     .into();
+                bucket.retain(|bucket| !self.emptied || bucket["name"] == "photo");
                 now(json!({"bucket":bucket,"pinned":false}))
             }
             "ListingOpen" => {

@@ -116,6 +116,11 @@ impl Helper {
                 self.stall.push(payload.as_str().unwrap_or_default().into());
                 succeed(id, Value::Null);
             }
+            // The answer to the last request comes first.
+            "Swap" => {
+                self.late.reverse();
+                succeed(id, Value::Null);
+            }
             "Flush" => {
                 self.stall.clear();
                 for (id, _, answer) in std::mem::take(&mut self.late) {

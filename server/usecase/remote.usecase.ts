@@ -1,4 +1,4 @@
-import { Context, DateTime, Effect, Layer, Option, Redacted, Semaphore } from "effect"
+import { Context, DateTime, Effect, Equal, Layer, Option, Redacted, Semaphore } from "effect"
 
 import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
 import { IsLoopback } from "@/shared/config/host.config"
@@ -174,7 +174,9 @@ export const RemoteUsecaseLayer = Layer.effect(
         const record = yield* remote.find(remoteId)
         const found = yield* Effect.result(read(connection, record._tag === "Ready" ? record.setting.bucket : []))
         const { endpoint, scope } = yield* remote.connect(remoteId)
-        if (endpoint !== connection.endpoint || scope !== connection.scope) return yield* answer(remoteId)
+        const isSame = endpoint === connection.endpoint && scope === connection.scope
+        // Pinned buckets may be saved without another scope.
+        if (!isSame || !Equal.equals(record, yield* remote.find(remoteId))) return yield* answer(remoteId)
         return yield* Effect.fromResult(found)
       })
       return answer

@@ -151,8 +151,10 @@ pub struct Finder {
     pub status: Option<AppStatus>,
     pub remote: Vec<Remote>,
     pub catalog: HashMap<String, Catalog>,
-    /// Counts the times a remote was saved. Buckets asked for before that are those of another setting.
-    pub(crate) edition: HashMap<String, u64>,
+    /// Counts the requests for buckets.
+    bucket_turn: u64,
+    /// The request by remote whose buckets are shown. Answers to earlier ones are out of date.
+    bucket_heard: HashMap<String, u64>,
     pub expanded: BTreeSet<String>,
 
     pub history: History<Place>,
@@ -256,7 +258,8 @@ impl Finder {
             status: None,
             remote: Vec::new(),
             catalog: HashMap::new(),
-            edition: HashMap::new(),
+            bucket_turn: 0,
+            bucket_heard: HashMap::new(),
             expanded: BTreeSet::new(),
             history: History::default(),
             pane: vec![Pane::new(0, None)],
@@ -523,21 +526,29 @@ impl Finder {
     /// Forgets what a remote showed under its earlier settings, and opens the place again if it is there.
     pub fn renew(&mut self, id: &str, cx: &mut Context<Self>) {
         self.catalog.remove(id);
-        *self.edition.entry(id.into()).or_default() += 1;
+        self.bucket_heard.insert(id.into(), self.bucket_turn);
         if self.place().is_some_and(|place| place.remote == id) {
+            // It was meant for an object of the earlier settings, and leaving would send it.
+            self.rename = None;
             self.leave(cx);
             self.load(cx);
         }
     }
+    fn is_late(&self, id: &str, turn: u64) -> bool {
+        self.bucket_heard
+            .get(id)
+            .is_some_and(|heard| *heard >= turn)
+    }
     pub fn load_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
-        let edition = self.edition.get(id).copied();
+        self.bucket_turn += 1;
+        let turn = self.bucket_turn;
         if !self.catalog.contains_key(id) {
             self.catalog.insert(id.into(), Catalog::Loading);
             let own = id.to_owned();
             self.ask(self.client.bucket_recall(id), cx, move |this, reply, cx| {
                 // Whatever goes wrong here, the provider's own answer says it.
                 let Ok(Some(copy)) = reply else { return };
-                if this.edition.get(&own).copied() != edition {
+                if this.is_late(&own, turn) {
                     return;
                 }
                 match this.catalog.get(&own) {
@@ -551,11 +562,14 @@ impl Finder {
         }
         let id = id.to_owned();
         self.ask(self.client.bucket_list(&id), cx, move |this, reply, cx| {
-            if this.edition.get(&id).copied() != edition {
+            if this.is_late(&id, turn) {
                 return;
             }
             let catalog = match reply {
-                Ok(catalog) => Catalog::Ready(catalog.bucket),
+                Ok(catalog) => {
+                    this.bucket_heard.insert(id.clone(), turn);
+                    Catalog::Ready(catalog.bucket)
+                }
                 // What was seen last is better than nothing.
                 Err(failure) if matches!(this.catalog.get(&id), Some(Catalog::Ready(_))) => {
                     return this.report(&failure);
