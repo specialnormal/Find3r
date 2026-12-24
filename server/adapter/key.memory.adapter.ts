@@ -25,11 +25,18 @@ export const KeyMemoryFrom = ({ key = {}, supported, unavailable = [] }: KeyMemo
       return Option.map(Option.fromUndefinedOr(found), (byte) => Redacted.make(byte))
     })
     return KeySource.of({
-      supported,
+      supported: supported.filter((source) => source !== KeySourceName.KEYCHAIN),
       read,
+      keep: (key) =>
+        Effect.suspend(() => {
+          const [value, found] = [Redacted.value(key), store.get(KeySourceName.DATA_FILE)]
+          if (found && found.join() !== value.join()) return failure(KeySourceName.DATA_FILE, KeyReason.REFUSED)
+          store.set(KeySourceName.DATA_FILE, value)
+          return Effect.void
+        }),
       create: Effect.fnUntraced(function* (source) {
-        const environment = source === KeySourceName.ENV || source === KeySourceName.ENV_FILE
-        if (environment || Option.isSome(yield* read(source))) return yield* failure(source, KeyReason.REFUSED)
+        if (source !== KeySourceName.DATA_FILE || Option.isSome(yield* read(source)))
+          return yield* failure(source, KeyReason.REFUSED)
         const created = new Uint8Array(32).fill(++serial)
         store.set(source, created)
         return Redacted.make(created)

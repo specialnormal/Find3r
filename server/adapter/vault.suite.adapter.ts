@@ -35,11 +35,31 @@ export const VaultSuite = <E>(name: string, layer: Layer.Layer<Vault, E>) =>
       }).pipe(Effect.provide(layer))
     )
 
+    it.effect("wraps bytes and names places under keys that follow from the held one", () =>
+      Effect.gen(function* () {
+        const vault = yield* Vault
+        const byte = Uint8Array.from({ length: 300 }, (_, index) => index % 256)
+        yield* vault.unlock(key(1))
+        const [wrapped, place] = [yield* vault.wrap(byte, "a"), yield* vault.name("a")]
+        expect(yield* vault.unwrap(wrapped, "a")).toEqual(byte)
+        expect(yield* vault.wrap(byte, "a")).not.toEqual(wrapped)
+        expect((yield* Effect.flip(vault.unwrap(wrapped, "b"))).reason).toBe(VaultReason.REJECTED)
+        expect((yield* Effect.flip(vault.unwrap(wrapped.slice(0, 5), "a"))).reason).toBe(VaultReason.REJECTED)
+        expect([place.length, yield* vault.name("a")]).toEqual([32, place])
+        expect(yield* vault.name("b")).not.toEqual(place)
+        yield* vault.unlock(key(2))
+        expect(yield* vault.name("a")).not.toEqual(place)
+        expect((yield* Effect.flip(vault.unwrap(wrapped, "a"))).reason).toBe(VaultReason.REJECTED)
+      }).pipe(Effect.provide(layer))
+    )
+
     it.effect("stays locked until it gets a 32-byte key", () =>
       Effect.gen(function* () {
         const vault = yield* Vault
         expect((yield* Effect.flip(vault.unlock(key(1, 16)))).reason).toBe(VaultReason.KEY_INVALID)
         expect((yield* Effect.flip(vault.seal(Redacted.make("a"), ""))).reason).toBe(VaultReason.LOCKED)
+        expect((yield* Effect.flip(vault.wrap(new Uint8Array(), ""))).reason).toBe(VaultReason.LOCKED)
+        expect((yield* Effect.flip(vault.name(""))).reason).toBe(VaultReason.LOCKED)
       }).pipe(Effect.provide(layer))
     )
   })

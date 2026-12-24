@@ -39,7 +39,8 @@ const picked = (...row: ReadonlyArray<Row>): FinderModel => ({ ...root, choice: 
 const allowed = (model: FinderModel) => Object.values(Action).filter((action) => CanDo(model, action))
 
 it("offers nothing that needs a folder before one is open", () => {
-  expect(allowed(StartModel)).toEqual([Action.VIEW_ICON, Action.VIEW_COLUMN, Action.VIEW_GALLERY, Action.CLEAR])
+  const free = [Action.VIEW_ICON, Action.VIEW_COLUMN, Action.VIEW_GALLERY, Action.CLEAR, Action.SETTING]
+  expect(allowed(StartModel)).toEqual(free)
 })
 
 it.each([

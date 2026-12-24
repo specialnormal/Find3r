@@ -244,6 +244,16 @@ thousand times. "Not there" may only mean "not there yet", so the answer also sa
 it is in one of `FinishedPhase` and no reload is due, not even one that has yet to begin. A client lets go of a key
 only on a "not there" from a finished listing. A failure says nothing about any key.
 
+**A folder opens at once with the rows of the last look, and those prove nothing.** `Listing.seen` says when they were
+read. The provider is asked again as soon as somebody watches; until it has answered, `ListingCheck` finds nothing and a
+freeze waits. If the rows are the same, the revision stays, so that nothing on screen moves. A client therefore asks
+again when `seen` goes, whatever the revision says, and starts the clock of a freeze only then. On a copy one may open,
+preview and select, and nothing else: an object may be another one by now under the same name. A folder of a
+copy also refuses what is dropped on it, and does not pass it on to the folder around it. Rows that were read again
+are never a copy again under one listing, so a client drops such news as late. Enforced by
+[`listing-copy.usecase.test.ts`](server/usecase/listing-copy.usecase.test.ts), `reduce.usecase.test.ts` and the window's
+`tests/proof.rs`.
+
 A listing is sorted whenever loading rests: complete, paused, full, crowded or failed. While it loads it is in the
 provider's order and has no groups. One predicate says so for every caller, because two of them once disagreed.
 
@@ -352,27 +362,95 @@ A remote that a running or interrupted job uses keeps its address and cannot be 
 because each is bound to the addresses it was planned for (see [Jobs](#jobs)). [`address.usecase.ts`](server/usecase/address.usecase.ts) blocks metadata hosts by
 name and by number, but not a public name that resolves to one.
 
+**One button connects and saves.** `RemoteConnect` asks the provider with what is in the form and saves only when that
+worked. There was a separate Test before, and people saved without it and then met an empty sidebar. With bucket names it
+lists one object of the first bucket, because a key for certain buckets may do nothing else; without, it lists the
+buckets, and a refusal there asks for names instead of saving a remote that shows nothing. A new name alone needs no
+network. "Save Anyway" uses `RemoteSave`, and shows only when the provider was the problem: a VPN may be off. The call
+runs outside the lock, so that a slow provider holds up no other remote.
+
+The form asks for what a provider needs beside the key and folds away the rest, unless it differs from the usual. Presets,
+help and advice exist once, in [`remote.config.ts`](shared/config/remote.config.ts), and the desktop app reads them from
+[`provider.json`](app/parity/provider.json). What people paste is made into what is meant before it is checked
+([`address.usecase.ts`](client/usecase/address.usecase.ts)): a bare host, a Cloudflare account ID, a bucket behind an
+address. The form then shows what was understood. Signing in through the provider's site was left out: S3 has no such way,
+and each provider would need its own app registration.
+
 A login attempt is counted before the password is compared, because parallel guesses would all pass a later count.
 
-macOS ties a Keychain item to the signature of the app that made it. Measured on macOS 27: an ad hoc signed app reads
-its own item without a question, but after a rebuild macOS asks a person first. Release builds need one stable
-signing identity.
+**No key goes into the system's password store any more.** macOS ties a Keychain item to the signature of the app that
+made it, so every new build asked again, and people found that worse than what it guarded against: any program of the
+same user can read the data itself. The key is `master.key` beside the database, 32 random bytes as hex, on every system.
+Whoever copies the whole folder can therefore open it. The web app says so, because a volume is often copied. The desktop
+apps do not, since nobody there could act on it. A key supplied through the environment still wins and is never written.
 
-On Windows the same source `keychain` is the Credential Manager. The value stays, because it is recorded on disk and
-part of the contract, so only the words differ: the helper and the desktop window name the store of their host, and what
-the web client shares with others says "the system's password store". The key is stored with `persist: "local"`. The
-default would copy it to every computer of a domain that the user signs in to, while the data it opens stays on one. Any
-program of the same user can read it there, as it can read the data itself. If the store fails at the first setup,
-`master.key` takes its place, but only when the disk proves that nobody else can read it (see
-[Data directory](#data-directory)). Otherwise the setup fails.
+A version before 0.4 may have left its key in the Keychain or the Credential Manager. [`vault.usecase.ts`](server/usecase/vault.usecase.ts)
+reads it once, checks its fingerprint and keeps it as `master.key`. When the system refuses, nothing has changed. Without
+remotes it is not asked at all. The old item stays there; deleting it could ask a second time.
 
 See [Remotes and secrets](plan/spec/finder/spec.md#remotes-and-secrets).
 
 ## Data directory
 
-The desktop app keeps it in `~/Library/Application Support/Find3r` or in `%LOCALAPPDATA%\Find3r`
-([`data.config.ts`](server/config/data.config.ts)). The roaming folder of Windows would carry the data to other computers
-without the key, and the lock would not hold there.
+The desktop app keeps it in `~/.config/find3r`, on Windows too ([`data.config.ts`](server/config/data.config.ts)), and
+`FIND3R_DATA_DIR` names another one. The user chose one place for every system. `XDG_CONFIG_HOME` is not read, since a
+window started from the Dock would not see it and would open another folder than a terminal does. A classic roaming
+profile of a Windows domain copies this folder with the key in it, so README names the way out. A `.gitignore` keeps the
+folder out of a repository of somebody's settings.
+
+**What must last is in `find3r.db`**, and the desk, the journals and the gifts stay files. Approved by the user on
+2026-12-24:
+
+![Two tables in find3r.db and one in cache.db](docs/diagram/storage.svg)
+
+- **A remote is sealed as a whole**, bound to its id, so the file does not even show the name of a server. The seal of the
+  credential, bound to id and endpoint, stays inside. Enforced by [`remote.repository.test.ts`](server/repository/remote.repository.test.ts).
+- **The encryption is ours, above SQLite.** Measured on macOS 27: Apple's SQLite, which Bun uses, takes `PRAGMA key` without a word and
+  writes plain text.
+- **`synchronous = EXTRA`, `fullfsync` and `journal_mode = DELETE`**: a save that returned survives a power cut and leaves one
+  file to copy. It costs about 1 ms. `secure_delete` wipes what was removed.
+- **A database of a newer version, of another program or a damaged one is refused and left alone**, never made anew. Whose it
+  is, is read from the file's header without opening it, since closing a database already moves its log into it. Enforced by
+  [`adapter.bun.test.ts`](cmd/adapter.bun.test.ts).
+- **The scope in a remote's document** changes when the remote is made, moved or gets another credential, so that nothing kept for
+  the old one can ever show up for the new one.
+
+**What only saves time is in `cache.db`, and it may vanish at any moment.** It holds the rows of whole folders, the bucket lists and small previews. Damaged, of another version or
+unwritable means empty, never an error, and nothing waits for a write. Everything in it is sealed and compressed, and the
+names of its rows are keyed hashes, so the file tells no bucket and no key. An entry belongs to the `scope` in the
+remote's document: another address or credential, or removing the remote, drops it. It is bounded by size, and the longest unused goes first. Enforced by [`cache.repository.test.ts`](server/repository/cache.repository.test.ts) and
+[`remote.usecase.test.ts`](server/usecase/remote.usecase.test.ts).
+
+A bucket list has no revision and nothing is done to its rows, so `BucketRecall` is a call of its own beside `BucketList`: a
+client sends both, shows the older answer until the provider's is there, and keeps it when that one fails.
+
+A preview of up to 8 MiB is reused only when a HEAD of just now names the same version with a strong ETag
+([`shown.usecase.ts`](server/usecase/shown.usecase.ts)), so it is never older than the row beside it. Downloads and Open
+in App always read from the provider. Browsers still keep nothing.
+
+Each request of ours that may change a folder runs inside `ListingUsecase.write`. The copies of the folder and of all
+above it go before the request, since Find3r may end before the answer comes. They are those of
+the present credential, even when a job goes on with the one it began with. Rows that were asked for before such a request
+ended are neither kept nor shown as a copy, however late they arrive: every load remembers the turn at which it was asked
+for. Only the last 10,000 changed folders are remembered; for all others the latest forgotten turn counts. A request that
+was given up may still take effect. A copy read in between is then as old as after a change by anybody else, which is
+what `seen` says, and the next look corrects it.
+
+A scope that ended is refused from then on, and is looked at again after each wait, because a late answer would otherwise
+bring back what was wiped. A list of buckets is asked for again when the remote was saved meanwhile. Both clients count
+the editions of a remote for the same reason, and saving one takes its buckets and folders off the screen and opens the
+place anew. Another window learns of it with its next request. Enforced by [`listing-copy.usecase.test.ts`](server/usecase/listing-copy.usecase.test.ts),
+`main.test.ts` and the window's `tests/window.rs`.
+
+**An older version's data moves at the first start, and each step can be the last one before a crash.** In its old
+folder, under its own lock, `vault.json` first becomes a mark that stops older versions and keeps the record it replaces, so
+that nobody can change a remote between two tries. Then everything goes into the database in one transaction and is read
+back, only after that the old files go, and at last the folder is renamed. A folder that cannot be renamed, such as one on
+another disk or with a file open on Windows, is used where it is. In the old place stays a `vault.json` of version 2: an older
+Find3r takes that for a damaged record and stops, instead of starting empty. Each start puts it back if it is missing, also over the
+record of an older version that started right after the rename, unless that one still runs or has remotes of its own by now. There is no way back other than to add the remotes again. Enforced by
+[`place.usecase.test.ts`](server/usecase/place.usecase.test.ts), [`vault.repository.test.ts`](server/repository/vault.repository.test.ts) and, with a compiled
+helper, [`helper.bun.test.ts`](cmd/helper.bun.test.ts).
 
 The lock is one the kernel drops when its process dies, taken through
 [SQLite](server/adapter/file.bun.adapter.ts), which must be able to write the file: on one it may only read, its
@@ -413,6 +491,37 @@ and takes nothing over from the folder above.
 On macOS `fsync` leaves data in the drive's cache, so [`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts)
 asks for `F_FULLFSYNC`. It costs about 3 ms per write. Windows syncs a folder only when it is opened for writing, which
 macOS refuses, and a share may refuse it altogether. So there a folder that cannot be synced is no failure.
+
+## Updates
+
+**Find3r tells of a new version and never installs one.** An app that replaces itself needs a signing identity on each
+system and a second program that survives the exchange. Until there are both, a link to the download page is honest.
+
+- **Nobody is asked before the user agreed.** `automatic` starts as `null`, neither yes nor no. The question appears once,
+  at the foot of the sidebar and only when there is a remote, because somebody who has not seen a file yet has no reason
+  to answer. A question in a dialog was rejected: it stands between the user and what they came for.
+- **The core asks, never the window or the page.** Otherwise a page would need a hole in its content policy, and each
+  open tab would ask for itself. The page and the window only remind the core each hour, for they may be open for weeks.
+  [`update.usecase.ts`](server/usecase/update.usecase.ts) knows when a day has passed, and counts failed looks too, so that an unreachable github.com is
+  not asked at each start.
+- **Two `HEAD` requests to github.com, and no API.** The first reads where `releases/latest` redirects to, the second
+  whether the package for this system is there, since a release is public minutes before its files are, and one may lack
+  Windows. The API allows 60 anonymous requests an hour for each address, which an office shares. Nothing but the
+  request itself is sent: [`link.bun.adapter.ts`](server/adapter/link.bun.adapter.ts) also turns off the trace headers that Effect's client would add.
+- **No answer's address is ever opened.** The link is `ReleaseUrl.LATEST`, written in our own code. A version is three
+  numbers with an optional preview, or it is no answer.
+- **Only who pressed the button hears that it failed.** A daily look that failed is written to the log.
+- The answer is in `update.json` and not in `find3r.db`: it is no secret, needs no key, and a damaged file only means
+  that the question is asked again. While the disk is full, the answer in memory counts.
+- `FIND3R_UPDATE_CHECK=false` is for operators whose servers may not reach the internet. It also hides the question.
+
+## A start that fails
+
+The window learns why its helper ended from the exit code alone ([`start.config.ts`](shared/config/start.config.ts)). There is a code only where the user can do
+something: 71 another Find3r is open, 72 the key is missing or another, 73 a newer version wrote the data. Everything else
+ends with 1 and offers Restart. A frame on stdout was rejected, because the protocol begins only once the helper is up,
+and text on stderr, because it is for a developer and may name paths. Real processes play each case in
+[`start.bun.test.ts`](cmd/start.bun.test.ts).
 
 ## HTTP
 
@@ -522,8 +631,7 @@ them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/f
 `bun run test:live` runs unchanged on macOS and Windows. What differs is in [`stage.bun.ts`](cmd/stage.bun.ts), and a
 test asks the privacy judge rather than mode bits. [`helper.bun.test.ts`](cmd/helper.bun.test.ts) compiles the desktop
 helper and downloads names with it that Windows cannot hold, because a compiled program loads its libraries differently.
-Only on GitHub's Windows machine it also lets the helper make its key in the Credential Manager: the helper knows no
-other item than the app's own, which opens real credentials on a person's computer. The shared suites take an expected
+It also gives the helper a home folder as version 0.3 left it. The shared suites take an expected
 error with `RefusalOf`, since `Effect.flip` reports a success as "Unknown error: undefined".
 
 Two checks are too slow or need an account, so a person runs them:
@@ -571,10 +679,12 @@ goes. In Blood today: `DeskRecall` and `DeskSave`.
   for its status under the id `edge:ready`, and keeps calls of its own back until the answer comes. The window never
   sees that answer.
 - A payload that Blood refuses goes to the backend, which words the refusal as the contract does.
-- If the backend dies, the service exits with 1, so the window tells the user as it does for the helper. If the window
+- If the backend dies, the service exits with the same code, so the window tells the user why, as it does for the helper. If the window
   goes, the service closes the backend's input and waits for its orderly end.
-- Data directory and Keychain item are Edge's own. An alpha compiler must not touch the credentials of the main line.
-  `FIND3R_KEYCHAIN_SERVICE` tells the helper which item to use.
+- The data directory, `~/.config/find3r-edge` with its own key, is Edge's own. An alpha compiler must not touch the
+  credentials of the main line. What builds before 0.6.0-edge.1 kept in the Keychain and in Application Support is left
+  alone and not moved, or Edge would need a second way into the Keychain.
+- The service sets `FIND3R_UPDATE_CHECK=false`. `releases/latest` is never an Edge build.
 - S3 stays out of Blood until its TLS is audited or the system's TLS is called instead. Real credentials pass there.
 - [`edge.bun.test.ts`](cmd/edge.bun.test.ts) asks the packaged service and the helper alone the same questions and wants
   the same answers and the same files. A moved call adds its questions there. The parity check, the tests of the window
@@ -676,8 +786,16 @@ only call them and the scripts in `deploy/`.
   that is blank or did not change is a warning. Only an app that ends by itself or a script that breaks fails the job. Dragging
   from Explorer, the system's file dialog and Snap are not in it, because other programs own them.
   [`column.rs`](app/desktop/gpui/tests/column.rs) and [`host.rs`](app/desktop/gpui/tests/host.rs) check our side.
-- `deploy/icon.ico` is tracked, because Windows has no tool that draws an SVG. [`icon.ts`](cmd/icon.ts) holds the digest of
-  the drawing it was made from, and a test compares them.
+- **[`deploy/icon.png`](deploy/icon.png) is the one picture for every icon.** The Mac app takes it as it is, because macOS
+  wants the margin and the shadow. Windows and browsers want neither, so `bun run icon` cuts the body out: from the first
+  to the last opaque row and column, without the shadow beside the round corners. The soft edge of the body has the shadow
+  mixed in, which shows as a dark line on a light background, so it takes its colour from the opaque pixels it touches and
+  keeps only how much of the body is there. Dropping that edge instead would leave steps in the 256 px picture.
+  `deploy/icon.ico` and `app/web/icon-*.png` are tracked, because only a Mac draws them, while the page is built in Docker.
+  `bun run icon` writes the digest of the source and of each file it drew into [`icon.ts`](cmd/icon.ts), and a test on any
+  machine compares them all, so neither a new source nor a changed file goes unnoticed. There is no
+  `apple-touch-icon`: iOS paints black what is transparent, so it needs a full square, which nobody has drawn. Enforced by
+  [`icon.test.ts`](cmd/icon.test.ts).
 - **One run of the Windows job tells everything.** Few of us have a Windows machine, so a job that stops at its first
   failure costs a round for each fault. In [`build.yml`](.github/workflows/build.yml) every check runs whatever failed before
   it, unless it needs what a failed step makes: `pack:windows` needs the build. No step is excused, so the job still fails.

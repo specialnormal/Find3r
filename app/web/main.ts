@@ -16,6 +16,7 @@ import { ObjectRepositoryLayer } from "@/client/repository/object.repository"
 import { PlaceRepositoryLayer } from "@/client/repository/place.repository"
 import { RemoteRepositoryLayer } from "@/client/repository/remote.repository"
 import { ConnectionRepositoryLayer, SessionRepositoryLayer } from "@/client/repository/session.repository"
+import { SettingRepositoryLayer } from "@/client/repository/setting.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "@/client/usecase/order.usecase"
@@ -47,6 +48,7 @@ export const Assemble = ({ content, look, place, socket }: Outside) => {
   const window = Layer.mergeAll(
     Query.layer(),
     RemoteRepositoryLayer,
+    SettingRepositoryLayer,
     ListingRepositoryLayer,
     JobRepositoryLayer,
     ObjectRepositoryLayer,

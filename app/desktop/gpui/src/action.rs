@@ -1,5 +1,5 @@
 //! Commands, their keys and the menu bar.
-use crate::{contract::Feature, host::Host};
+use crate::{contract::Feature, host::Host, state::setting::word};
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input;
 
@@ -45,6 +45,8 @@ command! {
     Info => Info,
     NewFolder => NewFolder,
     NewRemote => RemoteAdd,
+    Setting => Setting,
+    About => Setting,
     Upload => Upload,
     UploadFolder => UploadFolder,
     Download => Download,
@@ -96,6 +98,8 @@ pub const GESTURE: &[Feature] = &[
     Feature::JobDetail,
     Feature::RemoteEdit,
     Feature::RemoteRemove,
+    Feature::Update,
+    Feature::CacheClear,
 ];
 /// What this app cannot do. The shared list of features declares the same, with the reasons.
 pub const GAP: &[Feature] = &[
@@ -131,7 +135,7 @@ pub fn bind(host: Host, cx: &mut App) {
             "secondary-1" => IconView, "secondary-2" => ListView, "secondary-3" => ColumnView,
             "secondary-4" => GalleryView, "secondary-j" => ViewOption, "secondary-alt-s" => Sidebar,
             "secondary-f" => Find, "secondary-shift-n" => NewFolder, "secondary-i" => Info,
-            "secondary-u" => Upload, "secondary-alt-j" => JobPanel, "escape" => Leave,
+            "secondary-u" => Upload, "secondary-alt-j" => JobPanel, "secondary-," => Setting, "escape" => Leave,
         }
         CONTENT {
             "secondary-up" => Parent, "secondary-down" => Open, "secondary-o" => Open,
@@ -187,12 +191,17 @@ pub fn menu(host: Host) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("Delete…", Delete),
         MenuItem::separator(),
-        if mac {
-            MenuItem::action("Close Window", Close)
-        } else {
-            MenuItem::action("Exit", Quit)
-        },
     ]);
+    let setting = || MenuItem::action(word().open.as_str(), Setting);
+    if mac {
+        file.push(MenuItem::action("Close Window", Close));
+    } else {
+        file.extend([
+            setting(),
+            MenuItem::separator(),
+            MenuItem::action("Exit", Quit),
+        ]);
+    }
     let mut edit = vec![
         MenuItem::action("Copy", Copy),
         MenuItem::action("Paste", Paste),
@@ -208,6 +217,10 @@ pub fn menu(host: Host) -> Vec<Menu> {
         list.push(menu(
             "Find3r",
             vec![
+                MenuItem::action("About Find3r", About),
+                MenuItem::separator(),
+                setting(),
+                MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action("Quit Find3r", Quit),

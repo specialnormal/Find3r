@@ -25,7 +25,8 @@ export const Action = {
   VIEW_OPTION: "view-option",
   SELECT_ALL: "select-all",
   SEARCH: "search",
-  CLEAR: "clear"
+  CLEAR: "clear",
+  SETTING: "setting"
 } as const
 export type Action = ValueOf<typeof Action>
 
@@ -53,7 +54,8 @@ export const ActionFeature = {
   [Action.VIEW_OPTION]: Feature.VIEW_OPTION,
   [Action.SELECT_ALL]: Feature.SELECT_ALL,
   [Action.SEARCH]: Feature.FILTER,
-  [Action.CLEAR]: Feature.CLEAR
+  [Action.CLEAR]: Feature.CLEAR,
+  [Action.SETTING]: Feature.SETTING
 } as const satisfies Record<Action, Feature>
 
 /** Where a key moves the selection. The view decides what each direction means. */
@@ -106,7 +108,9 @@ export const OptionKey = {
   [Action.NEW_FOLDER]: [{ code: "KeyN" }, { code: "KeyN", shift: true }],
   [Action.BACK]: [{ code: "ArrowLeft" }, { code: "BracketLeft" }],
   [Action.FORWARD]: [{ code: "ArrowRight" }, { code: "BracketRight" }],
-  [Action.MOVE]: [{ code: "KeyM" }]
+  [Action.MOVE]: [{ code: "KeyM" }],
+  // Browsers open their own settings with Command.
+  [Action.SETTING]: [{ code: "Comma" }]
 } as const satisfies Partial<Record<Action, ReadonlyArray<Shortcut>>>
 
 /** Keys without a modifier. */
@@ -150,5 +154,6 @@ export const ActionHint = {
   [Action.VIEW_GALLERY]: "⌘4",
   [Action.VIEW_OPTION]: "⌘J",
   [Action.SELECT_ALL]: "⌘A",
-  [Action.SEARCH]: "⌘F"
+  [Action.SEARCH]: "⌘F",
+  [Action.SETTING]: "⌥,"
 } as const satisfies Partial<Record<Action, string>>

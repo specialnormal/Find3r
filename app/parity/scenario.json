@@ -3398,7 +3398,7 @@
         {
           "do": [
             {"_tag":"Fill","field":"name","text":"Lab"},
-            {"_tag":"Fill","field":"endpoint","text":"https://lab.test"},
+            {"_tag":"Fill","field":"region","text":"eu-west-1"},
             {"_tag":"Fill","field":"access-key","text":"sample-key"},
             {"_tag":"Fill","field":"secret-key","text":"sample-secret"},
             {"_tag":"Submit"}
@@ -3436,6 +3436,46 @@
         {"do":[{"_tag":"Press","command":"remote-remove","on":"Office"}],"see":{"dialog":"remote-remove","done":[]}},
         {"do":[{"_tag":"Agree"}],"see":{"dialog":null,"sidebar":{"remote":["Home NAS"],"bucket":["archive","photo"]},"done":[{"act":"remote-remove","item":["Office"],"target":null}]}}
       ]
+    },
+    {
+      "name": "opens Settings and closes them",
+      "feature": "setting",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [{"do":[{"_tag":"Press","command":"setting"}],"see":{"dialog":"setting"}},{"do":[{"_tag":"Key","key":"escape"}],"see":{"dialog":null}}]
+    },
+    {
+      "name": "asks for a newer version and remembers to do so each day",
+      "feature": "update",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {"do":[{"_tag":"Press","command":"setting"},{"_tag":"Press","command":"update-check"}],"see":{"dialog":"setting","done":[{"act":"update-check","item":[],"target":null}]}},
+        {"do":[{"_tag":"Press","command":"update-daily"}],"see":{"done":[{"act":"update-choose","item":[],"target":"on"}]}},
+        {"do":[{"_tag":"Press","command":"update-daily"}],"see":{"done":[{"act":"update-choose","item":[],"target":"off"}]}}
+      ]
+    },
+    {
+      "name": "clears the cache",
+      "feature": "cache-clear",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [{"do":[{"_tag":"Press","command":"setting"},{"_tag":"Press","command":"cache-clear"}],"see":{"dialog":"setting","done":[{"act":"cache-clear","item":[],"target":null}]}}]
     },
     {
       "name": "opens with the password",

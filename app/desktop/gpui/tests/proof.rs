@@ -10,6 +10,7 @@ use find3r_gpui::{
 };
 use gpui::TestAppContext;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 /// The call that shows where selected rows are.
 const CHECK: &str = "ListingCheck";
@@ -424,4 +425,89 @@ fn a_question_about_a_folder_names_the_folder_and_counts_what_is_in_it(cx: &mut 
     reload(&mut stage);
     stage.pick("box", "box");
     deletes(&mut stage, "box");
+}
+
+/// The bucket as it was seen earlier, before the provider was asked again.
+fn copied(cx: &mut TestAppContext) -> Stage {
+    let mut stage = Stage::open(cx);
+    stage.steer("Copy", json!("loading"));
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.go(Place::bucket(NAS, "photo"), cx)
+    });
+    stage.until("the copy", |finder| {
+        finder.pane().listing.current(0).is_some()
+    });
+    stage
+}
+
+#[gpui::test]
+fn the_rows_of_a_copy_are_shown_and_nothing_is_done_to_them_until_they_are_read_again(
+    cx: &mut TestAppContext,
+) {
+    let mut stage = copied(cx);
+    let (text, more) = stage.read(Finder::status);
+    assert!(
+        text.starts_with("12 items, as of ") && text.ends_with(", checking…"),
+        "{text}"
+    );
+    assert_eq!(more, None);
+    assert!(!stage.read(|finder| finder.takes(0)));
+    stage.pick("sun", "sunset.jpg");
+    refuses(&mut stage);
+    for _ in 0..30 {
+        stage.steer("Echo", Value::Null);
+        stage.cx.executor().advance_clock(Duration::from_secs(1));
+    }
+    assert!(stage.read(|finder| !finder.unsure()), "still being read");
+
+    let order = stage.read(|finder| finder.pane().listing.revision());
+    stage.steer("Copy", Value::Null);
+    stage.until("the proof", Finder::settled);
+    let now = stage.read(|finder| finder.pane().listing.revision());
+    assert_eq!(now, order, "the same rows");
+    assert_eq!(stage.read(Finder::status).0, "1 of 12 selected, 812 bytes");
+    deletes(&mut stage, "sunset.jpg");
+}
+
+#[gpui::test]
+fn a_folder_of_a_copy_opens_at_once(cx: &mut TestAppContext) {
+    let mut stage = copied(cx);
+    stage.pick("202", "2026");
+    stage.key("secondary-down");
+    stage.until("the folder", |finder| {
+        finder
+            .location()
+            .is_some_and(|location| location.prefix == "2026/")
+    });
+}
+
+#[gpui::test]
+fn a_copy_that_cannot_be_read_again_says_so_and_offers_another_try(cx: &mut TestAppContext) {
+    let mut stage = copied(cx);
+    stage.steer("Copy", json!("failed"));
+    stage.until("the end", |finder| {
+        phase(finder) == Some(ListingPhase::Failed)
+    });
+    let (text, more) = stage.read(Finder::status);
+    assert!(text.contains(", not updated."), "{text}");
+    assert_eq!(more, Some("Try Again"));
+    stage.pick("sun", "sunset.jpg");
+    refuses(&mut stage);
+}
+
+#[gpui::test]
+fn select_all_waits_for_the_rows_of_a_copy_and_only_then_may_be_late(cx: &mut TestAppContext) {
+    let mut stage = copied(cx);
+    stage.steer("Stall", json!("SelectionFreeze"));
+    stage.key("secondary-a");
+    for _ in 0..30 {
+        stage.steer("Echo", Value::Null);
+        stage.cx.executor().advance_clock(Duration::from_secs(1));
+    }
+    assert!(stage.read(|finder| !finder.settled() && !finder.unsure()));
+    stage.steer("Copy", Value::Null);
+    stage.until("the end of the tries", Finder::unsure);
+    stage.press("check-again");
+    stage.steer("Flush", Value::Null);
+    stage.until("everything", |finder| finder.selection.count() == 12);
 }

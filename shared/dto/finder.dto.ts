@@ -40,8 +40,9 @@ import {
 import { Count } from "./number.dto"
 import { Location, ObjectDetail, ObjectRef } from "./object.dto"
 import { Preview, PreviewFile, PreviewRequest } from "./preview.dto"
-import { BucketCatalog, Guard, Remote, RemoteCheck, RemoteDraft, RemoteId } from "./remote.dto"
-import { AppStatus } from "./status.dto"
+import { BucketCatalog, Guard, Remote, RemoteDraft, RemoteId } from "./remote.dto"
+import { AppStatus, CacheStat } from "./status.dto"
+import { Update } from "./update.dto"
 import { UploadId, UploadRequest, UploadTicket } from "./upload.dto"
 
 /** A call that needs a remote can fail in these ways. */
@@ -69,6 +70,20 @@ export const FinderRpc = RpcGroup.make(
   /** Version, key source and the warnings the UI must keep visible. Never fails, so it doubles as a ping. */
   Rpc.make("AppStatus", { success: AppStatus }),
 
+  /** What is known about newer versions. Asks nobody. */
+  Rpc.make("UpdateRecall", { success: Update }),
+  /**
+   * Asks github.com for a newer version, or does nothing when that is turned off. With `due` it asks only if the user
+   * agreed to a daily look and a day has passed. Never fails: `unknown` says that nobody could be asked.
+   */
+  Rpc.make("UpdateCheck", { payload: { due: Schema.Boolean }, success: Update }),
+  /** Remembers whether to look once a day. */
+  Rpc.make("UpdateChoose", { payload: { automatic: Schema.Boolean }, success: Update, error: StateError }),
+  /** How much is kept of folders and previews. */
+  Rpc.make("CacheStat", { success: CacheStat }),
+  /** Throws all of it away. The size is null when no new cache could be made. */
+  Rpc.make("CacheClear", { success: CacheStat }),
+
   /** Every stored remote, by name. A document that cannot be read appears as broken. Never returns a secret. */
   Rpc.make("RemoteList", { success: Schema.Array(Remote), error: StateError }),
   /**
@@ -80,10 +95,14 @@ export const FinderRpc = RpcGroup.make(
     success: Remote,
     error: Schema.Union([RemoteInvalid, StateError])
   }),
-  /** Tries a draft without saving it. Read-only: it never writes to the provider or to disk. */
-  Rpc.make("RemoteTest", {
+  /**
+   * Checks with the provider that this draft can be used, and only then saves it like `RemoteSave`. Asks for the bucket
+   * list, or for one object of the first named bucket. Reads only. A failure saves nothing, and `bucket` means that the
+   * names are missing or wrong. A draft with the same address, credential and buckets as before is not checked.
+   */
+  Rpc.make("RemoteConnect", {
     payload: RemoteDraft,
-    success: RemoteCheck,
+    success: Remote,
     error: Schema.Union([RemoteInvalid, ProviderError, StateError])
   }),
   /** Deletes the remote and its sealed credential. Objects are untouched. Refused while a job uses it. */
@@ -98,6 +117,16 @@ export const FinderRpc = RpcGroup.make(
   Rpc.make("RemoteProbe", {
     payload: { remoteId: RemoteId, bucket: BucketName },
     success: Guard,
+    error: Schema.Union(RemoteFailure)
+  }),
+
+  /**
+   * The provider's list as it was seen last, to show while `BucketList` is on its way. Null when there is none. Nobody
+   * asks the provider, and it never fails for want of a copy.
+   */
+  Rpc.make("BucketRecall", {
+    payload: { remoteId: RemoteId },
+    success: Schema.NullOr(BucketCatalog),
     error: Schema.Union(RemoteFailure)
   }),
 
@@ -196,7 +225,8 @@ export const FinderRpc = RpcGroup.make(
       range: Schema.NullOr(Schema.Struct({ start: Count, end: Count }))
     },
     success: Manifest,
-    error: Schema.Union([ListingExpired, RevisionStale])
+    /** On rows that are a copy it waits until they are read again, and fails as that does. */
+    error: Schema.Union([ListingExpired, RevisionStale, ProviderError])
   }),
   /** Lets go of a manifest. Safe to repeat. A planned job keeps its own copy. */
   Rpc.make("SelectionRelease", { payload: { manifestId: ManifestId } }),

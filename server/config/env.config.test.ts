@@ -13,7 +13,6 @@ it.effect("defaults to loopback, 8080 and the zone of this machine", () =>
     const env = yield* read({})
     expect(env).toMatchObject({
       host: "127.0.0.1",
-      keychainService: "homelab.find3r",
       port: 8080,
       timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone
     })
@@ -26,13 +25,11 @@ it.effect("reads each entry and hides secrets", () =>
     const env = yield* read({
       FIND3R_PORT: "9000",
       FIND3R_ORIGIN: "https://files.test",
-      FIND3R_KEYCHAIN_SERVICE: "homelab.find3r.edge",
       FIND3R_PASSWORD: "open-sesame",
       LOCALAPPDATA: String.raw`C:\Local`,
       TZ: "Asia/Bangkok"
     })
     expect(env.localData).toEqual(Option.some(String.raw`C:\Local`))
-    expect(env.keychainService).toBe("homelab.find3r.edge")
     expect(env).toMatchObject({ port: 9000, origin: Option.some("https://files.test"), timeZone: "Asia/Bangkok" })
     expect(JSON.stringify(env)).not.toContain("open-sesame")
   })

@@ -7,6 +7,7 @@ import { S3, S3Layer } from "@/server/adapter/s3.adapter"
 import { MetadataForm, S3Memory, S3MemoryLayer } from "@/server/adapter/s3.memory.adapter"
 import { WireMemoryLayer } from "@/server/adapter/wire.memory.adapter"
 import type { Connection } from "@/server/entity/connection.entity"
+import { CacheMemoryRepositoryLayer } from "@/server/repository/cache.memory.repository"
 import { JobMemoryLayer } from "@/server/repository/job.memory.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathAbsentLayer } from "@/server/repository/path.repository"
@@ -47,6 +48,7 @@ const world = JobUsecaseLayer.pipe(
   Layer.provideMerge(ListingUsecaseLayer),
   Layer.provideMerge(
     Layer.mergeAll(
+      CacheMemoryRepositoryLayer,
       RemoteMemoryFrom({
         remote: form.map(([{ addressing, endpoint, provider, region, remoteId: id }]) => ({
           setting: { id, name: id, provider, endpoint, region, addressing, bucket: [] },

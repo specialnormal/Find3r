@@ -48,6 +48,17 @@ it("counts what is here and says when it is not everything", () => {
   expect(StatusText(holding(ListingPhase.COMPLETE, 3, 40, "a"), NoChoice)).toBe("3 of 40 items")
 })
 
+it("says how old a copy is and whether it is being checked, and never calls it partial", () => {
+  const copy = (phase: ListingPhase) => {
+    const { listing, ...rest } = holding(phase, 1_200)
+    const seen = { epoch: 0, label: "24 Dec 2026, 14:02" }
+    return { ...rest, listing: listing && { ...listing, seen } }
+  }
+  expect(StatusText(copy(ListingPhase.LOADING), NoChoice)).toBe("1,200 items, as of 24 Dec 2026, 14:02, checking…")
+  expect(StatusText(copy(ListingPhase.FAILED), NoChoice)).toBe("1,200 items, as of 24 Dec 2026, 14:02, not updated")
+  expect(PartialOf(copy(ListingPhase.FAILED))).toMatchObject({ partial: false, retry: true })
+})
+
 it("describes the selection by count and known size", () => {
   const full = holding(ListingPhase.COMPLETE, 9)
   expect(StatusText(full, PickRow(FolderRow("a/"), 0))).toBe("1 of 9 selected")

@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest"
 import { Cause, Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 
+import { CacheUsecase } from "@/server/usecase/cache.usecase"
 import { DeskUsecase } from "@/server/usecase/desk.usecase"
 import { JobUsecase } from "@/server/usecase/job.usecase"
 import { ListingUsecase } from "@/server/usecase/listing.usecase"
@@ -10,6 +11,7 @@ import { PreviewUsecase } from "@/server/usecase/preview.usecase"
 import { RemoteUsecase } from "@/server/usecase/remote.usecase"
 import { StatusUsecase } from "@/server/usecase/status.usecase"
 import { TransferUsecase } from "@/server/usecase/transfer.usecase"
+import { UpdateUsecase } from "@/server/usecase/update.usecase"
 import { LookDefault } from "@/shared/config/look.config"
 import { HelperRpc } from "@/shared/dto/finder.dto"
 import { JobId, JobRequest, PathRequest } from "@/shared/dto/job.dto"
@@ -50,6 +52,8 @@ const resolution = {
 // A mock with no methods dies naming the method that was reached, so a call wired to a lookalike shows up.
 const usecase = Layer.mergeAll(
   Layer.mock(StatusUsecase, {}),
+  Layer.mock(UpdateUsecase, {}),
+  Layer.mock(CacheUsecase, {}),
   Layer.mock(RemoteUsecase, {}),
   Layer.mock(ListingUsecase, {}),
   Layer.mock(ObjectUsecase, {}),
@@ -74,11 +78,17 @@ it.effect("forwards every call to its own usecase method", () =>
     const client = yield* RpcTest.makeClient(HelperRpc, { disableFatalDefects: true })
     const call = {
       AppStatus: [client.AppStatus(), "Status.get"],
+      UpdateRecall: [client.UpdateRecall(), "Update.recall"],
+      UpdateCheck: [client.UpdateCheck({ due: false }), "Update.check"],
+      UpdateChoose: [client.UpdateChoose({ automatic: true }), "Update.choose"],
+      CacheStat: [client.CacheStat(), "Cache.stat"],
+      CacheClear: [client.CacheClear(), "Cache.clear"],
       RemoteList: [client.RemoteList(), "Remote.list"],
       RemoteSave: [client.RemoteSave({ setting }), "Remote.save"],
-      RemoteTest: [client.RemoteTest({ setting }), "Remote.test"],
+      RemoteConnect: [client.RemoteConnect({ setting }), "Remote.connect"],
       RemoteRemove: [client.RemoteRemove({ remoteId }), "Remote.remove"],
       RemoteProbe: [client.RemoteProbe({ remoteId, bucket }), "Remote.probe"],
+      BucketRecall: [client.BucketRecall({ remoteId }), "Remote.recall"],
       BucketList: [client.BucketList({ remoteId }), "Remote.bucket"],
       ListingOpen: [
         client.ListingOpen({ target: ListingTarget.cases.Folder.make({ location }), arrangement }),

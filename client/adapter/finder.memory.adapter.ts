@@ -9,6 +9,7 @@ import { DefaultOrder } from "@/shared/config/look.config"
 import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, GuardState, Provider, RemoteState } from "@/shared/config/remote.config"
 import { ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
+import { UpdateState } from "@/shared/config/update.config"
 import {
   JobNotFound,
   JobRejected,
@@ -36,7 +37,8 @@ import {
 import { ObjectDetail, type Location, type Row, type Selection } from "@/shared/dto/object.dto"
 import type { Preview } from "@/shared/dto/preview.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
-import { RemoteId, type Remote } from "@/shared/dto/remote.dto"
+import { RemoteId, type Remote, type RemoteDraft } from "@/shared/dto/remote.dto"
+import type { Update } from "@/shared/dto/update.dto"
 import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { FinderClient } from "./finder.adapter"
@@ -130,6 +132,10 @@ export interface FinderMemoryInterface {
   readonly plantJob: (job: Job) => Effect.Effect<void>
   /** From now on answers what was recorded: remotes, buckets, every order and group, previews and job details. */
   readonly follow: (recorded: Recorded) => Effect.Effect<void>
+  /** What the server answers about newer versions once it has asked. */
+  readonly release: (update: Update) => Effect.Effect<void>
+  /** How much the server keeps of folders and previews. Null when it has no cache. */
+  readonly keep: (size: number | null) => Effect.Effect<void>
   /** The provider sends the rest of every recorded listing that still loads. */
   readonly arrive: Effect.Effect<void>
 }
@@ -269,6 +275,10 @@ const makeHandler = Effect.gen(function* () {
   let object = sample
   let broken = false
   let serial = 0
+  // The user has already said no, so that nothing asks in the pictures of everything else.
+  let update: Update = { enabled: true, automatic: false, state: null, latest: null, checked: null }
+  let latest: Update = { ...update, state: UpdateState.NEWEST, checked: moment }
+  let kept: number | null = 48_000_000
 
   const setting = {
     id: SampleRemoteId,
@@ -381,6 +391,15 @@ const makeHandler = Effect.gen(function* () {
   const move = (jobId: JobId, state: JobState, action: ReadonlyArray<JobAction>) =>
     Effect.flatMap(findJob(jobId), (found) => put({ ...found, state, action }))
 
+  const store = ({ credential, setting }: RemoteDraft) =>
+    Effect.sync(() => {
+      const old = remote.get(setting.id)
+      const hasSecret = credential !== undefined || (old?.state === RemoteState.READY && old.hasSecret)
+      const saved: Remote = { state: RemoteState.READY, id: setting.id, setting, hasSecret, warning: [] }
+      remote.set(setting.id, saved)
+      return saved
+    })
+
   const handler = FinderRpc.of({
     AppStatus: () =>
       Effect.as(note("AppStatus"), {
@@ -390,17 +409,26 @@ const makeHandler = Effect.gen(function* () {
         warning: [AppWarning.KEY_BESIDE_DATA],
         timeZone: "UTC"
       }),
-    RemoteList: () => Effect.map(note("RemoteList"), () => Array.from(remote.values())),
-    RemoteSave: ({ credential, setting: next }) =>
-      Effect.map(note("RemoteSave"), () => {
-        const old = remote.get(next.id)
-        const hasSecret = credential !== undefined || (old?.state === RemoteState.READY && old.hasSecret)
-        const saved: Remote = { state: RemoteState.READY, id: next.id, setting: next, hasSecret, warning: [] }
-        remote.set(next.id, saved)
-        return saved
+    UpdateRecall: () => Effect.map(note("UpdateRecall"), () => update),
+    UpdateCheck: () =>
+      Effect.map(note("UpdateCheck"), () => {
+        update = { ...latest, automatic: update.automatic }
+        return update
       }),
-    RemoteTest: () =>
-      Effect.andThen(note("RemoteTest"), Effect.as(down, { bucketCount: 1, region: null, warning: [] })),
+    UpdateChoose: ({ automatic }) =>
+      Effect.map(note("UpdateChoose"), () => {
+        update = { ...update, automatic }
+        return update
+      }),
+    CacheStat: () => Effect.map(note("CacheStat"), () => ({ size: kept })),
+    CacheClear: () =>
+      Effect.map(note("CacheClear"), () => {
+        if (kept !== null) kept = 0
+        return { size: kept }
+      }),
+    RemoteList: () => Effect.map(note("RemoteList"), () => Array.from(remote.values())),
+    RemoteSave: (draft) => Effect.andThen(note("RemoteSave"), store(draft)),
+    RemoteConnect: (draft) => Effect.andThen(note("RemoteConnect"), Effect.andThen(down, store(draft))),
     RemoteRemove: ({ remoteId }) =>
       Effect.andThen(
         note("RemoteRemove"),
@@ -415,6 +443,7 @@ const makeHandler = Effect.gen(function* () {
           deleteIfMatch: GuardState.UNSUPPORTED
         })
       ),
+    BucketRecall: ({ remoteId }) => Effect.as(Effect.andThen(note("BucketRecall"), known(remoteId)), null),
     BucketList: ({ remoteId }) =>
       Effect.andThen(
         note("BucketList"),
@@ -733,6 +762,15 @@ const makeHandler = Effect.gen(function* () {
       broken = true
     }),
     plantJob: (next) => Effect.asVoid(put(next)),
+    release: (next) =>
+      Effect.sync(() => {
+        latest = next
+        update = { ...next, state: null, latest: null, checked: null }
+      }),
+    keep: (size) =>
+      Effect.sync(() => {
+        kept = size
+      }),
     follow: (recorded) =>
       Effect.sync(() => {
         remote.clear()

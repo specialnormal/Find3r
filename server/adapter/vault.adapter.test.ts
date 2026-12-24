@@ -1,12 +1,12 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
-import { Aead, Digest, SecureRandom } from "effect/crypto"
+import { Aead, Digest, Kdf, Mac, SecureRandom } from "effect/crypto"
 
 import { Vault, VaultLayer, VaultReason } from "./vault.adapter"
 import { VaultSuite } from "./vault.suite.adapter"
 
 const crypto = Layer.provideMerge(
-  Layer.mergeAll(Aead.layerWebCrypto, Digest.layerWebCrypto),
+  Layer.mergeAll(Aead.layerWebCrypto, Digest.layerWebCrypto, Kdf.layerWebCrypto, Mac.layerWebCrypto),
   SecureRandom.layerWebCrypto
 )
 const layer = Layer.provide(VaultLayer, crypto)

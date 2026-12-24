@@ -4,16 +4,21 @@ import { UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Menu } from "effect/ui/kit"
 
+import { Action } from "@/client/config/keyboard.config"
+import { HintOf } from "@/client/usecase/action.usecase"
 import { FailureText } from "@/client/usecase/failure.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { BucketListLogic, BucketListMessage, WarningOf } from "@/client/usecase/remote.usecase"
 import { Session, SessionMessage } from "@/client/usecase/session.usecase"
 import { ActivePlace, FinderMessage } from "@/client/usecase/state.usecase"
-import { RemoteState } from "@/shared/config/remote.config"
+import { ProviderReason } from "@/shared/config/error.config"
+import { RemoteState, RemoteText } from "@/shared/config/remote.config"
+import { SettingText } from "@/shared/config/setting.config"
 import { FolderPrefix } from "@/shared/dto/key.dto"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
 import { LetGo, TakenBy } from "./row.controller"
+import { UpdateOffer } from "./setting.controller"
 
 const Local = UiSchema.TaggedEnum({
   ToggledMenu: { open: Schema.Boolean },
@@ -42,7 +47,7 @@ const RemoteGroup = Html.component(BucketListLogic, {
   },
   view: (h, { menu, open, over }) => {
     const { carry, place, remote } = h.props
-    const { bucket } = h.queries
+    const { bucket, copy } = h.queries
     const broken = remote.state === RemoteState.BROKEN
     const name = broken ? "Unreadable remote" : remote.setting.name
     const items = [
@@ -98,11 +103,28 @@ const RemoteGroup = Html.component(BucketListLogic, {
 
     if (!open) return h.li.children(header)
     if (broken) return h.li.children(header, h.p.class("side-note").children(remote.detail))
-    const list = AsyncResult.isSuccess(bucket) ? bucket.value.bucket : undefined
+    const seen = AsyncResult.isSuccess(copy) ? copy.value?.bucket : undefined
+    // Without an answer from the provider, what it said the last time is better than nothing.
+    const list = AsyncResult.isSuccess(bucket) ? bucket.value.bucket : seen
     const failure = AsyncResult.isFailure(bucket) ? AsyncResult.error(bucket) : undefined
+    // Common with a key for certain buckets, and the user can do something about it.
+    const denied =
+      failure?._tag === "Some" &&
+      failure.value._tag === "ProviderError" &&
+      failure.value.reason === ProviderReason.ACCESS_DENIED
     return h.li.children(
       header,
-      failure?._tag === "Some" && h.p.class("side-note").attrs({ role: "alert" }).children(FailureText(failure.value)),
+      failure?._tag === "Some" &&
+        h.p
+          .class("side-note")
+          .attrs({ role: "alert" })
+          .children(denied ? RemoteText.LIST_DENIED : FailureText(failure.value)),
+      denied &&
+        h.button
+          .class("link", "side-act")
+          .attrs({ type: "button" })
+          .on("click", FinderMessage.AskedRemote({ remote }))
+          .children(RemoteText.NAME_BUCKET),
       !list && !failure && h.p.class("side-note").children("Loading buckets…"),
       list?.length === 0 && h.p.class("side-note").children("No buckets"),
       list &&
@@ -154,24 +176,29 @@ export const Sidebar = Html.component({
         ),
         remoteProblem !== null && h.p.class("side-note").attrs({ role: "alert" }).children(remoteProblem),
         remote === null && remoteProblem === null && h.p.class("side-note").children("Loading…"),
-        h.ul
-          .class("remote-list")
-          .children(
-            (remote ?? []).map((one) =>
-              RemoteGroup(h, { key: one.id, props: { remote: one, place, carry: finder.carry } })
-            )
-          ),
-        session.passwordRequired &&
-          h.div
-            .class("side-foot")
-            .children(
-              h.button
-                .class("bucket")
-                .attrs({ type: "button" })
-                .disabled(session.busy)
-                .on("click", SessionMessage.RequestedLogout())
-                .children(GlyphIcon(h, Glyph.LOGOUT), "Sign Out")
-            )
+        h.ul.class("remote-list").children(
+          (remote ?? []).map((one) =>
+            RemoteGroup(h, {
+              key: one.id,
+              props: { remote: one, edition: finder.edition[one.id] ?? 0, place, carry: finder.carry }
+            })
+          )
+        ),
+        h.div.class("side-foot").children(
+          UpdateOffer(h, { key: "offer" }),
+          h.button
+            .class("bucket")
+            .attrs({ type: "button", title: `${SettingText.TITLE} (${HintOf(Action.SETTING)})` })
+            .on("click", FinderMessage.Acted({ action: Action.SETTING }))
+            .children(GlyphIcon(h, Glyph.SETTING), SettingText.TITLE),
+          session.passwordRequired &&
+            h.button
+              .class("bucket")
+              .attrs({ type: "button" })
+              .disabled(session.busy)
+              .on("click", SessionMessage.RequestedLogout())
+              .children(GlyphIcon(h, Glyph.LOGOUT), "Sign Out")
+        )
       )
   }
 })

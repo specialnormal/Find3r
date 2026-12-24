@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { DateTime, Effect, Layer, Option, Redacted, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Stream } from "effect"
 
 import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
 import { JobKind, JobPhase, JobState } from "@/shared/config/job.config"
@@ -12,6 +12,12 @@ import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { S3Memory } from "../adapter/s3.memory.adapter"
 import { JournalEntry } from "../entity/job.entity"
+import {
+  CacheMemoryRepositoryFrom,
+  CacheMemoryRepositoryLayer,
+  MakeCacheKept
+} from "../repository/cache.memory.repository"
+import { CacheRepository } from "../repository/cache.repository"
 import { JobMemory, JobMemoryLayer } from "../repository/job.memory.repository"
 import { JobRepository } from "../repository/job.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
@@ -36,6 +42,7 @@ const credential = { accessKeyId: Redacted.make("access"), secretAccessKey: Reda
 const layer = RemoteUsecaseLayer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
+      CacheMemoryRepositoryLayer,
       RemoteMemoryFrom({ broken: [broken] }),
       ObjectMemoryLayer,
       JobMemoryLayer,
@@ -74,6 +81,88 @@ it.effect("saves, lists and removes without ever returning a secret", () =>
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("keeps no copy for a remote that is gone or has another credential", () =>
+  Effect.gen(function* () {
+    const kept = MakeCacheKept()
+    const copy = { seen: 0, read: 0, complete: true, row: [] }
+    const gone = {
+      remoteId: RemoteId.make("3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"),
+      endpoint: "https://a.test",
+      scope: "a"
+    }
+    const own = { ...gone, remoteId: id }
+    const cache = CacheMemoryRepositoryFrom(kept)
+    const keep = (owner: typeof own) =>
+      Effect.flatMap(CacheRepository, ({ listing }) => listing.save(owner, ["photo", ""], copy)).pipe(
+        Effect.provide(cache)
+      )
+    yield* Effect.gen(function* () {
+      const remote = yield* RemoteUsecase
+      // Swept at the start already, since a crash may have left it.
+      expect(kept.listing.size).toBe(0)
+      yield* remote.save({ setting, credential })
+      yield* keep(own)
+      yield* remote.save({ setting: { ...setting, name: "Home" } })
+      expect(kept.listing.size).toBe(1)
+      yield* remote.save({ setting, credential })
+      expect(kept.listing.size).toBe(0)
+      yield* keep(own)
+      yield* remote.remove({ remoteId: id })
+      expect(kept.listing.size).toBe(0)
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(RemoteUsecaseLayer).pipe(
+          Layer.provide(Layer.effectDiscard(keep(gone)).pipe(Layer.provideMerge(cache))),
+          Layer.provideMerge(layer)
+        )
+      )
+    )
+  })
+)
+
+it.effect("remembers the buckets it listed, for as long as the credential and the address stay", () =>
+  Effect.gen(function* () {
+    const remote = yield* RemoteUsecase
+    yield* Effect.flatMap(S3Memory, (s3) => s3.seed(setting.endpoint, photo, []))
+    yield* remote.save({ setting, credential })
+    expect(yield* remote.recall({ remoteId: id })).toBeNull()
+    const list = yield* remote.bucket({ remoteId: id })
+    expect(list.bucket).toMatchObject([{ name: photo }])
+    expect(yield* remote.recall({ remoteId: id })).toEqual(list)
+    yield* remote.save({ setting: { ...setting, bucket: [photo] } })
+    expect(yield* remote.recall({ remoteId: id })).toBeNull()
+    yield* remote.save({ setting })
+    expect(yield* remote.recall({ remoteId: id })).toEqual(list)
+    yield* remote.save({ setting, credential })
+    expect(yield* remote.recall({ remoteId: id })).toBeNull()
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("answers with the buckets of the setting that a remote has by then", () =>
+  Effect.gen(function* () {
+    const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
+    const endpoint = "https://another.test"
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* s3.seed(endpoint, BucketName.make("another"), [])
+    yield* remote.save({ setting, credential })
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* s3.before("listBucket", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)))
+    const asking = yield* Effect.forkChild(remote.bucket({ remoteId: id }))
+    yield* Deferred.await(arrived)
+    yield* remote.save({ setting: { ...setting, endpoint }, credential })
+    yield* Deferred.succeed(hold, undefined)
+    expect((yield* Fiber.join(asking)).bucket).toMatchObject([{ name: "another" }])
+    // Pinning a bucket changes neither address nor credential.
+    const [again, go] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* s3.before("listBucket", Effect.andThen(Deferred.succeed(again, undefined), Deferred.await(go)))
+    const pinning = yield* Effect.forkChild(remote.bucket({ remoteId: id }))
+    yield* Deferred.await(again)
+    yield* remote.save({ setting: { ...setting, endpoint, bucket: [photo] } })
+    yield* Deferred.succeed(go, undefined)
+    expect(yield* Fiber.join(pinning)).toMatchObject({ bucket: [{ name: photo }], pinned: true })
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("warns about plain HTTP only off this machine", () =>
   Effect.gen(function* () {
     const remote = yield* RemoteUsecase
@@ -108,44 +197,86 @@ it.effect("asks for the secret again when the address changes, and for a new rem
       { addressing: Addressing.VIRTUAL_HOST }
     ]) {
       expect(yield* refusal(change, null)).toBe(RemoteReason.SECRET_REQUIRED)
-      const test = remote.test({ setting: { ...setting, ...change } })
-      expect(yield* Effect.flip(test)).toMatchObject({ reason: RemoteReason.SECRET_REQUIRED })
+      const connect = remote.connect({ setting: { ...setting, ...change } })
+      expect(yield* Effect.flip(connect)).toMatchObject({ reason: RemoteReason.SECRET_REQUIRED })
     }
     const renamed = yield* remote.save({ setting: { ...setting, name: "Attic", bucket: [photo] } })
     expect(renamed).toMatchObject({ setting: { name: "Attic" }, hasSecret: true })
   }).pipe(Effect.provide(layer))
 )
 
-it.effect("tests a draft without saving it, with the stored secret when none is typed", () =>
+it.effect("connects with the key it was given, and only then saves", () =>
   Effect.gen(function* () {
     const [remote, store, s3] = [yield* RemoteUsecase, yield* RemoteRepository, yield* S3Memory]
     yield* s3.seed(setting.endpoint, photo, [])
-    yield* s3.configure(setting.endpoint, { region: "eu-west-1" })
-    const check = { bucketCount: 1, region: "eu-west-1", warning: [RemoteWarning.PLAIN_HTTP] }
-    expect(yield* remote.test({ setting, credential })).toEqual(check)
+    yield* s3.fail({ after: 0, reason: ProviderReason.INVALID_CREDENTIAL })
+    expect(yield* Effect.flip(remote.connect({ setting, credential }))).toMatchObject({
+      reason: ProviderReason.INVALID_CREDENTIAL
+    })
     expect((yield* Effect.flip(store.find(id)))._tag).toBe("RemoteNotFound")
-    yield* saved
-    expect(yield* remote.test({ setting: { ...setting, name: "Draft" } })).toEqual(check)
-    expect(yield* store.find(id)).toMatchObject({ setting: { name: "NAS" } })
-    const operation = (yield* s3.call).map((call) => call.operation)
-    expect(new Set(operation)).toEqual(new Set(["listBucket", "headBucket"]))
+    yield* s3.heal
+    expect(yield* remote.connect({ setting, credential })).toMatchObject({ setting, hasSecret: true })
+    expect((yield* s3.call).map(({ operation }) => operation)).toEqual(["listBucket", "listBucket"])
   }).pipe(Effect.provide(layer))
 )
 
-it.effect("explains a key that may not list buckets and reports real failures", () =>
+it.effect("asks for the names of buckets that a key may not list, and tries the first of them", () =>
+  Effect.gen(function* () {
+    const [remote, store, s3] = [yield* RemoteUsecase, yield* RemoteRepository, yield* S3Memory]
+    const connect = (...bucket: ReadonlyArray<string>) =>
+      remote.connect({ setting: { ...setting, bucket: bucket.map((name) => BucketName.make(name)) }, credential })
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* s3.configure(setting.endpoint, { denied: ["listBucket", "headBucket"] })
+    const unnamed = yield* Effect.flip(connect())
+    expect(unnamed).toMatchObject({ _tag: "RemoteInvalid", reason: RemoteReason.BUCKET })
+    expect(yield* Effect.flip(connect("absent", "photo"))).toMatchObject({
+      reason: RemoteReason.BUCKET,
+      detail: "There is no bucket named “absent”."
+    })
+    expect((yield* Effect.flip(store.find(id)))._tag).toBe("RemoteNotFound")
+    expect(yield* connect("photo")).toMatchObject({ setting: { bucket: ["photo"] } })
+    yield* s3.configure(setting.endpoint, { denied: ["listObject"] })
+    expect(yield* Effect.flip(connect("photo"))).toMatchObject({
+      reason: RemoteReason.BUCKET,
+      detail: expect.stringContaining("may not list the files in “photo”")
+    })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("renames without a network, but tries what else has changed", () =>
   Effect.gen(function* () {
     const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
     yield* s3.seed(setting.endpoint, photo, [])
-    yield* s3.fail({ after: 0, operation: ["listBucket"], reason: ProviderReason.ACCESS_DENIED })
-    const denied = { bucketCount: null, warning: [RemoteWarning.PLAIN_HTTP, RemoteWarning.BUCKET_LIST_DENIED] }
-    expect(yield* remote.test({ setting, credential })).toMatchObject(denied)
-    expect(yield* remote.test({ setting: { ...setting, bucket: [photo] }, credential })).toMatchObject(denied)
-    const absent = remote.test({ setting: { ...setting, bucket: [BucketName.make("absent")] }, credential })
-    expect(yield* Effect.flip(absent)).toMatchObject({ reason: ProviderReason.NO_SUCH_BUCKET })
-    yield* s3.fail({ after: 0, reason: ProviderReason.INVALID_CREDENTIAL })
-    expect(yield* Effect.flip(remote.test({ setting, credential }))).toMatchObject({
-      reason: ProviderReason.INVALID_CREDENTIAL
+    yield* saved
+    yield* s3.fail({ after: 0, reason: ProviderReason.UNREACHABLE })
+    expect(yield* remote.connect({ setting: { ...setting, name: "Attic" } })).toMatchObject({
+      setting: { name: "Attic" }
     })
+    expect(yield* s3.call).toEqual([])
+    expect(yield* Effect.flip(remote.connect({ setting: { ...setting, bucket: [photo] } }))).toMatchObject({
+      reason: ProviderReason.UNREACHABLE
+    })
+    expect(yield* Effect.flip(remote.connect({ setting, credential }))).toMatchObject({
+      reason: ProviderReason.UNREACHABLE
+    })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("tries a key again that another window saved meanwhile", () =>
+  Effect.gen(function* () {
+    const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* saved
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* s3.before("listObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)))
+    const connect = yield* Effect.forkChild(remote.connect({ setting: { ...setting, bucket: [photo] } }))
+    yield* Deferred.await(arrived)
+    yield* remote.save({ setting, credential: { ...credential, secretAccessKey: Redacted.make("another") } })
+    // The first question has passed by now, and the second is about the new key.
+    yield* s3.fail({ after: 1, reason: ProviderReason.INVALID_CREDENTIAL })
+    yield* Deferred.succeed(hold, undefined)
+    expect(yield* Effect.flip(Fiber.join(connect))).toMatchObject({ reason: ProviderReason.INVALID_CREDENTIAL })
+    expect((yield* remote.list(undefined))[0]).toMatchObject({ setting: { bucket: [] } })
   }).pipe(Effect.provide(layer))
 )
 
@@ -159,6 +290,7 @@ it.effect("lists buckets by name, because some providers shuffle them", () =>
       RemoteUsecaseLayer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            CacheMemoryRepositoryLayer,
             RemoteMemoryFrom({}),
             Layer.mock(ObjectRepository, {
               locate: () => "",

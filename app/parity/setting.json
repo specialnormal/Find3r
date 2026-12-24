@@ -1,0 +1,47 @@
+{
+  "text": {
+    "TITLE": "Settings",
+    "OPEN": "Settings…",
+    "VERSION": "Version {version}",
+    "DONE": "Done",
+    "UPDATE": "Updates",
+    "DAILY": "Look for new versions once a day",
+    "ASK": "Look for new versions once a day?",
+    "YES": "Look for Updates",
+    "NO": "No Thanks",
+    "CHECK": "Check Now",
+    "CHECKING": "Checking…",
+    "AVAILABLE": "Find3r {version} is available.",
+    "DOWNLOAD": "Open Download Page",
+    "UNKNOWN": "Find3r could not ask github.com. Try again later.",
+    "CACHE": "Cache",
+    "USED": "{size} used",
+    "CLEAR": "Clear Cache",
+    "CLEARING": "Clearing…",
+    "CLEARED": "Cleared.",
+    "UNUSED": "The cache is not in use. Restart Find3r to use it again."
+  },
+  "place": {
+    "PRIVACY": {
+      "web": "Find3r asks github.com, which sees this server’s IP address but nothing about you or your files.",
+      "desktop": "Find3r asks github.com, which sees this computer’s IP address but nothing about you or your files."
+    },
+    "NEWEST": {"web":"You have the newest version for this server.","desktop":"You have the newest version for this computer."},
+    "OFF": {"web":"Update checks are turned off for this server.","desktop":"Update checks are turned off for this computer."},
+    "KEPT": {
+      "web": "Folders and previews you looked at are kept on the computer that runs Find3r, encrypted, so that they open at once.",
+      "desktop": "Folders and previews you looked at are kept on this computer, encrypted, so that they open at once."
+    }
+  },
+  "release": "https://github.com/specialnormal/Find3r/releases/latest",
+  "start": {
+    "code": {"LOCKED":71,"KEY":72,"NEWER":73},
+    "text": {
+      "LOCKED": "Find3r is already open. Use that window, or close it and try again.",
+      "KEY": "The key to your saved remotes is missing or does not fit. Put Find3r’s data folder back from a backup and try again. Your files in the cloud are not affected.",
+      "NEWER": "A newer version of Find3r has used this data. Open that version instead.",
+      "ABSENT_MAC": "Find3r is not complete. Unpack the download again and move Find3r to Applications.",
+      "ABSENT_WINDOWS": "Find3r is not complete. Choose Extract All on the zip you downloaded, and open Find3r.exe in the new folder."
+    }
+  }
+}

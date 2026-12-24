@@ -23,7 +23,8 @@ import {
 import { Location, Row, type ObjectRef, type Location as Place } from "@/shared/dto/object.dto"
 import { QuestionId, ReplaceQuestion } from "@/shared/dto/question.dto"
 import { Remote, RemoteId } from "@/shared/dto/remote.dto"
-import { AppStatus } from "@/shared/dto/status.dto"
+import { AppStatus, CacheStat } from "@/shared/dto/status.dto"
+import { Update } from "@/shared/dto/update.dto"
 import { UploadId, UploadRequest } from "@/shared/dto/upload.dto"
 
 import { Carry } from "./carry.usecase"
@@ -31,6 +32,7 @@ import { Clipboard } from "./job.usecase"
 import { IsMoving, Pane } from "./pane.usecase"
 import { EmptyHistory, History } from "./place.usecase"
 import { Choice, IsSeen, NoChoice } from "./selection.usecase"
+import { Setting, StartSetting } from "./setting.usecase"
 import { UploadEvent } from "./upload.usecase"
 
 export const UploadPhase = {
@@ -72,7 +74,8 @@ export const Sheet = Schema.TaggedUnion({
   Folder: { busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) },
   /** Null adds a remote. */
   Remote: { remote: Schema.NullOr(Remote) },
-  Remove: { remoteId: RemoteId, name: Schema.String, busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) }
+  Remove: { remoteId: RemoteId, name: Schema.String, busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) },
+  Setting: {}
 })
 export type Sheet = typeof Sheet.Type
 
@@ -175,7 +178,10 @@ export const FinderModel = Schema.Struct({
   download: Schema.Array(Schema.Struct({ id: Schema.Int, url: Schema.String })),
   remote: Schema.NullOr(Schema.Array(Remote)),
   remoteProblem: Schema.NullOr(Schema.String),
+  /** How often each remote was saved here. */
+  edition: Schema.Record(Schema.String, Schema.Int),
   status: Schema.NullOr(AppStatus),
+  setting: Setting,
   online: Schema.Boolean,
   epoch: Schema.Int
 })
@@ -317,6 +323,15 @@ export const FinderMessage = UiSchema.TaggedEnum({
   ConfirmedRemove: {},
   RemovedRemote: { remoteId: RemoteId },
   FailedRemove: { text: Schema.String },
+  /** `checked` when it answers the button. Other answers may come while that one is awaited. */
+  ChangedUpdate: { update: Update, checked: Schema.Boolean },
+  /** `due` is the daily look, which nobody waits for. */
+  AskedUpdate: { due: Schema.Boolean },
+  ChoseUpdate: { automatic: Schema.Boolean },
+  MissedUpdate: { text: Schema.String, checked: Schema.Boolean },
+  ChangedCache: { cache: CacheStat, cleared: Schema.Boolean },
+  AskedClear: {},
+  MissedCache: { text: Schema.String, cleared: Schema.Boolean },
   ClosedSheet: {},
   ClosedLook: {},
   ClosedInfo: {},
@@ -360,7 +375,9 @@ export const StartModel: FinderModel = {
   download: [],
   remote: null,
   remoteProblem: null,
+  edition: {},
   status: null,
+  setting: StartSetting,
   online: true,
   epoch: 0
 }
@@ -377,11 +394,16 @@ export const IsSearching = (model: FinderModel) => ActivePane(model)?.target._ta
  * a row to select, or has not said yet which of the selected rows are still there. No action may use it before that, because it could touch something
  * else than what is highlighted a moment later.
  */
-export const IsSettled = (model: FinderModel) => {
+export const IsSettled = (model: FinderModel) => !IsPicking(model) && IsSeen(model.choice, ActivePane(model)?.listing)
+
+/** Whether another selection or another order of the rows is on its way. */
+export const IsPicking = (model: FinderModel) => {
   const pane = ActivePane(model)
-  if (model.quest !== null || model.awaited !== null || (pane && IsMoving(pane))) return false
-  return IsSeen(model.choice, pane?.listing)
+  return model.quest !== null || model.awaited !== null || (pane !== undefined && IsMoving(pane))
 }
+
+/** Whether the rows are a copy from an earlier look, which the server still has to read again. */
+export const IsCopy = (model: FinderModel) => ActivePane(model)?.listing?.seen !== undefined
 
 export const LookOf = ({ arrangement, detail, iconSize, itemInfo, mode }: FinderModel): Look => ({
   view: mode,

@@ -1,8 +1,7 @@
 import { Context, Effect, Option, Schema } from "effect"
 
+import { Archive, ArchiveName } from "@/shared/config/update.config"
 import type { ValueOf } from "@/shared/config/value.config"
-
-import { ArchiveName } from "./windows"
 
 export const ReleaseAction = {
   NOTHING: "nothing",
@@ -298,10 +297,10 @@ export const ArchiveProblem = (
   { windows }: Switch
 ): string | undefined => {
   const expected = [
-    `Find3r-${version}-macos-arm64.zip`,
-    ...(windows ? [ArchiveName(version)] : []),
-    `find3r-server-${version}-linux-arm64.tar.gz`,
-    `find3r-server-${version}-linux-x64.tar.gz`
+    ArchiveName[Archive.MAC](version),
+    ...(windows ? [ArchiveName[Archive.WINDOWS](version)] : []),
+    ArchiveName[Archive.SERVER_ARM64](version),
+    ArchiveName[Archive.SERVER_X64](version)
   ]
   const missing = expected.filter((one) => !name.includes(one))
   if (missing.length > 0) return `Missing: ${missing.join(", ")}.`

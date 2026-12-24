@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import { TestClock } from "effect/testing"
 
 import { DataPath } from "@/shared/config/app.config"
+import { StartCode } from "@/shared/config/start.config"
 import { EncodeKey } from "@/shared/dto/key.dto"
 
 import { Environment, Folder } from "./stage.bun"
@@ -171,18 +172,32 @@ it.effect.skipIf(!resource)(
 )
 
 it.effect.skipIf(!resource)(
-  "keeps its data and its key apart from those of the main line",
+  "tells the window by the backend's own code why it cannot start",
+  () =>
+    Effect.gen(function* () {
+      const own = { FIND3R_MASTER_KEY: "nonsense", FIND3R_DATA_DIR: yield* Folder }
+      const { child } = yield* start(service, own)
+      expect(yield* Effect.promise(() => child.exited)).toBe(StartCode.KEY)
+      // Dead before it is asked anything at all.
+      const { child: other } = yield* start(service, { ...own, FIND3R_BACKEND: "/usr/bin/false" })
+      expect(yield* Effect.promise(() => other.exited)).toBe(1)
+    }).pipe(TestClock.withLive),
+  60_000
+)
+
+it.effect.skipIf(!resource)(
+  "keeps its data apart from that of the main line, and looks for no update of it",
   () =>
     Effect.gen(function* () {
       const home = yield* Folder
       const fake = join(home, "backend")
       yield* Effect.promise(() =>
-        fs.writeFile(fake, `#!/bin/sh\necho "$FIND3R_DATA_DIR|$FIND3R_KEYCHAIN_SERVICE"\ncat >/dev/null\n`, {
+        fs.writeFile(fake, `#!/bin/sh\necho "$FIND3R_DATA_DIR|$FIND3R_UPDATE_CHECK"\ncat >/dev/null\n`, {
           mode: 0o755
         })
       )
       const { line } = yield* start(service, { HOME: home, FIND3R_BACKEND: fake })
-      expect(yield* Effect.promise(line)).toBe(`${home}/Library/Application Support/Find3r Edge|homelab.find3r.edge`)
+      expect(yield* Effect.promise(line)).toBe(`${home}/.config/find3r-edge|false`)
     }).pipe(TestClock.withLive),
   60_000
 )

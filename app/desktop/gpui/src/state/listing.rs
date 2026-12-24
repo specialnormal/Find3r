@@ -25,6 +25,8 @@ struct Page<R> {
 pub struct Listing<R> {
     revision: u64,
     count: usize,
+    /// The rows are from an earlier look, and what is there by now is not known yet.
+    copy: bool,
     page: BTreeMap<usize, Page<R>>,
     pending: HashSet<usize>,
     /// The most pages held, and the pages last asked for, which stay whatever the limit.
@@ -37,6 +39,7 @@ impl<R> Default for Listing<R> {
         Self {
             revision: 0,
             count: 0,
+            copy: false,
             page: BTreeMap::new(),
             pending: HashSet::new(),
             limit: KEEP,
@@ -51,6 +54,18 @@ impl<R: Row> Listing<R> {
     }
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn is_copy(&self) -> bool {
+        self.copy
+    }
+    /// Says whether the rows are a copy. Those that were read again never are one again, so `false` means late news.
+    pub fn admit(&mut self, copy: bool) -> bool {
+        if copy && !self.copy && self.revision > 0 {
+            return false;
+        }
+        self.copy = copy;
+        true
     }
 
     /// Announces the listing's current revision and length. Older news is ignored.
@@ -200,6 +215,15 @@ impl<R: Row> Listing<R> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn rows_that_were_read_again_are_never_a_copy_again() {
+        let mut listing = Listing::<String>::default();
+        assert!(listing.admit(true) && listing.announce(1, 3));
+        assert!(listing.admit(true) && listing.is_copy());
+        assert!(listing.admit(false) && !listing.is_copy());
+        assert!(!listing.admit(true) && !listing.is_copy());
+    }
 
     impl Row for String {
         fn key(&self) -> &str {

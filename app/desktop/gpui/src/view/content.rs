@@ -11,7 +11,7 @@ use crate::{
     contract::{IconSize, Location, Row, SortField, ViewMode},
     finder::{Finder, LIST_METRIC, icon_metric},
     press::{Spot, named_row},
-    state::{layout::Piece, listing::Row as _, place},
+    state::{layout::Piece, listing::Row as _, place, preset},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{input::Input, menu::ContextMenuExt, scroll::Scrollbar};
@@ -83,10 +83,29 @@ impl Finder {
                 .child(div().max_w(px(460.)).text_center().child(text))
         };
         let body = if self.place().is_none() {
-            message("Add a remote to see its buckets.".into())
+            let word = preset::word();
+            let title = div()
+                .text_size(px(17.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tone.text)
+                .child(word.welcome_title.as_str());
+            col()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .p(px(24.))
+                .text_color(tone.dim)
+                .child(title)
+                .child(
+                    div()
+                        .max_w(px(420.))
+                        .text_center()
+                        .child(word.welcome.as_str()),
+                )
                 .child(button(
                     "first-remote",
-                    "Add Remote…",
+                    word.add.as_str(),
                     Weight::Main,
                     !self.dead,
                     tone,

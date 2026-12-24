@@ -19,16 +19,16 @@ One Effect 4.2.1 core (`server/usecase`) behind one `RpcGroup`. Docker serves it
 | `server/controller/{http,rpc}` | Decode, session, map errors. Calls usecases only. |
 | `server/usecase` | All business rules. |
 | `server/repository` (+ `.mapper`) | Remote, object, job stores. No business rules. |
-| `server/adapter` | SigV4, S3 REST, XML, vault, file, keychain, disk. `.bun.` for runtime, `.memory.` twins for tests. |
+| `server/adapter` | SigV4, S3 REST, XML, vault, file, store, key, disk. `.bun.` for runtime, `.memory.` twins for tests. |
 
 Flow: controller -> usecase -> repository (+ mapper) -> adapter. No `Port`; use `interface`.
 
 ## Remotes and secrets
-- `DATA_DIR/remote/<id>.json`: versioned Schema document. Credentials sealed with AES-256-GCM (`effect/crypto`), AAD = id + endpoint. Write: temp 0600, fsync, rename, dir fsync. One process per data dir (lock). An undecodable document appears as a broken remote; never skipped or overwritten.
+- `DATA_DIR/find3r.db`, table `remote`: a versioned Schema document per row, sealed as a whole with AES-256-GCM (`effect/crypto`), AAD = id. The credential in it has a seal of its own, AAD = id + endpoint. One process per data dir (lock). An undecodable document appears as a broken remote; never skipped or overwritten.
 - Fields: name, provider preset, endpoint, region, addressing (path | virtual-host), optional pinned buckets (keys that cannot ListBuckets).
-- RPC accepts secrets on save/test, never returns them (`hasSecret` only). Changing endpoint, region or addressing requires re-entering the secret. `Redacted` in memory. Credential validation errors are sanitized. Clear form state after submit. Warn on plain HTTP off loopback. Block link-local/metadata endpoints.
-- Master key order: `FIND3R_MASTER_KEY_FILE`, `FIND3R_MASTER_KEY`, else generate `DATA_DIR/master.key` (exclusive create, 0600, synced) ONLY when neither ciphertext nor a recorded key source exists. Record source + fingerprint in `vault.json`. Ciphertext with a missing/wrong key, or an explicitly configured invalid key: refuse to start; never regenerate or switch. Warning, README and status line name the source and say: "This key is stored beside the data it protects. Anyone who copies this volume can read the credentials."
-- Mac: Keychain via `Bun.secrets` first; at FIRST setup only, if unavailable, an explicit 0600 file fallback shown in the UI. (Over SSH Keychain fails with -25308; test from the launched .app.)
+- RPC accepts secrets on save/connect, never returns them (`hasSecret` only). Changing endpoint, region or addressing requires re-entering the secret. `Redacted` in memory. Credential validation errors are sanitized. Clear form state once saved or closed. Warn on plain HTTP off loopback. Block link-local/metadata endpoints.
+- Master key order: `FIND3R_MASTER_KEY_FILE`, `FIND3R_MASTER_KEY`, else generate `DATA_DIR/master.key` (exclusive create, 0600, synced) ONLY when neither ciphertext nor a recorded key source exists. Record source + fingerprint in the table `vault`. Ciphertext with a missing/wrong key, or an explicitly configured invalid key: refuse to start; never regenerate or switch. Warning, README and status line name the source and say: "This key is stored beside the data it protects. Anyone who copies this volume can read the credentials."
+- Desktop: the same, in `~/.config/find3r` on every system. The Keychain and the Credential Manager are only read, once, to move the key of a version before 0.4.
 
 ## S3 adapter
 - Own SigV4 over `effect/crypto`; `UNSIGNED-PAYLOAD` bodies; XML via `effect/encoding/Xml`. Do not sign content-length. Published AWS vectors as tests, plus `+`, spaces, Unicode, `%FF`, `//`.
@@ -36,7 +36,7 @@ Flow: controller -> usecase -> repository (+ mapper) -> adapter. No `Port`; use 
 - `ObjectKey` = percent-encoded wire form from `encoding-type=url`; display names are derived and never identity. Keys with `.`/`..` segments are listed but marked unaddressable.
 - Region errors: learn region once, re-sign once. Never follow redirects blindly.
 - CopyObject, UploadPartCopy and CompleteMultipartUpload can return 200 with `<Error>`: require the success element.
-- Guards `copySourceIfMatch`, `putIfNoneMatch`, `deleteIfMatch` tracked per remote+bucket as proven | unsupported | unknown. Always fresh HEAD, then send the header unless unsupported. 400/501 rejection of the header: record unsupported, repeat HEAD, act without. 412 = changed: keep source, report. Never drop the condition after a 412. `RemoteTest` is read-only; an opt-in write probe on a temporary key proves support by a refused false condition. Until proven, Replace/Move confirmation and Get Info name the residual race. Move works on every provider.
+- Guards `copySourceIfMatch`, `putIfNoneMatch`, `deleteIfMatch` tracked per remote+bucket as proven | unsupported | unknown. Always fresh HEAD, then send the header unless unsupported. 400/501 rejection of the header: record unsupported, repeat HEAD, act without. 412 = changed: keep source, report. Never drop the condition after a 412. `RemoteConnect` only reads from the provider; an opt-in write probe on a temporary key proves support by a refused false condition. Until proven, Replace/Move confirmation and Get Info name the residual race. Move works on every provider.
 
 ## Listing
 - `ListObjectsV2`, delimiter `/`, 1,000 per page. Page 1 returns at once. The server keeps fetching only while a client watches; pauses at 100,000; "Load more" to 250,000. Leaving keeps the cursor so return resumes.

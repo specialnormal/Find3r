@@ -899,7 +899,7 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
       then(
         [
           fill(Field.NAME, "Lab"),
-          fill(Field.ENDPOINT, "https://lab.test"),
+          fill(Field.REGION, "eu-west-1"),
           fill(Field.ACCESS_KEY, "sample-key"),
           fill(Field.SECRET_KEY, "sample-secret"),
           submit
@@ -923,6 +923,33 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
         dialog: null,
         sidebar: { remote: ["Home NAS"], bucket: ["archive", "photo"] },
         ...one(Act.REMOTE_REMOVE, "Office")
+      })
+    ),
+    scene(
+      Feature.SETTING,
+      "opens Settings and closes them",
+      startIn(""),
+      then([press(Command.SETTING)], { dialog: Dialog.SETTING }),
+      then([key(Key.ESCAPE)], { dialog: null })
+    ),
+    scene(
+      Feature.UPDATE,
+      "asks for a newer version and remembers to do so each day",
+      startIn(""),
+      then([press(Command.SETTING), press(Command.UPDATE_CHECK)], {
+        dialog: Dialog.SETTING,
+        ...one(Act.UPDATE_CHECK, [])
+      }),
+      then([press(Command.UPDATE_DAILY)], one(Act.UPDATE_CHOOSE, [], "on")),
+      then([press(Command.UPDATE_DAILY)], one(Act.UPDATE_CHOOSE, [], "off"))
+    ),
+    scene(
+      Feature.CACHE_CLEAR,
+      "clears the cache",
+      startIn(""),
+      then([press(Command.SETTING), press(Command.CACHE_CLEAR)], {
+        dialog: Dialog.SETTING,
+        ...one(Act.CACHE_CLEAR, [])
       })
     ),
     scene(

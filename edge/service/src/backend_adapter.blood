@@ -7,6 +7,29 @@ extern service PipeSys {
     fn pipe(mut ends: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe";
 }
 
+/// `std` waits for a child only through its owner, who is another task here. `waitpid` itself may be called from any.
+shareable extern service WaitSys {
+    fn waitpid(pid: i32, mut status: WaitStatus, option: i32) -> i32 fails { std.os.Errno } = "waitpid";
+}
+
+@derive(Copy)
+@repr(C)
+struct WaitStatus { value: i32 }
+
+/// What the backend ended with. Without a code of its own it is 1, and so is 0, for nobody asked it to end.
+fn ended(pid: i32) -> u8 needs { WaitSys } {
+    let status = WaitStatus { value: 0i32 }
+    try {
+        let _ = WaitSys.waitpid(pid, mut status, 0i32)?
+        match std.sys.wait_exit(status.value) {
+            .Code { code } => if code == 0u8 { 1u8 } else { code },
+            _ => 1u8,
+        }
+    } catch {
+        std.os.Errno { .. } => 1u8,
+    }
+}
+
 pub struct Backend {
     pub input: std.sys.PipeChild,
     pub output: std.os.Fd,

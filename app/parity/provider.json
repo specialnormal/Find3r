@@ -1,0 +1,176 @@
+{
+  "preset": [
+    {
+      "provider": "aws",
+      "label": "Amazon S3",
+      "called": "Amazon S3",
+      "endpoint": "https://s3.{region}.amazonaws.com",
+      "region": "us-east-1",
+      "addressing": "virtual-host",
+      "ask": ["region"],
+      "sample": "https://",
+      "hint": "",
+      "help": "Create an access key in the AWS console, under IAM. The region is the one your bucket is in."
+    },
+    {
+      "provider": "cloudflare-r2",
+      "label": "Cloudflare R2",
+      "called": "Cloudflare R2",
+      "endpoint": "",
+      "region": "auto",
+      "addressing": "path",
+      "ask": ["endpoint"],
+      "sample": "Account ID or address",
+      "hint": "Paste your account ID, or the S3 API address that Cloudflare shows.",
+      "help": "Create an API token under R2 in the Cloudflare dashboard. It shows the access key and the secret once."
+    },
+    {
+      "provider": "backblaze-b2",
+      "label": "Backblaze B2",
+      "called": "Backblaze B2",
+      "endpoint": "",
+      "region": "us-west-004",
+      "addressing": "path",
+      "ask": ["endpoint"],
+      "sample": "s3.us-west-004.backblazeb2.com",
+      "hint": "Backblaze shows it with your bucket, as Endpoint.",
+      "help": "Create an application key on the Backblaze site. The master key does not work here."
+    },
+    {
+      "provider": "wasabi",
+      "label": "Wasabi",
+      "called": "Wasabi",
+      "endpoint": "https://s3.{region}.wasabisys.com",
+      "region": "us-east-1",
+      "addressing": "path",
+      "ask": ["region"],
+      "sample": "https://",
+      "hint": "",
+      "help": "Create an access key in the Wasabi console. The region is the one your bucket is in."
+    },
+    {
+      "provider": "minio",
+      "label": "MinIO",
+      "called": "MinIO",
+      "endpoint": "",
+      "region": "us-east-1",
+      "addressing": "path",
+      "ask": ["endpoint"],
+      "sample": "http://nas.local:9000",
+      "hint": "",
+      "help": "Create an access key in the MinIO console, or ask whoever runs the server."
+    },
+    {
+      "provider": "garage",
+      "label": "Garage",
+      "called": "Garage",
+      "endpoint": "",
+      "region": "garage",
+      "addressing": "path",
+      "ask": ["endpoint"],
+      "sample": "http://nas.local:3900",
+      "hint": "",
+      "help": "Create a key with “garage key create”, or ask whoever runs the server."
+    },
+    {
+      "provider": "custom",
+      "label": "Other S3",
+      "called": "The server",
+      "endpoint": "",
+      "region": "us-east-1",
+      "addressing": "path",
+      "ask": ["endpoint","region"],
+      "sample": "https://s3.example.com",
+      "hint": "",
+      "help": "Any storage that speaks S3. Ask whoever provides it for the address, the region and a key."
+    }
+  ],
+  "text": {
+    "BUCKET_HINT": "Leave empty to see all. If your key is for certain buckets only, enter their names.",
+    "KEEP": "Stored. Leave empty to keep it",
+    "ADVANCED": "Advanced",
+    "CONNECT": "Connect",
+    "SAVE": "Save",
+    "CONNECTING": "Connecting…",
+    "ANYWAY": "Save Anyway",
+    "WELCOME_TITLE": "Welcome to Find3r",
+    "WELCOME": "Find3r shows the files in cloud storage you already have, such as Amazon S3, Cloudflare R2, Backblaze B2 or Wasabi. It comes with no storage of its own.",
+    "ADD": "Add Remote…",
+    "LIST_DENIED": "This key may not list buckets.",
+    "NAME_BUCKET": "Add Bucket Names…"
+  },
+  "advice": {
+    "invalid-credential": {"web":"{provider} did not accept this key. Copy both parts again.","desktop":"{provider} did not accept this key. Copy both parts again."},
+    "unreachable": {"web":"The computer that runs Find3r could not reach {host}. Check the address.","desktop":"Find3r could not reach {host}. Check the address and your internet connection."},
+    "timeout": {"web":"{host} took too long to answer. Check the address, or try again.","desktop":"{host} took too long to answer. Check the address, or try again."},
+    "wrong-region": {"web":"Your bucket is in another region. Check the region.","desktop":"Your bucket is in another region. Check the region."},
+    "clock-skew": {"web":"The clock of the computer that runs Find3r is wrong. Set it, and try again.","desktop":"This computer’s clock is wrong. Set the right time, and try again."}
+  },
+  "vector": [
+    {"name":"a whole address stays","from":{"provider":"custom","name":"Mine","endpoint":"http://nas:9000","region":"us-east-1","bucket":""},"saved":null,"to":{}},
+    {"name":"a bare host","from":{"provider":"minio","name":"Mine","endpoint":" nas.local:9000/ ","region":"us-east-1","bucket":""},"saved":null,"to":{"endpoint":"https://nas.local:9000"}},
+    {"name":"nothing","from":{"provider":"garage","name":"Mine","endpoint":"  ","region":"garage","bucket":""},"saved":null,"to":{"endpoint":""}},
+    {"name":"no name","from":{"provider":"garage","name":" ","endpoint":"http://nas:3900","region":"garage","bucket":""},"saved":null,"to":{"name":"Garage"}},
+    {
+      "name": "no name for another server",
+      "from": {"provider":"custom","name":"","endpoint":"s3.example.com","region":"us-east-1","bucket":""},
+      "saved": null,
+      "to": {"endpoint":"https://s3.example.com","name":"s3.example.com"}
+    },
+    {"name":"no name and no address","from":{"provider":"custom","name":"","endpoint":"","region":"us-east-1","bucket":""},"saved":null,"to":{"name":"Other S3"}},
+    {
+      "name": "white space",
+      "from": {"provider":"aws","name":" Work ","endpoint":"https://s3.eu-west-1.amazonaws.com","region":" eu-west-1 ","bucket":""},
+      "saved": null,
+      "to": {"region":"eu-west-1","name":"Work"}
+    },
+    {
+      "name": "a Cloudflare account",
+      "from": {"provider":"cloudflare-r2","name":"Mine","endpoint":"0123456789abcdef0123456789abcdef","region":"auto","bucket":""},
+      "saved": null,
+      "to": {"endpoint":"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"}
+    },
+    {
+      "name": "a Cloudflare bucket",
+      "from": {"provider":"cloudflare-r2","name":"Mine","endpoint":"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/photo","region":"auto","bucket":""},
+      "saved": null,
+      "to": {"endpoint":"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com","bucket":"photo"}
+    },
+    {
+      "name": "a Cloudflare bucket beside others",
+      "from": {"provider":"cloudflare-r2","name":"Mine","endpoint":"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/photo","region":"auto","bucket":"video "},
+      "saved": null,
+      "to": {"endpoint":"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com","bucket":"video, photo"}
+    },
+    {
+      "name": "a Cloudflare bucket named already",
+      "from": {"provider":"cloudflare-r2","name":"Mine","endpoint":"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/photo/","region":"auto","bucket":"photo"},
+      "saved": null,
+      "to": {"endpoint":"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"}
+    },
+    {
+      "name": "a Cloudflare jurisdiction",
+      "from": {"provider":"cloudflare-r2","name":"Mine","endpoint":"https://0123456789abcdef0123456789abcdef.eu.r2.cloudflarestorage.com/photo","region":"auto","bucket":""},
+      "saved": null,
+      "to": {"endpoint":"https://0123456789abcdef0123456789abcdef.eu.r2.cloudflarestorage.com","bucket":"photo"}
+    },
+    {
+      "name": "a longer Cloudflare path",
+      "from": {"provider":"cloudflare-r2","name":"Mine","endpoint":"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/photo/2026","region":"auto","bucket":""},
+      "saved": null,
+      "to": {}
+    },
+    {
+      "name": "the region of Backblaze",
+      "from": {"provider":"backblaze-b2","name":"Mine","endpoint":"s3.eu-central-003.backblazeb2.com","region":"us-west-004","bucket":""},
+      "saved": null,
+      "to": {"endpoint":"https://s3.eu-central-003.backblazeb2.com","region":"eu-central-003"}
+    },
+    {
+      "name": "a saved address keeps its region",
+      "from": {"provider":"backblaze-b2","name":"Mine","endpoint":"https://s3.eu-central-003.backblazeb2.com","region":"us-west-004","bucket":""},
+      "saved": "https://s3.eu-central-003.backblazeb2.com",
+      "to": {}
+    }
+  ]
+}
