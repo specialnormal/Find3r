@@ -252,19 +252,30 @@ export const BucketListMessage = UiSchema.TaggedEnum({ Toggled: {} })
 export const BucketListLogic = Component.define({
   name: "BucketList",
   /** `carry` is what is dragged, because a bucket takes rows. */
-  props: Schema.Struct({ remote: Remote, place: Schema.NullOr(Location), carry: Schema.NullOr(Carry) }),
+  props: Schema.Struct({
+    remote: Remote,
+    edition: Schema.Int,
+    place: Schema.NullOr(Location),
+    carry: Schema.NullOr(Carry)
+  }),
   model: Schema.Struct({ open: Schema.Boolean }),
   message: BucketListMessage,
   queries: {
     bucket: {
       query: BucketQuery,
       args: ({ model, props }) =>
-        model.open && props.remote.state === RemoteState.READY ? { remoteId: props.remote.id } : undefined
+        model.open && props.remote.state === RemoteState.READY
+          ? { remoteId: props.remote.id, edition: props.edition }
+          : undefined,
+      dropPrevious: true
     },
     copy: {
       query: BucketCopyQuery,
       args: ({ model, props }) =>
-        model.open && props.remote.state === RemoteState.READY ? { remoteId: props.remote.id } : undefined
+        model.open && props.remote.state === RemoteState.READY
+          ? { remoteId: props.remote.id, edition: props.edition }
+          : undefined,
+      dropPrevious: true
     }
   },
   restore: false

@@ -156,13 +156,14 @@ export const Sidebar = Html.component({
         ),
         remoteProblem !== null && h.p.class("side-note").attrs({ role: "alert" }).children(remoteProblem),
         remote === null && remoteProblem === null && h.p.class("side-note").children("Loading…"),
-        h.ul
-          .class("remote-list")
-          .children(
-            (remote ?? []).map((one) =>
-              RemoteGroup(h, { key: one.id, props: { remote: one, place, carry: finder.carry } })
-            )
-          ),
+        h.ul.class("remote-list").children(
+          (remote ?? []).map((one) =>
+            RemoteGroup(h, {
+              key: one.id,
+              props: { remote: one, edition: finder.edition[one.id] ?? 0, place, carry: finder.carry }
+            })
+          )
+        ),
         session.passwordRequired &&
           h.div
             .class("side-foot")

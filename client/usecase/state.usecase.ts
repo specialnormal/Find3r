@@ -175,6 +175,8 @@ export const FinderModel = Schema.Struct({
   download: Schema.Array(Schema.Struct({ id: Schema.Int, url: Schema.String })),
   remote: Schema.NullOr(Schema.Array(Remote)),
   remoteProblem: Schema.NullOr(Schema.String),
+  /** How often each remote was saved here. */
+  edition: Schema.Record(Schema.String, Schema.Int),
   status: Schema.NullOr(AppStatus),
   online: Schema.Boolean,
   epoch: Schema.Int
@@ -360,6 +362,7 @@ export const StartModel: FinderModel = {
   download: [],
   remote: null,
   remoteProblem: null,
+  edition: {},
   status: null,
   online: true,
   epoch: 0

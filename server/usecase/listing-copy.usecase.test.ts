@@ -427,3 +427,131 @@ it.effect("shows a copy to a second look while the provider still works for the 
     })
   )
 )
+
+/** A run whose remotes answer the connection number `at` only when `go` runs. `at` is counted from when `arm` runs. */
+const gated = Effect.fnUntraced(function* (kept: CacheKept) {
+  const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+  let left = 0
+  const own = yield* RemoteRepository
+  const slow = Layer.succeed(RemoteRepository, {
+    ...own,
+    connect: (id: RemoteId) =>
+      Effect.suspend(() => {
+        const wait = --left === 0
+        return Effect.tap(own.connect(id), () =>
+          wait ? Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)) : Effect.void
+        )
+      })
+  })
+  return {
+    arm: (at: number) => Effect.sync(() => (left = at)),
+    arrived: Deferred.await(arrived),
+    go: Deferred.succeed(hold, undefined),
+    run: Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide([CacheMemoryRepositoryFrom(kept), slow]))
+  }
+})
+
+it.effect("shows no copy when a request of ours began during the last look at the remote", () =>
+  Effect.gen(function* () {
+    const kept = MakeCacheKept()
+    yield* Effect.provide(
+      Effect.andThen(seed("b"), open),
+      Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(CacheMemoryRepositoryFrom(kept)))
+    )
+    const owner = yield* Effect.flatMap(RemoteRepository, (remote) => remote.connect(remoteId))
+    const { arm, arrived, go, run } = yield* gated(kept)
+    yield* Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      yield* arm(2)
+      const opening = yield* Effect.forkChild(open)
+      yield* arrived
+      const answer = yield* Deferred.make<void>()
+      const writing = yield* Effect.forkChild(
+        listing.write(owner, { bucket, key: keyOf("c") }, Deferred.await(answer)),
+        { startImmediately: true }
+      )
+      yield* go
+      expect((yield* Fiber.join(opening)).seen).toBeUndefined()
+      yield* Deferred.succeed(answer, undefined)
+      yield* Fiber.join(writing)
+    }).pipe(Effect.provide(run))
+  }).pipe(Effect.provide(world))
+)
+
+it.effect("drops the copy of the present credential when a job goes on with an earlier one", () =>
+  Effect.gen(function* () {
+    const kept = MakeCacheKept()
+    const run = Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(CacheMemoryRepositoryFrom(kept)))
+    const remote = yield* RemoteRepository
+    const old = yield* remote.connect(remoteId)
+    yield* remote.save(setting, credential)
+    yield* Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      yield* seed("b")
+      yield* open
+      expect(kept.listing.size).toBe(1)
+      yield* listing.write(old, { bucket, key: keyOf("c") }, Effect.void)
+      expect(kept.listing.size).toBe(0)
+    }).pipe(Effect.provide(run))
+  }).pipe(Effect.provide(world))
+)
+
+it.effect("lets a late look join the listing that others watch by now", () =>
+  unpacking(
+    ({ arrived, go }) =>
+      Effect.gen(function* () {
+        const listing = yield* ListingUsecase
+        const late = yield* Effect.forkChild(open)
+        yield* arrived
+        // It needs the room, so the next look starts afresh.
+        const elsewhere = ListingTarget.cases.Folder.make({
+          location: { remoteId, bucket, prefix: FolderPrefix.make("other/") }
+        })
+        yield* listing.open({ target: elsewhere, arrangement: byName })
+        const watched = yield* watch(yield* open)
+        yield* watched.until(({ phase }) => phase === ListingPhase.COMPLETE)
+        yield* go
+        yield* Fiber.join(late)
+        yield* seed("c")
+        yield* listing.invalidate(target.location)
+        yield* watched.until(({ rowCount }) => rowCount === 2)
+        yield* Fiber.interrupt(watched.fiber)
+      }),
+    1
+  )
+)
+
+it.effect("asks again with the new credential when the old one was refused meanwhile", () =>
+  Effect.gen(function* () {
+    const run = Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(CacheMemoryRepositoryFrom(MakeCacheKept())))
+    yield* Effect.gen(function* () {
+      const [memory, remote] = [yield* S3Memory, yield* RemoteRepository]
+      yield* seed("b")
+      yield* memory.fail({ after: 0, count: 1, reason: ProviderReason.ACCESS_DENIED })
+      const page = yield* holdPage
+      const opening = yield* Effect.forkChild(open)
+      yield* page.arrived
+      yield* remote.save(setting, credential)
+      yield* page.go
+      expect(yield* nameOf(yield* Fiber.join(opening))).toEqual(["b"])
+    }).pipe(Effect.provide(run))
+  }).pipe(Effect.provide(world))
+)
+
+it.effect("remembers the changes of many folders, and trusts no copy once it forgot some", () =>
+  twice(Effect.andThen(seed("b"), open), (kept) =>
+    Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      expect((yield* open).seen).toEqual(seen)
+      const owner = yield* Effect.flatMap(RemoteRepository, (remote) => remote.connect(remoteId))
+      yield* listing.write(owner, { bucket, key: keyOf("b") }, Effect.void)
+      yield* Effect.forEach(
+        Array.from({ length: 10_001 }, (_, index) => FolderPrefix.make(`many/${index}/`)),
+        (prefix) => listing.invalidate({ remoteId, bucket, prefix }),
+        { discard: true }
+      )
+      expect((yield* open).seen).toBeUndefined()
+      expect(kept.listing.size).toBe(1)
+    })
+  )
+)

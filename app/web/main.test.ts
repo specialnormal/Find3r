@@ -909,6 +909,32 @@ test("the web window", (it) => {
     })
   )
 
+  it.effect("shows no buckets of an earlier setting once a remote is saved", () =>
+    Effect.gen(function* () {
+      const down = new ProviderError({ reason: ProviderReason.UNREACHABLE, detail: "No route.", status: null })
+      const seen = { bucket: [{ name: BucketName.make("seen-before"), created: null }], pinned: false }
+      let saved = false
+      const { play } = yield* open({
+        change: () =>
+          Layer.merge(
+            FinderRpc.toLayerHandler("BucketRecall", () =>
+              Effect.suspend(() => (saved ? Effect.never : Effect.succeed(seen)))
+            ),
+            FinderRpc.toLayerHandler("BucketList", () => Effect.fail(down))
+          )
+      })
+      const sidebar = role("navigation", { name: "Remotes" })
+      yield* play.expect(sidebar).toHaveText(/seen-before/)
+      saved = true
+      yield* play.click(role("button", { name: "Options for NAS" }))
+      yield* play.click(role("menuitem", { name: "Edit…" }))
+      yield* play.click(role("button", { name: "Save" }))
+      yield* play.expect(role("dialog")).toBeAbsent()
+      yield* play.expect(sidebar).toHaveText(/provider cannot be reached/)
+      yield* play.expect(role("button", { name: "seen-before" })).toBeAbsent()
+    })
+  )
+
   it.effect("adds a remote from a provider's preset", () =>
     Effect.gen(function* () {
       const { play } = yield* open()

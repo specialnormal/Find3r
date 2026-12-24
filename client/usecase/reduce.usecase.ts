@@ -1419,7 +1419,9 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       })
     }
     case "SavedRemote": {
-      const next = { ...model, sheet: null }
+      const { id } = message.remote
+      const edition = { ...model.edition, [id]: (model.edition[id] ?? 0) + 1 }
+      const next = { ...model, edition, sheet: null }
       // New credentials may open what the old ones could not.
       return stay({ ...next, pane: next.pane.map((pane) => (pane.problem === null ? pane : Sleep(pane))) })
     }

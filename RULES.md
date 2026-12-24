@@ -414,11 +414,17 @@ A preview of up to 8 MiB is reused only when a HEAD of just now names the same v
 in App always read from the provider. Browsers still keep nothing.
 
 Each request of ours that may change a folder runs inside `ListingUsecase.write`. The copies of the folder and of all
-above it go before the request, since the answer may never come. Rows that were asked for before the last such request
+above it go before the request, since Find3r may end before the answer comes. That is so for every credential the remote
+had since the start, because a job goes on with the one it began with. Rows that were asked for before such a request
 ended are neither kept nor shown as a copy, however late they arrive: every load remembers the turn at which it was asked
-for. A scope that ended is refused from then on, and is looked at again after each wait, because a late answer would
-otherwise bring back what was wiped. The window counts the editions of a remote for the same reason. Enforced by
-[`listing-copy.usecase.test.ts`](server/usecase/listing-copy.usecase.test.ts) and the window's `tests/window.rs`.
+for. Only the last 10,000 changed folders are remembered; for all others the latest forgotten turn counts. A request that
+was given up may still take effect. A copy read in between is then as old as after a change by anybody else, which is
+what `seen` says, and the next look corrects it.
+
+A scope that ended is refused from then on, and is looked at again after each wait, because a late answer would otherwise
+bring back what was wiped. Both clients count the editions of a remote for the same reason, and saving one takes its
+buckets off the screen. Enforced by [`listing-copy.usecase.test.ts`](server/usecase/listing-copy.usecase.test.ts),
+`main.test.ts` and the window's `tests/window.rs`.
 
 **An older version's data moves at the first start, and each step can be the last one before a crash.** In its old
 folder, under its own lock, `vault.json` first becomes a mark that stops older versions and keeps the record it replaces, so

@@ -521,9 +521,19 @@ impl Finder {
     }
 
     /// Forgets the buckets of a remote that has other settings now.
-    pub fn renew_bucket(&mut self, id: &str) {
+    pub fn renew_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
         self.catalog.remove(id);
         *self.edition.entry(id.into()).or_default() += 1;
+        let place = Place::remote(id);
+        if self.place() == Some(&place) {
+            self.forget(cx);
+        }
+        for pane in &mut self.pane {
+            if pane.place.as_ref() == Some(&place) {
+                pane.listing.announce(pane.listing.revision() + 1, 0);
+            }
+        }
+        self.show_bucket(cx);
     }
     pub fn load_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
         let edition = self.edition.get(id).copied();

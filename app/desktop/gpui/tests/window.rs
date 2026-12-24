@@ -869,12 +869,31 @@ fn the_buckets_of_an_earlier_setting_are_not_shown(cx: &mut TestAppContext) {
     stage.until("the failure", |finder| finder.pane().fault.is_some());
     stage.steer("Recall", Value::Null);
     stage.finder.update(stage.cx, |finder, cx| {
-        finder.renew_bucket(CLOUD);
+        finder.renew_bucket(CLOUD, cx);
         finder.load_bucket(CLOUD, cx);
     });
     stage.steer("Flush", Value::Null);
     stage.until("the failure again", |finder| finder.pane().fault.is_some());
     assert_eq!(stage.name(), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn buckets_on_screen_go_when_their_remote_is_saved(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.steer("Recall", json!("another-key"));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.go(Place::remote(CLOUD), cx));
+    stage.until("the failure", |finder| finder.note.is_some());
+    assert_eq!(stage.name(), ["another-key"]);
+    stage.steer("Recall", Value::Null);
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.renew_bucket(CLOUD, cx);
+        finder.load_bucket(CLOUD, cx);
+    });
+    stage.until("the failure again", |finder| finder.pane().fault.is_some());
+    assert_eq!(stage.name(), Vec::<String>::new());
+    assert_eq!(stage.read(|finder| finder.pane().listing.count()), 0);
 }
 
 #[gpui::test]
