@@ -4,6 +4,8 @@ import { UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Menu } from "effect/ui/kit"
 
+import { Action } from "@/client/config/keyboard.config"
+import { HintOf } from "@/client/usecase/action.usecase"
 import { FailureText } from "@/client/usecase/failure.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { BucketListLogic, BucketListMessage, WarningOf } from "@/client/usecase/remote.usecase"
@@ -11,10 +13,12 @@ import { Session, SessionMessage } from "@/client/usecase/session.usecase"
 import { ActivePlace, FinderMessage } from "@/client/usecase/state.usecase"
 import { ProviderReason } from "@/shared/config/error.config"
 import { RemoteState, RemoteText } from "@/shared/config/remote.config"
+import { SettingText } from "@/shared/config/setting.config"
 import { FolderPrefix } from "@/shared/dto/key.dto"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
 import { LetGo, TakenBy } from "./row.controller"
+import { UpdateOffer } from "./setting.controller"
 
 const Local = UiSchema.TaggedEnum({
   ToggledMenu: { open: Schema.Boolean },
@@ -180,17 +184,21 @@ export const Sidebar = Html.component({
             })
           )
         ),
-        session.passwordRequired &&
-          h.div
-            .class("side-foot")
-            .children(
-              h.button
-                .class("bucket")
-                .attrs({ type: "button" })
-                .disabled(session.busy)
-                .on("click", SessionMessage.RequestedLogout())
-                .children(GlyphIcon(h, Glyph.LOGOUT), "Sign Out")
-            )
+        h.div.class("side-foot").children(
+          UpdateOffer(h, { key: "offer" }),
+          h.button
+            .class("bucket")
+            .attrs({ type: "button", title: `${SettingText.TITLE} (${HintOf(Action.SETTING)})` })
+            .on("click", FinderMessage.Acted({ action: Action.SETTING }))
+            .children(GlyphIcon(h, Glyph.SETTING), SettingText.TITLE),
+          session.passwordRequired &&
+            h.button
+              .class("bucket")
+              .attrs({ type: "button" })
+              .disabled(session.busy)
+              .on("click", SessionMessage.RequestedLogout())
+              .children(GlyphIcon(h, Glyph.LOGOUT), "Sign Out")
+        )
       )
   }
 })

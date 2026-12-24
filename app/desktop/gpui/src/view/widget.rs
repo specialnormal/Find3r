@@ -260,7 +260,14 @@ pub fn size(byte: u64) -> String {
     } else {
         2
     };
-    format!("{value:.digit$} {}", UNIT[unit])
+    let value = format!("{value:.digit$}");
+    // Finder says 48 MB, not 48.0 MB.
+    let value = match value.split_once('.') {
+        Some((whole, part)) if part.bytes().all(|digit| digit == b'0') => whole,
+        Some(_) => value.trim_end_matches('0'),
+        None => &value,
+    };
+    format!("{value} {}", UNIT[unit])
 }
 
 /// 42000 reads as 42,000.
@@ -300,7 +307,7 @@ mod test {
                 "999 bytes",
                 "1 KB",
                 "41 KB",
-                "1.0 MB",
+                "1 MB",
                 "1.2 MB",
                 "5.37 GB"
             ]

@@ -255,6 +255,27 @@ const Page = Effect.gen(function* () {
   if (rest.length > 1) return yield* new PageError({ message: `left behind: ${rest.join(", ")}` })
   yield* shot("deleted")
 
+  // ---- Settings ----------------------------------------------------------------------------------------------
+
+  yield* seen("the question about new versions", find(".side-offer button", "Look"))
+  yield* shot("offer")
+  yield* js(`(() => { ${find(".side-offer button", "No")}.click(); return true })()`)
+  yield* seen("the answer kept", '!document.querySelector(".side-offer")')
+  yield* js(`(() => { ${find("button", "Settings")}.click(); return true })()`)
+  yield* seen("what the cache holds", '/used/.test(document.querySelector(".setting")?.textContent)')
+  yield* shot("setting")
+  yield* click(".setting button", "Check Now")
+  // The server asks the real download page, so any answer will do.
+  yield* seen(
+    "an answer",
+    '/newest version|is available|could not/.test(document.querySelector(".setting [role=status]")?.textContent)'
+  )
+  yield* click(".setting button", "Clear")
+  yield* seen("an empty cache", '/Cleared/.test(document.querySelector(".setting")?.textContent)')
+  yield* shot("setting-after")
+  yield* key("Escape")
+  yield* seen("no Settings", '!document.querySelector(".setting")')
+
   // ---- Sign out -----------------------------------------------------------------------------------------------
 
   const reported = yield* js("window.reported")

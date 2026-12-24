@@ -19,6 +19,8 @@ export const EnvName = {
   MASTER_KEY: "FIND3R_MASTER_KEY",
   MASTER_KEY_FILE: "FIND3R_MASTER_KEY_FILE",
   TIME_ZONE: "TZ",
+  /** "false" for a server that must ask nobody but the storage providers. */
+  UPDATE_CHECK: "FIND3R_UPDATE_CHECK",
   /** Set by Windows. Versions before 0.4 kept their data below it. */
   LOCAL_DATA: "LOCALAPPDATA"
 } as const
@@ -67,6 +69,8 @@ export const DataPath = {
   VAULT: "vault.json",
   /** What the Mac window last showed. */
   DESK: "desk.json",
+  /** Whether to look for new versions, and what was found. */
+  UPDATE: "update.json",
   /** Files that other apps were given, until the program ends. Each is whole and has a note. */
   OPEN: "open",
   /** The notes: what each of them was when it was given. No app is ever told of this folder or the next. */

@@ -1,17 +1,21 @@
 //! The helper process: one writer thread, one reader thread, requests multiplexed by id.
-use crate::wire::{self, Failure, Reply};
+use crate::{
+    state::setting::Why,
+    wire::{self, Failure, Reply},
+};
 use async_channel::{Receiver, Sender};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, ErrorKind, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
+    time::{Duration, Instant},
 };
 
 /// Replaces the bundled helper during development.
@@ -36,6 +40,9 @@ pub fn program() -> PathBuf {
 /// Windows would open a console beside the window for a helper that is a console program.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// How long a helper that has closed its output may take to end.
+const LAST: Duration = Duration::from_secs(1);
 
 static SPAWN: Mutex<()> = Mutex::new(());
 
@@ -70,13 +77,20 @@ impl Shared {
     }
 }
 
+/// The end of a helper. The reason is for a log, and `why` for the user.
+#[derive(Debug)]
+pub struct Death {
+    pub reason: String,
+    pub why: Why,
+}
+
 /// Dropping the last handle closes the helper's stdin, which ends the helper.
 #[derive(Clone)]
 pub struct Service(Arc<Shared>);
 
 impl Service {
-    /// The receiver yields once, when this helper dies. The reason is for a log.
-    pub fn start(program: PathBuf) -> (Self, Receiver<String>) {
+    /// The receiver yields once, when this helper dies.
+    pub fn start(program: PathBuf) -> (Self, Receiver<Death>) {
         let (line, lines) = mpsc::channel::<String>();
         let (death, died) = async_channel::bounded(1);
         let shared = Arc::new(Shared {
@@ -126,12 +140,20 @@ impl Service {
                     if let Some(shared) = table.upgrade() {
                         shared.table().end();
                     }
-                    let _ = death.try_send(format!("{reason} ({status:?})"));
+                    let code = status.as_ref().ok().and_then(ExitStatus::code);
+                    let _ = death.try_send(Death {
+                        reason: format!("{reason} ({status:?})"),
+                        why: Why::of(code),
+                    });
                 });
             }
             Err(error) => {
                 shared.table().end();
-                let _ = death.try_send(format!("{}: {error}", program.display()));
+                let absent = error.kind() == ErrorKind::NotFound;
+                let _ = death.try_send(Death {
+                    reason: format!("{}: {error}", program.display()),
+                    why: if absent { Why::Absent } else { Why::Other },
+                });
             }
         }
         (Self(shared), died)
@@ -292,7 +314,16 @@ fn read(child: &mut Child, mut route: impl FnMut(Reply)) -> String {
     let reason = loop {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => break "closed".into(),
+            Ok(0) => {
+                // It says by its code why it ended, and has not ended yet when its output closes.
+                let end = Instant::now() + LAST;
+                while let Ok(None) = child.try_wait()
+                    && Instant::now() < end
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                break "closed".into();
+            }
             Ok(_) if line.trim().is_empty() => {}
             Ok(_) => match wire::decode(&line) {
                 Ok(reply) => route(reply),

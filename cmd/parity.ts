@@ -23,7 +23,8 @@ export const ParityFile = {
   SCENARIO: "scenario.json",
   LISTING: "listing.json",
   SECTION: "section.json",
-  PROVIDER: "provider.json"
+  PROVIDER: "provider.json",
+  SETTING: "setting.json"
 } as const
 /** A player writes its report to the first path and repeats the second in it. */
 export const ParityEnvironment = { REPORT: "FIND3R_PARITY_REPORT", RUN: "FIND3R_PARITY_RUN" } as const
@@ -89,6 +90,12 @@ export const Command = {
   REMOTE_ADD: "remote-add",
   REMOTE_EDIT: "remote-edit",
   REMOTE_REMOVE: "remote-remove",
+  SETTING: "setting",
+  /** The three below are in Settings, which has to be open. */
+  UPDATE_CHECK: "update-check",
+  /** Ticks or clears the daily look. */
+  UPDATE_DAILY: "update-daily",
+  CACHE_CLEAR: "cache-clear",
   SIGN_IN: "sign-in",
   QUIT: "quit"
 } as const
@@ -234,6 +241,7 @@ export const Dialog = {
   VIEW_OPTION: "view-option",
   REMOTE: "remote",
   REMOTE_REMOVE: "remote-remove",
+  SETTING: "setting",
   SIGN_IN: "sign-in",
   QUIT: "quit"
 } as const
@@ -271,7 +279,10 @@ export const Act = {
   RESUME: "resume",
   DISMISS: "dismiss",
   REMOTE_SAVE: "remote-save",
-  REMOTE_REMOVE: "remote-remove"
+  REMOTE_REMOVE: "remote-remove",
+  UPDATE_CHECK: "update-check",
+  UPDATE_CHOOSE: "update-choose",
+  CACHE_CLEAR: "cache-clear"
 } as const
 export type Act = ValueOf<typeof Act>
 

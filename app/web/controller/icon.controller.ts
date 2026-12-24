@@ -31,6 +31,8 @@ export const Glyph = {
   CLOSE: "m4.5 4.5 7 7M11.5 4.5l-7 7",
   WARNING: "M8 2.6 14 13H2zM8 6.6v3M8 11.3v.01",
   EDIT: "m10.5 3.2 2.3 2.3-7 7-3 .7.7-3z",
+  SETTING:
+    "M2.5 5h6.2M12.3 5h1.2M2.5 11h1.2M7.3 11h6.2M12.3 5a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0M7.3 11a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0",
   LOGOUT: "M9.5 3H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h5.5M7 8h6.5M11 5.5 13.5 8 11 10.5"
 } as const
 export type Glyph = (typeof Glyph)[keyof typeof Glyph]

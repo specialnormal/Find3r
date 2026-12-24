@@ -56,6 +56,7 @@ export const CanDo = (model: FinderModel, action: Action): boolean => {
     case Action.VIEW_OPTION:
       return place !== undefined
     case Action.CLEAR:
+    case Action.SETTING:
       return true
   }
 }

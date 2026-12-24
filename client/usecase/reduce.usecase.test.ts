@@ -21,6 +21,7 @@ import { CreateFolder } from "@/client/repository/object.repository"
 import { PlaceRepositoryLayer } from "@/client/repository/place.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
+import { SettingRepositoryLayer } from "@/client/repository/setting.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { ListingPhase, SortField } from "@/shared/config/listing.config"
 import { RemoteState } from "@/shared/config/remote.config"
@@ -56,6 +57,7 @@ const layer = Layer.mergeAll(
   ListingRepositoryLayer,
   CreateFolder.layer,
   RemoveRemote.layer,
+  SettingRepositoryLayer,
   DescribeUpload.layer,
   SaveObject.layer.pipe(Layer.provide(SessionRepositoryLayer)),
   Layer.mergeAll(RecallDesk.layer, SaveLook.layer, SavePlace.layer).pipe(

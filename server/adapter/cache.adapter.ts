@@ -29,6 +29,10 @@ export interface CacheInterface {
   readonly clear: (remote: string) => Effect.Effect<void>
   /** Wipes those of every other remote. */
   readonly retain: (remote: ReadonlyArray<string>) => Effect.Effect<void>
+  /** The bytes of all entries. None when there is no cache to write to. */
+  readonly size: Effect.Effect<Option.Option<number>>
+  /** Throws the whole cache away and begins another. False when that failed, and then there is none. */
+  readonly renew: Effect.Effect<boolean>
 }
 
 export class Cache extends Context.Service<Cache, CacheInterface>()("find3r/Cache") {}

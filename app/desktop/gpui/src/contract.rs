@@ -86,6 +86,9 @@ feature!(
     RemoteAdd,
     RemoteEdit,
     RemoteRemove,
+    Setting,
+    Update,
+    CacheClear,
     SignIn,
     Window,
 );
@@ -222,6 +225,29 @@ pub struct Moment {
 pub struct AppStatus {
     pub version: String,
     pub warning: Vec<AppWarning>,
+}
+
+choice!(UpdateState {
+    /// There is none newer for this computer.
+    Newest,
+    Available,
+    /// Nobody could be asked, so nothing is known.
+    Unknown,
+});
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Update {
+    /// False when the operator turned it off.
+    pub enabled: bool,
+    /// Whether to look once a day. `None` until the user has said.
+    pub automatic: Option<bool>,
+    /// `None` before the first look.
+    pub state: Option<UpdateState>,
+    pub latest: Option<String>,
+}
+/// What is kept of folders and previews. `None` when there is no cache.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct CacheStat {
+    pub size: Option<u64>,
 }
 
 // Remotes

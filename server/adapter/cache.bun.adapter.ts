@@ -92,18 +92,21 @@ export const CacheBunFrom = (directory: string) =>
         })
       })
 
-      /** Without a cache everything still works, so a second failure only leaves it out until the next start. */
-      const rebuild = Effect.fnUntraced(function* (reason: string | FileError) {
-        yield* Effect.logWarning(`The cache is made anew: ${typeof reason === "string" ? reason : reason.detail}`)
-        yield* Effect.sync(() => {
-          held?.close()
-          held = undefined
-        })
-        yield* Effect.andThen(
-          Effect.forEach([`${DataPath.CACHE}-journal`, DataPath.CACHE], file.remove, { discard: true }),
-          open
-        ).pipe(Effect.catch(() => Effect.logWarning("Find3r runs without a cache.")))
-      })
+      /** Without a cache everything still works, so a failure only leaves it out until the next start. */
+      const renew = Effect.sync(() => {
+        held?.close()
+        held = undefined
+      }).pipe(
+        Effect.andThen(Effect.forEach([`${DataPath.CACHE}-journal`, DataPath.CACHE], file.remove, { discard: true })),
+        Effect.andThen(open),
+        Effect.as(true),
+        Effect.catch(() => Effect.as(Effect.logWarning("Find3r runs without a cache."), false))
+      )
+      const rebuild = (reason: string | FileError) =>
+        Effect.andThen(
+          Effect.logWarning(`The cache is made anew: ${typeof reason === "string" ? reason : reason.detail}`),
+          renew
+        )
 
       yield* Effect.catch(open, rebuild)
 
@@ -172,7 +175,13 @@ export const CacheBunFrom = (directory: string) =>
           wipe((database) => {
             const kept = JSON.stringify(remote)
             database.query("DELETE FROM entry WHERE remote NOT IN (SELECT value FROM json_each(?1))").run(kept)
-          })
+          }),
+        size: step(Option.none(), (database) => {
+          const found = database.query("SELECT total(size) AS size FROM entry").get()
+          return Option.some(Schema.decodeUnknownSync(SizeRow)(found).size)
+        }),
+        // Whole, so that a write of before does not come between.
+        renew: Effect.uninterruptible(renew)
       })
     })
   )

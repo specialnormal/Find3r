@@ -492,6 +492,37 @@ On macOS `fsync` leaves data in the drive's cache, so [`durable.bun.adapter.ts`]
 asks for `F_FULLFSYNC`. It costs about 3 ms per write. Windows syncs a folder only when it is opened for writing, which
 macOS refuses, and a share may refuse it altogether. So there a folder that cannot be synced is no failure.
 
+## Updates
+
+**Find3r tells of a new version and never installs one.** An app that replaces itself needs a signing identity on each
+system and a second program that survives the exchange. Until there are both, a link to the download page is honest.
+
+- **Nobody is asked before the user agreed.** `automatic` starts as `null`, neither yes nor no. The question appears once,
+  at the foot of the sidebar and only when there is a remote, because somebody who has not seen a file yet has no reason
+  to answer. A question in a dialog was rejected: it stands between the user and what they came for.
+- **The core asks, never the window or the page.** Otherwise a page would need a hole in its content policy, and each
+  open tab would ask for itself. The page and the window only remind the core each hour, for they may be open for weeks.
+  [`update.usecase.ts`](server/usecase/update.usecase.ts) knows when a day has passed, and counts failed looks too, so that an unreachable github.com is
+  not asked at each start.
+- **Two `HEAD` requests to github.com, and no API.** The first reads where `releases/latest` redirects to, the second
+  whether the package for this system is there, since a release is public minutes before its files are, and one may lack
+  Windows. The API allows 60 anonymous requests an hour for each address, which an office shares. Nothing but the
+  request itself is sent: [`link.bun.adapter.ts`](server/adapter/link.bun.adapter.ts) also turns off the trace headers that Effect's client would add.
+- **No answer's address is ever opened.** The link is `ReleaseUrl.LATEST`, written in our own code. A version is three
+  numbers with an optional preview, or it is no answer.
+- **Only who pressed the button hears that it failed.** A daily look that failed is written to the log.
+- The answer is in `update.json` and not in `find3r.db`: it is no secret, needs no key, and a damaged file only means
+  that the question is asked again. While the disk is full, the answer in memory counts.
+- `FIND3R_UPDATE_CHECK=false` is for operators whose servers may not reach the internet. It also hides the question.
+
+## A start that fails
+
+The window learns why its helper ended from the exit code alone ([`start.config.ts`](shared/config/start.config.ts)). There is a code only where the user can do
+something: 71 another Find3r is open, 72 the key is missing or another, 73 a newer version wrote the data. Everything else
+ends with 1 and offers Restart. A frame on stdout was rejected, because the protocol begins only once the helper is up,
+and text on stderr, because it is for a developer and may name paths. Real processes play each case in
+[`start.bun.test.ts`](cmd/start.bun.test.ts).
+
 ## HTTP
 
 [`guard.controller.ts`](server/controller/http/guard.controller.ts) holds the checks every route shares. CORS does not

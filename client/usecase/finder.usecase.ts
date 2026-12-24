@@ -3,6 +3,7 @@ import { AsyncResult } from "effect/reactivity"
 import { Component, Subscription } from "effect/ui"
 import { HtmlSubscription } from "effect/ui/html"
 
+import { RemindInterval } from "@/client/config/finder.config"
 import { JobRepository } from "@/client/repository/job.repository"
 import { ListingRepository } from "@/client/repository/listing.repository"
 import { RemoteQuery, StatusQuery } from "@/client/repository/remote.repository"
@@ -14,13 +15,19 @@ import { FailureText } from "./failure.usecase"
 import { ResolveShortcut } from "./keyboard.usecase"
 import { RecallDesk } from "./order.usecase"
 import { LiveListing } from "./pane.usecase"
-import { Reduce } from "./reduce.usecase"
+import { AskUpdate, Reduce } from "./reduce.usecase"
 import { Session, SessionMessage } from "./session.usecase"
 import { FinderMessage, FinderModel, StartModel } from "./state.usecase"
 
 const connection = Subscription.make(
   "connection",
   Stream.unwrap(Effect.map(ConnectionRepository, ({ change }) => Stream.map(change, FinderMessage.ChangedConnection)))
+)
+
+/** The server knows when a day has passed. This only reminds it, also in a window that is open for weeks. */
+const look = Subscription.make(
+  "look",
+  Stream.map(Stream.tick(RemindInterval), () => FinderMessage.AskedUpdate({ due: true }))
 )
 
 /** Runs once per opened listing and socket. A lost socket ends it, and the next one starts it again. */
@@ -132,6 +139,9 @@ export const Finder = Component.define({
       "AskedRemove",
       "SavedRemote",
       "ConfirmedRemove",
+      "AskedUpdate",
+      "ChoseUpdate",
+      "AskedClear",
       "ClosedSheet",
       "ClosedLook",
       "ClosedInfo",
@@ -140,7 +150,7 @@ export const Finder = Component.define({
   },
   restore: false
 }).make({
-  init: ($) => $.set(StartModel).run(RecallDesk.make()),
+  init: ($) => $.set(StartModel).run(RecallDesk.make(), AskUpdate()),
   update: ($, message) => {
     if (message._tag === "Expired") return $.send(Session, SessionMessage.Expired())
     const [model, order] = Reduce($.model, message)
@@ -163,6 +173,7 @@ export const Finder = Component.define({
       { preventDefault: true }
     ),
     connection,
+    ...(model.setting.update?.automatic === true ? [look] : []),
     feed(model.epoch),
     ...model.pane.flatMap((pane) => {
       const listing = LiveListing(pane)

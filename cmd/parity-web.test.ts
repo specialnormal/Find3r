@@ -51,6 +51,7 @@ import { ListingLimit, GroupField, SortField, SortOrder } from "@/shared/config/
 import { IconSize, ViewMode } from "@/shared/config/look.config"
 import { PreviewKind } from "@/shared/config/preview.config"
 import { RemoteState } from "@/shared/config/remote.config"
+import { SettingText } from "@/shared/config/setting.config"
 import { ConflictPolicy, ContentMode } from "@/shared/config/transfer.config"
 import { FinderRpc, SessionGuard, WebRpc } from "@/shared/dto/finder.dto"
 import type { Job, JobRequest, JobSource } from "@/shared/dto/job.dto"
@@ -189,6 +190,7 @@ const dialogIn = (root: Node): Dialog | null => {
   const open = first(root, sheet)
   if (open) {
     if (first(open, className("remote-form"))) return Dialog.REMOTE
+    if (first(open, className("setting"))) return Dialog.SETTING
     if (first(open, tag("form"))) return Dialog.NEW_FOLDER
     if (first(open, className("conflict"))) return Dialog.CONFLICT
     return textIn(open, className("alert-title"))?.startsWith("Remove ") ? Dialog.REMOTE_REMOVE : Dialog.PLAN
@@ -433,6 +435,19 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
         note(Act.REMOTE_SAVE, request.setting.name)
         return Effect.orDie(memory.RemoteConnect(request))
       }),
+      FinderRpc.toLayerHandler("UpdateCheck", (request) => {
+        // The daily look is nobody's wish of the moment.
+        if (!request.due) note(Act.UPDATE_CHECK, [])
+        return Effect.orDie(memory.UpdateCheck(request))
+      }),
+      FinderRpc.toLayerHandler("UpdateChoose", (request) => {
+        note(Act.UPDATE_CHOOSE, [], request.automatic ? "on" : "off")
+        return Effect.orDie(memory.UpdateChoose(request))
+      }),
+      FinderRpc.toLayerHandler("CacheClear", () => {
+        note(Act.CACHE_CLEAR, [])
+        return Effect.orDie(memory.CacheClear())
+      }),
       FinderRpc.toLayerHandler("RemoteRemove", (request) =>
         Effect.gen(function* () {
           const remote = (yield* memory.RemoteList()).find(({ id }) => id === request.remoteId)
@@ -569,6 +584,10 @@ const buttonOf: Partial<Record<Command, Locator.Locator>> = {
   [Command.SEARCH_PREFIX]: button("Names starting with"),
   [Command.JOB_PANEL]: button(/^Activity/),
   [Command.REMOTE_ADD]: button("Add remote"),
+  [Command.SETTING]: button(SettingText.TITLE),
+  [Command.UPDATE_CHECK]: inside(sheet, button(SettingText.CHECK)),
+  [Command.UPDATE_DAILY]: inside(sheet, label(SettingText.DAILY)),
+  [Command.CACHE_CLEAR]: inside(sheet, button(SettingText.CLEAR)),
   [Command.OPEN_APP]: inside(look, button(/^Open/)),
   [Command.QUIT]: button(/^Quit/)
 }

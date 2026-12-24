@@ -85,7 +85,16 @@ const Seed = Effect.gen(function* () {
       line("shot", `${out}/listing.png`),
       ...transfer("copied", "cmd-v", "copy"),
       ...transfer("moved", "cmd-alt-v", "move"),
-      line("shot", `${out}/after.png`)
+      line("shot", `${out}/after.png`),
+      line("offered"),
+      line("shot", `${out}/offer.png`),
+      line("choose", "false"),
+      line("setting"),
+      line("shot", `${out}/setting.png`),
+      line("check"),
+      line("clear"),
+      line("shot", `${out}/setting-after.png`),
+      line("key", "escape")
     ].join("\n")
   )
 })
@@ -106,4 +115,7 @@ const Verify = Effect.gen(function* () {
   yield* Console.log(`${file.length} objects copied and moved byte for byte. No source is left.`)
 })
 
-BunRuntime.runMain(mode === "seed" ? Seed : Verify)
+/** For a window whose helper cannot start. */
+const Dead = Console.log([line("dead"), line("wait", "300"), line("shot", `${run}/dead-key.png`)].join("\n"))
+
+BunRuntime.runMain(mode === "seed" ? Seed : mode === "dead" ? Dead : Verify)

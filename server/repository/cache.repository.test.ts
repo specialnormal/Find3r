@@ -186,3 +186,30 @@ it.effect("gives up the oldest work when too much waits, and forgets remotes tha
     expect((yield* memory.content).map(({ remote }) => remote)).toEqual([two])
   }).pipe(Effect.provide(layer))
 )
+
+it.effect("throws everything away, also what waits and what was read before but comes late", () =>
+  Effect.gen(function* () {
+    const { listing, renew, size } = yield* CacheRepository
+    const memory = yield* CacheMemory
+    yield* TestClock.adjust(10)
+    yield* listing.save(owner, ["a"], copyOf(1))
+    yield* rest
+    expect(Option.getOrElse(yield* size, () => 0)).toBeGreaterThan(0)
+
+    // One that is being packed already, and one that waits behind it.
+    yield* listing.save(owner, ["b"], copyOf(20_000))
+    yield* listing.save(other, ["c"], copyOf(1))
+    yield* Effect.yieldNow
+    yield* Effect.yieldNow
+    expect(yield* renew).toBe(true)
+    yield* listing.save(owner, ["d"], copyOf(1, 9))
+    yield* rest
+    expect([yield* size, yield* memory.content]).toEqual([Option.some(0), []])
+
+    yield* listing.save(owner, ["d"], copyOf(1, 10))
+    yield* rest
+    expect(yield* memory.content).toHaveLength(1)
+    yield* memory.refuse
+    expect([yield* renew, yield* size]).toEqual([false, Option.none()])
+  }).pipe(Effect.provide(layer))
+)

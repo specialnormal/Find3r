@@ -160,10 +160,11 @@ it.effect("opens no database of another program, of a newer version or that is d
       database.run(change)
       database.close()
     }
+    const newer = make("PRAGMA application_id = 1181627250; PRAGMA user_version = 2; CREATE TABLE vault (id INTEGER)")
     const plant = [
       make("CREATE TABLE note (text TEXT)"),
       make("PRAGMA journal_mode = WAL; CREATE TABLE note (text TEXT)"),
-      make("PRAGMA application_id = 1181627250; PRAGMA user_version = 2; CREATE TABLE vault (id INTEGER)"),
+      newer,
       make("PRAGMA journal_mode = WAL; PRAGMA application_id = 1181627250; CREATE TABLE vault (id INTEGER)"),
       (path: string) => writeFileSync(path, "not a database, and longer than its header would be ".repeat(40))
     ]
@@ -173,7 +174,8 @@ it.effect("opens no database of another program, of a newer version or that is d
       put(path)
       const before = yield* Effect.promise(() => fs.readFile(path))
       const failed = yield* RefusalOf(Effect.scoped(Layer.build(storeIn(directory))))
-      expect(failed).toMatchObject({ _tag: "StoreError", reason: StoreReason.CORRUPT })
+      const reason = put === newer ? StoreReason.NEWER : StoreReason.CORRUPT
+      expect(failed).toMatchObject({ _tag: "StoreError", reason })
       expect(yield* Effect.promise(() => fs.readFile(path))).toEqual(before)
     }
 

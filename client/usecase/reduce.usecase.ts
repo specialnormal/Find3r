@@ -19,6 +19,7 @@ import {
 } from "@/client/repository/listing.repository"
 import { CreateFolder } from "@/client/repository/object.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
+import { CheckUpdate, ChooseUpdate, ClearCache, RecallUpdate, StatCache } from "@/client/repository/setting.repository"
 import { DescribeUpload } from "@/client/repository/upload.repository"
 import { JobAction, JobState } from "@/shared/config/job.config"
 import { ListingLimit, ListingPhase, RowKind, SortOrder } from "@/shared/config/listing.config"
@@ -29,6 +30,7 @@ import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
 import { ManifestId, type Arrangement, type Listing, type ListingTarget } from "@/shared/dto/listing.dto"
 import type { Location, Row } from "@/shared/dto/object.dto"
 import type { QuestionId } from "@/shared/dto/question.dto"
+import type { Update } from "@/shared/dto/update.dto"
 import type { UploadId } from "@/shared/dto/upload.dto"
 
 import { CanDo } from "./action.usecase"
@@ -120,6 +122,9 @@ import { FolderOf, SendUpload, UploadProblem, type UploadEvent } from "./upload.
 export type FinderService =
   | ArrangeListing
   | CancelJob
+  | CheckUpdate
+  | ChooseUpdate
+  | ClearCache
   | CloseListing
   | CreateFolder
   | DescribeUpload
@@ -133,6 +138,7 @@ export type FinderService =
   | OpenListing
   | PlanJob
   | RecallDesk
+  | RecallUpdate
   | Reconnect
   | RefreshListing
   | ReleaseSelection
@@ -144,6 +150,7 @@ export type FinderService =
   | SavePlace
   | SendUpload
   | StartJob
+  | StatCache
 
 export type Order = Command.Command<FinderMessage | Component.Noop, FinderService>
 /** The next state and the work it starts. */
@@ -158,6 +165,13 @@ const told = (failure: FinderFailure) => ({ text: FailureText(failure), detail: 
 const failed = (failure: FinderFailure, say: (trouble: ReturnType<typeof told>) => FinderMessage): FinderMessage =>
   failure._tag === "SessionExpired" ? FinderMessage.Expired() : say(told(failure))
 const complain = (failure: FinderFailure) => failed(failure, FinderMessage.Failed)
+
+const missedUpdate = (failure: FinderFailure) => failed(failure, ({ text }) => FinderMessage.MissedUpdate({ text }))
+const missedCache = (failure: FinderFailure) => failed(failure, ({ text }) => FinderMessage.MissedCache({ text }))
+const changedUpdate = (update: Update): FinderMessage => FinderMessage.ChangedUpdate({ update })
+/** What is known about newer versions. The server asks nobody for it. */
+export const AskUpdate = (): Order =>
+  Command.match(RecallUpdate.make(), { onSuccess: changedUpdate, onFailure: missedUpdate })
 
 const edit = (model: FinderModel, at: number, change: (pane: Pane) => Pane): FinderModel => ({
   ...model,
@@ -677,6 +691,22 @@ const act = (model: FinderModel, action: Action): Next => {
       return travel(model, -1)
     case Action.FORWARD:
       return travel(model, 1)
+    case Action.SETTING:
+      // Another window may have changed any of it.
+      return [
+        {
+          ...model,
+          sheet: Sheet.cases.Setting.make({}),
+          setting: { ...model.setting, updateProblem: null, cacheProblem: null, cleared: false }
+        },
+        [
+          AskUpdate(),
+          Command.match(StatCache.make(), {
+            onSuccess: (cache): FinderMessage => FinderMessage.ChangedCache({ cache, cleared: false }),
+            onFailure: missedCache
+          })
+        ]
+      ]
     case Action.RENAME:
       return stay(only ? { ...model, rename: { row: only, name: only.name, problem: null } } : model)
     case Action.LOOK:
@@ -1462,6 +1492,54 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       const place = CurrentPlace(next.history)
       return place ? go(next, place) : stay({ ...next, ...rest, pane: [], active: 0, info: false })
     }
+    case "ChangedUpdate":
+      return stay({
+        ...model,
+        setting: { ...model.setting, update: message.update, checking: false, updateProblem: null }
+      })
+    case "AskedUpdate": {
+      const { due } = message
+      // One question takes the place of another, and nobody who waits may lose the answer to one that nobody waits for.
+      if (model.setting.checking) return stay(model)
+      return [
+        due ? model : { ...model, setting: { ...model.setting, checking: true, updateProblem: null } },
+        [
+          Command.match(CheckUpdate.make({ due }), {
+            onSuccess: changedUpdate,
+            onFailure: (failure) => (due && failure._tag !== "SessionExpired" ? Component.noop : missedUpdate(failure))
+          })
+        ]
+      ]
+    }
+    case "ChoseUpdate":
+      return [
+        model,
+        [
+          Command.match(ChooseUpdate.make({ automatic: message.automatic }), {
+            onSuccess: changedUpdate,
+            onFailure: missedUpdate
+          })
+        ]
+      ]
+    case "MissedUpdate":
+      return stay({ ...model, setting: { ...model.setting, checking: false, updateProblem: message.text } })
+    case "AskedClear":
+      if (model.setting.clearing) return stay(model)
+      return [
+        { ...model, setting: { ...model.setting, clearing: true, cleared: false, cacheProblem: null } },
+        [
+          Command.match(ClearCache.make(), {
+            onSuccess: (cache): FinderMessage => FinderMessage.ChangedCache({ cache, cleared: true }),
+            onFailure: missedCache
+          })
+        ]
+      ]
+    case "ChangedCache": {
+      const { cache, cleared } = message
+      return stay({ ...model, setting: { ...model.setting, cache, cleared, clearing: false, cacheProblem: null } })
+    }
+    case "MissedCache":
+      return stay({ ...model, setting: { ...model.setting, clearing: false, cacheProblem: message.text } })
     case "ClosedSheet":
       // Interrupting the count drops the plan on the server.
       return [{ ...model, sheet: null }, model.sheet?._tag === "Counting" ? [Command.interrupt(PlanJob)] : []]

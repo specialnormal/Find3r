@@ -50,6 +50,13 @@ export interface CacheRepositoryInterface {
   readonly clear: (remoteId: RemoteId, scope?: string) => Effect.Effect<void>
   /** Wipes what was kept for every other remote. */
   readonly retain: (remoteId: ReadonlyArray<RemoteId>) => Effect.Effect<void>
+  /** The bytes of all copies. None when there is no cache. */
+  readonly size: Effect.Effect<Option.Option<number>>
+  /**
+   * Throws everything away, with what still waits to be written. A folder that was read before does not come back when
+   * it is saved only now. False when no new cache could be made.
+   */
+  readonly renew: Effect.Effect<boolean>
 }
 
 export class CacheRepository extends Context.Service<CacheRepository, CacheRepositoryInterface>()(
@@ -75,6 +82,8 @@ export const CacheRepositoryLayer = Layer.effect(
     let running: { readonly name: string; readonly task: Task } | undefined
     const wake = yield* Latch.make()
     const ended = new Set<string>()
+    /** When everything was thrown away. */
+    let renewed = 0
 
     const queue = (name: string, task: Omit<Task, "gone">) =>
       Effect.sync(() => {
@@ -161,8 +170,13 @@ export const CacheRepositoryLayer = Layer.effect(
       }
     }
 
+    const listing = shelf(CacheKind.LISTING, EncodeListing, DecodeListing)
+
     return CacheRepository.of({
-      listing: shelf(CacheKind.LISTING, EncodeListing, DecodeListing),
+      listing: {
+        ...listing,
+        save: (owner, address, copy) => (copy.seen < renewed ? Effect.void : listing.save(owner, address, copy))
+      },
       bucket: shelf(CacheKind.BUCKET, EncodeBucket, DecodeBucket),
       preview: shelf(CacheKind.PREVIEW, EncodePreview, DecodePreview),
       clear: (remoteId, scope) =>
@@ -171,7 +185,13 @@ export const CacheRepositoryLayer = Layer.effect(
           cancel((_, task) => task.remoteId === remoteId)
           return cache.clear(remoteId)
         }),
-      retain: (remoteId) => cache.retain(remoteId)
+      retain: (remoteId) => cache.retain(remoteId),
+      size: cache.size,
+      renew: Effect.gen(function* () {
+        renewed = yield* Clock.currentTimeMillis
+        cancel(() => true)
+        return yield* cache.renew
+      })
     })
   })
 )

@@ -9,6 +9,7 @@ interfaces. It fails when an app lacks something, and also when an app no longer
 | `scenario.json` | What a person does and what can then be seen, at least once for each feature | `cmd/parity-scenario.ts` |
 | `listing.json` | What the pretend server of each app answers, recorded from the real `ListingUsecase` | `cmd/parity-world.ts` |
 | `provider.json` | What both apps say and know about each provider, and how they read what is pasted | `cmd/provider.ts` |
+| `setting.json` | What Settings says, and why the desktop helper could not start | `cmd/setting.ts` |
 | `section.json` | Where rows and group headers go in each view | `cmd/section.ts` |
 
 Never edit the JSON files. Change the TypeScript and run `bun run parity`, then review the diff. A test fails while they

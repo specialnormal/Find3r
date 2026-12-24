@@ -93,6 +93,8 @@ export const StateReason = {
   READ: "read",
   WRITE: "write",
   CORRUPT: "corrupt",
+  /** A newer version wrote it. */
+  NEWER: "newer",
   /** The disk is too full. */
   FULL: "full",
   /** Another process holds the data directory. */

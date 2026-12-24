@@ -67,6 +67,11 @@ pub struct Demo {
     desk: Value,
     /// What the window is told about its helper.
     status: Value,
+    /// What is known about newer versions, and what github.com would say.
+    update: Value,
+    latest: Value,
+    /// The size of the cache, or null.
+    kept: Value,
     /// What was asked for since the last look, by meaning.
     done: Vec<Value>,
     /// Remotes whose buckets were listed before.
@@ -129,6 +134,10 @@ impl Demo {
             world: None,
             desk: json!({"place":null,"look":{"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}}),
             status: json!({"version":"0.0.0","host":"desktop","keySource":"data-file","warning":["keychain-unavailable"],"timeZone":"Asia/Bangkok"}),
+            // The user has already said no, so that nothing asks in the pictures of everything else.
+            update: json!({"enabled":true,"automatic":false,"state":null,"latest":null,"checked":null}),
+            latest: json!({"state":"newest","latest":null}),
+            kept: json!(48_000_000),
             done: Vec::new(),
             listed: BTreeSet::new(),
             now: NOW,
@@ -776,6 +785,47 @@ impl Demo {
         }
         match tag {
             "AppStatus" => now(self.status.clone()),
+            "UpdateRecall" => now(self.update.clone()),
+            "UpdateCheck" => {
+                // The daily look is nobody's wish of the moment.
+                if payload["due"] == false {
+                    self.done.push(act("update-check", vec![], Value::Null));
+                }
+                self.update["state"] = self.latest["state"].clone();
+                self.update["latest"] = self.latest["latest"].clone();
+                now(self.update.clone())
+            }
+            "UpdateChoose" => {
+                let target = if payload["automatic"] == true {
+                    "on"
+                } else {
+                    "off"
+                };
+                self.done.push(act("update-choose", vec![], json!(target)));
+                self.update["automatic"] = payload["automatic"].clone();
+                now(self.update.clone())
+            }
+            "CacheStat" => now(json!({"size":self.kept})),
+            "CacheClear" => {
+                self.done.push(act("cache-clear", vec![], Value::Null));
+                if !self.kept.is_null() {
+                    self.kept = json!(0);
+                }
+                now(json!({"size":self.kept}))
+            }
+            // What is known, what github.com will say, and the cache, for tests.
+            "Publish" => {
+                for (own, name) in [
+                    (&mut self.update, "update"),
+                    (&mut self.latest, "latest"),
+                    (&mut self.kept, "kept"),
+                ] {
+                    if let Some(value) = payload.get(name) {
+                        *own = value.clone();
+                    }
+                }
+                now(Value::Null)
+            }
             "DeskRecall" => now(self.desk.clone()),
             "DeskSave" => {
                 self.desk = payload;

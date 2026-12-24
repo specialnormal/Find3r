@@ -86,7 +86,8 @@ const prepare = (database: Database) => {
   const isNew = application === 0 && version === 0 && count === 0
   if (!isNew && application !== Format.APPLICATION) throw corrupt(`${DataPath.STORE} is not a database of Find3r.`)
   if (!isNew && version !== Format.VERSION) {
-    throw corrupt(`${DataPath.STORE} was written by a newer version of Find3r.`)
+    const detail = `${DataPath.STORE} was written by a newer version of Find3r.`
+    throw new StoreError({ reason: StoreReason.NEWER, detail })
   }
   for (const text of setting) database.run(`PRAGMA ${text}`)
   if (isNew) database.transaction(() => database.run(table)).immediate()

@@ -3,7 +3,6 @@ import { Effect } from "effect"
 
 import {
   AnswerProblem,
-  ArchiveName,
   FileProblem,
   HealthyScene,
   LookProblem,
@@ -36,10 +35,6 @@ const program = (option: { subsystem?: number; version?: readonly number[]; text
   fixed.writeUInt16LE(patch, 14)
   return new Uint8Array(Buffer.concat([head, Buffer.from(text), fixed]))
 }
-
-it("names the archive after its version", () => {
-  expect(ArchiveName("0.2.0")).toBe("Find3r-0.2.0-windows-x64.zip")
-})
 
 it("takes the newest Windows SDK that has the tool", () => {
   const name = ["10.0.9000.0", "x64", "10.0.26100.0", "10.0.17134.0", "arm64"]

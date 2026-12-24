@@ -11,5 +11,6 @@ pub mod place;
 pub mod preset;
 pub mod seek;
 pub mod selection;
+pub mod setting;
 pub mod strip;
 pub mod text;

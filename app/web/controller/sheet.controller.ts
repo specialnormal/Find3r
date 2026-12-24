@@ -8,10 +8,12 @@ import { Finder } from "@/client/usecase/finder.usecase"
 import { CountText, ItemText, SizeText } from "@/client/usecase/format.usecase"
 import { ConfirmationOf, PolicyText, TargetOf } from "@/client/usecase/job.usecase"
 import { FinderMessage, type Sheet } from "@/client/usecase/state.usecase"
+import { SettingText } from "@/shared/config/setting.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
 import { RemoteSheet } from "./remote.controller"
+import { SettingBody } from "./setting.controller"
 
 const Drafted = UiSchema.TaggedEnum({ Drafted: { name: Schema.String } })
 const Message = Schema.Union([Finder.receives, Drafted])
@@ -29,7 +31,8 @@ const title: Record<Sheet["_tag"], string> = {
   Confirm: "Confirm",
   Folder: "New Folder",
   Remote: "Remote",
-  Remove: "Remove Remote"
+  Remove: "Remove Remote",
+  Setting: SettingText.TITLE
 }
 
 const button = (h: H, label: string, message: typeof Finder.receives.Type, look?: "primary" | "danger") =>
@@ -180,6 +183,14 @@ export const SheetHost = Html.component({
                     Expired: () => FinderMessage.Expired()
                   }
                 })
+              ]
+            case "Setting":
+              return [
+                part.title(h.h2.class("alert-title")).children(title.Setting),
+                SettingBody(h, { key: "setting" }),
+                h.div
+                  .class("sheet-foot")
+                  .children(h.span.class("grow"), button(h, SettingText.DONE, FinderMessage.ClosedSheet(), "primary"))
               ]
             case "Remove":
               return [

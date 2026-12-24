@@ -43,6 +43,7 @@ pub enum Sheet {
     Quit {
         active: usize,
     },
+    Setting,
 }
 
 fn verb(kind: JobKind) -> &'static str {
@@ -141,6 +142,7 @@ impl Finder {
         };
         let card = match self.sheet.as_ref()? {
             Sheet::Plan(plan) => return Some(self.view_plan(plan, window, tone, cx)),
+            Sheet::Setting => self.view_setting(tone, cx),
             Sheet::Folder { input, fault, .. } => sheet(380., tone)
                 .child(title("New folder".into()))
                 .child(

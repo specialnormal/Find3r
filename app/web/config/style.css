@@ -422,6 +422,19 @@ button {
   margin-top: auto;
   padding-top: 12px;
 }
+.side-offer {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.07));
+  overflow-wrap: anywhere;
+}
+.side-offer .link {
+  justify-self: start;
+}
 
 /* Toolbar */
 .toolbar {
@@ -1333,6 +1346,28 @@ button.path-item:hover {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 18px;
+}
+.setting,
+.setting section {
+  display: grid;
+  gap: 8px;
+}
+.setting {
+  gap: 16px;
+}
+.setting h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.setting-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.setting-line {
+  overflow-wrap: anywhere;
 }
 .stack {
   display: grid;

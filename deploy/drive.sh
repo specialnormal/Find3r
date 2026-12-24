@@ -41,4 +41,11 @@ if grep -rq -e find3r-local-test-secret -e f1ad3e00f1ad3e00 "$work/data" "$out/d
   echo "A secret was written in the clear." >&2
   exit 1
 fi
+
+# Without the key of its database the helper ends with a code, and the window has to say what that means.
+rm "$work/data/master.key"
+bun cmd/drive.bun.ts dead "$out" >"$work/script"
+open -W -n --env FIND3R_DATA_DIR="$work/data" --env FIND3R_DRIVE="$work/script" \
+  --stdout "$out/dead.log" --stderr "$work/error.log" "$work/Find3r.app"
+grep -q '^drive: Key$' "$out/dead.log" || { cat "$out/dead.log" "$work/error.log" >&2; exit 1; }
 echo "The key is private, and no secret is in the data directory or the log."

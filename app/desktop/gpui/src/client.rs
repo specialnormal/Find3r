@@ -62,6 +62,24 @@ impl Client {
         self.ask("AppStatus", Value::Null)
     }
 
+    /// What is known about newer versions. Nobody is asked for it.
+    pub fn update_recall(&self) -> Ask<Update> {
+        self.ask("UpdateRecall", Value::Null)
+    }
+    /// Asks github.com. A `due` one does so only if the user agreed to a daily look and a day has passed.
+    pub fn update_check(&self, due: bool) -> Ask<Update> {
+        self.ask("UpdateCheck", json!({"due":due}))
+    }
+    pub fn update_choose(&self, automatic: bool) -> Ask<Update> {
+        self.ask("UpdateChoose", json!({"automatic":automatic}))
+    }
+    pub fn cache_stat(&self) -> Ask<CacheStat> {
+        self.ask("CacheStat", Value::Null)
+    }
+    pub fn cache_clear(&self) -> Ask<CacheStat> {
+        self.ask("CacheClear", Value::Null)
+    }
+
     pub fn desk_recall(&self) -> Ask<Desk> {
         self.ask("DeskRecall", Value::Null)
     }

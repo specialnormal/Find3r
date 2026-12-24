@@ -246,6 +246,10 @@ fn main() {
     if let Some(case) = name.strip_suffix(".replay") {
         return replay::run(case);
     }
+    // One that cannot start, `<code>.exit`.
+    if let Some(code) = name.strip_suffix(".exit") {
+        std::process::exit(code.parse().unwrap_or(1));
+    }
     // The parity check names it `<case>.stage`, and the picture for the README `<any>.healthy`.
     let demo = if name.ends_with(".stage") {
         Demo::of(world::World::read(Path::new(&own)))

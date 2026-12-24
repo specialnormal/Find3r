@@ -6,6 +6,8 @@ export interface CacheMemoryInterface {
   readonly content: Effect.Effect<ReadonlyArray<CacheRow>>
   /** Puts other bytes into every entry, as a damaged disk would. */
   readonly spoil: Effect.Effect<void>
+  /** From now on no cache can be made, as on a disk that refuses. */
+  readonly refuse: Effect.Effect<void>
 }
 
 export class CacheMemory extends Context.Service<CacheMemory, CacheMemoryInterface>()("find3r/CacheMemory") {}
@@ -18,6 +20,7 @@ const nameOf = (place: Uint8Array) => place.join()
 export const CacheMemoryFrom = (content: CacheContent) =>
   Layer.effectContext(
     Effect.sync(() => {
+      let refused = false
       const remove = (test: (row: CacheRow) => boolean) =>
         Effect.sync(() => {
           for (const [name, row] of content) if (test(row)) content.delete(name)
@@ -39,10 +42,20 @@ export const CacheMemoryFrom = (content: CacheContent) =>
             return oldest !== undefined && content.delete(nameOf(oldest.place))
           }),
         clear: (remote) => remove((row) => row.remote === remote),
-        retain: (remote) => remove((row) => !remote.includes(row.remote))
+        retain: (remote) => remove((row) => !remote.includes(row.remote)),
+        size: Effect.sync(() =>
+          refused
+            ? Option.none()
+            : Option.some(Array.from(content.values()).reduce((sum, { sealed }) => sum + sealed.length, 0))
+        ),
+        renew: Effect.sync(() => {
+          content.clear()
+          return !refused
+        })
       })
       const memory = CacheMemory.of({
         content: Effect.sync(() => Array.from(content.values())),
+        refuse: Effect.sync(() => void (refused = true)),
         spoil: Effect.sync(() => {
           for (const [name, row] of content) content.set(name, { ...row, sealed: row.sealed.map((byte) => byte ^ 1) })
         })

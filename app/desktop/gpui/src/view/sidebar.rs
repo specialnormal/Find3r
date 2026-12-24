@@ -81,6 +81,7 @@ impl Finder {
                     .px(px(8.))
                     .children(list),
             )
+            .children(self.view_offer(tone, cx))
             .when(!warning.is_empty(), |d| {
                 d.child(
                     row()

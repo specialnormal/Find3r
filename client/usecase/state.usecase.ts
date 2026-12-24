@@ -23,7 +23,8 @@ import {
 import { Location, Row, type ObjectRef, type Location as Place } from "@/shared/dto/object.dto"
 import { QuestionId, ReplaceQuestion } from "@/shared/dto/question.dto"
 import { Remote, RemoteId } from "@/shared/dto/remote.dto"
-import { AppStatus } from "@/shared/dto/status.dto"
+import { AppStatus, CacheStat } from "@/shared/dto/status.dto"
+import { Update } from "@/shared/dto/update.dto"
 import { UploadId, UploadRequest } from "@/shared/dto/upload.dto"
 
 import { Carry } from "./carry.usecase"
@@ -31,6 +32,7 @@ import { Clipboard } from "./job.usecase"
 import { IsMoving, Pane } from "./pane.usecase"
 import { EmptyHistory, History } from "./place.usecase"
 import { Choice, IsSeen, NoChoice } from "./selection.usecase"
+import { Setting, StartSetting } from "./setting.usecase"
 import { UploadEvent } from "./upload.usecase"
 
 export const UploadPhase = {
@@ -72,7 +74,8 @@ export const Sheet = Schema.TaggedUnion({
   Folder: { busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) },
   /** Null adds a remote. */
   Remote: { remote: Schema.NullOr(Remote) },
-  Remove: { remoteId: RemoteId, name: Schema.String, busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) }
+  Remove: { remoteId: RemoteId, name: Schema.String, busy: Schema.Boolean, problem: Schema.NullOr(Schema.String) },
+  Setting: {}
 })
 export type Sheet = typeof Sheet.Type
 
@@ -178,6 +181,7 @@ export const FinderModel = Schema.Struct({
   /** How often each remote was saved here. */
   edition: Schema.Record(Schema.String, Schema.Int),
   status: Schema.NullOr(AppStatus),
+  setting: Setting,
   online: Schema.Boolean,
   epoch: Schema.Int
 })
@@ -319,6 +323,14 @@ export const FinderMessage = UiSchema.TaggedEnum({
   ConfirmedRemove: {},
   RemovedRemote: { remoteId: RemoteId },
   FailedRemove: { text: Schema.String },
+  ChangedUpdate: { update: Update },
+  /** `due` is the daily look, which nobody waits for. */
+  AskedUpdate: { due: Schema.Boolean },
+  ChoseUpdate: { automatic: Schema.Boolean },
+  MissedUpdate: { text: Schema.String },
+  ChangedCache: { cache: CacheStat, cleared: Schema.Boolean },
+  AskedClear: {},
+  MissedCache: { text: Schema.String },
   ClosedSheet: {},
   ClosedLook: {},
   ClosedInfo: {},
@@ -364,6 +376,7 @@ export const StartModel: FinderModel = {
   remoteProblem: null,
   edition: {},
   status: null,
+  setting: StartSetting,
   online: true,
   epoch: 0
 }

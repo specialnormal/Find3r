@@ -9,13 +9,17 @@ use find3r_gpui::{
     },
     finder::{Catalog, Finder},
     host::Host,
-    state::{draft::Draft, listing::Row as _, place::Place},
+    state::{draft::Draft, listing::Row as _, place::Place, setting::Why},
     view::{form::Outcome, look::Scene, sheet::Sheet},
     window,
 };
 use gpui::{TestAppContext, px, size};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[gpui::test]
 fn walks_in_and_out_of_folders_with_the_keyboard(cx: &mut TestAppContext) {
@@ -1136,4 +1140,113 @@ fn the_buckets_of_the_last_look_never_replace_newer_ones(cx: &mut TestAppContext
     stage.until("the list", |finder| finder.pane().listing.count() == 3);
     stage.steer("Flush", Value::Null);
     assert_eq!(stage.name(), ["backup", "huge", "photo"]);
+}
+
+#[gpui::test]
+fn asks_once_whether_to_look_for_new_versions_and_then_tells_of_one(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.cx.simulate_resize(window::smallest(Host::OWN));
+    let undecided =
+        json!({"enabled":true,"automatic":null,"state":null,"latest":null,"checked":null});
+    let latest = json!({"state":"available","latest":"0.6.0"});
+    stage.steer("Publish", json!({"update":undecided,"latest":latest}));
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let heard = opened.clone();
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.outside.link =
+            Box::new(move |address, _| heard.borrow_mut().push(address.to_owned()));
+        // Settings hear anew what is known.
+        finder.open_setting(cx);
+    });
+    stage.until("what is known", |finder| {
+        finder
+            .setting
+            .update
+            .as_ref()
+            .is_some_and(|update| update.automatic.is_none())
+    });
+    stage.press("done");
+    assert!(stage.has("look-updates") && stage.has("no-updates"));
+    stage.press("look-updates");
+    // Agreeing looks at once, without anybody pressing another button.
+    stage.until("a newer version", |finder| {
+        let update = finder.setting.update.as_ref();
+        update.is_some_and(|update| update.latest.as_deref() == Some("0.6.0"))
+    });
+    assert!(!stage.has("look-updates"));
+    stage.press("download-page");
+    assert_eq!(
+        opened.take(),
+        ["https://github.com/specialnormal/Find3r/releases/latest"]
+    );
+}
+
+#[gpui::test]
+fn settings_look_for_a_newer_version_and_clear_the_cache(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.cx.simulate_resize(window::smallest(Host::OWN));
+    stage.key("secondary-,");
+    stage.until("what is kept", |finder| finder.setting.cache.is_some());
+    // All of it fits the smallest window.
+    let name = ["daily", "check-update", "clear-cache", "done"].map(str::to_owned);
+    let seen = stage.seen(&name);
+    let height = window::smallest(Host::OWN).height;
+    for (seen, name) in seen.iter().zip(&name) {
+        let seen = seen.unwrap_or_else(|| panic!("{name} is not there"));
+        assert!(
+            seen.top() >= px(0.) && seen.bottom() <= height,
+            "{name}: {seen:?}"
+        );
+    }
+    assert_eq!(
+        stage.read(|finder| finder.setting.cache_text()).as_deref(),
+        Some("48 MB used")
+    );
+    stage.press("check-update");
+    stage.until("an answer", |finder| finder.setting.update_text().is_some());
+    assert_eq!(
+        stage.read(|finder| finder.setting.update_text()).as_deref(),
+        Some("You have the newest version for this computer.")
+    );
+    stage.press("clear-cache");
+    stage.until("an empty cache", |finder| finder.setting.cleared);
+
+    // Without a cache there is nothing to clear, and nothing claims otherwise.
+    stage.key("escape");
+    assert!(stage.read(|finder| finder.sheet.is_none()));
+    stage.steer("Publish", json!({"kept":null}));
+    stage.steer("Fault", json!({"tag":"UpdateRecall","count":1}));
+    stage.key("secondary-,");
+    stage.until("no cache", |finder| {
+        finder
+            .setting
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.size.is_none())
+            && finder.setting.update_fault.is_some()
+    });
+    assert!(stage.has("clear-cache off") && !stage.has("clear-cache"));
+}
+
+#[gpui::test]
+fn a_helper_that_cannot_start_tells_the_user_what_to_do(cx: &mut TestAppContext) {
+    let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    for (code, why) in [(71, Why::Locked), (72, Why::Key), (73, Why::Newer)] {
+        let program = folder.join(format!("window-{code}"));
+        let _ = std::fs::create_dir_all(&program);
+        let program = program.join(format!("{code}.exit"));
+        let _ = std::fs::remove_file(&program);
+        common::helper_at(&program);
+        let mut stage = Stage::over(program, cx);
+        stage.until("the reason", move |finder| finder.dead && finder.why == why);
+        assert_eq!(stage.has("newer-page"), why == Why::Newer);
+        assert_eq!(stage.has("restart"), why != Why::Newer);
+        stage.key("secondary-,");
+        assert!(stage.read(|finder| finder.sheet.is_none()));
+    }
+    let mut stage = Stage::over("/nonexistent/find3r-service".into(), cx);
+    stage.until("no helper", |finder| {
+        finder.dead && finder.why == Why::Absent
+    });
+    assert!(stage.has("restart"));
 }

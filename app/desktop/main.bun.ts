@@ -2,7 +2,7 @@ import { homedir } from "node:os"
 import { resolve } from "node:path"
 
 import { BunCrypto, BunRuntime, BunStdio } from "@effect/platform-bun"
-import { Cause, DateTime, Effect, Layer, Logger, Option } from "effect"
+import { Cause, DateTime, Effect, Layer, Logger, Option, Runtime } from "effect"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 
 import { CacheBunFrom } from "@/server/adapter/cache.bun.adapter"
@@ -12,6 +12,8 @@ import { File } from "@/server/adapter/file.adapter"
 import { FileBunFrom } from "@/server/adapter/file.bun.adapter"
 import { HostBun } from "@/server/adapter/host.bun.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
+import { LinkLayer } from "@/server/adapter/link.adapter"
+import { LinkHttpLayer } from "@/server/adapter/link.bun.adapter"
 import { PlaceBunLayer } from "@/server/adapter/place.bun.adapter"
 import { S3Layer } from "@/server/adapter/s3.adapter"
 import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
@@ -29,8 +31,11 @@ import { JobLayer } from "@/server/repository/job.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathLayer } from "@/server/repository/path.repository"
 import { PlaceLayer } from "@/server/repository/place.repository"
+import { ReleaseLayer } from "@/server/repository/release.repository"
 import { RemoteLayer } from "@/server/repository/remote.repository"
+import { UpdateLayer } from "@/server/repository/update.repository"
 import { VaultRepositoryLayer } from "@/server/repository/vault.repository"
+import { CacheUsecaseLayer } from "@/server/usecase/cache.usecase"
 import { DeskUsecaseLayer } from "@/server/usecase/desk.usecase"
 import { JobUsecaseLayer } from "@/server/usecase/job.usecase"
 import { ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
@@ -38,11 +43,16 @@ import { ObjectUsecaseLayer } from "@/server/usecase/object.usecase"
 import { PlaceUsecase, PlaceUsecaseLayer } from "@/server/usecase/place.usecase"
 import { PreviewUsecaseLayer } from "@/server/usecase/preview.usecase"
 import { RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
+import { StartCodeOf } from "@/server/usecase/start.usecase"
 import { StatusUsecaseLayer } from "@/server/usecase/status.usecase"
 import { TransferUsecaseLayer } from "@/server/usecase/transfer.usecase"
+import { UpdateUsecaseFrom } from "@/server/usecase/update.usecase"
 import { VaultUsecase, VaultUsecaseLayer } from "@/server/usecase/vault.usecase"
 import { AppHost } from "@/shared/config/app.config"
+import { Archive } from "@/shared/config/update.config"
 import { HelperRpc } from "@/shared/dto/finder.dto"
+
+const archive = Option.some(process.platform === "win32" ? Archive.WINDOWS : Archive.MAC)
 
 const MainLayer = Layer.unwrap(
   Effect.gen(function* () {
@@ -81,6 +91,8 @@ const MainLayer = Layer.unwrap(
     const repository = Layer.mergeAll(
       DeskLayer,
       RemoteLayer,
+      UpdateLayer,
+      ReleaseLayer.pipe(Layer.provide(LinkLayer), Layer.provide(LinkHttpLayer)),
       CacheRepositoryLayer.pipe(Layer.provide([CacheBunFrom(directory), CompressBunLayer])),
       JobLayer,
       ObjectLayer.pipe(Layer.provide(S3Layer), Layer.provide(S3HttpLayer)),
@@ -89,6 +101,8 @@ const MainLayer = Layer.unwrap(
     )
     const usecase = Layer.mergeAll(
       StatusUsecaseLayer,
+      CacheUsecaseLayer,
+      UpdateUsecaseFrom({ enabled: env.updateCheck, archive }),
       DeskUsecaseLayer,
       RemoteUsecaseLayer,
       ObjectUsecaseLayer,
@@ -117,5 +131,12 @@ StopBunLayer.pipe(
   Layer.launch,
   Effect.tapCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logError(cause))),
   Effect.provideService(Logger.LogToStderr, true),
-  BunRuntime.runMain({ disableErrorReporting: true })
+  BunRuntime.runMain({
+    disableErrorReporting: true,
+    teardown: (exit, end) => {
+      const code = StartCodeOf(exit)
+      if (code === undefined) Runtime.defaultTeardown(exit, end)
+      else end(code)
+    }
+  })
 )

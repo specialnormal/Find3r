@@ -70,4 +70,19 @@ export const CacheSuite = <E>(name: string, layer: Layer.Layer<Cache, E>) =>
         expect(yield* left).toEqual([false, false, false])
       }).pipe(Effect.provide(layer))
     )
+
+    it.effect("tells how much it holds, and begins again empty", () =>
+      Effect.gen(function* () {
+        const cache = yield* Cache
+        expect(yield* cache.size).toEqual(Option.some(0))
+        yield* cache.write(row(1, 1))
+        yield* cache.write(row(2, 1, { remote: "two", kind: PREVIEW }))
+        expect(yield* cache.size).toEqual(Option.some(20))
+        expect(yield* cache.renew).toBe(true)
+        expect(yield* cache.size).toEqual(Option.some(0))
+        expect(yield* cache.read(place(1))).toEqual(Option.none())
+        yield* cache.write(row(3, 1))
+        expect(yield* cache.size).toEqual(Option.some(10))
+      }).pipe(Effect.provide(layer))
+    )
   })

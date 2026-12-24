@@ -22,6 +22,7 @@ import { CreateFolder } from "@/client/repository/object.repository"
 import { PlaceRepositoryLayer } from "@/client/repository/place.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
+import { SettingRepositoryLayer } from "@/client/repository/setting.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { JobAction, JobKind, JobPhase, JobState } from "@/shared/config/job.config"
 import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
@@ -66,6 +67,7 @@ const layer = Layer.mergeAll(
   ListingRepositoryLayer,
   CreateFolder.layer,
   RemoveRemote.layer,
+  SettingRepositoryLayer,
   DescribeUpload.layer,
   SaveObject.layer.pipe(Layer.provide(SessionRepositoryLayer)),
   Layer.mergeAll(RecallDesk.layer, SaveLook.layer, SavePlace.layer).pipe(
@@ -805,7 +807,7 @@ test("jobs and remotes", (it) => {
   it.effect("does nothing that needs a folder while none is open", () =>
     Effect.gen(function* () {
       const window = yield* makeWindow
-      const passive = Object.values(Action).filter((action) => !/^view-|^search$|^upload$/.test(action))
+      const passive = Object.values(Action).filter((action) => !/^view-|^search$|^upload$|^setting$/.test(action))
       yield* Effect.forEach(passive, window.act, { discard: true })
       yield* window.press(Step.DOWN)
       yield* window.drop(SampleLocation)

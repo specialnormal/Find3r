@@ -11,6 +11,7 @@ use crate::{
     finder::Finder,
     host::Host,
     search::Scope,
+    state::setting::{Why, word},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{input::Input, menu::DropdownMenu};
@@ -334,20 +335,31 @@ impl Finder {
                 .child(div().flex_1().min_w_0().line_clamp(3).child(text))
         };
         if self.dead {
-            return Some(
-                line(
-                    tone.danger,
-                    "The Find3r service stopped. Jobs that were running can be resumed after a restart.".into(),
-                )
-                .child(button(
-                    "restart",
-                    "Restart",
+            let line = line(tone.danger, self.why.text(self.outside.host).into());
+            // Nothing that is tried again here could read it.
+            if self.why == Why::Newer {
+                return Some(line.child(button(
+                    "newer-page",
+                    word().download.as_str(),
                     Weight::Main,
                     true,
                     tone,
-                    cx.listener(|this, _, _, cx| this.restart(cx)),
-                )),
-            );
+                    cx.listener(|this, _, _, cx| this.open_release(cx)),
+                )));
+            }
+            let again = if self.why == Why::Other {
+                "Restart"
+            } else {
+                "Try Again"
+            };
+            return Some(line.child(button(
+                "restart",
+                again,
+                Weight::Main,
+                true,
+                tone,
+                cx.listener(|this, _, _, cx| this.restart(cx)),
+            )));
         }
         let unsure = self.unsure().then(|| {
             line(
