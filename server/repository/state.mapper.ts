@@ -3,6 +3,7 @@ import { StateError } from "@/shared/dto/error.dto"
 
 import { FileReason, type FileError } from "../adapter/file.adapter"
 import { KeyReason, type KeyError } from "../adapter/key.adapter"
+import { StoreReason, type StoreError } from "../adapter/store.adapter"
 import { VaultReason, type VaultError } from "../adapter/vault.adapter"
 
 const fileReason = {
@@ -19,6 +20,13 @@ const keyReason = {
   [KeyReason.REFUSED]: StateReason.WRITE
 } as const satisfies Record<KeyError["reason"], StateReason>
 
+const storeReason = {
+  [StoreReason.READ]: StateReason.READ,
+  [StoreReason.WRITE]: StateReason.WRITE,
+  [StoreReason.EXISTS]: StateReason.WRITE,
+  [StoreReason.CORRUPT]: StateReason.CORRUPT
+} as const satisfies Record<StoreError["reason"], StateReason>
+
 const vaultFailure = {
   [VaultReason.LOCKED]: { reason: StateReason.KEY_MISSING, detail: "The master key has not been loaded." },
   [VaultReason.KEY_INVALID]: { reason: StateReason.KEY_INVALID, detail: "A master key must be 32 bytes." },
@@ -29,5 +37,7 @@ const vaultFailure = {
 export const FileToState = ({ detail, reason }: FileError) => new StateError({ reason: fileReason[reason], detail })
 
 export const KeyToState = ({ detail, reason }: KeyError) => new StateError({ reason: keyReason[reason], detail })
+
+export const StoreToState = ({ detail, reason }: StoreError) => new StateError({ reason: storeReason[reason], detail })
 
 export const VaultToState = ({ reason }: VaultError) => new StateError(vaultFailure[reason])

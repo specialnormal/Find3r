@@ -21,4 +21,5 @@ export const DecodeKeyText = (text: string): Option.Option<Redacted.Redacted<Uin
     : Option.none()
 }
 
-export const EncodeKeyText = (key: Redacted.Redacted<Uint8Array>): string => Base64.encode(Redacted.value(key))
+/** 64 hex digits, as `openssl rand -hex 32` prints them. */
+export const EncodeKeyText = (key: Redacted.Redacted<Uint8Array>): string => Hex.encode(Redacted.value(key))

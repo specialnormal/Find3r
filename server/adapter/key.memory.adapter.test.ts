@@ -15,6 +15,7 @@ it.effect("reports an invalid key, an unreachable place and a read-only one", ()
     expect((yield* Effect.flip(key.read(KeySourceName.ENV_FILE))).reason).toBe(KeyReason.INVALID)
     expect((yield* Effect.flip(key.read(KeySourceName.KEYCHAIN))).reason).toBe(KeyReason.UNAVAILABLE)
     expect((yield* Effect.flip(key.read(KeySourceName.DATA_FILE))).reason).toBe(KeyReason.UNAVAILABLE)
+    expect(key.supported).not.toContain(KeySourceName.KEYCHAIN)
     expect((yield* Effect.flip(key.create(KeySourceName.ENV))).reason).toBe(KeyReason.REFUSED)
   }).pipe(
     Effect.provide(

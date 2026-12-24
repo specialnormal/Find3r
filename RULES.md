@@ -354,25 +354,52 @@ name and by number, but not a public name that resolves to one.
 
 A login attempt is counted before the password is compared, because parallel guesses would all pass a later count.
 
-macOS ties a Keychain item to the signature of the app that made it. Measured on macOS 27: an ad hoc signed app reads
-its own item without a question, but after a rebuild macOS asks a person first. Release builds need one stable
-signing identity.
+**No key goes into the system's password store any more.** macOS ties a Keychain item to the signature of the app that
+made it, so every new build asked again, and people found that worse than what it guarded against: any program of the
+same user can read the data itself. The key is `master.key` beside the database, 32 random bytes as hex, on every system.
+Whoever copies the whole folder can therefore open it. The web app says so, because a volume is often copied. The desktop
+apps do not, since nobody there could act on it. A key supplied through the environment still wins and is never written.
 
-On Windows the same source `keychain` is the Credential Manager. The value stays, because it is recorded on disk and
-part of the contract, so only the words differ: the helper and the desktop window name the store of their host, and what
-the web client shares with others says "the system's password store". The key is stored with `persist: "local"`. The
-default would copy it to every computer of a domain that the user signs in to, while the data it opens stays on one. Any
-program of the same user can read it there, as it can read the data itself. If the store fails at the first setup,
-`master.key` takes its place, but only when the disk proves that nobody else can read it (see
-[Data directory](#data-directory)). Otherwise the setup fails.
+A version before 0.4 may have left its key in the Keychain or the Credential Manager. [`vault.usecase.ts`](server/usecase/vault.usecase.ts)
+reads it once, checks its fingerprint and keeps it as `master.key`. When the system refuses, nothing has changed. Without
+remotes it is not asked at all. The old item stays there; deleting it could ask a second time.
 
 See [Remotes and secrets](plan/spec/finder/spec.md#remotes-and-secrets).
 
 ## Data directory
 
-The desktop app keeps it in `~/Library/Application Support/Find3r` or in `%LOCALAPPDATA%\Find3r`
-([`data.config.ts`](server/config/data.config.ts)). The roaming folder of Windows would carry the data to other computers
-without the key, and the lock would not hold there.
+The desktop app keeps it in `~/.config/find3r`, on Windows too ([`data.config.ts`](server/config/data.config.ts)), and
+`FIND3R_DATA_DIR` names another one. The user chose one place for every system. `XDG_CONFIG_HOME` is not read, since a
+window started from the Dock would not see it and would open another folder than a terminal does. A classic roaming
+profile of a Windows domain copies this folder with the key in it, so README names the way out. A `.gitignore` keeps the
+folder out of a repository of somebody's settings.
+
+**What must last is in `find3r.db`**, and the desk, the journals and the gifts stay files. Approved by the user on
+2026-12-24:
+
+![Two tables in find3r.db and one in cache.db](docs/diagram/storage.svg)
+
+- **A remote is sealed as a whole**, bound to its id, so the file does not even show the name of a server. The seal of the
+  credential, bound to id and endpoint, stays inside. Enforced by [`remote.repository.test.ts`](server/repository/remote.repository.test.ts).
+- **The encryption is ours, above SQLite.** Measured on macOS 27: Apple's SQLite, which Bun uses, takes `PRAGMA key` without a word and
+  writes plain text.
+- **`synchronous = EXTRA`, `fullfsync` and `journal_mode = DELETE`**: a save that returned survives a power cut and leaves one
+  file to copy. It costs about 1 ms. `secure_delete` wipes what was removed.
+- **A database of a newer version, of another program or a damaged one is refused and left alone**, never made anew. Whose it
+  is, is read from the file's header without opening it, since closing a database already moves its log into it. Enforced by
+  [`adapter.bun.test.ts`](cmd/adapter.bun.test.ts).
+- **The scope in a remote's document** changes when the remote is made, moved or gets another credential, so that nothing kept for
+  the old one can ever show up for the new one.
+
+**An older version's data moves at the first start, and each step can be the last one before a crash.** In its old
+folder, under its own lock, `vault.json` first becomes a mark that stops older versions and keeps the record it replaces, so
+that nobody can change a remote between two tries. Then everything goes into the database in one transaction and is read
+back, only after that the old files go, and at last the folder is renamed. A folder that cannot be renamed, such as one on
+another disk or with a file open on Windows, is used where it is. In the old place stays a `vault.json` of version 2: an older
+Find3r takes that for a damaged record and stops, instead of starting empty. Each start puts it back if it is missing, also over the
+record of an older version that started right after the rename, unless that one still runs or has remotes of its own by now. There is no way back other than to add the remotes again. Enforced by
+[`place.usecase.test.ts`](server/usecase/place.usecase.test.ts), [`vault.repository.test.ts`](server/repository/vault.repository.test.ts) and, with a compiled
+helper, [`helper.bun.test.ts`](cmd/helper.bun.test.ts).
 
 The lock is one the kernel drops when its process dies, taken through
 [SQLite](server/adapter/file.bun.adapter.ts), which must be able to write the file: on one it may only read, its
@@ -522,8 +549,7 @@ them, together with `bun run test:live`. Keep them thin. See [Tests](plan/spec/f
 `bun run test:live` runs unchanged on macOS and Windows. What differs is in [`stage.bun.ts`](cmd/stage.bun.ts), and a
 test asks the privacy judge rather than mode bits. [`helper.bun.test.ts`](cmd/helper.bun.test.ts) compiles the desktop
 helper and downloads names with it that Windows cannot hold, because a compiled program loads its libraries differently.
-Only on GitHub's Windows machine it also lets the helper make its key in the Credential Manager: the helper knows no
-other item than the app's own, which opens real credentials on a person's computer. The shared suites take an expected
+It also gives the helper a home folder as version 0.3 left it. The shared suites take an expected
 error with `RefusalOf`, since `Effect.flip` reports a success as "Unknown error: undefined".
 
 Two checks are too slow or need an account, so a person runs them:

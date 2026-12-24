@@ -33,6 +33,6 @@ it.effect("names the key source and warns about a web server without a password"
     })
     const secured = yield* status({ host: AppHost.WEB, password: Option.some(Redacted.make("a")) })
     const desktop = yield* status({ host: AppHost.DESKTOP, password: Option.none() })
-    expect([secured.warning, desktop.warning]).toEqual([[AppWarning.KEY_BESIDE_DATA], [AppWarning.KEY_BESIDE_DATA]])
+    expect([secured.warning, desktop.warning]).toEqual([[AppWarning.KEY_BESIDE_DATA], []])
   })
 )

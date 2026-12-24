@@ -71,7 +71,7 @@ plutil -lint -s "$next/Info.plist"
 cp LICENSE "$next/Resources/LICENSE"
 
 # Inside out: signing the bundle seals the helper's own signature. The identifiers stay the same between builds, but an
-# ad hoc signature has no team, so macOS may ask again before a new build reads its Keychain item.
+# ad hoc signature has no team, so macOS takes every new build for another app.
 codesign --force --sign - --identifier dev.snco.find3r.service "$next/Resources/find3r-service"
 codesign --force --sign - --identifier dev.snco.find3r "$work/Find3r.app"
 codesign --verify --deep --strict "$work/Find3r.app"

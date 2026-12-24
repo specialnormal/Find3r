@@ -15,7 +15,7 @@ import { KeyError, KeyReason, KeySource } from "./key.adapter"
 export interface KeyBunOption {
   readonly masterKey: Option.Option<Redacted.Redacted<string>>
   readonly masterKeyFile: Option.Option<string>
-  /** Use the macOS Keychain or the Windows Credential Manager, and prefer it to a file. */
+  /** Whether a version before 0.4 may have left the key in the macOS Keychain or the Windows Credential Manager. */
   readonly keychain: boolean
   /** Another item than the app's own, for checks that must not touch the real key. */
   readonly keychainItem?: { readonly service: string; readonly name: string }
@@ -101,35 +101,34 @@ export const KeyBunFrom = ({ keychain, keychainItem, masterKey, masterKeyFile }:
       const read = (source: KeySourceName) =>
         Effect.flatMap(text[source], (found) => parse(source, label[source], found))
 
-      const save = (source: KeySourceName, value: string): Effect.Effect<void, KeyError> => {
-        if (source === DATA_FILE) {
-          return Effect.mapError(file.create(DataPath.MASTER_KEY, `${value}\n`), ({ detail, reason }) =>
-            failure(source, reason === FileReason.EXISTS ? KeyReason.REFUSED : KeyReason.UNAVAILABLE, detail)
-          )
-        }
-        // By default Windows would copy it to every computer of a domain that the user signs in to.
-        return ask(() => Bun.secrets.set({ ...item, value, persist: "local" }))
-      }
+      const save = (value: string) =>
+        Effect.mapError(file.create(DataPath.MASTER_KEY, `${value}\n`), ({ detail, reason }) =>
+          failure(DATA_FILE, reason === FileReason.EXISTS ? KeyReason.REFUSED : KeyReason.UNAVAILABLE, detail)
+        )
+      const keep = Effect.fn("KeySource.keep")(function* (key: Redacted.Redacted<Uint8Array>) {
+        const value = EncodeKeyText(key)
+        if (Option.isNone(yield* read(DATA_FILE))) yield* save(value)
+        const found = yield* read(DATA_FILE)
+        if (Option.isSome(found) && EncodeKeyText(found.value) === value) return
+        return yield* failure(DATA_FILE, KeyReason.REFUSED, `${DataPath.MASTER_KEY} holds another key.`)
+      })
 
       return KeySource.of({
         supported: [
           ...(Option.isSome(masterKeyFile) ? [ENV_FILE] : []),
           ...(Option.isSome(masterKey) ? [ENV] : []),
-          ...(keychain ? [KEYCHAIN] : []),
           DATA_FILE
         ],
         read,
+        keep,
         create: Effect.fn("KeySource.create")(function* (source) {
-          if (source === ENV || source === ENV_FILE) {
-            return yield* failure(source, KeyReason.REFUSED, "Find3r cannot write to its environment.")
+          if (source !== DATA_FILE) {
+            return yield* failure(source, KeyReason.REFUSED, "Find3r makes keys in its data directory only.")
           }
-          // `Bun.secrets.set` replaces silently. The data directory's lock keeps a second Find3r out.
           if (Option.isSome(yield* read(source))) return yield* failure(source, KeyReason.REFUSED, "A key exists.")
           const created = Redacted.make(yield* Effect.sync(() => SecureRandom.randomBytesUnsafe(KeySize)))
-          yield* save(source, EncodeKeyText(created))
-          const found = yield* read(source)
-          if (Option.isSome(found) && EncodeKeyText(found.value) === EncodeKeyText(created)) return created
-          return yield* failure(source, KeyReason.UNAVAILABLE, "The new key could not be read back.")
+          yield* keep(created)
+          return created
         })
       })
     })

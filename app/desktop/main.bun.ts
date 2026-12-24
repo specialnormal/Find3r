@@ -10,11 +10,13 @@ import { File } from "@/server/adapter/file.adapter"
 import { FileBunFrom } from "@/server/adapter/file.bun.adapter"
 import { HostBun } from "@/server/adapter/host.bun.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
+import { PlaceBunLayer } from "@/server/adapter/place.bun.adapter"
 import { S3Layer } from "@/server/adapter/s3.adapter"
 import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
 import { StopBunLayer } from "@/server/adapter/stop.bun.adapter"
+import { StoreBunFrom } from "@/server/adapter/store.bun.adapter"
 import { VaultLayer } from "@/server/adapter/vault.adapter"
-import { DataDirectoryOf } from "@/server/config/data.config"
+import { DataDirectoryOf, FormerDirectoryOf } from "@/server/config/data.config"
 import { EnvConfig } from "@/server/config/env.config"
 import { RuntimeConfig } from "@/server/config/runtime.config"
 import { FinderControllerLayer, NativeControllerLayer } from "@/server/controller/rpc/finder.controller"
@@ -23,12 +25,14 @@ import { GiftFrom } from "@/server/repository/gift.repository"
 import { JobLayer } from "@/server/repository/job.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathLayer } from "@/server/repository/path.repository"
+import { PlaceLayer } from "@/server/repository/place.repository"
 import { RemoteLayer } from "@/server/repository/remote.repository"
 import { VaultRepositoryLayer } from "@/server/repository/vault.repository"
 import { DeskUsecaseLayer } from "@/server/usecase/desk.usecase"
 import { JobUsecaseLayer } from "@/server/usecase/job.usecase"
 import { ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { ObjectUsecaseLayer } from "@/server/usecase/object.usecase"
+import { PlaceUsecase, PlaceUsecaseLayer } from "@/server/usecase/place.usecase"
 import { PreviewUsecaseLayer } from "@/server/usecase/preview.usecase"
 import { RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
 import { StatusUsecaseLayer } from "@/server/usecase/status.usecase"
@@ -40,24 +44,37 @@ import { HelperRpc } from "@/shared/dto/finder.dto"
 const MainLayer = Layer.unwrap(
   Effect.gen(function* () {
     const env = yield* EnvConfig
-    // Other apps are given paths below it.
-    const directory = resolve(
-      Option.getOrElse(env.dataDirectory, () =>
-        DataDirectoryOf(HostBun, homedir(), Option.getOrUndefined(env.localData))
-      )
-    )
-
     // Every later layer builds on the one before it, so nothing reads the directory unlocked or serves without a key.
-    const held = Layer.effectDiscard(Effect.flatMap(File, (file) => file.lock)).pipe(
-      Layer.provideMerge(FileBunFrom(directory))
-    )
-    const unlocked = Layer.effectDiscard(Effect.flatMap(VaultUsecase, (vault) => vault.unlock)).pipe(
-      Layer.provideMerge(VaultUsecaseLayer),
-      Layer.provide(VaultRepositoryLayer),
-      Layer.provide(KeyBunFrom({ masterKey: env.masterKey, masterKeyFile: env.masterKeyFile, keychain: true })),
-      Layer.provideMerge(VaultLayer),
-      Layer.provideMerge(held)
-    )
+    const unlockedIn = (directory: string) => {
+      const held = Layer.effectDiscard(Effect.flatMap(File, (file) => file.lock)).pipe(
+        Layer.provideMerge(FileBunFrom(directory))
+      )
+      return Layer.effectDiscard(Effect.flatMap(VaultUsecase, (vault) => vault.unlock)).pipe(
+        Layer.provideMerge(VaultUsecaseLayer),
+        Layer.provide(VaultRepositoryLayer),
+        Layer.provide(
+          KeyBunFrom({
+            masterKey: env.masterKey,
+            masterKeyFile: env.masterKeyFile,
+            keychain: true
+          })
+        ),
+        Layer.provideMerge(VaultLayer),
+        Layer.provideMerge(StoreBunFrom(directory)),
+        Layer.provideMerge(held)
+      )
+    }
+    const home = homedir()
+    const settled = Effect.flatMap(PlaceUsecase, (place) =>
+      place.settle(
+        DataDirectoryOf(home),
+        FormerDirectoryOf(HostBun, home, Option.getOrUndefined(env.localData)),
+        (former) => Effect.scoped(Layer.build(unlockedIn(former).pipe(Layer.provide(BunCrypto.layer))))
+      )
+    ).pipe(Effect.provide(PlaceUsecaseLayer.pipe(Layer.provide(PlaceLayer), Layer.provide(PlaceBunLayer))))
+    // Other apps are given paths below it.
+    const directory = resolve(yield* Option.match(env.dataDirectory, { onNone: () => settled, onSome: Effect.succeed }))
+    const unlocked = unlockedIn(directory)
     const repository = Layer.mergeAll(
       DeskLayer,
       RemoteLayer,

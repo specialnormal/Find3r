@@ -4,7 +4,7 @@ export const AppConfig = {
   NAME: "Find3r",
   HOST: "127.0.0.1",
   PORT: 8080,
-  /** The name of the master key in the macOS Keychain and the Windows Credential Manager. */
+  /** Where versions before 0.4 kept the master key: the macOS Keychain or the Windows Credential Manager. */
   KEYCHAIN_SERVICE: "homelab.find3r",
   KEYCHAIN_NAME: "master-key"
 } as const
@@ -19,7 +19,7 @@ export const EnvName = {
   MASTER_KEY: "FIND3R_MASTER_KEY",
   MASTER_KEY_FILE: "FIND3R_MASTER_KEY_FILE",
   TIME_ZONE: "TZ",
-  /** Set by Windows: the folder for what a program keeps on this computer. */
+  /** Set by Windows. Versions before 0.4 kept their data below it. */
   LOCAL_DATA: "LOCALAPPDATA"
 } as const
 export type EnvName = ValueOf<typeof EnvName>
@@ -32,7 +32,7 @@ export const KeySourceName = {
   ENV: "env",
   /** `DATA_DIR/master.key`, stored beside the data it protects. */
   DATA_FILE: "data-file",
-  /** The macOS Keychain, or the Credential Manager on Windows. The value is on disk already, so it stays. */
+  /** Only read, to move the key of a version before 0.4 out of the macOS Keychain or the Credential Manager. */
   KEYCHAIN: "keychain"
 } as const
 export type KeySourceName = ValueOf<typeof KeySourceName>
@@ -56,8 +56,12 @@ export const WarningText = {
 
 /** Files below the data directory. Folder names carry no slash. */
 export const DataPath = {
+  /** The key's record and the remotes, each remote sealed as a whole. */
+  STORE: "find3r.db",
+  /** Where versions before 0.4 kept a file per remote. They are moved into `STORE` at the first start. */
   REMOTE: "remote",
   JOB: "job",
+  /** Where those versions kept the key's record. What is left here tells them to stop. */
   VAULT: "vault.json",
   /** What the Mac window last showed. */
   DESK: "desk.json",
@@ -70,7 +74,9 @@ export const DataPath = {
   /** Those of them that an app changed. They belong to the user, and nothing here touches them again. */
   KEPT: "kept",
   MASTER_KEY: "master.key",
-  LOCK: "find3r.lock"
+  LOCK: "find3r.lock",
+  /** Keeps the default folder, with the key in it, out of a repository of somebody's settings. */
+  IGNORE: ".gitignore"
 } as const
 export type DataPath = ValueOf<typeof DataPath>
 
