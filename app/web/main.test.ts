@@ -29,6 +29,7 @@ import { ViewMode } from "@/shared/config/look.config"
 import { PreviewKind } from "@/shared/config/preview.config"
 import { Provider, RemoteState } from "@/shared/config/remote.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
+import { UpdateState } from "@/shared/config/update.config"
 import type { Look } from "@/shared/dto/desk.dto"
 import {
   JobRejected,
@@ -46,6 +47,7 @@ import { BucketName, EntryName, ObjectKey } from "@/shared/dto/key.dto"
 import type { Row } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
+import type { Update } from "@/shared/dto/update.dto"
 import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { DragType } from "./config/view.config"
@@ -226,6 +228,24 @@ const lift = Effect.fnUntraced(function* (play: Play, source: Locator.Locator, h
   return data
 })
 
+const undecided: Update = { enabled: true, automatic: null, state: null, latest: null, checked: null }
+/** A server that nobody has told yet whether to look for new versions. */
+const unasked = (memory: Client) => {
+  let update = undecided
+  return Layer.mergeAll(
+    FinderRpc.toLayerHandler("UpdateRecall", () => Effect.succeed(update)),
+    FinderRpc.toLayerHandler("UpdateChoose", ({ automatic }) =>
+      Effect.sync(() => {
+        update = { ...update, automatic }
+        return update
+      })
+    ),
+    FinderRpc.toLayerHandler("UpdateCheck", (request) =>
+      Effect.map(Effect.orDie(memory.UpdateCheck(request)), (found) => ({ ...found, automatic: update.automatic }))
+    )
+  )
+}
+
 const startIn = (client: Client, request: UploadRequest) =>
   Effect.catchTag(client.UploadStart(request), ["SessionExpired", "RpcClientError"], (error) => Effect.die(error))
 
@@ -403,12 +423,10 @@ test("the web window", (it) => {
       yield* play.expect(secret).toHaveAttributes({ type: "password", placeholder: /Stored/ })
       yield* play.expect(secret).toHaveValue("")
       yield* play.type(HtmlLocator.label("Name"), "Renamed")
-      yield* play.click(role("button", { name: "Test Connection" }))
-      yield* play.expect(role("dialog")).toHaveText(/Connected/)
       yield* play.type(secret, "s3cret")
       yield* play.click(role("button", { name: "Save" }))
       yield* play.expect(role("dialog")).toHaveText(/Enter the access key ID/)
-      expect(yield* memory.call).not.toContain("RemoteSave")
+      expect(yield* memory.call).not.toContain("RemoteConnect")
       yield* play.type(HtmlLocator.label("Access key ID"), "AK")
       yield* play.click(role("button", { name: "Save" }))
       yield* play.expect(role("dialog")).toBeAbsent()
@@ -418,6 +436,88 @@ test("the web window", (it) => {
       yield* play.click(role("menuitem", { name: "Remove…" }))
       yield* play.click(Locator.inside(role("dialog"), role("button", { name: "Remove" })))
       yield* play.expect(role("button", { name: "Add Remote…" })).toExist()
+    })
+  )
+
+  it.effect("asks once whether to look for new versions, and then tells of one", () =>
+    Effect.gen(function* () {
+      const { later, memory, play } = yield* open({ change: unasked })
+      const look = role("button", { name: "Look for Updates" })
+      yield* play.expect(look).toExist()
+      expect(yield* memory.call).not.toContain("UpdateCheck")
+      yield* memory.release({ ...undecided, state: UpdateState.AVAILABLE, latest: "0.6.0" })
+      yield* play.click(look)
+      yield* later("1 second")
+      yield* play.expect(look).toBeAbsent()
+      yield* play
+        .expect(role("link", { name: "Open Download Page" }))
+        .toHaveAttribute("href", "https://github.com/specialnormal/Find3r/releases/latest")
+      const count = Effect.map(memory.call, (call) => call.filter((tag) => tag === "UpdateCheck").length)
+      expect(yield* count).toBe(1)
+      // The server decides whether a day has passed.
+      yield* later("1 hour")
+      expect(yield* count).toBe(2)
+    })
+  )
+
+  it.effect("asks nobody after No Thanks", () =>
+    Effect.gen(function* () {
+      const { later, memory, play } = yield* open({ change: unasked })
+      yield* play.click(role("button", { name: "No Thanks" }))
+      yield* play.expect(role("button", { name: "No Thanks" })).toBeAbsent()
+      yield* later("2 days")
+      expect(yield* memory.call).not.toContain("UpdateCheck")
+    })
+  )
+
+  it.effect("shows the version, looks for a newer one and clears the cache in Settings", () =>
+    Effect.gen(function* () {
+      const { memory, play } = yield* open()
+      yield* play.click(role("button", { name: "Settings" }))
+      const dialog = role("dialog")
+      yield* play.expect(dialog).toHaveText(/Version 0\.0\.0/)
+      yield* play.expect(dialog).toHaveText(/48 MB used/)
+      yield* play.click(role("button", { name: "Check Now" }))
+      yield* play.expect(dialog).toHaveText(/newest version for this server/)
+      yield* play.click(role("button", { name: "Clear Cache" }))
+      yield* play.expect(dialog).toHaveText(/Cleared\./)
+      yield* play.click(role("button", { name: "Done" }))
+      yield* play.expect(dialog).toBeAbsent()
+
+      // Without a cache there is nothing to clear, and nothing claims otherwise.
+      yield* memory.keep(null)
+      yield* play.click(role("button", { name: "Settings" }))
+      yield* play.expect(dialog).toHaveText(/The cache is not in use/)
+      yield* play.expect(role("button", { name: "Clear Cache" })).toBeDisabled()
+    })
+  )
+
+  it.effect("says that nobody can be asked, and offers nothing where the operator turned it off", () =>
+    Effect.gen(function* () {
+      const { memory, play } = yield* open()
+      yield* memory.release({ ...undecided, state: UpdateState.UNKNOWN })
+      yield* play.click(role("button", { name: "Settings" }))
+      yield* play.click(role("button", { name: "Check Now" }))
+      yield* play.expect(role("dialog")).toHaveText(/could not ask github\.com/)
+      yield* play.click(role("button", { name: "Done" }))
+
+      yield* memory.release({ ...undecided, enabled: false })
+      yield* play.click(role("button", { name: "Settings" }))
+      yield* play.expect(role("dialog")).toHaveText(/turned off for this server/)
+      yield* play.expect(role("button", { name: "Check Now" })).toBeAbsent()
+    })
+  )
+
+  it.effect("tells in Settings that the server did not answer", () =>
+    Effect.gen(function* () {
+      const failed = new StateError({ reason: StateReason.WRITE, detail: "The disk is full." })
+      const { play } = yield* open({
+        change: () => FinderRpc.toLayerHandler("UpdateChoose", () => Effect.fail(failed))
+      })
+      yield* play.click(role("button", { name: "Settings" }))
+      yield* play.click(HtmlLocator.label("Look for new versions once a day"))
+      yield* play.expect(role("dialog")).toHaveText(/The disk is full\./)
+      yield* play.expect(HtmlLocator.label("Look for new versions once a day")).toBeChecked(false)
     })
   )
 
@@ -965,7 +1065,8 @@ test("the web window", (it) => {
       const { play } = yield* open()
       yield* play.click(role("button", { name: "Add remote" }))
       yield* play.change(HtmlLocator.label("Provider"), Provider.MINIO)
-      yield* play.expect(HtmlLocator.label("Endpoint")).toHaveValue("http://{host}:9000")
+      yield* play.expect(HtmlLocator.label("Endpoint")).toHaveValue("")
+      yield* play.click(role("button", { name: "Advanced" }))
       yield* play.change(HtmlLocator.label("Addressing"), "virtual-host")
       yield* play.type(HtmlLocator.label("Endpoint"), "http://nas.local:9000")
       yield* play.expect(role("dialog")).toHaveText(/HTTP/)

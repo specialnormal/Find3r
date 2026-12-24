@@ -5,8 +5,10 @@ export const StoreReason = {
   WRITE: "write",
   /** What is there may not be replaced. */
   EXISTS: "exists",
-  /** Not a database, another program's, or one of a newer version. It is left as it is. */
-  CORRUPT: "corrupt"
+  /** Not a database, or another program's. It is left as it is. */
+  CORRUPT: "corrupt",
+  /** One of a newer version, which is left as it is too. */
+  NEWER: "newer"
 } as const
 
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {

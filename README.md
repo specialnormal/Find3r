@@ -134,7 +134,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run build:windows` | On Windows, builds `.build/windows/Find3r`. Needs Rust and the Visual Studio C++ tools with a Windows SDK. |
 | `bun run pack:windows` | Packs that folder into `.build/release` and checks the unpacked copy, with a download by its helper. |
 | `bun run smoke:windows` | On Windows, opens the unpacked app and takes its picture. Evidence goes to `.eval/windows`. |
-| `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions and two previews. It moves the real pointer and presses real keys. |
+| `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions, two previews and Settings. It moves the real pointer and presses real keys. |
 | `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
 | `bun run build:docker` | Builds the image `find3r:local`. |
 | `bun run test:live` | Runs the shared suites against the real disk and password store, under Bun, on macOS, Linux and Windows. It also compiles the desktop helper and downloads with it; `FIND3R_HELPER` names a helper that is built already. |
@@ -211,6 +211,12 @@ the same fields in either direction. The three menus are in the toolbar, and in 
 
 ![The web app with icons grouped by kind](docs/screenshot/web.png)
 
+To add a remote, choose your provider. The form says where to find the key and asks only for what that provider needs. It
+connects before it saves, and says what to check when that fails. If your key is for certain buckets only, enter their
+names.
+
+![The form for a new remote: a row of providers, the fields that one needs, and Connect](docs/screenshot/connect.png)
+
 Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
 your provider. The other views read a file only when you ask.
 
@@ -246,6 +252,7 @@ keeps some shortcuts for itself, so there each one also works with ⌥ (Alt) in 
 | ⌥⌘V | ⌥M | Move here |
 | ⌘⌫, Delete | ⌥⌫ | Delete, after asking |
 | ⌘A, ⌘F, ⌘R | ⌥A, ⌥F, ⌥R | Select all, search, refresh |
+| ⌘, | ⌥, | Settings |
 | Escape | | Clear the selection or close |
 
 In the Windows app, Ctrl stands in for ⌘ and Alt for ⌥, and Explorer's own keys work as well. The button at the upper left
@@ -261,11 +268,24 @@ opens the menu that a Mac has at the top of the screen.
 | F5, Ctrl+R | Refresh |
 | Ctrl+U, Ctrl+Shift+U | Upload files, upload a folder |
 | Ctrl+Shift+N | New folder |
+| Ctrl+, | Settings |
 | Ctrl+C, Ctrl+V, Ctrl+Alt+V | Copy, paste, move here |
 | Ctrl and a click | Add a row to the selection or take it out |
 | Ctrl while dragging | Copy instead of move |
 
 Drop files on the window or on a folder to upload them. The desktop apps also take folders; browsers hand over files only.
+
+### Settings
+
+Settings (⌘, on a Mac, Ctrl+, on Windows, or below the sidebar of the web app) show the version, look for a newer one, and
+clear the cache.
+
+**Find3r asks nobody about updates before you allow it.** After the first remote it asks once whether to look for a new
+version each day. If you agree, it asks github.com what the latest release is; github.com sees the address of your
+computer, or of your server for the web app, and nothing about you or your files. Find3r then shows a link to the download
+page. It never installs anything by itself.
+
+![Settings with the version, a daily look for new ones, and the size of the cache](docs/screenshot/setting.png)
 
 ## Where your data is
 
@@ -280,7 +300,7 @@ enough to read your credentials**. Back it up only to places you trust. The app 
 Credential Manager.
 
 `cache.db` holds the folders, bucket lists and small previews you looked at, encrypted with the same key, so that they show at once the next time. It
-may be deleted at any time and need not be in a backup.
+may be deleted at any time, also in Settings, and need not be in a backup. `update.json` holds your answer about new versions.
 
 On a Windows domain with roaming profiles this folder travels between computers. Set `FIND3R_DATA_DIR` to a folder below
 `%LOCALAPPDATA%` if you do not want that.
@@ -297,6 +317,7 @@ old key in the Keychain once, and never again. An older version does not open af
 | `FIND3R_DATA_DIR` | required | Remotes, job journals and the key. One process at a time. |
 | `FIND3R_PASSWORD_FILE` or `FIND3R_PASSWORD` | none | Operator password. Required unless the host is loopback. |
 | `FIND3R_MASTER_KEY_FILE` or `FIND3R_MASTER_KEY` | generated | 32-byte key, in base64 or hex, that seals S3 credentials. |
+| `FIND3R_UPDATE_CHECK` | `true` | `false` turns off every question to github.com about new versions, and Settings say so. The desktop apps read it too. |
 | `TZ` | this machine's zone, `UTC` in Docker | The one time zone every date is shown in. |
 
 Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.

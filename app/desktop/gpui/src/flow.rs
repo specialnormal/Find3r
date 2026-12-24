@@ -7,7 +7,7 @@ use crate::{
     picture,
     state::{job, text},
     view::{
-        form::{Form, Outcome},
+        form::{Form, Outcome, Way},
         look::{self, Look, Scene},
         sheet::{Plan, Sheet},
     },
@@ -549,53 +549,52 @@ impl Finder {
         cx.notify();
     }
 
-    pub fn submit(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The secret stays in its field until it is saved, so that a refusal does not cost it.
+    pub fn submit(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.form else { return };
-        if form.outcome == Outcome::Waiting {
+        if matches!(form.outcome, Outcome::Waiting(_)) {
             return;
         }
-        let draft = match form.draft(cx).check(form.saved.as_ref()) {
+        if way == Way::Anyway && !form.may_save_anyway(cx) {
+            return;
+        }
+        let draft = form.tidy(window, cx);
+        let (provider, endpoint) = (draft.provider, draft.endpoint.clone());
+        let draft = match draft.check(form.saved.as_ref()) {
             Ok(draft) => draft,
             Err(why) => {
-                form.outcome = Outcome::Refused(why.into());
+                form.outcome = Outcome::Refused { why, anyway: None };
                 cx.notify();
                 return;
             }
         };
-        form.outcome = Outcome::Waiting;
-        let own = form.id.clone();
-        if save {
-            // Sent once. The fields that held it are replaced, along with their undo history.
-            let ask = self.client.remote_save(&draft);
-            drop(draft);
-            form.forget_secret(window, cx);
-            self.ask(ask, cx, move |this, reply, cx| match reply {
-                Ok(remote) => {
-                    this.form = None;
-                    this.renew(remote.id(), cx);
-                    this.expanded.insert(remote.id().into());
-                    this.load_remote(cx);
+        let ask = match way {
+            Way::Connect => self.client.remote_connect(&draft),
+            Way::Anyway => self.client.remote_save(&draft),
+        };
+        let task = self.task(ask, cx, move |this, reply, cx| match reply {
+            Ok(remote) => {
+                this.form = None;
+                this.renew(remote.id(), cx);
+                this.expanded.insert(remote.id().into());
+                this.load_remote(cx);
+            }
+            Err(failure) => {
+                if let Some(form) = &mut this.form {
+                    // The fields were closed meanwhile, so this is what the provider was asked about.
+                    let asked =
+                        (failure.tag() == "ProviderError").then(|| Box::new(form.draft(cx)));
+                    form.outcome = Outcome::Refused {
+                        why: text::connect(&failure, provider, &endpoint),
+                        anyway: asked,
+                    };
                 }
-                Err(failure) => this.refuse(&own, &failure),
-            });
-        } else {
-            let ask = self.client.remote_test(&draft);
-            self.ask(ask, cx, move |this, reply, _| match reply {
-                Ok(check) => {
-                    if let Some(form) = this.form.as_mut().filter(|form| form.id == own) {
-                        form.outcome = Outcome::Passed(check);
-                    }
-                }
-                Err(failure) => this.refuse(&own, &failure),
-            });
+            }
+        });
+        if let Some(form) = &mut self.form {
+            form.outcome = Outcome::Waiting(task);
         }
         cx.notify();
-    }
-    fn refuse(&mut self, id: &str, failure: &Failure) {
-        match self.form.as_mut().filter(|form| form.id == id) {
-            Some(form) => form.outcome = Outcome::Refused(text::failure(failure)),
-            None => self.report(failure),
-        }
     }
 
     /// Closing the window ends the helper, which interrupts its jobs.

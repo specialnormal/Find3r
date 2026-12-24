@@ -4,9 +4,9 @@ import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
 import { IsLoopback } from "@/shared/config/host.config"
 import { JobState } from "@/shared/config/job.config"
 import { RemoteState, RemoteWarning } from "@/shared/config/remote.config"
-import { RemoteInvalid } from "@/shared/dto/error.dto"
+import { RemoteInvalid, type ProviderError } from "@/shared/dto/error.dto"
 import type { BucketName } from "@/shared/dto/key.dto"
-import type { Credential, Remote, RemoteCheck, RemoteDraft, RemoteId, RemoteSetting } from "@/shared/dto/remote.dto"
+import type { Credential, Remote, RemoteDraft, RemoteId, RemoteSetting } from "@/shared/dto/remote.dto"
 
 import type { Call } from "../entity/call.entity"
 import type { Connection } from "../entity/connection.entity"
@@ -22,7 +22,7 @@ import { RemoteOf } from "./journal.usecase"
 export interface RemoteUsecaseInterface {
   readonly list: Call<"RemoteList">
   readonly save: Call<"RemoteSave">
-  readonly test: Call<"RemoteTest">
+  readonly connect: Call<"RemoteConnect">
   readonly remove: Call<"RemoteRemove">
   readonly probe: Call<"RemoteProbe">
   readonly recall: Call<"BucketRecall">
@@ -32,6 +32,14 @@ export interface RemoteUsecaseInterface {
 export class RemoteUsecase extends Context.Service<RemoteUsecase, RemoteUsecaseInterface>()("find3r/RemoteUsecase") {}
 
 const invalid = (reason: RemoteReason, detail: string) => new RemoteInvalid({ reason, detail })
+
+/** Turns this answer of the provider into one about the names of buckets. */
+const refuse =
+  (reason: ProviderReason, detail: string) =>
+  <A>(asked: Effect.Effect<A, ProviderError | RemoteInvalid>) =>
+    Effect.mapError(asked, (error) =>
+      error._tag === "ProviderError" && error.reason === reason ? invalid(RemoteReason.BUCKET, detail) : error
+    )
 
 const isExposed = ({ endpoint }: RemoteSetting) => {
   const { hostname, protocol } = new URL(endpoint)
@@ -49,6 +57,9 @@ const toRemote = RemoteRecord.$match({
   }),
   Broken: ({ detail, remoteId }): Remote => ({ state: RemoteState.BROKEN, id: remoteId, detail })
 })
+
+const isSameBucket = (left: RemoteSetting, right: RemoteSetting) =>
+  left.bucket.length === right.bucket.length && left.bucket.every((name, at) => name === right.bucket[at])
 
 const printable = (value: Redacted.Redacted<string> | undefined) =>
   value === undefined || /^[\x21-\x7e]+$/.test(Redacted.value(value))
@@ -135,22 +146,26 @@ export const RemoteUsecaseLayer = Layer.effect(
       return IsSameAddress(found, setting) ? found : yield* secretRequired
     })
 
-    /** Null when the key may not list buckets, which is common and not a failure. */
-    const listBucket = (connection: Connection) =>
-      object.bucket(connection).pipe(
-        Effect.asSome,
-        Effect.catchIf(
-          (error) => error.reason === ProviderReason.ACCESS_DENIED,
-          () => Effect.succeedNone
+    /**
+     * Whether the user will see files with this. One named bucket is tried by listing it, and without a name the list of
+     * buckets has to come. A key for certain buckets only is common, so its refusal asks for their names.
+     */
+    const reach = Effect.fnUntraced(function* (connection: Connection, pinned: BucketName | undefined) {
+      if (pinned === undefined) {
+        return yield* object
+          .bucket(connection)
+          .pipe(refuse(ProviderReason.ACCESS_DENIED, "This key may not list your buckets. Enter their names."))
+      }
+      return yield* object
+        .browse(connection, pinned)
+        .pipe(
+          refuse(ProviderReason.NO_SUCH_BUCKET, `There is no bucket named “${pinned}”.`),
+          refuse(
+            ProviderReason.ACCESS_DENIED,
+            `This key may not list the files in “${pinned}”. Check the name and what the key may do.`
+          )
         )
-      )
-
-    /** A pinned bucket must work. One picked from the list is only a chance to learn the region. */
-    const learnRegion = (connection: Connection, pinned: BucketName | undefined, listed: BucketName | undefined) => {
-      if (pinned) return object.region(connection, pinned)
-      if (!listed) return Effect.succeed(connection.region)
-      return Effect.orElseSucceed(object.region(connection, listed), () => connection.region)
-    }
+    })
 
     const toCatalog = (bucket: ReadonlyArray<{ readonly name: BucketName; readonly epoch: number | null }>) =>
       Effect.forEach(
@@ -211,43 +226,54 @@ export const RemoteUsecaseLayer = Layer.effect(
       )
     )
 
+    /** `tried` is the stored credential that the provider accepted. Nothing is saved when it is another one by now. */
+    const store = Effect.fnUntraced(function* (draft: RemoteDraft, tried?: Connection) {
+      const setting = yield* checked(draft)
+      return yield* gate.withPermit(
+        Effect.gen(function* () {
+          const reused = draft.credential ? undefined : yield* reuse(setting)
+          if (tried && reused && reused.scope !== tried.scope) return Option.none()
+          const old = yield* stored(setting.id)
+          const moved = Option.exists(
+            old,
+            (record) => record._tag === "Ready" && !IsSameAddress(record.setting, setting)
+          )
+          // A resumed move would otherwise delete from a server that never received the copies.
+          if (moved) yield* refuseInUse(setting.id)
+          const scope = yield* scopeOf(setting.id)
+          const saved = toRemote(yield* remote.save(setting, draft.credential))
+          // Another credential may not see what the old one saw.
+          if (draft.credential) yield* kept.clear(setting.id, scope)
+          return Option.some(saved)
+        })
+      )
+    })
+
+    /** `again` when the key was replaced after the provider had accepted the one before. */
+    const attempt: (draft: RemoteDraft, again: boolean) => ReturnType<Call<"RemoteConnect">> = Effect.fn(
+      "RemoteUsecase.connect"
+    )(function* (draft, again) {
+      const setting = yield* checked(draft)
+      const { addressing, endpoint, id: remoteId, provider, region } = setting
+      const connection: Connection = draft.credential
+        ? { remoteId, provider, endpoint, region, addressing, credential: draft.credential }
+        : yield* reuse(setting)
+      // A new name needs no provider, so it can be given without a network.
+      const old = draft.credential ? Option.none() : yield* stored(remoteId)
+      const known = !again && Option.exists(old, (one) => one._tag === "Ready" && isSameBucket(one.setting, setting))
+      // Outside the gate, because a slow provider must not hold up another remote.
+      if (!known) yield* reach(connection, setting.bucket[0])
+      const saved = yield* store(draft, known ? undefined : connection)
+      // Another window replaced the key meanwhile, so the new one is tried.
+      return Option.isSome(saved) ? saved.value : yield* attempt(draft, true)
+    })
+
     return RemoteUsecase.of({
       list: () => Effect.map(remote.list, (record) => record.map((item) => toRemote(item))),
-      save: Effect.fn("RemoteUsecase.save")(function* (draft) {
-        const setting = yield* checked(draft)
-        return yield* gate.withPermit(
-          Effect.gen(function* () {
-            if (!draft.credential) yield* reuse(setting)
-            const old = yield* stored(setting.id)
-            const moved = Option.exists(
-              old,
-              (record) => record._tag === "Ready" && !IsSameAddress(record.setting, setting)
-            )
-            // A resumed move would otherwise delete from a server that never received the copies.
-            if (moved) yield* refuseInUse(setting.id)
-            const scope = yield* scopeOf(setting.id)
-            const saved = toRemote(yield* remote.save(setting, draft.credential))
-            // Another credential may not see what the old one saw.
-            if (draft.credential) yield* kept.clear(setting.id, scope)
-            return saved
-          })
-        )
-      }),
-      test: Effect.fn("RemoteUsecase.test")(function* (draft) {
-        const setting = yield* checked(draft)
-        const { addressing, endpoint, id: remoteId, provider, region } = setting
-        const connection: Connection = draft.credential
-          ? { remoteId, provider, endpoint, region, addressing, credential: draft.credential }
-          : yield* reuse(setting)
-        const bucket = Option.getOrUndefined(yield* listBucket(connection))
-        const found = yield* learnRegion(connection, setting.bucket[0], bucket?.[0]?.name)
-        const check: RemoteCheck = {
-          bucketCount: bucket?.length ?? null,
-          region: found === region ? null : found,
-          warning: [...warningOf(setting), ...(bucket ? [] : [RemoteWarning.BUCKET_LIST_DENIED])]
-        }
-        return check
-      }),
+      save: Effect.fn("RemoteUsecase.save")((draft) =>
+        Effect.flatMap(store(draft), (saved) => Effect.orDie(Effect.fromOption(saved)))
+      ),
+      connect: (draft) => attempt(draft, false),
       remove: Effect.fn("RemoteUsecase.remove")(function* ({ remoteId }) {
         yield* gate.withPermit(
           Effect.gen(function* () {

@@ -2,12 +2,13 @@
 mod common;
 use common::{helper_at, wait};
 use find3r_gpui::{
-    service::{Service, Stream},
+    service::{Death, Service, Stream},
+    state::setting::Why,
     wire::Failure,
 };
 use serde_json::{Value, json};
 
-fn fake() -> (Service, async_channel::Receiver<String>) {
+fn fake() -> (Service, async_channel::Receiver<Death>) {
     Service::start(env!("CARGO_BIN_EXE_find3r-fake").into())
 }
 
@@ -18,7 +19,7 @@ fn the_healthy_sample_has_no_warning_and_no_broken_remote() {
     let program = folder.join(format!("{}.healthy", std::process::id()));
     let _ = std::fs::remove_file(&program);
     helper_at(&program);
-    let worry = |(service, _): (Service, async_channel::Receiver<String>)| {
+    let worry = |(service, _): (Service, async_channel::Receiver<Death>)| {
         let status = wait(service.call("AppStatus", Value::Null)).unwrap();
         let remote = wait(service.call("RemoteList", Value::Null)).unwrap();
         let mut worry = status["warning"].as_array().unwrap().clone();
@@ -156,7 +157,8 @@ fn a_fresh_helper_serves_after_the_old_one_died() {
 fn text_on_stdout_ends_the_helper_instead_of_losing_a_reply() {
     let (service, died) = fake();
     assert_eq!(wait(service.call("Garble", json!({}))), Err(Failure::Dead));
-    let reason = wait(async move { died.recv().await }).unwrap();
+    let Death { reason, why } = wait(async move { died.recv().await }).unwrap();
+    assert_eq!(why, Why::Other);
     assert!(reason.contains("unreadable frame"), "{reason}");
 }
 
@@ -164,7 +166,26 @@ fn text_on_stdout_ends_the_helper_instead_of_losing_a_reply() {
 fn a_missing_helper_is_dead_from_the_start() {
     let (service, died) = Service::start("/nonexistent/find3r-service".into());
     assert_eq!(wait(service.call("Echo", json!({}))), Err(Failure::Dead));
-    assert!(wait(async move { died.recv().await }).is_ok());
+    let death = wait(async move { died.recv().await }).unwrap();
+    assert_eq!(death.why, Why::Absent);
+}
+
+#[test]
+fn a_helper_that_cannot_start_says_why() {
+    let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    for (code, why) in [
+        (71, Why::Locked),
+        (72, Why::Key),
+        (73, Why::Newer),
+        (1, Why::Other),
+    ] {
+        let program = folder.join(format!("{code}.exit"));
+        let _ = std::fs::remove_file(&program);
+        helper_at(&program);
+        let (_service, died) = Service::start(program);
+        let death = wait(async move { died.recv().await }).unwrap();
+        assert_eq!(death.why, why, "{}", death.reason);
+    }
 }
 
 #[test]

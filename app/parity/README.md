@@ -8,6 +8,8 @@ interfaces. It fails when an app lacks something, and also when an app no longer
 |---|---|---|
 | `scenario.json` | What a person does and what can then be seen, at least once for each feature | `cmd/parity-scenario.ts` |
 | `listing.json` | What the pretend server of each app answers, recorded from the real `ListingUsecase` | `cmd/parity-world.ts` |
+| `provider.json` | What both apps say and know about each provider, and how they read what is pasted | `cmd/provider.ts` |
+| `setting.json` | What Settings says, and why the desktop helper could not start | `cmd/setting.ts` |
 | `section.json` | Where rows and group headers go in each view | `cmd/section.ts` |
 
 Never edit the JSON files. Change the TypeScript and run `bun run parity`, then review the diff. A test fails while they
@@ -122,6 +124,16 @@ that is not declared, and a scenario that passes although a gap is declared. A f
 - `report` lists the names in the details of a job, by the job's label.
 
 A folder that is not recorded is empty. No two buckets hold the same key.
+
+## provider.json
+
+The desktop app reads this file; the web app has the constants it is recorded from, in `shared/config/remote.config.ts`.
+
+- `preset` is what the form fills in. `endpoint` has `{region}` where the region goes, and is empty when only the user
+  knows the address. `ask` names what is asked for; the rest stays under Advanced.
+- `text` and `advice` hold the words. In `advice`, `{provider}` is `called` and `{host}` the address.
+- `vector` holds the fields as they were typed (`from`) and those that have to change (`to`). `saved` is the address
+  the remote has already.
 
 ## section.json
 

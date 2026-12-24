@@ -51,6 +51,11 @@ type Step =
  */
 export const FrameCase: Readonly<Record<string, ReadonlyArray<Step>>> = {
   "app-status": [{ send: request("1", "AppStatus") }, { wait: 1 }],
+  "update-recall": [{ send: request("1", "UpdateRecall") }, { wait: 1 }],
+  "update-check": [{ send: request("1", "UpdateCheck", { due: false }) }, { wait: 1 }],
+  "update-choose": [{ send: request("1", "UpdateChoose", { automatic: true }) }, { wait: 1 }],
+  "cache-stat": [{ send: request("1", "CacheStat") }, { wait: 1 }],
+  "cache-clear": [{ send: request("1", "CacheClear") }, { wait: 1 }],
   "remote-list": [{ send: request("1", "RemoteList") }, { wait: 1 }],
   "remote-save": [
     {

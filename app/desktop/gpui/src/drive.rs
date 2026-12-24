@@ -2,12 +2,16 @@
 //! `deploy/drive.sh` uses it, because sending keys from outside needs a permission only the user can grant.
 use crate::{
     action,
-    contract::{Job, JobState, Listing, ListingPhase, PRESET},
+    contract::{Job, JobState, Listing, ListingPhase},
     finder::Finder,
     native::{self, Held, Pointer},
     pane::Pane,
-    state::{job, place::Place},
-    view::{sheet::Sheet, tone},
+    state::{job, place::Place, preset},
+    view::{
+        form::{Outcome, Way},
+        sheet::Sheet,
+        tone,
+    },
 };
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, ThemeMode};
@@ -162,7 +166,7 @@ impl Stage<'_> {
                     let Some(form) = &mut finder.form else {
                         return;
                     };
-                    if let Some(at) = PRESET.iter().position(|preset| preset.1 == *provider) {
+                    if let Some(at) = preset::all().iter().position(|one| one.label == *provider) {
                         form.choose(at, window, cx);
                     }
                     for (field, value) in [
@@ -176,17 +180,19 @@ impl Stage<'_> {
                     }
                 })
             }
-            ["test"] => {
-                self.act(|finder, window, cx| finder.submit(false, window, cx))?;
+            // The provider is asked, and does not agree.
+            ["refused"] => {
+                self.act(|finder, window, cx| finder.submit(Way::Connect, window, cx))?;
                 self.until(|finder| {
-                    finder.form.as_ref().is_some_and(|form| {
-                        matches!(form.outcome, crate::view::form::Outcome::Passed(_))
-                    })
+                    finder
+                        .form
+                        .as_ref()
+                        .is_some_and(|form| matches!(form.outcome, Outcome::Refused { .. }))
                 })
                 .await
             }
             ["save", name] => {
-                self.act(|finder, window, cx| finder.submit(true, window, cx))?;
+                self.act(|finder, window, cx| finder.submit(Way::Connect, window, cx))?;
                 self.until(|finder| {
                     finder.form.is_none() && finder.remote.iter().any(|remote| remote.name() == *name)
                 })
@@ -294,6 +300,38 @@ impl Stage<'_> {
                     large.is_some_and(|large| !matches!(large.stage, crate::gallery::Stage::Waiting))
                 })
                 .await
+            }
+            // The sidebar asks whether to look for new versions.
+            ["offered"] => self.until(|finder| finder.setting.offer(true).is_some()).await,
+            ["choose", automatic] => {
+                let automatic = *automatic == "true";
+                self.act(|finder, _, cx| finder.choose_update(automatic, cx))?;
+                self.until(|finder| finder.setting.update.as_ref().is_some_and(|update| update.automatic == Some(automatic)))
+                    .await
+            }
+            ["setting"] => {
+                self.press(Keystroke::parse("cmd-,").map_err(|error| error.to_string())?)?;
+                self.until(|finder| matches!(finder.sheet, Some(Sheet::Setting)) && finder.setting.cache.is_some())
+                    .await
+            }
+            // The real helper asks the real download page, so any answer will do. What it was is logged.
+            ["check"] => {
+                self.act(|finder, _, cx| finder.check_update(cx))?;
+                self.until(|finder| !finder.setting.checking && finder.setting.update_text().is_some()).await?;
+                let text = self.act(|finder, _, _| finder.setting.update_text())?;
+                println!("drive: {text:?}");
+                Ok(())
+            }
+            ["clear"] => {
+                self.act(|finder, _, cx| finder.clear_cache(cx))?;
+                self.until(|finder| finder.setting.cleared).await
+            }
+            // The helper did not start.
+            ["dead"] => {
+                self.until(|finder| finder.dead).await?;
+                let why = self.act(|finder, _, _| format!("{:?}", finder.why))?;
+                println!("drive: {why}");
+                Ok(())
             }
             // Opens the details of the newest job.
             ["detail"] => {

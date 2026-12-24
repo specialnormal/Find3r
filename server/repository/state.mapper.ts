@@ -24,7 +24,8 @@ const storeReason = {
   [StoreReason.READ]: StateReason.READ,
   [StoreReason.WRITE]: StateReason.WRITE,
   [StoreReason.EXISTS]: StateReason.WRITE,
-  [StoreReason.CORRUPT]: StateReason.CORRUPT
+  [StoreReason.CORRUPT]: StateReason.CORRUPT,
+  [StoreReason.NEWER]: StateReason.NEWER
 } as const satisfies Record<StoreError["reason"], StateReason>
 
 const vaultFailure = {

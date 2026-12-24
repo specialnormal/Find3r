@@ -22,6 +22,8 @@ services:
       FIND3R_ORIGIN:
       # Without one, a key is created in the volume beside the credentials it protects. See README.md.
       FIND3R_MASTER_KEY:
+      # false: never asks github.com about new versions, not even when somebody presses the button.
+      FIND3R_UPDATE_CHECK:
       TZ: "${TZ:-UTC}"
     volumes:
       - data:/data

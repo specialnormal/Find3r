@@ -51,7 +51,12 @@ export const CacheMemoryRepositoryFrom = (kept: CacheKept) => {
           if (scope !== undefined) ended.add(scope)
           return remove((name) => name.startsWith(`["${remoteId}"`))
         }),
-      retain: (remoteId) => remove((name) => !remoteId.some((id) => name.startsWith(`["${id}"`)))
+      retain: (remoteId) => remove((name) => !remoteId.some((id) => name.startsWith(`["${id}"`))),
+      size: Effect.sync(() => Option.some(Object.values(kept).reduce((sum, { size }) => sum + size, 0))),
+      renew: Effect.as(
+        remove(() => true),
+        true
+      )
     })
   )
 }

@@ -1,5 +1,6 @@
 import { Effect, Exit } from "effect"
 
+import { CacheUsecase } from "@/server/usecase/cache.usecase"
 import { DeskUsecase } from "@/server/usecase/desk.usecase"
 import { JobUsecase } from "@/server/usecase/job.usecase"
 import { ListingUsecase } from "@/server/usecase/listing.usecase"
@@ -8,12 +9,15 @@ import { PreviewUsecase } from "@/server/usecase/preview.usecase"
 import { RemoteUsecase } from "@/server/usecase/remote.usecase"
 import { StatusUsecase } from "@/server/usecase/status.usecase"
 import { TransferUsecase } from "@/server/usecase/transfer.usecase"
+import { UpdateUsecase } from "@/server/usecase/update.usecase"
 import { FinderRpc, NativeRpc } from "@/shared/dto/finder.dto"
 
 /** Handlers for `FinderRpc`. They also satisfy `WebRpc`, where `SessionGuard` runs before each of them. */
 export const FinderControllerLayer = FinderRpc.toLayer(
   Effect.gen(function* () {
     const status = yield* StatusUsecase
+    const update = yield* UpdateUsecase
+    const cache = yield* CacheUsecase
     const remote = yield* RemoteUsecase
     const listing = yield* ListingUsecase
     const object = yield* ObjectUsecase
@@ -22,9 +26,14 @@ export const FinderControllerLayer = FinderRpc.toLayer(
     const transfer = yield* TransferUsecase
     return FinderRpc.of({
       AppStatus: (payload) => status.get(payload),
+      UpdateRecall: (payload) => update.recall(payload),
+      UpdateCheck: (payload) => update.check(payload),
+      UpdateChoose: (payload) => update.choose(payload),
+      CacheStat: (payload) => cache.stat(payload),
+      CacheClear: (payload) => cache.clear(payload),
       RemoteList: (payload) => remote.list(payload),
       RemoteSave: (payload) => remote.save(payload),
-      RemoteTest: (payload) => remote.test(payload),
+      RemoteConnect: (payload) => remote.connect(payload),
       RemoteRemove: (payload) => remote.remove(payload),
       RemoteProbe: (payload) => remote.probe(payload),
       BucketRecall: (payload) => remote.recall(payload),

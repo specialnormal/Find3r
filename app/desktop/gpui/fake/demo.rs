@@ -28,6 +28,8 @@ pub enum Flow {
     Watch(String),
     Jobs,
     Plan(Vec<Value>),
+    /// A provider that never answers.
+    Silence,
 }
 
 struct Listing {
@@ -65,6 +67,11 @@ pub struct Demo {
     desk: Value,
     /// What the window is told about its helper.
     status: Value,
+    /// What is known about newer versions, and what github.com would say.
+    update: Value,
+    latest: Value,
+    /// The size of the cache, or null.
+    kept: Value,
     /// What was asked for since the last look, by meaning.
     done: Vec<Value>,
     /// Remotes whose buckets were listed before.
@@ -87,6 +94,7 @@ pub struct Demo {
     /// The one bucket that every remote had when it was seen last, for tests.
     recall: Option<String>,
     emptied: bool,
+    denied: bool,
     /// Folders opened from now on show a copy first, in this phase, for tests.
     copy: Option<String>,
     change: u64,
@@ -126,6 +134,10 @@ impl Demo {
             world: None,
             desk: json!({"place":null,"look":{"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}}),
             status: json!({"version":"0.0.0","host":"desktop","keySource":"data-file","warning":["keychain-unavailable"],"timeZone":"Asia/Bangkok"}),
+            // The user has already said no, so that nothing asks in the pictures of everything else.
+            update: json!({"enabled":true,"automatic":false,"state":null,"latest":null,"checked":null}),
+            latest: json!({"state":"newest","latest":null}),
+            kept: json!(48_000_000),
             done: Vec::new(),
             listed: BTreeSet::new(),
             now: NOW,
@@ -145,6 +157,7 @@ impl Demo {
             fault: (String::new(), 0),
             recall: None,
             emptied: false,
+            denied: false,
             copy: None,
             change: 1,
             next: 0,
@@ -646,6 +659,7 @@ impl Demo {
     pub fn advance(&mut self, flow: &mut Flow, seen: &mut u64) -> Option<Result<Value, bool>> {
         match flow {
             Flow::Plan(rest) => Some(rest.pop().ok_or(true)),
+            Flow::Silence => None,
             Flow::Jobs => {
                 if *seen == self.change {
                     return None;
@@ -771,6 +785,47 @@ impl Demo {
         }
         match tag {
             "AppStatus" => now(self.status.clone()),
+            "UpdateRecall" => now(self.update.clone()),
+            "UpdateCheck" => {
+                // The daily look is nobody's wish of the moment.
+                if payload["due"] == false {
+                    self.done.push(act("update-check", vec![], Value::Null));
+                }
+                self.update["state"] = self.latest["state"].clone();
+                self.update["latest"] = self.latest["latest"].clone();
+                now(self.update.clone())
+            }
+            "UpdateChoose" => {
+                let target = if payload["automatic"] == true {
+                    "on"
+                } else {
+                    "off"
+                };
+                self.done.push(act("update-choose", vec![], json!(target)));
+                self.update["automatic"] = payload["automatic"].clone();
+                now(self.update.clone())
+            }
+            "CacheStat" => now(json!({"size":self.kept})),
+            "CacheClear" => {
+                self.done.push(act("cache-clear", vec![], Value::Null));
+                if !self.kept.is_null() {
+                    self.kept = json!(0);
+                }
+                now(json!({"size":self.kept}))
+            }
+            // What is known, what github.com will say, and the cache, for tests.
+            "Publish" => {
+                for (own, name) in [
+                    (&mut self.update, "update"),
+                    (&mut self.latest, "latest"),
+                    (&mut self.kept, "kept"),
+                ] {
+                    if let Some(value) = payload.get(name) {
+                        *own = value.clone();
+                    }
+                }
+                now(Value::Null)
+            }
             "DeskRecall" => now(self.desk.clone()),
             "DeskSave" => {
                 self.desk = payload;
@@ -781,7 +836,15 @@ impl Demo {
                 now(Value::Null)
             }
             "RemoteList" => now(json!(self.remote)),
-            "RemoteSave" => {
+            "RemoteSave" | "RemoteConnect" => {
+                if tag == "RemoteConnect" && payload["setting"]["name"] == "wait" {
+                    return Some(Answer::Stream(Flow::Silence));
+                }
+                if tag == "RemoteConnect" && payload["setting"]["name"] == "refuse" {
+                    return Some(Answer::Fail(
+                        json!({"_tag":"ProviderError","reason":"invalid-credential","detail":"","status":403}),
+                    ));
+                }
                 let setting = payload["setting"].clone();
                 self.done.push(act(
                     "remote-save",
@@ -792,14 +855,6 @@ impl Demo {
                 self.remote.retain(|old| old["id"] != remote["id"]);
                 self.remote.push(remote.clone());
                 now(remote)
-            }
-            "RemoteTest" => {
-                if payload["setting"]["name"] == "refuse" {
-                    return Some(Answer::Fail(
-                        json!({"_tag":"ProviderError","reason":"invalid-credential","detail":"","status":403}),
-                    ));
-                }
-                now(json!({"bucketCount":3,"region":null,"warning":[]}))
             }
             "RemoteRemove" => {
                 let name = self.remote_name(&payload["remoteId"]);
@@ -812,6 +867,11 @@ impl Demo {
                 Some(name) => json!({"bucket":[{"name":name,"created":null}],"pinned":false}),
                 None => Value::Null,
             }),
+            // The key turns out to be for certain buckets only.
+            "Deny" => {
+                self.denied = true;
+                now(Value::Null)
+            }
             // Somebody else removed every bucket but one.
             "Empty" => {
                 self.emptied = true;
@@ -830,6 +890,11 @@ impl Demo {
                     return now(
                         json!({"bucket":world.bucket(&payload["remoteId"]),"pinned":false}),
                     );
+                }
+                if self.denied {
+                    return Some(Answer::Fail(
+                        json!({"_tag":"ProviderError","reason":"access-denied","detail":"","status":403}),
+                    ));
                 }
                 if payload["remoteId"] == CLOUD {
                     return Some(Answer::Fail(

@@ -89,6 +89,12 @@ freely; a part is repeated only after a clear refusal. Garage answers 503 under 
 - A HEAD refused for its region has no body to name the right one, so the client asks for the bucket's location.
 - [`s3.bun.adapter.ts`](server/adapter/s3.bun.adapter.ts) turns off redirects and decompression. Its tests are live.
 
+**Each HTTP client is a layer of its own.** Effect builds a layer once for each app, so two clients made from
+`FetchHttpClient.layer` are one client with the options of whichever came first. The look for updates once took the place
+of the S3 client this way: gzip objects were inflated on their way and every download of them broke. `Layer.fresh` in
+[`s3.bun.adapter.ts`](server/adapter/s3.bun.adapter.ts) and [`link.bun.adapter.ts`](server/adapter/link.bun.adapter.ts) keeps them apart, and
+[`adapter.bun.test.ts`](cmd/adapter.bun.test.ts) makes both in either order.
+
 ## Jobs
 
 A job freezes its manifest before the user confirms, and `JobStart` repeats the count so that the confirmed job is the
@@ -362,6 +368,20 @@ A remote that a running or interrupted job uses keeps its address and cannot be 
 because each is bound to the addresses it was planned for (see [Jobs](#jobs)). [`address.usecase.ts`](server/usecase/address.usecase.ts) blocks metadata hosts by
 name and by number, but not a public name that resolves to one.
 
+**One button connects and saves.** `RemoteConnect` asks the provider with what is in the form and saves only when that
+worked. There was a separate Test before, and people saved without it and then met an empty sidebar. With bucket names it
+lists one object of the first bucket, because a key for certain buckets may do nothing else; without, it lists the
+buckets, and a refusal there asks for names instead of saving a remote that shows nothing. A new name alone needs no
+network. "Save Anyway" uses `RemoteSave`, and shows only when the provider was the problem: a VPN may be off. The call
+runs outside the lock, so that a slow provider holds up no other remote.
+
+The form asks for what a provider needs beside the key and folds away the rest, unless it differs from the usual. Presets,
+help and advice exist once, in [`remote.config.ts`](shared/config/remote.config.ts), and the desktop app reads them from
+[`provider.json`](app/parity/provider.json). What people paste is made into what is meant before it is checked
+([`address.usecase.ts`](client/usecase/address.usecase.ts)): a bare host, a Cloudflare account ID, a bucket behind an
+address. The form then shows what was understood. Signing in through the provider's site was left out: S3 has no such way,
+and each provider would need its own app registration.
+
 A login attempt is counted before the password is compared, because parallel guesses would all pass a later count.
 
 **No key goes into the system's password store any more.** macOS ties a Keychain item to the signature of the app that
@@ -477,6 +497,37 @@ and takes nothing over from the folder above.
 On macOS `fsync` leaves data in the drive's cache, so [`durable.bun.adapter.ts`](server/adapter/durable.bun.adapter.ts)
 asks for `F_FULLFSYNC`. It costs about 3 ms per write. Windows syncs a folder only when it is opened for writing, which
 macOS refuses, and a share may refuse it altogether. So there a folder that cannot be synced is no failure.
+
+## Updates
+
+**Find3r tells of a new version and never installs one.** An app that replaces itself needs a signing identity on each
+system and a second program that survives the exchange. Until there are both, a link to the download page is honest.
+
+- **Nobody is asked before the user agreed.** `automatic` starts as `null`, neither yes nor no. The question appears once,
+  at the foot of the sidebar and only when there is a remote, because somebody who has not seen a file yet has no reason
+  to answer. A question in a dialog was rejected: it stands between the user and what they came for.
+- **The core asks, never the window or the page.** Otherwise a page would need a hole in its content policy, and each
+  open tab would ask for itself. The page and the window only remind the core each hour, for they may be open for weeks.
+  [`update.usecase.ts`](server/usecase/update.usecase.ts) knows when a day has passed, and counts failed looks too, so that an unreachable github.com is
+  not asked at each start.
+- **Two `HEAD` requests to github.com, and no API.** The first reads where `releases/latest` redirects to, the second
+  whether the package for this system is there, since a release is public minutes before its files are, and one may lack
+  Windows. The API allows 60 anonymous requests an hour for each address, which an office shares. Nothing but the
+  request itself is sent: [`link.bun.adapter.ts`](server/adapter/link.bun.adapter.ts) also turns off the trace headers that Effect's client would add.
+- **No answer's address is ever opened.** The link is `ReleaseUrl.LATEST`, written in our own code. A version is three
+  numbers with an optional preview, or it is no answer.
+- **Only who pressed the button hears that it failed.** A daily look that failed is written to the log.
+- The answer is in `update.json` and not in `find3r.db`: it is no secret, needs no key, and a damaged file only means
+  that the question is asked again. While the disk is full, the answer in memory counts.
+- `FIND3R_UPDATE_CHECK=false` is for operators whose servers may not reach the internet. It also hides the question.
+
+## A start that fails
+
+The window learns why its helper ended from the exit code alone ([`start.config.ts`](shared/config/start.config.ts)). There is a code only where the user can do
+something: 71 another Find3r is open, 72 the key is missing or another, 73 a newer version wrote the data. Everything else
+ends with 1 and offers Restart. A frame on stdout was rejected, because the protocol begins only once the helper is up,
+and text on stderr, because it is for a developer and may name paths. Real processes play each case in
+[`start.bun.test.ts`](cmd/start.bun.test.ts).
 
 ## HTTP
 

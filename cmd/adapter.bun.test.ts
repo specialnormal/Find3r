@@ -6,7 +6,8 @@ import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
+import { Context, Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
+import { HttpClient } from "effect/http"
 import { vi } from "vitest"
 
 import { Cache } from "@/server/adapter/cache.adapter"
@@ -25,6 +26,7 @@ import { HostBun } from "@/server/adapter/host.bun.adapter"
 import { KeyReason, KeySource } from "@/server/adapter/key.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
 import { KeySuite } from "@/server/adapter/key.suite.adapter"
+import { LinkHttpLayer } from "@/server/adapter/link.bun.adapter"
 import type { LockMark } from "@/server/adapter/lock-mark.adapter"
 import { PlaceBunLayer } from "@/server/adapter/place.bun.adapter"
 import { PlaceSuite } from "@/server/adapter/place.suite.adapter"
@@ -32,6 +34,7 @@ import { Privacy, PrivacyCode, PrivacyError, PrivacyKind, SecretSize } from "@/s
 import { PrivacyBunLayer } from "@/server/adapter/privacy.bun.adapter"
 import { PrivacySuite } from "@/server/adapter/privacy.suite.adapter"
 import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
+import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
 import { Store, StoreReason } from "@/server/adapter/store.adapter"
 import { StoreBunFrom } from "@/server/adapter/store.bun.adapter"
 import { StoreSuite } from "@/server/adapter/store.suite.adapter"
@@ -52,6 +55,31 @@ it("makes PNG samples a browser can open", () => {
     expect(pixel.length, key).toBe(row * png.readUInt32BE(20))
   }
 })
+
+it.effect(
+  "reads stored bytes as they are, whatever other client the app has, and in whatever order they are made",
+  () =>
+    Effect.gen(function* () {
+      const body = Bun.gzipSync(new TextEncoder().encode("a line of a log\n".repeat(50)))
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({ port: 0, fetch: () => new Response(body, { headers: { "content-encoding": "gzip" } }) })
+        ),
+        (open) => Effect.promise(() => open.stop(true))
+      )
+      class Stored extends Context.Service<Stored, HttpClient.HttpClient>()("find3r/test/Stored") {}
+      class Asked extends Context.Service<Asked, HttpClient.HttpClient>()("find3r/test/Asked") {}
+      const stored = Layer.effect(Stored, HttpClient.HttpClient).pipe(Layer.provide(S3HttpLayer))
+      const asked = Layer.effect(Asked, HttpClient.HttpClient).pipe(Layer.provide(LinkHttpLayer))
+      for (const both of [Layer.provideMerge(stored, asked), Layer.provideMerge(asked, stored)]) {
+        const length = Effect.gen(function* () {
+          const answer = yield* (yield* Stored).get(server.url)
+          return (yield* answer.arrayBuffer).byteLength
+        })
+        expect(yield* Effect.provide(length, both)).toBe(body.byteLength)
+      }
+    }).pipe(Effect.scoped)
+)
 
 /** The suites the memory layers pass, against the real disk and key store. Run by `bun run test:live`. */
 
@@ -160,10 +188,11 @@ it.effect("opens no database of another program, of a newer version or that is d
       database.run(change)
       database.close()
     }
+    const newer = make("PRAGMA application_id = 1181627250; PRAGMA user_version = 2; CREATE TABLE vault (id INTEGER)")
     const plant = [
       make("CREATE TABLE note (text TEXT)"),
       make("PRAGMA journal_mode = WAL; CREATE TABLE note (text TEXT)"),
-      make("PRAGMA application_id = 1181627250; PRAGMA user_version = 2; CREATE TABLE vault (id INTEGER)"),
+      newer,
       make("PRAGMA journal_mode = WAL; PRAGMA application_id = 1181627250; CREATE TABLE vault (id INTEGER)"),
       (path: string) => writeFileSync(path, "not a database, and longer than its header would be ".repeat(40))
     ]
@@ -173,7 +202,8 @@ it.effect("opens no database of another program, of a newer version or that is d
       put(path)
       const before = yield* Effect.promise(() => fs.readFile(path))
       const failed = yield* RefusalOf(Effect.scoped(Layer.build(storeIn(directory))))
-      expect(failed).toMatchObject({ _tag: "StoreError", reason: StoreReason.CORRUPT })
+      const reason = put === newer ? StoreReason.NEWER : StoreReason.CORRUPT
+      expect(failed).toMatchObject({ _tag: "StoreError", reason })
       expect(yield* Effect.promise(() => fs.readFile(path))).toEqual(before)
     }
 
@@ -225,6 +255,21 @@ it.effect("keeps the cache private and across starts, and wipes a remote that go
     }).pipe(Effect.provide(cacheIn(directory)))
     yield* expectPrivate(directory, DataPath.CACHE, "600")
     const kept = Effect.flatMap(Cache, (cache) => cache.read(new Uint8Array(32).fill(1)))
+    expect(Option.isSome(yield* Effect.provide(kept, cacheIn(directory)))).toBe(true)
+  }).pipe(Effect.scoped)
+)
+
+it.effect("empties the cache once for each who asks, and goes on with the file that is there", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const place = new Uint8Array(32).fill(1)
+    yield* Effect.gen(function* () {
+      const cache = yield* Cache
+      yield* Effect.all([cache.renew, cache.renew, cache.renew], { concurrency: "unbounded" })
+      yield* cache.write({ place, remote: "one", kind: CacheKind.PREVIEW, used: 1, sealed: Uint8Array.of(1) })
+    }).pipe(Effect.provide(cacheIn(directory)))
+    // Read by another start, so it is in the file and not in one that nobody can open again.
+    const kept = Effect.flatMap(Cache, (cache) => cache.read(place))
     expect(Option.isSome(yield* Effect.provide(kept, cacheIn(directory)))).toBe(true)
   }).pipe(Effect.scoped)
 )

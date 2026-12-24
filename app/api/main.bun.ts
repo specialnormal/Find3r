@@ -11,6 +11,8 @@ import { CompressBunLayer } from "@/server/adapter/compress.bun.adapter"
 import { File } from "@/server/adapter/file.adapter"
 import { FileBunFrom } from "@/server/adapter/file.bun.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
+import { LinkLayer } from "@/server/adapter/link.adapter"
+import { LinkHttpLayer } from "@/server/adapter/link.bun.adapter"
 import { S3Layer } from "@/server/adapter/s3.adapter"
 import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
 import { StopBunLayer } from "@/server/adapter/stop.bun.adapter"
@@ -30,9 +32,12 @@ import { GiftAbsentLayer } from "@/server/repository/gift.repository"
 import { JobLayer } from "@/server/repository/job.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathAbsentLayer } from "@/server/repository/path.repository"
+import { ReleaseLayer } from "@/server/repository/release.repository"
 import { RemoteLayer } from "@/server/repository/remote.repository"
 import { SessionLayer } from "@/server/repository/session.repository"
+import { UpdateLayer } from "@/server/repository/update.repository"
 import { VaultRepositoryLayer } from "@/server/repository/vault.repository"
+import { CacheUsecaseLayer } from "@/server/usecase/cache.usecase"
 import { JobUsecaseLayer } from "@/server/usecase/job.usecase"
 import { ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { ObjectUsecaseLayer } from "@/server/usecase/object.usecase"
@@ -41,10 +46,12 @@ import { RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
 import { SessionUsecaseLayer } from "@/server/usecase/session.usecase"
 import { StatusUsecaseLayer } from "@/server/usecase/status.usecase"
 import { TransferUsecaseLayer } from "@/server/usecase/transfer.usecase"
+import { UpdateUsecaseFrom } from "@/server/usecase/update.usecase"
 import { VaultUsecase, VaultUsecaseLayer } from "@/server/usecase/vault.usecase"
 import { AppHost, EnvName, WarningText } from "@/shared/config/app.config"
 import { IsLoopback } from "@/shared/config/host.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
+import { Archive } from "@/shared/config/update.config"
 import { WebRpc } from "@/shared/dto/finder.dto"
 
 class StartError extends Schema.TaggedError<StartError>()("StartError", { message: Schema.String }) {}
@@ -62,6 +69,11 @@ const ServerConfig = {
   /** Seconds without a byte before a stuck connection is dropped. Bun's largest value. */
   IDLE: 255
 } as const
+
+const archive =
+  process.platform === "linux"
+    ? Option.some(process.arch === "arm64" ? Archive.SERVER_ARM64 : Archive.SERVER_X64)
+    : Option.none()
 
 const readPassword = Effect.fnUntraced(function* (env: EnvConfig) {
   const file = yield* FileSystem.FileSystem
@@ -115,6 +127,8 @@ const MainLayer = Layer.unwrap(
     )
     const repository = Layer.mergeAll(
       RemoteLayer,
+      UpdateLayer,
+      ReleaseLayer.pipe(Layer.provide(LinkLayer), Layer.provide(LinkHttpLayer)),
       CacheRepositoryLayer.pipe(Layer.provide([CacheBunFrom(directory), CompressBunLayer])),
       JobLayer,
       SessionLayer,
@@ -124,6 +138,8 @@ const MainLayer = Layer.unwrap(
     )
     const usecase = Layer.mergeAll(
       StatusUsecaseLayer,
+      CacheUsecaseLayer,
+      UpdateUsecaseFrom({ enabled: env.updateCheck, archive }),
       SessionUsecaseLayer,
       RemoteUsecaseLayer,
       ObjectUsecaseLayer,

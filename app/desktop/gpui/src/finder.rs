@@ -11,15 +11,17 @@ use crate::{
     press::{Press, Spot},
     proof::{CHECKING, Freeze, Proof},
     search::Search,
-    service::Service,
+    service::{Death, Service},
     state::{
         history::History,
         job::Board,
         layout::{Layout, Metric, Step},
         listing::{self, PAGE, Row as _},
         place::Place,
+        preset,
         seek::Seek,
         selection::Selection,
+        setting::{Setting, Why},
         strip::Strip,
         text,
     },
@@ -61,6 +63,18 @@ pub enum Catalog {
     Loading,
     Ready(Vec<Bucket>),
     Failed(String),
+    /// Common with a key for certain buckets, and naming them helps.
+    Denied,
+}
+impl Catalog {
+    /// Why there are no buckets to show.
+    fn why(&self) -> Option<&str> {
+        match self {
+            Self::Loading | Self::Ready(_) => None,
+            Self::Failed(why) => Some(why),
+            Self::Denied => Some(&preset::word().list_denied),
+        }
+    }
 }
 
 /// Waits a moment for a reply when nothing else is left to run.
@@ -92,6 +106,8 @@ pub struct Outside {
     pub host: Host,
     pub choose: Box<Choose>,
     pub open: Box<OpenFile>,
+    /// Shows an address in the browser.
+    pub link: Box<OpenLink>,
     /// The files in a drop.
     pub dropped: Box<Dropped>,
     /// Moves the window with the current press.
@@ -99,6 +115,7 @@ pub struct Outside {
 }
 type Choose = dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>;
 type OpenFile = dyn Fn(&Path, &mut App);
+type OpenLink = dyn Fn(&str, &mut App);
 type Dropped = dyn Fn(&ExternalPaths) -> Vec<PathBuf>;
 impl Default for Outside {
     fn default() -> Self {
@@ -109,6 +126,7 @@ impl Default for Outside {
                 cx.spawn(async move |_| path.await.ok()?.ok()?)
             }),
             open: Box::new(|path, cx| cx.open_with_system(path)),
+            link: Box::new(|address, cx| cx.open_url(address)),
             dropped: Box::new(|drop| drop.paths().to_vec()),
             drag: Rc::new(native::drag_window),
         }
@@ -145,10 +163,13 @@ pub struct Finder {
     program: PathBuf,
     pub client: Client,
     pub dead: bool,
-    /// Death watcher, job feed. Replaced as one when the helper restarts.
+    /// Why it is dead, once it is.
+    pub why: Why,
+    /// Death watcher, job feed, the daily look. Replaced as one when the helper restarts.
     life: Vec<Task<()>>,
 
     pub status: Option<AppStatus>,
+    pub setting: Setting,
     pub remote: Vec<Remote>,
     pub catalog: HashMap<String, Catalog>,
     /// Counts the requests for buckets.
@@ -254,8 +275,10 @@ impl Finder {
             program,
             client: Client::new(service),
             dead: false,
+            why: Why::Other,
             life: Vec::new(),
             status: None,
+            setting: Setting::default(),
             remote: Vec::new(),
             catalog: HashMap::new(),
             bucket_turn: 0,
@@ -327,11 +350,14 @@ impl Finder {
 
     // Helper process
 
-    fn live(&mut self, died: async_channel::Receiver<String>, cx: &mut Context<Self>) {
+    fn live(&mut self, died: async_channel::Receiver<Death>, cx: &mut Context<Self>) {
         let death = cx.spawn(async move |this, cx| {
-            if let Ok(reason) = died.recv().await {
+            if let Ok(Death { reason, why }) = died.recv().await {
                 eprintln!("find3r-service ended: {reason}");
-                let _ = this.update(cx, |this, cx| this.bury(cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.why = why;
+                    this.bury(cx)
+                });
             }
         });
         let client = self.client.clone();
@@ -347,7 +373,7 @@ impl Finder {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        self.life = vec![death, job];
+        self.life = vec![death, job, self.remind(cx)];
         self.ask(self.client.status(), cx, |this, status, _| {
             this.status = status.ok();
         });
@@ -419,6 +445,7 @@ impl Finder {
             pane.watch = None;
             pane.opening = false;
         }
+        self.setting = Setting::default();
         // A question whose answer can no longer be carried out.
         self.sheet = None;
         self.put_look(None, cx);
@@ -554,8 +581,8 @@ impl Finder {
                 match this.catalog.get(&own) {
                     Some(Catalog::Loading) => {}
                     // The provider was faster to fail. What was seen last is better than nothing.
-                    Some(Catalog::Failed(why)) => this.note = Some(why.clone()),
-                    _ => return,
+                    Some(Catalog::Ready(_)) | None => return,
+                    Some(other) => this.note = other.why().map(str::to_owned),
                 }
                 this.list_bucket(&own, Catalog::Ready(copy.bucket), cx);
             });
@@ -573,6 +600,11 @@ impl Finder {
                 // What was seen last is better than nothing.
                 Err(failure) if matches!(this.catalog.get(&id), Some(Catalog::Ready(_))) => {
                     return this.report(&failure);
+                }
+                Err(Failure::Typed(error))
+                    if error["_tag"] == "ProviderError" && error["reason"] == "access-denied" =>
+                {
+                    Catalog::Denied
                 }
                 Err(failure) => Catalog::Failed(text::failure(&failure)),
             };
@@ -635,8 +667,8 @@ impl Finder {
                     self.lead(at, cx);
                 }
             }
-            Some(Catalog::Failed(why)) => {
-                pane.fault = Some(why.clone());
+            Some(other) if other.why().is_some() => {
+                pane.fault = other.why().map(str::to_owned);
                 pane.opening = false;
             }
             _ => pane.opening = true,

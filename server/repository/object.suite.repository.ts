@@ -3,7 +3,7 @@ import { Effect, Option, Stream, type Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { describe } from "vitest"
 
-import { KeyPrefix, ObjectKey, type BucketName } from "@/shared/dto/key.dto"
+import { KeyPrefix, ObjectKey, BucketName } from "@/shared/dto/key.dto"
 
 import { ConditionMode, S3Memory } from "../adapter/s3.memory.adapter"
 import type { Connection } from "../entity/connection.entity"
@@ -226,7 +226,10 @@ export const ObjectSuite = <E>(
       Effect.gen(function* () {
         const [object, memory] = [yield* ObjectRepository, yield* S3Memory]
         expect((yield* object.bucket(connection)).map((item) => item.name)).toEqual([bucket])
-        expect(yield* object.region(connection, bucket)).toBe("us-east-1")
+        yield* object.browse(connection, bucket)
+        expect((yield* memory.call).at(-1)).toMatchObject({ operation: "listObject" })
+        const absent = yield* Effect.flip(object.browse(connection, BucketName.make("absent")))
+        expect(absent).toMatchObject({ _tag: "ProviderError", reason: "no-such-bucket" })
         yield* memory.configure(endpoint, { denied: ["headObject"] })
         const error = yield* Effect.flip(object.head(connection, a))
         expect(error).toMatchObject({ _tag: "ProviderError", reason: "access-denied", status: 403 })

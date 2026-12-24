@@ -18,6 +18,9 @@ export const PaneConfig = {
   LIVE: 8
 } as const
 
+/** How often the page reminds the server to look for a new version. It does so at most once a day. */
+export const RemindInterval = "1 hour"
+
 /** How long the selection has to rest before something is fetched for it. */
 export const RestMillis = {
   /** Before a folder opens as the next column while the arrow keys are used. */
