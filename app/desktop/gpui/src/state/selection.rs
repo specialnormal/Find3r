@@ -121,9 +121,11 @@ impl<R: Row + Clone> Selection<R> {
         *self = Self::default();
     }
 
-    /// The revision a row is known to be in. A row still shown from an earlier order may be gone by now.
+    /// The revision a row is known to be in. A row still shown from an earlier order may be gone by now, and so may one
+    /// of a copy.
     fn known(listing: &Listing<R>, index: usize, key: &str) -> u64 {
-        let known = listing.current(index).is_some_and(|row| row.key() == key);
+        let known =
+            !listing.is_copy() && listing.current(index).is_some_and(|row| row.key() == key);
         if known { listing.revision() } else { 0 }
     }
     fn mark(listing: &Listing<R>, index: usize, key: &str) -> Option<Mark> {
@@ -428,6 +430,25 @@ mod test {
         selection.forget("b");
         assert_eq!(keys(&selection), ["a"]);
         assert_eq!(selection.cursor(), None);
+    }
+
+    #[test]
+    fn a_row_picked_in_a_copy_is_proved_only_by_the_helper() {
+        let mut listing = listing(&["a", "b"]);
+        let mut selection = Selection::default();
+        selection.set(&listing, 0);
+        assert!(selection.unproved(&listing).is_empty());
+        listing = Listing::default();
+        assert!(listing.admit(true) && listing.announce(1, 2));
+        assert!(listing.accept(1, 0, vec!["a".into(), "b".into()]));
+        selection.set(&listing, 1);
+        assert_eq!(selection.at(&listing), Some(1));
+        assert_eq!(selection.unproved(&listing), ["b"]);
+        // Read again, and found to be the same.
+        assert!(listing.admit(false));
+        assert_eq!(selection.unproved(&listing), ["b"]);
+        selection.moved(&listing, "b", 1);
+        assert!(selection.unproved(&listing).is_empty());
     }
 
     #[test]

@@ -506,6 +506,9 @@ pub struct Listing {
     #[serde(default)]
     pub group: Vec<ListingGroup>,
     pub failure: Option<serde_json::Value>,
+    /// When the rows were read, if they are a copy from an earlier look. They are shown, and prove nothing.
+    #[serde(default)]
+    pub seen: Option<Moment>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -111,9 +111,11 @@ it.effect("keeps no copy for a remote that is gone or has another credential", (
       expect(kept.listing.size).toBe(0)
     }).pipe(
       Effect.provide(
-        Layer.provide(Layer.fresh(RemoteUsecaseLayer), Layer.effectDiscard(keep(gone)).pipe(Layer.provideMerge(cache)))
-      ),
-      Effect.provide(layer)
+        Layer.fresh(RemoteUsecaseLayer).pipe(
+          Layer.provide(Layer.effectDiscard(keep(gone)).pipe(Layer.provideMerge(cache))),
+          Layer.provideMerge(layer)
+        )
+      )
     )
   })
 )

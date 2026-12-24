@@ -524,6 +524,50 @@ test("answers that arrive late", (it) => {
     }
   })
 
+  it.effect(
+    "lets the rows of a copy be opened and looked at, and nothing be done to them until they are read again",
+    () =>
+      Effect.gen(function* () {
+        const race = yield* makeRace
+        yield* race.act(Action.SELECT_ALL)
+        yield* race.settle
+        yield* race.click(7)
+        const { listing } = ActivePane(race.model) ?? {}
+        const at = race.at(8)
+        if (!listing || !at) throw new Error("not open")
+        let model = race.model
+        let order: ReadonlyArray<string> = []
+        const send = (message: FinderMessage) => {
+          const [next, work] = Reduce(model, message)
+          model = next
+          order = startOf(work)
+        }
+        const show = (own: Partial<Listing>) =>
+          send(M.ChangedListing({ listing: { ...listing, phase: ListingPhase.LOADING, complete: false, ...own } }))
+        const seen = { epoch: 0, label: "24 Dec 2026, 14:02" }
+        const can = () =>
+          [Action.OPEN, Action.LOOK, Action.RENAME, Action.DELETE, Action.COPY].filter((one) => CanDo(model, one))
+
+        show({ seen })
+        send(M.PointedRow({ ...at, pick: true }))
+        expect([nameOf(model.choice.row), can()]).toEqual([["008.txt"], [Action.OPEN, Action.LOOK]])
+        send(M.CheckedRow({ check: model.check?.id ?? -1, gone: [at.row.key], finished: false }))
+        expect(can()).toEqual([Action.OPEN, Action.LOOK])
+        // The provider has the same rows, so the revision is the same as well.
+        show({ phase: ListingPhase.COMPLETE, complete: true })
+        expect(order).toContain("find3r/CheckListing")
+        send(M.CheckedRow({ check: model.check?.id ?? -1, gone: [], finished: true }))
+        expect(can()).toEqual([Action.OPEN, Action.LOOK, Action.RENAME, Action.DELETE, Action.COPY])
+
+        // The server answers Select All once it has read the rows again. Only from then on may it be late.
+        show({ seen })
+        send(M.Acted({ action: Action.SELECT_ALL }))
+        expect([order.includes("find3r/FreezeSelection"), order.includes("LimitPick")]).toEqual([true, false])
+        show({ phase: ListingPhase.COMPLETE, complete: true })
+        expect(order).toContain("LimitPick")
+      })
+  )
+
   it.effect("keeps a selected row until the folder is read to its end, and asks again as it grows", () =>
     Effect.gen(function* () {
       const window = yield* makeRefresh

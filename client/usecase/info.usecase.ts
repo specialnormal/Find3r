@@ -31,7 +31,10 @@ export const SubjectOf = (model: FinderModel): InfoSubject | undefined => {
   }
   const name = PlaceName(place)
   if (place.prefix === "") {
-    return { _tag: "Bucket", name, count: RowCount(pane), complete: pane.listing?.complete ?? false }
+    const { listing } = pane
+    // A copy is of everything that was there.
+    const complete = listing !== null && (listing.complete || listing.seen !== undefined)
+    return { _tag: "Bucket", name, count: RowCount(pane), complete }
   }
   return {
     _tag: "One",

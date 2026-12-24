@@ -1,11 +1,12 @@
 import { expect, it } from "@effect/vitest"
 
 import { FolderRow, ObjectRow, SampleBucket, SampleLocation } from "@/client/adapter/finder.memory.adapter"
+import { ListingPhase } from "@/shared/config/listing.config"
 import { FolderPrefix } from "@/shared/dto/key.dto"
-import { ListingId, ManifestId, Revision } from "@/shared/dto/listing.dto"
+import { ListingId, ManifestId, Revision, type Listing } from "@/shared/dto/listing.dto"
 
 import { SubjectOf } from "./info.usecase"
-import { FolderTarget, MakePane } from "./pane.usecase"
+import { Adopt, FolderTarget, MakePane } from "./pane.usecase"
 import { NoChoice, PickRow } from "./selection.usecase"
 import { StartModel, type FinderModel } from "./state.usecase"
 
@@ -39,4 +40,27 @@ it("counts a selection that the server holds", () => {
   }
   const choice = { ...NoChoice, frozen: { manifest, except: [file.key] } }
   expect(SubjectOf({ ...inside(""), choice })).toEqual({ _tag: "Many", count: 4_999, folderCount: 20, size: 900 })
+})
+
+it("counts a bucket shown from a copy as whole, because it was", () => {
+  const model = inside("")
+  const listing: Listing = {
+    listingId: ListingId.make("00000001-0000-4000-8000-000000000001"),
+    revision: Revision.make(1),
+    target: FolderTarget(SampleLocation),
+    arrangement: model.arrangement,
+    phase: ListingPhase.LOADING,
+    rowCount: 3,
+    loadedCount: 3,
+    complete: false,
+    sorted: true,
+    group: [],
+    failure: null
+  }
+  const of = (own: Listing) => SubjectOf({ ...model, pane: model.pane.map((pane) => Adopt(pane, own)) })
+  expect(of(listing)).toMatchObject({ count: 3, complete: false })
+  expect(of({ ...listing, seen: { epoch: 0, label: "24 Dec 2026, 14:02" } })).toMatchObject({
+    count: 3,
+    complete: true
+  })
 })

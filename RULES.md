@@ -244,6 +244,15 @@ thousand times. "Not there" may only mean "not there yet", so the answer also sa
 it is in one of `FinishedPhase` and no reload is due, not even one that has yet to begin. A client lets go of a key
 only on a "not there" from a finished listing. A failure says nothing about any key.
 
+**A folder opens at once with the rows of the last look, and those prove nothing.** `Listing.seen` says when they were
+read. The provider is asked again as soon as somebody watches; until it has answered, `ListingCheck` finds nothing and a
+freeze waits. If the rows are the same, the revision stays, so that nothing on screen moves. A client therefore asks
+again when `seen` goes, whatever the revision says, and starts the clock of a freeze only then. On a copy one may open,
+preview and select, and nothing else: an object may be another one by now under the same name. Rows that were read again
+are never a copy again under one listing, so a client drops such news as late. Enforced by
+[`listing-copy.usecase.test.ts`](server/usecase/listing-copy.usecase.test.ts), `reduce.usecase.test.ts` and the window's
+`tests/proof.rs`.
+
 A listing is sorted whenever loading rests: complete, paused, full, crowded or failed. While it loads it is in the
 provider's order and has no groups. One predicate says so for every caller, because two of them once disagreed.
 
@@ -390,6 +399,14 @@ folder out of a repository of somebody's settings.
   [`adapter.bun.test.ts`](cmd/adapter.bun.test.ts).
 - **The scope in a remote's document** changes when the remote is made, moved or gets another credential, so that nothing kept for
   the old one can ever show up for the new one.
+
+**What only saves time is in `cache.db`, and it may vanish at any moment.** It holds the rows of whole folders. Damaged, of another version or
+unwritable means empty, never an error, and nothing waits for a write. Everything in it is sealed and compressed, and the
+names of its rows are keyed hashes, so the file tells no bucket and no key. An entry belongs to the `scope` in the
+remote's document: another address or credential, or removing the remote, drops it. The rows of a remote from environment
+variables are never written to disk. It is bounded by size, and the longest unused goes first. A folder that was changed from here is forgotten
+before the change begins. Enforced by [`cache.repository.test.ts`](server/repository/cache.repository.test.ts) and
+[`remote.usecase.test.ts`](server/usecase/remote.usecase.test.ts).
 
 **An older version's data moves at the first start, and each step can be the last one before a crash.** In its old
 folder, under its own lock, `vault.json` first becomes a mark that stops older versions and keeps the record it replaces, so

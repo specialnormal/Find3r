@@ -848,6 +848,11 @@ impl Finder {
         let Some(at) = self.pane_of(&next.listing_id) else {
             return;
         };
+        let copy = self.pane[at].listing.is_copy();
+        if !self.pane[at].listing.admit(next.seen.is_some()) {
+            return;
+        }
+        let fresh = copy && next.seen.is_none();
         // At midnight the groups may change and no row with them. What is in sight then stays there.
         let top = self.top(at);
         let same = self.pane[at].listing.revision() == next.revision;
@@ -861,6 +866,9 @@ impl Finder {
             if at == self.active {
                 if same {
                     self.hear(cx);
+                }
+                if fresh {
+                    self.limit_freeze(cx);
                 }
                 self.locate(cx);
                 self.make_room(cx);
