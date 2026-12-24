@@ -156,6 +156,7 @@ it.effect("opens no database of another program, of a newer version or that is d
     }
     const plant = [
       make("CREATE TABLE note (text TEXT)"),
+      make("PRAGMA journal_mode = WAL; CREATE TABLE note (text TEXT)"),
       make("PRAGMA application_id = 1181627250; PRAGMA user_version = 2; CREATE TABLE vault (id INTEGER)"),
       (path: string) => writeFileSync(path, "not a database, and longer than its header would be ".repeat(40))
     ]

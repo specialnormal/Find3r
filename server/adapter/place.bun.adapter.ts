@@ -26,8 +26,8 @@ export const PlaceBunLayer = Layer.succeed(
         step(async () => {
           await fs.mkdir(dirname(to), { recursive: true, mode: 0o700 })
           await WhileShared(() => fs.rename(from, to))
-          await SyncFolder(dirname(to))
-          await SyncFolder(dirname(from))
+          // It has moved. Should a power cut undo that, the old place is whole and the next start moves it again.
+          for (const path of [to, from]) await SyncFolder(dirname(path)).catch(() => undefined)
         })
       ),
     leave: (directory, name, content) =>

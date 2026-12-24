@@ -63,6 +63,18 @@ it.effect("brings an older version's data along once, and stops that version fro
   })
 )
 
+it.effect("leaves the mark at the next start when the last one stopped right after the move", () =>
+  Effect.gen(function* () {
+    const disk: Disk = new Map([[current, new Map([...old(), [STORE, ""]])]])
+    yield* start(disk)
+    expect(nameIn(disk, former)).toEqual([VAULT])
+    // Somebody whose data was never anywhere else gets no such folder.
+    const fresh: Disk = new Map([[current, new Map([[STORE, ""]])]])
+    yield* start(fresh)
+    expect(nameIn(fresh, former)).toEqual([])
+  })
+)
+
 it.effect("changes no place when the upgrade is refused", () =>
   Effect.gen(function* () {
     const disk: Disk = new Map([[former, old()]])

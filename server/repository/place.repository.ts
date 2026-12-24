@@ -11,6 +11,8 @@ export interface PlaceRepositoryInterface {
   readonly isCurrent: (directory: string) => Effect.Effect<boolean>
   /** Whether any version has run here. A directory that only holds the mark of `mark` does not count. */
   readonly isUsed: (directory: string) => Effect.Effect<boolean>
+  /** Whether what lies here came from a version before 0.4. */
+  readonly isMoved: (directory: string) => Effect.Effect<boolean>
   readonly move: (from: string, to: string) => Effect.Effect<void, PlaceError>
   /** Tells a version before 0.4 that the data went elsewhere, so that it stops rather than start empty. */
   readonly mark: (directory: string) => Effect.Effect<void, PlaceError>
@@ -29,6 +31,7 @@ export const PlaceLayer = Layer.effect(
       isCurrent: (directory) => place.holds(directory, DataPath.STORE),
       // Every version makes it before anything else, and nobody deletes it.
       isUsed: (directory) => place.holds(directory, DataPath.LOCK),
+      isMoved: (directory) => place.holds(directory, DataPath.VAULT),
       move: place.move,
       mark: (directory) => place.leave(directory, DataPath.VAULT, MovedText),
       hide: (directory) => place.leave(directory, DataPath.IGNORE, "*\n")

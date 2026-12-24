@@ -111,9 +111,13 @@ export const VaultUsecaseLayer = Layer.effect(
 
     /** The key of an older version, in a place where it may stay. */
     const moveKey = Effect.fnUntraced(function* (record: VaultRecord) {
-      const key = yield* recall(record)
-      if (record.source !== KeySourceName.KEYCHAIN) return { ...record, key }
-      yield* vault.keepKey(key)
+      if (record.source !== KeySourceName.KEYCHAIN) return { ...record, key: yield* recall(record) }
+      // An earlier start may have stopped after it kept the key. Then nobody is asked a second time.
+      const kept = yield* Effect.option(vault.readKey(KeySourceName.DATA_FILE))
+      const mine = Option.getOrUndefined(Option.flatten(kept))
+      const isKept = mine !== undefined && (yield* vault.fingerprint(mine)) === record.fingerprint
+      const key = isKept ? mine : yield* recall(record)
+      if (!isKept) yield* vault.keepKey(key)
       return { ...record, key, source: KeySourceName.DATA_FILE, warning: [AppWarning.KEY_BESIDE_DATA] }
     })
 

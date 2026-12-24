@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Plays a script in the real Mac app, against the test servers of deploy/remote.compose.yaml, which must be running.
 # The bundle, its helper and the helper's signature are the ones deploy/gpui.sh made. Only the window's binary differs:
-# it has the `drive` feature. Pictures and the log go to .eval/gpui/. It must never touch the Keychain.
+# it has the `drive` feature. Pictures and the log go to .eval/gpui/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/share/bun-1.5/bin:$HOME/.cargo/bin:$PATH"
@@ -35,9 +35,6 @@ cat "$work/error.log" >&2
 grep -q '^drive: finished$' "$out/drive.log"
 bun cmd/drive.bun.ts verify "$run" "$out"
 
-if security find-generic-password -s homelab.find3r -a master-key >/dev/null 2>&1; then
-  echo "The Keychain holds a Find3r key. A version before 0.4 may have left it, so nothing here deletes it." >&2
-fi
 [[ $(stat -f %Lp "$work/data/master.key") == 600 ]] || { echo "The key is not private." >&2; exit 1; }
 [[ -s $work/data/find3r.db ]] || { echo "Nothing was saved." >&2; exit 1; }
 if grep -rq -e find3r-local-test-secret -e f1ad3e00f1ad3e00 "$work/data" "$out/drive.log" "$work/error.log"; then

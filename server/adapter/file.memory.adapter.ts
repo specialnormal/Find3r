@@ -9,6 +9,8 @@ export interface FileMemoryInterface {
   readonly plant: (name: string, content: string) => Effect.Effect<void>
   /** Fails every write, create, append and remove after this many succeed. */
   readonly failAfter: (count: number) => Effect.Effect<void>
+  /** Refuses to read this file from now on. */
+  readonly block: (name: string) => Effect.Effect<void>
   readonly heal: Effect.Effect<void>
 }
 
@@ -22,6 +24,7 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
   Layer.effectContext(
     Effect.sync(() => {
       let budget = Number.POSITIVE_INFINITY
+      const blocked = new Set<string>()
       const failure = (reason: FileError["reason"], name: string) =>
         new FileError({ reason, name, detail: `${reason} ${name}` })
       const inside = <A>(name: string, work: () => A | FileError) =>
@@ -41,7 +44,10 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
           }),
           () => Effect.sync(() => holder.delete(store))
         ),
-        read: (name) => inside(name, () => Option.fromUndefinedOr(store.get(name))),
+        read: (name) =>
+          inside(name, () =>
+            blocked.has(name) ? failure(FileReason.READ, name) : Option.fromUndefinedOr(store.get(name))
+          ),
         // It keeps no times. A file that changed just now is the case in which most care is needed.
         modified: (name) =>
           Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -68,6 +74,7 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
           Effect.sync(() => {
             budget = count
           }),
+        block: (name) => Effect.sync(() => void blocked.add(name)),
         heal: Effect.sync(() => {
           budget = Number.POSITIVE_INFINITY
         })

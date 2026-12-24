@@ -391,8 +391,8 @@ folder out of a repository of somebody's settings.
   the old one can ever show up for the new one.
 
 **An older version's data moves at the first start, and each step can be the last one before a crash.** In its old
-folder, under its own lock, everything goes into the database in one transaction and is read back; then the old files are
-deleted, `vault.json` last; then the folder is renamed. A folder that cannot be renamed, such as one on another disk or
+folder, under its own lock, everything goes into the database in one transaction and is read back; then
+`vault.json` becomes a mark that stops older versions, and only after that the old files go; then the folder is renamed. A folder that cannot be renamed, such as one on another disk or
 with a file open on Windows, is used where it is. In the old place stays a `vault.json` of version 2: an older Find3r takes that for a damaged
 record and stops, instead of starting empty. There is no way back other than to add the remotes again. Enforced by
 [`place.usecase.test.ts`](server/usecase/place.usecase.test.ts), [`vault.repository.test.ts`](server/repository/vault.repository.test.ts) and, with a compiled

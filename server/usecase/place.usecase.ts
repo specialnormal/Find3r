@@ -36,8 +36,9 @@ export const PlaceUsecaseLayer = Layer.effect(
             )
           )
           if (!moved) return former
-          yield* attempt(place.mark(former))
         }
+        // At every start, since the last one may have ended between the move and the mark.
+        if (yield* place.isMoved(current)) yield* attempt(place.mark(former))
         yield* attempt(place.hide(current))
         return current
       })

@@ -130,11 +130,24 @@ it.effect("deletes nothing when the database refuses, and finishes a move that s
     yield* file.failAfter(1)
     expect((yield* Effect.flip(vault.adopt(record))).reason).toBe(StateReason.WRITE)
     yield* file.heal
-    expect(Option.isSome(yield* vault.former)).toBe(true)
+    // The older version is stopped before the first file goes, or it would open with only some of the remotes.
+    expect((yield* file.content)[DataPath.VAULT]).toBe(MovedText)
+    expect((yield* file.content)[fileOf(setting.id)]).toBeDefined()
     yield* vault.tidy
     yield* vault.tidy
     expect(Object.keys(yield* file.content).sort()).toEqual([`${DataPath.REMOTE}/note.txt`, DataPath.VAULT])
     expect(yield* (yield* RemoteRepository).list).toHaveLength(2)
+  }).pipe(Effect.provide(layerWith(KeyMemoryLayer)))
+)
+
+it.effect("moves nothing while one of the files cannot be read", () =>
+  Effect.gen(function* () {
+    yield* plantFormer
+    const [vault, file] = [yield* VaultRepository, yield* FileMemory]
+    yield* file.block(fileOf(broken))
+    expect((yield* Effect.flip(vault.adopt(record))).reason).toBe(StateReason.READ)
+    expect(yield* vault.record).toEqual(Option.none())
+    expect(yield* vault.former).toEqual(Option.some(record))
   }).pipe(Effect.provide(layerWith(KeyMemoryLayer)))
 )
 

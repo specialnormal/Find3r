@@ -78,16 +78,16 @@ export const VaultRepositoryLayer = Layer.effect(
     })
     const list = Effect.mapError(store.list, StoreToState)
 
-    /** The former documents as rows. One that cannot be read stays where it is, since it may be readable again later. */
+    /**
+     * The former documents as rows. A damaged one goes along as it is. One that cannot be read stops the move, because it
+     * may be whole, and nobody would look for it again.
+     */
     const gather = Effect.gen(function* () {
       const row: StoreRow[] = []
       for (const id of (yield* formerName).flatMap((name) => Option.toArray(FileRemote(name)))) {
-        const text = yield* Effect.option(file.read(RemoteFile(id)))
-        if (Option.isNone(text) || Option.isNone(text.value)) {
-          yield* Effect.logWarning(`A remote could not be moved, and its file stays: ${RemoteFile(id)}`)
-          continue
-        }
-        const plain = FormerToText(text.value.value, yield* random.uuidV4())
+        const text = yield* Effect.mapError(file.read(RemoteFile(id)), FileToState)
+        if (Option.isNone(text)) continue
+        const plain = FormerToText(text.value, yield* random.uuidV4())
         const box = yield* Effect.mapError(vault.seal(Redacted.make(plain), DocumentContext(id)), VaultToState)
         row.push({ id, sealed: yield* Effect.orDie(Schema.encodeEffect(SealedText)(box)) })
       }
@@ -95,6 +95,8 @@ export const VaultRepositoryLayer = Layer.effect(
     })
 
     const tidy = Effect.gen(function* () {
+      // First, or an older version could start in between and show only the remotes that are left.
+      if (Option.isSome(yield* former)) yield* Effect.mapError(file.write(DataPath.VAULT, MovedText), FileToState)
       const moved = new Set(yield* list)
       for (const name of yield* formerName) {
         const id = FileRemote(name)
@@ -102,8 +104,6 @@ export const VaultRepositoryLayer = Layer.effect(
           yield* Effect.mapError(file.remove(RemoteFile(id.value)), FileToState)
         }
       }
-      // Last, since it is what tells that there may be more to delete.
-      if (Option.isSome(yield* former)) yield* Effect.mapError(file.write(DataPath.VAULT, MovedText), FileToState)
     })
 
     return VaultRepository.of({

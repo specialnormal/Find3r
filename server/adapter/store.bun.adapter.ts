@@ -53,7 +53,7 @@ const step = <A>(reason: StoreError["reason"], work: () => A) =>
   })
 
 const prepare = (database: Database) => {
-  for (const text of setting) database.run(`PRAGMA ${text}`)
+  // Asked first: the settings below would already change a database that is not ours.
   const { application, count, version } = Schema.decodeUnknownSync(Identity)(
     database
       .query(
@@ -64,12 +64,13 @@ const prepare = (database: Database) => {
       .get()
   )
   // Empty is what a first start leaves that stopped here.
-  if (application === 0 && version === 0 && count === 0) {
-    database.transaction(() => database.run(table)).immediate()
-    return
+  const isNew = application === 0 && version === 0 && count === 0
+  if (!isNew && application !== Format.APPLICATION) throw corrupt(`${DataPath.STORE} is not a database of Find3r.`)
+  if (!isNew && version !== Format.VERSION) {
+    throw corrupt(`${DataPath.STORE} was written by a newer version of Find3r.`)
   }
-  if (application !== Format.APPLICATION) throw corrupt(`${DataPath.STORE} is not a database of Find3r.`)
-  if (version !== Format.VERSION) throw corrupt(`${DataPath.STORE} was written by a newer version of Find3r.`)
+  for (const text of setting) database.run(`PRAGMA ${text}`)
+  if (isNew) database.transaction(() => database.run(table)).immediate()
 }
 
 /** Needs the data directory held by `File`. Never deletes or replaces a database that it cannot read. */

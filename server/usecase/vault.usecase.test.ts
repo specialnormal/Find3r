@@ -161,6 +161,21 @@ it.effect("moves the key of an older version out of the password store, once", (
   })
 )
 
+it.effect("does not ask again when a start stopped after the key was moved", () =>
+  Effect.gen(function* () {
+    const former = recorded(KEYCHAIN, 5)
+    const option = { former, supported: [KEYCHAIN, DATA_FILE], hasCiphertext: true, unavailable: [KEYCHAIN] }
+    expect(yield* start({ ...option, key: { [DATA_FILE]: key(5) } })).toMatchObject({
+      source: DATA_FILE,
+      print: "print-5"
+    })
+    expect(yield* start({ ...option, key: { [DATA_FILE]: key(6) } })).toMatchObject({
+      outcome: StateReason.KEY_UNAVAILABLE,
+      source: undefined
+    })
+  })
+)
+
 it.effect("does not ask the password store when no remote needs its key", () =>
   Effect.gen(function* () {
     const former = recorded(KEYCHAIN, 5)
