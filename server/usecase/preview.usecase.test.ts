@@ -13,6 +13,8 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 import { DiskMemory, DiskMemoryFrom } from "../adapter/disk.memory.adapter"
 import { FileMemoryLayer } from "../adapter/file.memory.adapter"
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
+import { CacheLimit } from "../config/cache.config"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { GiftAbsentLayer, GiftFrom } from "../repository/gift.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { PathAbsentLayer, PathLayer, PathRepository } from "../repository/path.repository"
@@ -34,7 +36,12 @@ const setting = {
 }
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const baseOn = (host: HostName) =>
-  Layer.mergeAll(RemoteMemoryFrom({ remote: [{ setting, credential }] }), ObjectMemoryLayer, DiskMemoryFrom(host))
+  Layer.mergeAll(
+    RemoteMemoryFrom({ remote: [{ setting, credential }] }),
+    ObjectMemoryLayer,
+    DiskMemoryFrom(host),
+    CacheMemoryRepositoryLayer
+  )
 const pathOn = (directory: string) =>
   Layer.mergeAll(PathLayer, GiftFrom(directory).pipe(Layer.provide([FileMemoryLayer, SecureRandom.layerWebCrypto])))
 const base = baseOn(HostName.POSIX)
@@ -107,6 +114,38 @@ it.effect("lets the gallery load only small images and texts by itself", () =>
       expect([key, (yield* describe(key)).automatic]).toEqual([key, automatic])
     }
   }).pipe(Effect.provide(layer))
+)
+
+/** Another start of Find3r, whose temporary copies are gone. */
+const again = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.provide(effect, Layer.fresh(PreviewUsecaseLayer.pipe(Layer.provide(pathLayer))))
+
+it.effect("shows again what it showed before a restart without reading it, unless it changed", () =>
+  Effect.gen(function* () {
+    const disk = yield* DiskMemory
+    const look = (key: string, bound: PreviewBound = PreviewBound.LOOK) =>
+      again(Effect.flatMap(fetch(key, bound), ({ path }) => disk.byte(path)))
+    yield* seed("a.png", 50)
+    yield* seed("long.txt", PreviewLimit.TEXT_BYTE + 1)
+    yield* seed("big.png", CacheLimit.PREVIEW + 1)
+    const first = yield* look("a.png")
+    expect(yield* reads).toBe(1)
+    expect(yield* look("a.png")).toEqual(first)
+    expect(yield* reads).toBe(1)
+    // The start of a text is another preview than more of it.
+    expect(yield* look("long.txt", PreviewBound.GALLERY)).toHaveLength(PreviewLimit.AUTOMATIC_TEXT_BYTE)
+    expect(yield* look("long.txt")).toHaveLength(PreviewLimit.TEXT_BYTE)
+    expect(yield* look("long.txt")).toHaveLength(PreviewLimit.TEXT_BYTE)
+    expect(yield* reads).toBe(3)
+    // Whoever opens it in an app gets what the provider has.
+    yield* look("a.png", PreviewBound.NONE)
+    expect(yield* reads).toBe(4)
+    yield* Effect.andThen(look("big.png"), look("big.png"))
+    expect(yield* reads).toBe(6)
+    yield* seed("a.png", 51)
+    expect(yield* look("a.png")).toHaveLength(51)
+    expect(yield* reads).toBe(7)
+  }).pipe(Effect.provide(base))
 )
 
 it.effect("reads no byte more than the bound, also from a server that ignores ranges", () =>

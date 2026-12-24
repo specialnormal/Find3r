@@ -6,10 +6,11 @@ import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Console, Effect, FileSystem, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 
+import { Archive, ArchiveName } from "@/shared/config/update.config"
+
 import { ReadVersion, RunIn, RunInherit } from "./git.bun"
 import {
   AnswerProblem,
-  ArchiveName,
   FileProblem,
   FullVersion,
   HealthyScene,
@@ -192,7 +193,7 @@ const pack = Effect.gen(function* () {
   if (!(yield* file.exists(join(Folder.WORK, PackageFolder)))) {
     return yield* new WindowsError({ message: "Run bun run build:windows first." })
   }
-  const name = ArchiveName(version)
+  const name = ArchiveName[Archive.WINDOWS](version)
   const archive = join(Folder.WORK, name)
   yield* file.remove(archive, { force: true })
   yield* RunIn(Folder.WORK, tar, "-a", "-c", "-f", name, PackageFolder)

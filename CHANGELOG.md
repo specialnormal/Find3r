@@ -1,5 +1,38 @@
 # @homelab/find3r
 
+## 0.6.0
+
+### Minor Changes
+
+- 7311b7d: Adding a remote is easier. The form asks only for what your provider needs, says where to find it, and understands what you paste, such as a Cloudflare account ID or an address with a bucket behind it. One button connects and saves. When the provider does not agree, Find3r says what to check and keeps what you typed.
+- bb8af16: Find3r has Settings. They show the version, look for a newer one, and show how much the cache holds and clear it. If you agree, Find3r looks for a new version once a day and shows a link when there is one. It asks github.com only, and only after you said yes. `FIND3R_UPDATE_CHECK=false` turns this off.
+- bb8af16: When a desktop app cannot start, it now says why and what to do: Find3r is already open, the key to your remotes is missing, a newer version has used your data, or the download was not unpacked.
+
+### Patch Changes
+
+- 59af49d: Adding Amazon S3 or Wasabi in the desktop app works with the address that the form fills in. In both apps that address now follows the region you type.
+- ad733b4: The desktop app also warns about unencrypted connections to addresses that only begin like this computer's own.
+
+## 0.5.0
+
+### Minor Changes
+
+- 6d762b7: The buckets of a remote show at once from the last look, and stay on screen when the provider cannot be reached.
+- 8c5da0b: A folder you have opened before now shows its rows at once, also after a restart, while Find3r checks it for changes. The status bar says how old the rows are until then. You can open, preview and select right away; deleting, moving and downloading wait for the check. The rows are kept encrypted beside your remotes, and Find3r works the same when that file is deleted.
+- An image or text you looked at before opens without loading it again, as long as it has not changed. Previews of up to 8 MB are kept, encrypted, in at most 256 MB.
+
+## 0.4.0
+
+### Minor Changes
+
+- e4a252a: Find3r no longer uses the macOS Keychain or the Windows Credential Manager, so nothing asks for a password any more. Your remotes now live in one encrypted database in `~/.config/find3r`, the same place on every system, with the key beside it. The first start moves everything there; on a Mac with saved remotes, macOS asks for the old key one last time. An older version does not open after that. `FIND3R_DATA_DIR` still names another folder. The Mac and Windows apps no longer warn about the place of the key.
+
+## 0.3.1
+
+### Patch Changes
+
+- 6cb6759: Find3r has a new icon.
+
 ## 0.3.0
 
 ### Minor Changes

@@ -130,23 +130,79 @@ it.effect("refuses an invalid configured key even when the recorded source works
   })
 )
 
-it.effect("falls back from the Keychain at first setup only, and says so from then on", () =>
+it.effect("moves the key of an older version out of the password store, once", () =>
   Effect.gen(function* () {
+    const former = recorded(KEYCHAIN, 5)
     const supported = [KEYCHAIN, DATA_FILE]
-    expect(yield* start({ supported })).toMatchObject({ outcome: { source: KEYCHAIN, warning: [] }, file: false })
+    const moved = yield* start({ former, supported, hasCiphertext: true, key: { [KEYCHAIN]: key(5) } })
+    expect(moved).toEqual({
+      outcome: { source: DATA_FILE, warning: [AppWarning.KEY_BESIDE_DATA] },
+      source: DATA_FILE,
+      print: "print-5",
+      file: true
+    })
+    const refused = [
+      yield* start({ former, supported, hasCiphertext: true, unavailable: [KEYCHAIN] }),
+      yield* start({ former, supported, hasCiphertext: true }),
+      yield* start({ former, supported, hasCiphertext: true, key: { [KEYCHAIN]: key(6) } })
+    ]
+    expect(refused.map(({ outcome }) => outcome)).toEqual([
+      StateReason.KEY_UNAVAILABLE,
+      StateReason.KEY_MISSING,
+      StateReason.KEY_WRONG
+    ])
+    expect(refused.every(({ file, source }) => !file && source === undefined)).toBe(true)
+    // Another key in the data directory is somebody's, so it is not replaced.
+    const taken = { [KEYCHAIN]: key(5), [DATA_FILE]: key(6) }
+    expect(yield* start({ former, supported, hasCiphertext: true, key: taken })).toMatchObject({
+      outcome: StateReason.WRITE,
+      source: undefined
+    })
+  })
+)
+
+it.effect("does not ask again when a start stopped after the key was moved", () =>
+  Effect.gen(function* () {
+    const former = recorded(KEYCHAIN, 5)
+    const option = { former, supported: [KEYCHAIN, DATA_FILE], hasCiphertext: true, unavailable: [KEYCHAIN] }
+    expect(yield* start({ ...option, key: { [DATA_FILE]: key(5) } })).toMatchObject({
+      source: DATA_FILE,
+      print: "print-5"
+    })
+    expect(yield* start({ ...option, key: { [DATA_FILE]: key(6) } })).toMatchObject({
+      outcome: StateReason.KEY_UNAVAILABLE,
+      source: undefined
+    })
+    // The operator's mistake shows before the move, not at the start after it.
+    const named = { ...option, supported: [ENV, ...option.supported], key: { [DATA_FILE]: key(5), [ENV]: null } }
+    expect(yield* start(named)).toMatchObject({ outcome: StateReason.KEY_INVALID, source: undefined })
+  })
+)
+
+it.effect("does not ask the password store when no remote needs its key", () =>
+  Effect.gen(function* () {
+    const former = recorded(KEYCHAIN, 5)
+    const supported = [KEYCHAIN, DATA_FILE]
+    expect(yield* start({ former, supported, unavailable: [KEYCHAIN] })).toMatchObject({
+      outcome: { source: DATA_FILE },
+      source: DATA_FILE,
+      print: "print-1",
+      file: true
+    })
+  })
+)
+
+it.effect("takes over an older version's record with any other key as it is", () =>
+  Effect.gen(function* () {
     const warning = [AppWarning.KEYCHAIN_UNAVAILABLE, AppWarning.KEY_BESIDE_DATA]
-    expect(yield* start({ supported, unavailable: [KEYCHAIN] })).toMatchObject({
+    const former = { ...recorded(DATA_FILE, 5), warning }
+    expect(yield* start({ former, hasCiphertext: true, key: { [DATA_FILE]: key(5) } })).toMatchObject({
       outcome: { source: DATA_FILE, warning },
-      source: DATA_FILE
+      print: "print-5"
     })
-    const later = yield* start({
-      supported,
-      key: { [DATA_FILE]: key(5) },
-      record: { ...recorded(DATA_FILE, 5), warning }
-    })
-    expect(later.outcome).toEqual({ source: DATA_FILE, warning })
-    expect(yield* start({ supported: [KEYCHAIN], unavailable: [KEYCHAIN] })).toMatchObject({
-      outcome: StateReason.KEY_UNAVAILABLE
+    expect(yield* start({ former: recorded(ENV, 5), supported: every, key: { [ENV]: key(5) } })).toMatchObject({
+      outcome: { source: ENV },
+      file: false
     })
   })
 )

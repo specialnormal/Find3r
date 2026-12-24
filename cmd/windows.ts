@@ -16,8 +16,6 @@ export const PackageFile = {
 } as const
 export type PackageFile = ValueOf<typeof PackageFile>
 
-export const ArchiveName = (version: string) => `Find3r-${version}-windows-x64.zip`
-
 const Kit = /^10\.\d+\.\d+\.\d+$/
 
 /** The newest version folder of the Windows SDK that has what is wanted. */
@@ -199,7 +197,8 @@ const Key = {
   s: 0x53,
   y: 0x59,
   ctrl: 0xa2,
-  alt: 0xa4
+  alt: 0xa4,
+  comma: 0xbc
 } as const
 
 /** What is done to the window before its next picture: its new width, then a click, then keys. */
@@ -242,7 +241,8 @@ export const Scene: ReadonlyArray<Scene> = [
     name: "preview-long",
     width: Width.SMALLEST,
     key: [["escape"], ["up"], ["up"], ["up"], ["up"], ["up"], ["ctrl", "y"]]
-  }
+  },
+  { name: "setting", width: Width.SMALLEST, key: [["escape"], ["ctrl", "comma"]] }
 ]
 
 /** The same for `deploy/window.ps1`, which knows numbers only. */

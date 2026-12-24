@@ -4,7 +4,7 @@ import { ProviderReason } from "@/shared/config/error.config"
 import { ListingLimit } from "@/shared/config/listing.config"
 import { GuardState } from "@/shared/config/remote.config"
 import { ObjectChanged, ObjectConflict, ObjectNotFound, ProviderError } from "@/shared/dto/error.dto"
-import { ObjectKey, type BucketName, type KeyPrefix } from "@/shared/dto/key.dto"
+import { KeyPrefix, ObjectKey, type BucketName } from "@/shared/dto/key.dto"
 import type { Guard } from "@/shared/dto/remote.dto"
 
 import { S3, type S3Error, type S3Interface } from "../adapter/s3.adapter"
@@ -89,8 +89,11 @@ export interface ObjectRepositoryInterface {
     ReadonlyArray<{ readonly name: BucketName; readonly createdEpoch: Option.Option<number> }>,
     ProviderError
   >
-  /** Confirms the bucket is reachable and returns its region. */
-  readonly region: (connection: Connection, bucket: BucketName) => Effect.Effect<string, ProviderError>
+  /**
+   * Confirms that the files of this bucket can be listed, by asking for one. HEAD of a bucket would not do: Backblaze
+   * wants another right for it, and a refused HEAD has no body that says why.
+   */
+  readonly browse: (connection: Connection, bucket: BucketName) => Effect.Effect<void, ProviderError>
   /** One page of up to 1,000 entries in provider order. */
   readonly page: (
     connection: Connection,
@@ -397,10 +400,10 @@ const make = Effect.gen(function* () {
 
   return ObjectRepository.of({
     bucket: (connection) => Effect.mapError(s3.listBucket(connection), ToProviderError),
-    region: (connection, bucket) =>
+    browse: (connection, bucket) =>
       s3
-        .headBucket(connection, bucket)
-        .pipe(Effect.mapBoth({ onFailure: ToProviderError, onSuccess: ({ region }) => region })),
+        .listObject(connection, { bucket, prefix: KeyPrefix.make(""), delimiter: true, limit: 1 })
+        .pipe(Effect.mapError(ToProviderError), Effect.asVoid),
     page,
     enumerate: (connection, input) =>
       Stream.paginate(Option.none<string>(), (cursor) =>

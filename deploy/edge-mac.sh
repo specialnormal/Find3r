@@ -53,8 +53,11 @@ unzip -q "$work/$name" -d "$work/run"
 codesign --verify --deep --strict "$work/run/Find3r-Edge.app"
 # As unpacked: the service must answer as the helper alone does, and a whole download must pass through it.
 unpacked=$work/run/Find3r-Edge.app/Contents/Resources
-FIND3R_EDGE=$unpacked FIND3R_HELPER=$unpacked/find3r-service \
-  bunx --bun vitest run --config vitest.live.config.ts cmd/edge.bun.test.ts cmd/helper.bun.test.ts
+live=(bunx --bun vitest run --config vitest.live.config.ts)
+FIND3R_EDGE=$unpacked "${live[@]}" cmd/edge.bun.test.ts
+FIND3R_HELPER=$unpacked/find3r-service "${live[@]}" cmd/helper.bun.test.ts --testNamePattern downloads
+# The folder it chooses by itself is the main line's, and the service always names another one.
+FIND3R_HELPER=$unpacked/find3r-backend "${live[@]}" cmd/helper.bun.test.ts
 
 rm -rf "$app"
 mv "$next" "$app"

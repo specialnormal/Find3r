@@ -86,6 +86,9 @@ feature!(
     RemoteAdd,
     RemoteEdit,
     RemoteRemove,
+    Setting,
+    Update,
+    CacheClear,
     SignIn,
     Window,
 );
@@ -174,10 +177,7 @@ choice!(ConflictChoice {
     Skip
 });
 choice!(Addressing { Path, VirtualHost });
-choice!(RemoteWarning {
-    PlainHttp,
-    BucketListDenied
-});
+choice!(RemoteWarning { PlainHttp });
 choice!(AppWarning {
     KeyBesideData,
     KeychainUnavailable,
@@ -213,51 +213,6 @@ pub enum Provider {
     Custom,
 }
 
-/// Form defaults: label, endpoint, region, addressing.
-pub type Preset = (
-    Provider,
-    &'static str,
-    &'static str,
-    &'static str,
-    Addressing,
-);
-pub const PRESET: [Preset; 7] = {
-    use {Addressing::*, Provider::*};
-    [
-        (
-            Aws,
-            "Amazon S3",
-            "https://s3.{region}.amazonaws.com",
-            "us-east-1",
-            VirtualHost,
-        ),
-        (
-            CloudflareR2,
-            "Cloudflare R2",
-            "https://{account}.r2.cloudflarestorage.com",
-            "auto",
-            Path,
-        ),
-        (
-            BackblazeB2,
-            "Backblaze B2",
-            "https://s3.{region}.backblazeb2.com",
-            "us-west-004",
-            Path,
-        ),
-        (
-            Wasabi,
-            "Wasabi",
-            "https://s3.{region}.wasabisys.com",
-            "us-east-1",
-            Path,
-        ),
-        (Minio, "MinIO", "http://{host}:9000", "us-east-1", Path),
-        (Garage, "Garage", "http://{host}:3900", "garage", Path),
-        (Custom, "Other S3", "https://", "us-east-1", Path),
-    ]
-};
-
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Moment {
     pub epoch: i64,
@@ -270,6 +225,29 @@ pub struct Moment {
 pub struct AppStatus {
     pub version: String,
     pub warning: Vec<AppWarning>,
+}
+
+choice!(UpdateState {
+    /// There is none newer for this computer.
+    Newest,
+    Available,
+    /// Nobody could be asked, so nothing is known.
+    Unknown,
+});
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Update {
+    /// False when the operator turned it off.
+    pub enabled: bool,
+    /// Whether to look once a day. `None` until the user has said.
+    pub automatic: Option<bool>,
+    /// `None` before the first look.
+    pub state: Option<UpdateState>,
+    pub latest: Option<String>,
+}
+/// What is kept of folders and previews. `None` when there is no cache.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct CacheStat {
+    pub size: Option<u64>,
 }
 
 // Remotes
@@ -331,13 +309,6 @@ pub struct RemoteDraft {
     pub setting: RemoteSetting,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential: Option<Credential>,
-}
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteCheck {
-    pub bucket_count: Option<u64>,
-    pub region: Option<String>,
-    pub warning: Vec<RemoteWarning>,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Bucket {
@@ -506,6 +477,9 @@ pub struct Listing {
     #[serde(default)]
     pub group: Vec<ListingGroup>,
     pub failure: Option<serde_json::Value>,
+    /// When the rows were read, if they are a copy from an earlier look. They are shown, and prove nothing.
+    #[serde(default)]
+    pub seen: Option<Moment>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

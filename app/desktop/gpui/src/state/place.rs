@@ -88,6 +88,20 @@ pub fn name(wire: &str) -> String {
     decode(&body[body.rfind('/').map_or(0, |at| at + 1)..])
 }
 
+/// Whether files to this address can be read on the network. The rule of `IsPlain` in client/usecase/remote.usecase.ts.
+pub fn is_exposed(endpoint: &str) -> bool {
+    let Ok(address) = url::Url::parse(endpoint) else {
+        return false;
+    };
+    let local = match address.host() {
+        Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+        Some(url::Host::Ipv4(host)) => host.is_loopback(),
+        Some(url::Host::Ipv6(host)) => host.is_loopback(),
+        None => false,
+    };
+    address.scheme() == "http" && !local
+}
+
 /// The wire form of typed text: UTF-8, percent-encoded, with `/` and unreserved characters left plain.
 pub fn encode(text: &str) -> String {
     let mut wire = String::with_capacity(text.len());
@@ -127,6 +141,32 @@ pub fn decode(wire: &str) -> String {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn plain_http_is_safe_on_this_computer_only() {
+        for exposed in [
+            "http://nas.local:9000",
+            "HTTP://nas.local",
+            "http://localhost.evil.test",
+            "http://127.0.0.1.evil.test",
+            "http://localhost@evil.test",
+            "http://192.168.1.2:9000",
+        ] {
+            assert!(is_exposed(exposed), "{exposed}");
+        }
+        for safe in [
+            "http://localhost:9000",
+            "http://nas.localhost",
+            "http://LOCALHOST",
+            "http://127.9.9.9:9000",
+            "http://[::1]:9000",
+            "https://nas.local",
+            "nas",
+            "",
+        ] {
+            assert!(!is_exposed(safe), "{safe}");
+        }
+    }
 
     #[test]
     fn reads_wire_keys_like_the_shared_contract() {

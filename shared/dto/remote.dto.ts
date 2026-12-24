@@ -10,7 +10,6 @@ import {
 } from "@/shared/config/remote.config"
 
 import { BucketName } from "./key.dto"
-import { Count } from "./number.dto"
 import { Moment } from "./time.dto"
 
 /** Client-generated, so saving again after a lost reply updates the same remote. */
@@ -75,15 +74,6 @@ export const Remote = Schema.Union([
   })
 ]).pipe(Schema.toTaggedUnion("state"))
 export type Remote = typeof Remote.Type
-
-export const RemoteCheck = Schema.Struct({
-  /** Null when the key may not list buckets. */
-  bucketCount: Schema.NullOr(Count),
-  /** The region the provider reported, when it differs from the setting. */
-  region: Schema.NullOr(Schema.String),
-  warning: Schema.Array(Schema.Enum(RemoteWarning))
-})
-export interface RemoteCheck extends Schema.Schema.Type<typeof RemoteCheck> {}
 
 /** Whether this bucket honours each conditional header. */
 export const Guard = Schema.Struct({

@@ -2,6 +2,7 @@
 use super::{
     carry,
     look::art,
+    panel::copied,
     tone::Tone,
     widget::{self, SMALL, TEXT, Weight, button, col, icon, picture, row},
 };
@@ -253,20 +254,21 @@ impl Finder {
         let meta = pane.meta.as_ref().filter(|_| pane.listing.count() > 0)?;
         let loaded = widget::number(meta.loaded_count);
         let later = self.later(at);
-        let text = match meta.phase {
-            ListingPhase::Complete => return None,
-            ListingPhase::Idle => format!("{loaded} so far.{later}"),
-            ListingPhase::Loading => format!("{loaded} so far, loading…{later}"),
-            ListingPhase::Paused => format!("The first {loaded}. More exist."),
-            ListingPhase::Full => {
+        let text = match (copied(meta), meta.phase) {
+            (Some(copy), _) => format!("{loaded}, {copy}"),
+            (None, ListingPhase::Complete) => return None,
+            (None, ListingPhase::Idle) => format!("{loaded} so far.{later}"),
+            (None, ListingPhase::Loading) => format!("{loaded} so far, loading…{later}"),
+            (None, ListingPhase::Paused) => format!("The first {loaded}. More exist."),
+            (None, ListingPhase::Full) => {
                 format!(
                     "The first {loaded}, the most Find3r lists. Search by prefix to find the rest."
                 )
             }
-            ListingPhase::Crowded => {
+            (None, ListingPhase::Crowded) => {
                 format!("The first {loaded}. Close other folders to load more.")
             }
-            ListingPhase::Failed => format!(
+            (None, ListingPhase::Failed) => format!(
                 "{loaded}, then loading failed. {}",
                 meta.failure.as_ref().map(text::typed).unwrap_or_default()
             ),

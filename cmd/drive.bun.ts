@@ -37,7 +37,7 @@ const large = ["video-a.bin", "video-b.bin", "video-c.bin"].map((name, index) =>
 }))
 const file = [...small, ...large]
 
-const [mode, run = "", out = ""] = Bun.argv.slice(2)
+const [mode, run = "", out = "", option] = Bun.argv.slice(2)
 const line = (...word: ReadonlyArray<string>) => word.join("\t")
 
 const Seed = Effect.gen(function* () {
@@ -53,7 +53,6 @@ const Seed = Effect.gen(function* () {
     { accessKeyId, endpoint, region, secretAccessKey }: typeof garage
   ) => [
     line("remote", provider, name, endpoint, region, accessKeyId, secretAccessKey),
-    line("test"),
     line("shot", `${out}/form-${name}.png`),
     line("save", name)
   ]
@@ -75,6 +74,10 @@ const Seed = Effect.gen(function* () {
       line("status"),
       line("wait", "300"),
       line("shot", `${out}/welcome.png`),
+      // The form stays open with what was typed, and the next one replaces it.
+      ...remote("Garage", "Mistyped", { ...garage, secretAccessKey: "0".repeat(64) }).slice(0, 1),
+      line("refused"),
+      line("shot", `${out}/refused.png`),
       ...remote("Garage", "Garage", garage),
       ...remote("Other S3", "Versity", versity),
       line("go", "Garage", "archive", `${run}/album/`, String(file.length)),
@@ -82,7 +85,14 @@ const Seed = Effect.gen(function* () {
       line("shot", `${out}/listing.png`),
       ...transfer("copied", "cmd-v", "copy"),
       ...transfer("moved", "cmd-alt-v", "move"),
-      line("shot", `${out}/after.png`)
+      line("shot", `${out}/after.png`),
+      ...(option === "no-offer" ? [] : [line("offered"), line("shot", `${out}/offer.png`), line("choose", "false")]),
+      line("setting"),
+      line("shot", `${out}/setting.png`),
+      line("check"),
+      line("clear"),
+      line("shot", `${out}/setting-after.png`),
+      line("key", "escape")
     ].join("\n")
   )
 })
@@ -103,4 +113,7 @@ const Verify = Effect.gen(function* () {
   yield* Console.log(`${file.length} objects copied and moved byte for byte. No source is left.`)
 })
 
-BunRuntime.runMain(mode === "seed" ? Seed : Verify)
+/** For a window whose helper cannot start. */
+const Dead = Console.log([line("dead"), line("wait", "300"), line("shot", `${run}/dead-key.png`)].join("\n"))
+
+BunRuntime.runMain(mode === "seed" ? Seed : mode === "dead" ? Dead : Verify)

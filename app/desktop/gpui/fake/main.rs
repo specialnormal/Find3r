@@ -116,6 +116,11 @@ impl Helper {
                 self.stall.push(payload.as_str().unwrap_or_default().into());
                 succeed(id, Value::Null);
             }
+            // The answer to the last request comes first.
+            "Swap" => {
+                self.late.reverse();
+                succeed(id, Value::Null);
+            }
             "Flush" => {
                 self.stall.clear();
                 for (id, _, answer) in std::mem::take(&mut self.late) {
@@ -240,6 +245,10 @@ fn main() {
     let name = name.unwrap_or_default();
     if let Some(case) = name.strip_suffix(".replay") {
         return replay::run(case);
+    }
+    // One that cannot start, `<code>.exit`.
+    if let Some(code) = name.strip_suffix(".exit") {
+        std::process::exit(code.parse().unwrap_or(1));
     }
     // The parity check names it `<case>.stage`, and the picture for the README `<any>.healthy`.
     let demo = if name.ends_with(".stage") {

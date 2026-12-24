@@ -7,6 +7,25 @@ extern service PipeSys {
     fn pipe(mut ends: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe";
 }
 
+/// What the backend ended with. Without a code of its own it is 1, and so is 0, for nobody asked it to end.
+/// The owner of the child is another task, so this asks the system itself.
+fn ended(pid: i32) -> u8 needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0i32 }
+    while true {
+        let again = try {
+            let _ = std.sys.ProcSys.wait(pid, mut status, 0i32)?
+            false
+        } catch {
+            std.os.Errno { code } => if code == std.os.EINTR { true } else { return 1u8 },
+        }
+        if !again { break }
+    }
+    match std.sys.wait_exit(status.value) {
+        .Code { code } => if code == 0u8 { 1u8 } else { code },
+        _ => 1u8,
+    }
+}
+
 pub struct Backend {
     pub input: std.sys.PipeChild,
     pub output: std.os.Fd,

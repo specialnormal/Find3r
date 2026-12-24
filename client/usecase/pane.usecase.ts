@@ -190,7 +190,11 @@ export const RowsBetween = (pane: Pane, start: number, end: number): ReadonlyArr
 /** Takes newer facts about the listing. Rows on screen stay until their replacements arrive, so nothing flashes. */
 export const Adopt = (pane: Pane, listing: Listing): Pane => {
   const old = pane.listing
-  if (old && old.listingId === listing.listingId && old.revision > listing.revision) return pane
+  if (old && old.listingId === listing.listingId) {
+    if (old.revision > listing.revision) return pane
+    // Rows that were read again are never a copy again, so this is late news.
+    if (listing.seen && !old.seen) return pane
+  }
   const last = numberOf(Math.max(listing.rowCount - 1, 0))
   return {
     ...pane,

@@ -13,6 +13,8 @@ export interface RemoteMemoryOption {
 }
 
 interface Entry {
+  /** Another one after every change of the credential, as in the real repository. */
+  readonly scope: string
   readonly setting: RemoteSetting
   readonly credential: Option.Option<Credential>
 }
@@ -22,9 +24,11 @@ export const RemoteMemoryFrom = ({ broken = [], remote = [] }: RemoteMemoryOptio
     const store = new Map<RemoteId, Entry | null>([
       ...broken.map((id) => [id, null] as const),
       ...remote.map(
-        ({ credential, setting }) => [setting.id, { setting, credential: Option.fromUndefinedOr(credential) }] as const
+        ({ credential, setting }) =>
+          [setting.id, { setting, credential: Option.fromUndefinedOr(credential), scope: "first" }] as const
       )
     ])
+    let serial = 0
     const toRecord = (remoteId: RemoteId, entry: Entry | null) =>
       entry
         ? RemoteRecord.Ready({ setting: entry.setting, hasSecret: Option.isSome(entry.credential) })
@@ -50,7 +54,15 @@ export const RemoteMemoryFrom = ({ broken = [], remote = [] }: RemoteMemoryOptio
           if (!entry) return yield* unusable("The document cannot be read.")
           if (Option.isNone(entry.credential)) return yield* unusable("The remote has no credential.")
           const { addressing, endpoint, provider, region } = entry.setting
-          return { remoteId, provider, endpoint, region, addressing, credential: entry.credential.value }
+          return {
+            remoteId,
+            provider,
+            endpoint,
+            region,
+            addressing,
+            credential: entry.credential.value,
+            scope: entry.scope
+          }
         }),
       save: (setting, credential) =>
         Effect.suspend(() => {
@@ -59,7 +71,8 @@ export const RemoteMemoryFrom = ({ broken = [], remote = [] }: RemoteMemoryOptio
           const kept = Option.fromUndefinedOr(credential).pipe(
             Option.orElse(() => old?.credential ?? Option.none<Credential>())
           )
-          const entry = { setting, credential: kept }
+          const scope = credential || !old ? `scope ${++serial}` : old.scope
+          const entry = { setting, credential: kept, scope }
           store.set(setting.id, entry)
           return Effect.succeed(toRecord(setting.id, entry))
         }),

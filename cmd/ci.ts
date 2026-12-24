@@ -149,7 +149,7 @@ const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
   }
   if (path === "deploy/server.sh") return only("server")
   if (path === "deploy/gpui.sh" || path === "deploy/mac.sh") return only("mac")
-  if (path === "deploy/icon.svg") return only("test", "mac")
+  if (path === "deploy/icon.png") return only("test", "mac")
   if (path === "deploy/window.ps1") return only("windows")
   if (path === "deploy/icon.ico") return only("test", "windows")
   if (path === ".cargo/config.toml") return only("mac", "windows")
@@ -400,3 +400,10 @@ export const VerifyCoverageMap = Effect.fn("Ci.verifyCoverageMap")(function* (ma
   if (map.files().length === 0) return yield* new CiError({ message: "Merged coverage report is empty." })
   return yield* VerifyCoverageSummary(map.getCoverageSummary())
 })
+
+/**
+ * Whether a pull request to another line, such as `edge`, only brings the version that `main` has. It releases nothing,
+ * because only `main` does. A pull request to `main` never counts.
+ */
+export const IsMainVersion = (base: string, headVersion: string, mainVersion: string) =>
+  base !== "main" && headVersion === mainVersion

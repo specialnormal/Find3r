@@ -1,6 +1,6 @@
 # Find3r
 
-<img src="deploy/icon.svg" width="128" alt="The icon of Find3r: a 3 made of three folders">
+<img src="deploy/icon.png" width="128" alt="The icon of Find3r: its name in white on soft lilac waves">
 
 A Finder for S3. One TypeScript core serves two apps: a web app in Docker and a native app for macOS and Windows.
 The [specification](plan/spec/finder/spec.md) and its [views](plan/spec/finder/view.md) define the behaviour. [PROJECT.md](PROJECT.md) maps the folders and
@@ -35,7 +35,7 @@ because the servers need glibc.
 4. Choose Open Anyway beside Find3r and enter your password. The button is there for about an hour after step 2.
 
 Or, in Terminal, remove the mark that the browser put on it: `xattr -dr com.apple.quarantine /Applications/Find3r.app`.
-A new version is a new app to macOS: it needs these steps again, and asks before it reads its key in the Keychain.
+A new version is a new app to macOS, so it needs these steps again.
 
 **Open the Windows app.** This version was checked on GitHub's Windows runner and has not been tried on a physical PC yet.
 
@@ -88,7 +88,8 @@ bun run build:gpui
 open .build/gpui/Find3r.app
 ```
 
-macOS keeps the key to your credentials in the Keychain. After a rebuild it asks once whether the new app may read it.
+Its data is in `~/.config/find3r`. To try something with other data, name another folder:
+`open -n --env FIND3R_DATA_DIR=/tmp/find3r-test .build/gpui/Find3r.app`.
 
 **Remotes to add.** These credentials are public and only good for the two test servers.
 
@@ -125,7 +126,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run frame` | Rewrites the golden RPC frames after an intended contract change. Review the diff. |
 | `bun run parity` | Records the parity scenarios again after an intended change. Review the diff. |
 | `bun run check:parity` | Plays every feature in the web app and in this computer's desktop app, and compares what is seen. Add `web`, `mac` or `windows` for one app. `mac` needs macOS and Rust, `windows` needs Windows and Rust. Every pull request runs the part it can break. |
-| `bun run icon` | On a Mac, draws the icon of the Windows app again after a change to `deploy/icon.svg`. |
+| `bun run icon` | On a Mac, draws the icons of the Windows app and of the page again after a change to `deploy/icon.png`. |
 | `bun cmd/helper.bun.ts` | Stands in for the Mac helper: every call answers from memory over stdio. |
 | `bun run build:web` | Bundles the web app into `.build/web`. |
 | `bun run build:gpui` | Builds and signs `.build/gpui/Find3r.app`. |
@@ -133,7 +134,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run build:windows` | On Windows, builds `.build/windows/Find3r`. Needs Rust and the Visual Studio C++ tools with a Windows SDK. |
 | `bun run pack:windows` | Packs that folder into `.build/release` and checks the unpacked copy, with a download by its helper. |
 | `bun run smoke:windows` | On Windows, opens the unpacked app and takes its picture. Evidence goes to `.eval/windows`. |
-| `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions and two previews. It moves the real pointer and presses real keys. |
+| `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions, two previews and Settings. It moves the real pointer and presses real keys. |
 | `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
 | `bun run build:docker` | Builds the image `find3r:local`. |
 | `bun run test:live` | Runs the shared suites against the real disk and password store, under Bun, on macOS, Linux and Windows. It also compiles the desktop helper and downloads with it; `FIND3R_HELPER` names a helper that is built already. |
@@ -198,8 +199,9 @@ The `edge` branch builds a second Mac app, `Find3r-Edge.app`. It has the same wi
 is being rewritten in [Blood](https://github.com/anomalyco/blood), part by part, in [`edge/service`](edge/service).
 [RULES.md](RULES.md#edge) says which part is where.
 
-Edge keeps its data in `~/Library/Application Support/Find3r Edge` and its key in the Keychain item
-`homelab.find3r.edge`. You can use it beside Find3r, but you must add your remotes again.
+Edge keeps its data in `~/.config/find3r-edge`. You can use it beside Find3r, but you must add your remotes again. Builds
+before 0.6.0-edge.1 kept theirs in `~/Library/Application Support/Find3r Edge`; add those again too. Edge does not look for
+new versions, because the newest release is always one of Find3r itself.
 
 It needs macOS 15 on Apple silicon. Every push to `edge` publishes a prerelease. To build it yourself, install Blood
 0.0.19 and what the Mac app needs, then run:
@@ -212,7 +214,7 @@ bun run build:edge
 With the test servers running, this plays a script in the real window and leaves pictures in `.eval/gpui/`:
 
 ```sh
-APP=.build/edge/Find3r-Edge.app KEYCHAIN_SERVICE=homelab.find3r.edge bash deploy/drive.sh
+APP=.build/edge/Find3r-Edge.app bash deploy/drive.sh
 ```
 
 ## Run in Docker
@@ -235,11 +237,17 @@ the same fields in either direction. The three menus are in the toolbar, and in 
 
 ![The web app with icons grouped by kind](docs/screenshot/web.png)
 
+To add a remote, choose your provider. The form says where to find the key and asks only for what that provider needs. It
+connects before it saves, and says what to check when that fails. If your key is for certain buckets only, enter their
+names.
+
+![The form for a new remote: a row of providers, the fields that one needs, and Connect](docs/screenshot/connect.png)
+
 Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
 your provider. The other views read a file only when you ask.
 
 On the Mac, Open in App gives the other app a fresh read-only copy each time, so save your changes elsewhere and upload
-them. If an app changes the copy all the same, Find3r keeps it in `~/Library/Application Support/Find3r/kept` when it
+them. If an app changes the copy all the same, Find3r keeps it in `~/.config/find3r/kept` when it
 quits. It refuses a copy that would leave less than 1 GB free on your disk.
 
 Drag rows onto a folder, a column, a bucket or a step of the path. Within a bucket this moves them, to another bucket it
@@ -270,6 +278,7 @@ keeps some shortcuts for itself, so there each one also works with ⌥ (Alt) in 
 | ⌥⌘V | ⌥M | Move here |
 | ⌘⌫, Delete | ⌥⌫ | Delete, after asking |
 | ⌘A, ⌘F, ⌘R | ⌥A, ⌥F, ⌥R | Select all, search, refresh |
+| ⌘, | ⌥, | Settings |
 | Escape | | Clear the selection or close |
 
 In the Windows app, Ctrl stands in for ⌘ and Alt for ⌥, and Explorer's own keys work as well. The button at the upper left
@@ -285,11 +294,45 @@ opens the menu that a Mac has at the top of the screen.
 | F5, Ctrl+R | Refresh |
 | Ctrl+U, Ctrl+Shift+U | Upload files, upload a folder |
 | Ctrl+Shift+N | New folder |
+| Ctrl+, | Settings |
 | Ctrl+C, Ctrl+V, Ctrl+Alt+V | Copy, paste, move here |
 | Ctrl and a click | Add a row to the selection or take it out |
 | Ctrl while dragging | Copy instead of move |
 
 Drop files on the window or on a folder to upload them. The desktop apps also take folders; browsers hand over files only.
+
+### Settings
+
+Settings (⌘, on a Mac, Ctrl+, on Windows, or below the sidebar of the web app) show the version, look for a newer one, and
+clear the cache.
+
+**Find3r asks nobody about updates before you allow it.** After the first remote it asks once whether to look for a new
+version each day. If you agree, it asks github.com what the latest release is; github.com sees the address of your
+computer, or of your server for the web app, and nothing about you or your files. Find3r then shows a link to the download
+page. It never installs anything by itself.
+
+![Settings with the version, a daily look for new ones, and the size of the cache](docs/screenshot/setting.png)
+
+## Where your data is
+
+| | Folder |
+|---|---|
+| Mac and Windows app | `.config/find3r` in your home folder |
+| Docker | the volume at `/data` |
+| Any other place | what `FIND3R_DATA_DIR` names, for the desktop apps too |
+
+`find3r.db` holds your remotes, encrypted. `master.key` in the same folder opens it, so **a copy of the whole folder is
+enough to read your credentials**. Back it up only to places you trust. The app never asks the Keychain or the Windows
+Credential Manager.
+
+`cache.db` holds the folders, bucket lists and small previews you looked at, encrypted with the same key, so that they show at once the next time. It
+may be deleted at any time, also in Settings, and need not be in a backup. `update.json` holds your answer about new versions.
+
+On a Windows domain with roaming profiles this folder travels between computers. Set `FIND3R_DATA_DIR` to a folder below
+`%LOCALAPPDATA%` if you do not want that.
+
+**Coming from version 0.3 or earlier:** the first start moves everything here. If your Mac has remotes, macOS asks for the
+old key in the Keychain once, and never again. An older version does not open after that.
 
 ## Configure the server
 
@@ -297,9 +340,10 @@ Drop files on the window or on a folder to upload them. The desktop apps also ta
 |---|---|---|
 | `FIND3R_HOST`, `FIND3R_PORT` | `127.0.0.1`, `8080` | Address to listen on. |
 | `FIND3R_ORIGIN` | none | Public origin, such as `https://files.example.com`. HTTPS makes the cookie Secure. |
-| `FIND3R_DATA_DIR` | required | Remotes, job journals and the vault record. One process at a time. |
+| `FIND3R_DATA_DIR` | required | Remotes, job journals and the key. One process at a time. |
 | `FIND3R_PASSWORD_FILE` or `FIND3R_PASSWORD` | none | Operator password. Required unless the host is loopback. |
 | `FIND3R_MASTER_KEY_FILE` or `FIND3R_MASTER_KEY` | generated | 32-byte key, in base64 or hex, that seals S3 credentials. |
+| `FIND3R_UPDATE_CHECK` | `true` | `false` turns off every question to github.com about new versions, and Settings say so. The desktop apps read it too. |
 | `TZ` | this machine's zone, `UTC` in Docker | The one time zone every date is shown in. |
 
 Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.

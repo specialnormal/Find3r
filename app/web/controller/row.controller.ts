@@ -104,14 +104,20 @@ export const DropInto = <B extends ReturnType<FilesHelper["div"]["key"]>>(
   target: B,
   carry: Carry | null,
   location: Location,
-  key: string
+  key: string,
+  /** Takes the drop and does nothing with it, so that it does not go to what lies around this instead. */
+  refuses = false
 ) =>
   target
     .dropTarget({ accepts: [...TakenBy(carry, location), "Files"] })
-    .on("dragenter", FilesLocal.Hovered({ key }))
+    .on("dragenter", FilesLocal.Hovered({ key: refuses ? null : key }))
     .on("dragleave", FilesLocal.Hovered({ key: null }))
     .on("drop", ({ data, files }) =>
-      files.length > 0 ? FinderMessage.PickedFile({ file: files, location }) : LetGo(location, data)
+      refuses
+        ? FilesLocal.Hovered({ key: null })
+        : files.length > 0
+          ? FinderMessage.PickedFile({ file: files, location })
+          : LetGo(location, data)
     )
 
 /** What every view's rows share: pressing, opening, dragging, and taking what is dropped on a folder. */
@@ -154,14 +160,15 @@ const frameOf = (h: FilesHelper, { finder, over }: Scene, at: number, pane: Pane
       ...(row.addressable ? {} : { title: "This name cannot be reached safely, so it can only be looked at." })
     })
   const moved =
-    finder.rename?.row.key === row.key || !row.addressable
+    // A row of a copy may be something else by now.
+    finder.rename?.row.key === row.key || !row.addressable || pane.listing?.seen
       ? base
       : base
           .draggable({ [DragType]: CarryId(pane, row) }, { effectAllowed: DragEffect })
           .on("dragstart", () => FinderMessage.DraggedRow({ pane: at, row, index }))
           .on("dragend", () => FinderMessage.EndedDrag())
   return row.kind === RowKind.FOLDER && row.addressable
-    ? DropInto(moved, finder.carry, Inside(place, row), row.key)
+    ? DropInto(moved, finder.carry, Inside(place, row), row.key, pane.listing?.seen !== undefined)
     : moved
 }
 

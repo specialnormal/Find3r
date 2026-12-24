@@ -4,7 +4,7 @@ import { Data, Effect, FileSystem, Path } from "effect"
 const Build = {
   ENTRY: "app/web/main.ts",
   STYLE: "app/web/config/style.css",
-  PAGE: ["app/web/index.html", "app/web/icon.svg"],
+  PAGE: ["app/web/index.html", "app/web/icon-32.png", "app/web/icon-96.png"],
   OUTPUT: ".build/web"
 } as const
 

@@ -4,7 +4,7 @@ import { ProviderReason } from "@/shared/config/error.config"
 import { ListingLimit } from "@/shared/config/listing.config"
 import { GuardState } from "@/shared/config/remote.config"
 import { ObjectChanged, ObjectConflict, ObjectNotFound, ProviderError } from "@/shared/dto/error.dto"
-import type { BucketName, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { KeyPrefix, type BucketName, type ObjectKey } from "@/shared/dto/key.dto"
 import type { Guard } from "@/shared/dto/remote.dto"
 
 import { S3, type S3Error } from "../adapter/s3.adapter"
@@ -128,10 +128,10 @@ const make = Effect.gen(function* () {
 
   return ObjectRepository.of({
     bucket: (connection) => Effect.mapError(s3.listBucket(connection), toProviderError),
-    region: (connection, bucket) =>
+    browse: (connection, bucket) =>
       s3
-        .headBucket(connection, bucket)
-        .pipe(Effect.mapBoth({ onFailure: toProviderError, onSuccess: ({ region }) => region })),
+        .listObject(connection, { bucket, prefix: KeyPrefix.make(""), delimiter: true, limit: 1 })
+        .pipe(Effect.mapError(toProviderError), Effect.asVoid),
     page,
     enumerate: (connection, input) =>
       Stream.paginate(Option.none<string>(), (cursor) =>

@@ -413,9 +413,27 @@ button {
   color: var(--dim);
   overflow-wrap: anywhere;
 }
+.side-act {
+  align-self: start;
+  padding: 0 10px 4px;
+  font-size: 12px;
+}
 .side-foot {
   margin-top: auto;
   padding-top: 12px;
+}
+.side-offer {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.07));
+  overflow-wrap: anywhere;
+}
+.side-offer .link {
+  justify-self: start;
 }
 
 /* Toolbar */
@@ -1013,6 +1031,9 @@ button {
   color: var(--text);
   margin-top: 4px;
 }
+.welcome p {
+  max-width: 420px;
+}
 .welcome h2 {
   margin-top: 6px;
   font-size: 17px;
@@ -1326,6 +1347,28 @@ button.path-item:hover {
   gap: 8px;
   margin-top: 18px;
 }
+.setting,
+.setting section {
+  display: grid;
+  gap: 8px;
+}
+.setting {
+  gap: 16px;
+}
+.setting h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.setting-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.setting-line {
+  overflow-wrap: anywhere;
+}
 .stack {
   display: grid;
   gap: 5px;
@@ -1376,6 +1419,14 @@ button.path-item:hover {
 }
 .form-row > label {
   text-align: end;
+}
+.fold-line {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-self: start;
+  margin-inline-start: 134px;
+  color: var(--dim);
 }
 .form-control {
   display: grid;
@@ -1863,6 +1914,9 @@ button.path-item:hover {
   }
   .form-row > label {
     text-align: start;
+  }
+  .fold-line {
+    margin-inline-start: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

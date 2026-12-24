@@ -2,6 +2,10 @@ import { Schema } from "effect"
 
 import { AppHost, AppWarning, KeySourceName } from "@/shared/config/app.config"
 
+/** What is kept of folders and previews. Null when there is no cache. */
+export const CacheStat = Schema.Struct({ size: Schema.NullOr(Schema.Finite) })
+export interface CacheStat extends Schema.Schema.Type<typeof CacheStat> {}
+
 export const AppStatus = Schema.Struct({
   version: Schema.String,
   host: Schema.Enum(AppHost),

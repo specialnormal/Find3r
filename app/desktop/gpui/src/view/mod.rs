@@ -9,6 +9,7 @@ pub mod look;
 pub mod menu;
 pub mod option;
 pub mod panel;
+pub mod setting;
 pub mod sheet;
 pub mod sidebar;
 pub mod tone;
@@ -152,6 +153,8 @@ impl Render for Finder {
             QuickLook => |this, window, cx| this.toggle_look(cx),
             Info => |this, window, cx| this.toggle_info(cx),
             NewFolder => |this, window, cx| this.ask_folder(window, cx),
+            About => |this, window, cx| this.open_setting(cx),
+            Setting => |this, window, cx| this.open_setting(cx),
             NewRemote => |this, window, cx| this.new_remote(window, cx),
             Upload => |this, window, cx| this.choose_upload(false, cx),
             UploadFolder => |this, window, cx| this.choose_upload(true, cx),

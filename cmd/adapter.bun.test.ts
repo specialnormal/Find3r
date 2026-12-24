@@ -1,12 +1,20 @@
 import { dlopen } from "bun:ffi"
+import { Database } from "bun:sqlite"
+import { writeFileSync } from "node:fs"
 import fs from "node:fs/promises"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Logger, Option, Stream } from "effect"
+import { Context, Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
+import { HttpClient } from "effect/http"
 import { vi } from "vitest"
 
+import { Cache } from "@/server/adapter/cache.adapter"
+import { CacheBunFrom } from "@/server/adapter/cache.bun.adapter"
+import { CacheSuite } from "@/server/adapter/cache.suite.adapter"
+import { CompressBunLayer } from "@/server/adapter/compress.bun.adapter"
+import { CompressSuite } from "@/server/adapter/compress.suite.adapter"
 import { Disk } from "@/server/adapter/disk.adapter"
 import { DiskBunLayer } from "@/server/adapter/disk.bun.adapter"
 import { DiskSuite } from "@/server/adapter/disk.suite.adapter"
@@ -18,12 +26,20 @@ import { HostBun } from "@/server/adapter/host.bun.adapter"
 import { KeyReason, KeySource } from "@/server/adapter/key.adapter"
 import { KeyBunFrom } from "@/server/adapter/key.bun.adapter"
 import { KeySuite } from "@/server/adapter/key.suite.adapter"
+import { LinkHttpLayer } from "@/server/adapter/link.bun.adapter"
 import type { LockMark } from "@/server/adapter/lock-mark.adapter"
+import { PlaceBunLayer } from "@/server/adapter/place.bun.adapter"
+import { PlaceSuite } from "@/server/adapter/place.suite.adapter"
 import { Privacy, PrivacyCode, PrivacyError, PrivacyKind, SecretSize } from "@/server/adapter/privacy.adapter"
 import { PrivacyBunLayer } from "@/server/adapter/privacy.bun.adapter"
 import { PrivacySuite } from "@/server/adapter/privacy.suite.adapter"
 import { RefusalOf } from "@/server/adapter/refusal.suite.adapter"
+import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
+import { Store, StoreReason } from "@/server/adapter/store.adapter"
+import { StoreBunFrom } from "@/server/adapter/store.bun.adapter"
+import { StoreSuite } from "@/server/adapter/store.suite.adapter"
 import { WindowsMark } from "@/server/adapter/windows.bun.adapter"
+import { CacheKind } from "@/server/config/cache.config"
 import { DiskReason } from "@/server/entity/disk.entity"
 import { DataFolder, DataPath, KeySourceName } from "@/shared/config/app.config"
 
@@ -40,6 +56,31 @@ it("makes PNG samples a browser can open", () => {
   }
 })
 
+it.effect(
+  "reads stored bytes as they are, whatever other client the app has, and in whatever order they are made",
+  () =>
+    Effect.gen(function* () {
+      const body = Bun.gzipSync(new TextEncoder().encode("a line of a log\n".repeat(50)))
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({ port: 0, fetch: () => new Response(body, { headers: { "content-encoding": "gzip" } }) })
+        ),
+        (open) => Effect.promise(() => open.stop(true))
+      )
+      class Stored extends Context.Service<Stored, HttpClient.HttpClient>()("find3r/test/Stored") {}
+      class Asked extends Context.Service<Asked, HttpClient.HttpClient>()("find3r/test/Asked") {}
+      const stored = Layer.effect(Stored, HttpClient.HttpClient).pipe(Layer.provide(S3HttpLayer))
+      const asked = Layer.effect(Asked, HttpClient.HttpClient).pipe(Layer.provide(LinkHttpLayer))
+      for (const both of [Layer.provideMerge(stored, asked), Layer.provideMerge(asked, stored)]) {
+        const length = Effect.gen(function* () {
+          const answer = yield* (yield* Stored).get(server.url)
+          return (yield* answer.arrayBuffer).byteLength
+        })
+        expect(yield* Effect.provide(length, both)).toBe(body.byteLength)
+      }
+    }).pipe(Effect.scoped)
+)
+
 /** The suites the memory layers pass, against the real disk and key store. Run by `bun run test:live`. */
 
 const fileLayer = Layer.unwrap(Effect.map(Folder, FileBunFrom))
@@ -47,6 +88,10 @@ const none = { masterKey: Option.none(), masterKeyFile: Option.none() }
 
 DiskSuite("Bun", DiskBunLayer, HostBun)
 FileSuite("Bun", fileLayer)
+const storeIn = (directory: string) => StoreBunFrom(directory).pipe(Layer.provideMerge(FileBunFrom(directory)))
+
+PlaceSuite("Bun", PlaceBunLayer, Folder)
+StoreSuite("Bun", Layer.unwrap(Effect.map(Folder, storeIn)))
 KeySuite("data file", KeyBunFrom({ ...none, keychain: false }).pipe(Layer.provide(fileLayer)), KeySourceName.DATA_FILE)
 PrivacySuite(
   "Bun",
@@ -113,13 +158,167 @@ it.effect("shares nothing private, also in folders that are there already", () =
   }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
 )
 
+it.effect("keeps the database private and across starts, and nothing of what was removed", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const directory = yield* Folder
+    yield* Effect.gen(function* () {
+      const store = yield* Store
+      yield* store.begin("record", [
+        { id: "a", sealed: "kept" },
+        { id: "b", sealed: "gone-gone-gone" }
+      ])
+      yield* store.remove("b")
+    }).pipe(Effect.provide(storeIn(directory)))
+    yield* expectPrivate(directory, DataPath.STORE, "600")
+    const byte = yield* Effect.promise(() => fs.readFile(join(directory, DataPath.STORE), "latin1"))
+    expect(byte).not.toContain("gone-gone-gone")
+    expect((yield* Effect.promise(() => fs.readdir(directory))).filter((name) => name.includes("-journal"))).toEqual([])
+    yield* Effect.gen(function* () {
+      const store = yield* Store
+      expect([yield* store.record, yield* store.read("a")]).toEqual([Option.some("record"), Option.some("kept")])
+    }).pipe(Effect.provide(storeIn(directory)))
+  }).pipe(Effect.scoped)
+)
+
+it.effect("opens no database of another program, of a newer version or that is damaged, and leaves it as it is", () =>
+  Effect.gen(function* () {
+    const make = (change: string) => (path: string) => {
+      const database = new Database(path)
+      database.run(change)
+      database.close()
+    }
+    const newer = make("PRAGMA application_id = 1181627250; PRAGMA user_version = 2; CREATE TABLE vault (id INTEGER)")
+    const plant = [
+      make("CREATE TABLE note (text TEXT)"),
+      make("PRAGMA journal_mode = WAL; CREATE TABLE note (text TEXT)"),
+      newer,
+      make("PRAGMA journal_mode = WAL; PRAGMA application_id = 1181627250; CREATE TABLE vault (id INTEGER)"),
+      (path: string) => writeFileSync(path, "not a database, and longer than its header would be ".repeat(40))
+    ]
+    for (const put of plant) {
+      const directory = yield* Folder
+      const path = join(directory, DataPath.STORE)
+      put(path)
+      const before = yield* Effect.promise(() => fs.readFile(path))
+      const failed = yield* RefusalOf(Effect.scoped(Layer.build(storeIn(directory))))
+      const reason = put === newer ? StoreReason.NEWER : StoreReason.CORRUPT
+      expect(failed).toMatchObject({ _tag: "StoreError", reason })
+      expect(yield* Effect.promise(() => fs.readFile(path))).toEqual(before)
+    }
+
+    // The other program may be in the middle of its work. Even closing such a database would move its log into it.
+    const directory = yield* Folder
+    const path = join(directory, DataPath.STORE)
+    const other = yield* Effect.acquireRelease(
+      Effect.sync(() => new Database(join(directory, "other.db"))),
+      (database) => Effect.sync(() => database.close())
+    )
+    other.run("PRAGMA journal_mode = WAL; CREATE TABLE note (text TEXT); INSERT INTO note VALUES ('a')")
+    const part = ["", "-wal"]
+    const read = Effect.promise(() => Promise.all(part.map((end) => fs.readFile(path + end))))
+    yield* Effect.promise(() =>
+      Promise.all(part.map((end) => fs.copyFile(join(directory, `other.db${end}`), path + end)))
+    )
+    const [before, left] = [yield* read, (yield* Effect.promise(() => fs.readdir(directory))).toSorted()]
+    const failed = yield* RefusalOf(Effect.scoped(Layer.build(storeIn(directory))))
+    expect(failed).toMatchObject({ _tag: "StoreError", reason: StoreReason.CORRUPT })
+    expect(yield* read).toEqual(before)
+    expect((yield* Effect.promise(() => fs.readdir(directory))).toSorted()).toEqual(left)
+  }).pipe(Effect.scoped)
+)
+
+CompressSuite("Bun", CompressBunLayer)
+
+const cacheIn = (directory: string) => CacheBunFrom(directory).pipe(Layer.provide(FileBunFrom(directory)))
+CacheSuite("Bun", Layer.unwrap(Effect.map(Folder, cacheIn)))
+
+it.effect("keeps the cache private and across starts, and wipes a remote that goes", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const directory = yield* Folder
+    const read = Effect.promise(() => fs.readFile(join(directory, DataPath.CACHE), "latin1"))
+    const row = (fill: number, remote: string, text: string) => ({
+      place: new Uint8Array(32).fill(fill),
+      remote,
+      kind: CacheKind.LISTING,
+      used: 1,
+      sealed: new TextEncoder().encode(text)
+    })
+    yield* Effect.gen(function* () {
+      const cache = yield* Cache
+      yield* cache.write(row(1, "one", "kept"))
+      yield* cache.write(row(2, "two", "gone-gone-gone"))
+      expect(yield* read).toContain("gone-gone-gone")
+      yield* cache.clear("two")
+      expect(yield* read).not.toContain("gone-gone-gone")
+    }).pipe(Effect.provide(cacheIn(directory)))
+    yield* expectPrivate(directory, DataPath.CACHE, "600")
+    const kept = Effect.flatMap(Cache, (cache) => cache.read(new Uint8Array(32).fill(1)))
+    expect(Option.isSome(yield* Effect.provide(kept, cacheIn(directory)))).toBe(true)
+  }).pipe(Effect.scoped)
+)
+
+it.effect("empties the cache once for each who asks, and goes on with the file that is there", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const place = new Uint8Array(32).fill(1)
+    yield* Effect.gen(function* () {
+      const cache = yield* Cache
+      yield* Effect.all([cache.renew, cache.renew, cache.renew], { concurrency: "unbounded" })
+      yield* cache.write({ place, remote: "one", kind: CacheKind.PREVIEW, used: 1, sealed: Uint8Array.of(1) })
+    }).pipe(Effect.provide(cacheIn(directory)))
+    // Read by another start, so it is in the file and not in one that nobody can open again.
+    const kept = Effect.flatMap(Cache, (cache) => cache.read(place))
+    expect(Option.isSome(yield* Effect.provide(kept, cacheIn(directory)))).toBe(true)
+  }).pipe(Effect.scoped)
+)
+
+it.effect("makes a cache anew that is damaged or has another format, at the start and later", () =>
+  Effect.gen(function* () {
+    const make = (change: string) => (path: string) => {
+      const database = new Database(path)
+      database.run(change)
+      database.close()
+    }
+    const plant = [
+      make("CREATE TABLE note (text TEXT)"),
+      make("PRAGMA application_id = 1177764657; PRAGMA user_version = 2; CREATE TABLE entry (place INTEGER)"),
+      (path: string) => writeFileSync(path, "not a database, and longer than its header would be ".repeat(40))
+    ]
+    const place = new Uint8Array(32).fill(1)
+    const works = Effect.gen(function* () {
+      const cache = yield* Cache
+      yield* cache.write({ place, remote: "one", kind: CacheKind.PREVIEW, used: 1, sealed: Uint8Array.of(1) })
+      expect(yield* cache.read(place)).toEqual(Option.some(Uint8Array.of(1)))
+    })
+    for (const put of plant) {
+      const directory = yield* Folder
+      put(join(directory, DataPath.CACHE))
+      yield* Effect.provide(works, cacheIn(directory))
+    }
+
+    const directory = yield* Folder
+    yield* Effect.gen(function* () {
+      yield* works
+      const cache = yield* Cache
+      // Longer than what SQLite holds in memory, so that it has to read the damaged part.
+      const sealed = new Uint8Array(6 * 1024 * 1024)
+      yield* cache.write({ place, remote: "one", kind: CacheKind.PREVIEW, used: 1, sealed })
+      writeFileSync(join(directory, DataPath.CACHE), "x".repeat(8 * 1024 * 1024))
+      expect(yield* cache.read(place)).toEqual(Option.none())
+      yield* works
+    }).pipe(Effect.provide(cacheIn(directory)))
+  }).pipe(Effect.scoped, Effect.provideService(Logger.CurrentLoggers, new Set()))
+)
+
 it.effect("closes a data directory that was open to others", () =>
   Effect.gen(function* () {
     yield* usual
     const directory = yield* Folder
     const [inner, own] = [
       Object.values(DataFolder),
-      [DataPath.VAULT, DataPath.MASTER_KEY, DataPath.DESK, DataPath.LOCK]
+      [DataPath.STORE, DataPath.VAULT, DataPath.MASTER_KEY, DataPath.DESK, DataPath.LOCK]
     ]
     yield* Effect.promise(async () => {
       for (const name of inner) {
@@ -575,10 +774,19 @@ if (IsWindows) {
 if (process.platform !== "linux" && process.env["SSH_CONNECTION"] === undefined) {
   /** Never the app's own item, which holds the key to real credentials. */
   const keychainItem = { service: "homelab.find3r.test", name: crypto.randomUUID() }
-  const cleaned = Layer.effectDiscard(Effect.addFinalizer(() => Effect.promise(() => Bun.secrets.delete(keychainItem))))
-  KeySuite(
-    "password store",
-    KeyBunFrom({ ...none, keychain: true, keychainItem }).pipe(Layer.provide(fileLayer), Layer.merge(cleaned)),
-    KeySourceName.KEYCHAIN
+  it.effect("reads the key that an older version left in the password store, and writes none there", () =>
+    Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.promise(() => Bun.secrets.delete(keychainItem)))
+      const key = yield* KeySource
+      expect(yield* key.read(KeySourceName.KEYCHAIN)).toEqual(Option.none())
+      expect((yield* RefusalOf(key.create(KeySourceName.KEYCHAIN))).reason).toBe(KeyReason.REFUSED)
+      const value = Buffer.from(new Uint8Array(32).fill(7)).toString("base64")
+      yield* Effect.promise(() => Bun.secrets.set({ ...keychainItem, value }))
+      const found = Option.getOrThrow(yield* key.read(KeySourceName.KEYCHAIN))
+      expect(Redacted.value(found)).toEqual(new Uint8Array(32).fill(7))
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(KeyBunFrom({ ...none, keychain: true, keychainItem }).pipe(Layer.provide(fileLayer)))
+    )
   )
 }

@@ -22,6 +22,7 @@ import { CreateFolder } from "@/client/repository/object.repository"
 import { PlaceRepositoryLayer } from "@/client/repository/place.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
+import { SettingRepositoryLayer } from "@/client/repository/setting.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { JobAction, JobKind, JobPhase, JobState } from "@/shared/config/job.config"
 import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
@@ -66,6 +67,7 @@ const layer = Layer.mergeAll(
   ListingRepositoryLayer,
   CreateFolder.layer,
   RemoveRemote.layer,
+  SettingRepositoryLayer,
   DescribeUpload.layer,
   SaveObject.layer.pipe(Layer.provide(SessionRepositoryLayer)),
   Layer.mergeAll(RecallDesk.layer, SaveLook.layer, SavePlace.layer).pipe(
@@ -805,7 +807,7 @@ test("jobs and remotes", (it) => {
   it.effect("does nothing that needs a folder while none is open", () =>
     Effect.gen(function* () {
       const window = yield* makeWindow
-      const passive = Object.values(Action).filter((action) => !/^view-|^search$|^upload$/.test(action))
+      const passive = Object.values(Action).filter((action) => !/^view-|^search$|^upload$|^setting$/.test(action))
       yield* Effect.forEach(passive, window.act, { discard: true })
       yield* window.press(Step.DOWN)
       yield* window.drop(SampleLocation)
@@ -1167,6 +1169,33 @@ test("columns", (it) => {
       const old = { ...window.model, arrangement: { ...window.model.arrangement, field: SortField.SIZE } }
       const [, work] = Reduce(old, M.OpenedListing({ serial: old.pane[0]?.serial ?? 0, listing }))
       expect(work.map(({ name }) => name)).toContain("find3r/ArrangeListing")
+    })
+  )
+})
+
+test("Settings", (it) => {
+  it.effect("wait for the button's own answer, whatever else is answered meanwhile", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      const known = { enabled: true, automatic: true, state: null, latest: null, checked: null }
+      const next = (message: Parameters<typeof Reduce>[1]) => (model: Parameters<typeof Reduce>[0]) =>
+        Reduce(model, message)
+      const [asked] = next(M.AskedUpdate({ due: false }))(window.model)
+      const [recalled] = next(M.ChangedUpdate({ update: known, checked: false }))(asked)
+      expect(recalled.setting).toMatchObject({ checking: true, update: known })
+      expect(next(M.AskedUpdate({ due: true }))(recalled)[1]).toEqual([])
+      const [missed] = next(M.MissedUpdate({ text: "No.", checked: false }))(recalled)
+      expect(missed.setting.checking).toBe(true)
+      const [done] = next(M.ChangedUpdate({ update: known, checked: true }))(missed)
+      expect(done.setting).toMatchObject({ checking: false, updateProblem: null })
+
+      const [clearing] = next(M.AskedClear())(done)
+      const [counted] = next(M.ChangedCache({ cache: { size: 5 }, cleared: false }))(clearing)
+      const [uncounted] = next(M.MissedCache({ text: "No.", cleared: false }))(counted)
+      expect(uncounted.setting.clearing).toBe(true)
+      expect(next(M.MissedCache({ text: "No.", cleared: true }))(uncounted)[0].setting.clearing).toBe(false)
+      const [cleared] = next(M.ChangedCache({ cache: { size: 0 }, cleared: true }))(uncounted)
+      expect(cleared.setting).toMatchObject({ clearing: false, cleared: true })
     })
   )
 })

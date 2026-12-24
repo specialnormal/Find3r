@@ -22,12 +22,17 @@ export class KeyError extends Schema.TaggedError<KeyError>()("KeyError", {
  * allowed, is decided in `vault.usecase.ts`.
  */
 export interface KeySourceInterface {
-  /** Sources this host supports, in order of preference. `env-file` and `env` come first when configured. */
+  /**
+   * Sources that may hold the key from now on, in order of preference. `env-file` and `env` come first when configured.
+   * The password store of the system is never among them, although `read` still knows it.
+   */
   readonly supported: ReadonlyArray<KeySourceName>
   /** None when the source holds no key. An unset or missing environment entry is None; an unreadable one fails. */
   readonly read: (source: KeySourceName) => Effect.Effect<Option.Option<Redacted.Redacted<Uint8Array>>, KeyError>
-  /** Generates 32 random bytes and stores them durably. Never replaces a key. `env` and `env-file` refuse. */
+  /** Generates 32 random bytes and stores them durably. Never replaces a key. Only the data directory takes one. */
   readonly create: (source: KeySourceName) => Effect.Effect<Redacted.Redacted<Uint8Array>, KeyError>
+  /** Stores this key in the data directory. Succeeds when it is there already, and refuses when another one is. */
+  readonly keep: (key: Redacted.Redacted<Uint8Array>) => Effect.Effect<void, KeyError>
 }
 
 export class KeySource extends Context.Service<KeySource, KeySourceInterface>()("find3r/KeySource") {}

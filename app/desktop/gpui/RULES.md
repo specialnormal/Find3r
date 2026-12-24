@@ -6,6 +6,14 @@ chunk is acknowledged when the window consumes it, so a slow window slows the he
 window then offers Restart and never retries a change by itself. The helper's stderr goes to ours, never to the UI.
 A call without a payload sends `null`; the server refuses `{}`.
 
+**A helper that cannot start.** Its output closes a moment before its code can be read, so `service.rs` waits up to a second
+for the code before it reports the death. `Why` turns it into words and one button: Try Again where the user can change
+something, the download page where only a newer Find3r helps, Restart for the rest. A helper file that is not there means
+an app that was not unpacked whole, which on Windows happens to everybody who opens a zip and starts the program in it.
+
+**Settings.** One sheet, which is also what About opens, so the version is in one place. Problems with a check or the cache
+stand beside the button that was pressed, not in the message bar behind the sheet.
+
 Helpers are started one at a time (`SPAWN` in `service.rs`). macOS opens a pipe and closes it to other children in two
 steps, so a helper started in between would hold the first one's output open, and its death would go unnoticed.
 
@@ -150,8 +158,11 @@ A conflict's tick and answer belong to one question of one job (`Board`). The sa
 target changed meanwhile, is a new question: unticked, and shown even if the panel was closed. Only the question's id
 tells them apart, since the new file may have the same size and time.
 
-**Secret.** Save empties the form's secret fields as soon as the request is sent, whatever the answer. Test keeps them
-in the open form so the user can save next; closing the form drops them.
+**Remote form.** One button asks the provider and saves what it accepts. The secret stays in its field until then, so a
+refusal does not cost it; saving or closing the form drops the fields with their undo history, and closing also takes
+back a question that is still open. "Save Anyway" shows only when the provider was the problem. What a provider asks for,
+and every word about it, is `app/parity/provider.json`, which `state/preset.rs` reads; `Draft::tidy` and the web's
+`TidyForm` pass the same vectors.
 
 **Untrusted name and content.** An image is refused by its header, also in Quick Look. Only the types in
 `look::safe_to_open` open in another app, because a preview copy has no quarantine flag on a Mac, and on Windows its mark
@@ -200,5 +211,5 @@ There the helper is `find3r-service.exe` beside the window's program, and starts
 
 **Program file.** `build.rs` gives the Windows program its icon, as number 1, which GPUI loads, and the version of
 `package.json`. It has no manifest: GPUI links its own, and two would not link. Only a Windows machine compiles
-resources; elsewhere the program is type-checked and never linked. `deploy/icon.ico` is drawn from `deploy/icon.svg` by
-`bun run icon`, on a Mac, without the margin that only macOS wants.
+resources; elsewhere the program is type-checked and never linked. `deploy/icon.ico` is cut from `deploy/icon.png` by
+`bun run icon`, on a Mac, without the margin and the shadow that only macOS wants.

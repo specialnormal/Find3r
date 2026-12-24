@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Redacted, Schema } from "effect"
-import { Aead, Digest, SecureRandom } from "effect/crypto"
+import { Aead, Digest, Kdf, Mac, SecureRandom } from "effect/crypto"
 import { Base64 } from "effect/encoding"
 
 export const VaultReason = {
@@ -30,14 +30,25 @@ export interface VaultInterface {
   /** `context` is authenticated but not stored. `open` needs the same text. */
   readonly seal: (plain: Redacted.Redacted<string>, context: string) => Effect.Effect<Sealed, VaultError>
   readonly open: (sealed: Sealed, context: string) => Effect.Effect<Redacted.Redacted<string>, VaultError>
+  /** Like `seal`, for the many bytes of a cache and under a key of their own. The nonce comes first in the answer. */
+  readonly wrap: (plain: Uint8Array, context: string) => Effect.Effect<Uint8Array, VaultError>
+  readonly unwrap: (wrapped: Uint8Array, context: string) => Effect.Effect<Uint8Array, VaultError>
+  /** 32 bytes that stand for a text. Without the key nobody can tell which, or check a guess. */
+  readonly name: (text: string) => Effect.Effect<Uint8Array, VaultError>
 }
 
 export class Vault extends Context.Service<Vault, VaultInterface>()("find3r/Vault") {}
 
 /** Both labels are part of the stored format. Changing one makes every existing data directory unreadable. */
-const VaultLabel = { FINGERPRINT: "find3r master key fingerprint v1\0", CONTEXT: "find3r credential v1\0" } as const
+const VaultLabel = {
+  FINGERPRINT: "find3r master key fingerprint v1\0",
+  CONTEXT: "find3r credential v1\0",
+  /** What the keys of the cache are derived with. A change only empties the cache. */
+  WRAP: "find3r cache content v1\0",
+  NAME: "find3r cache place v1\0"
+} as const
 
-const keySize = Aead.aes256Gcm.keyLength
+const { keyLength: keySize, nonceLength: nonceSize } = Aead.aes256Gcm
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const rejected = () => new VaultError({ reason: VaultReason.REJECTED })
@@ -48,7 +59,8 @@ export const VaultLayer = Layer.effect(
     const aead = yield* Aead.Aead
     const digest = yield* Digest.Digest
     const random = yield* SecureRandom.SecureRandom
-    let held: Aead.Key | undefined
+    const [kdf, mac] = [yield* Kdf.Kdf, yield* Mac.Mac]
+    let held: { readonly seal: Aead.Key; readonly wrap: Aead.Key; readonly name: Mac.Key } | undefined
 
     const valid = (key: Redacted.Redacted<Uint8Array>) =>
       Effect.suspend(() => {
@@ -74,19 +86,43 @@ export const VaultLayer = Layer.effect(
       }),
       unlock: Effect.fn("Vault.unlock")(function* (key) {
         const byte = yield* valid(key)
+        const derive = (label: string) =>
+          kdf.derive(Kdf.hkdfSha256, byte, { salt: new Uint8Array(), info: encoder.encode(label), length: keySize })
         // The length was checked, so AES-GCM accepts the key.
-        held = yield* Effect.orDie(Aead.key(Aead.aes256Gcm, byte))
+        held = yield* Effect.all({
+          seal: Aead.key(Aead.aes256Gcm, byte),
+          wrap: Effect.flatMap(derive(VaultLabel.WRAP), (own) => Aead.key(Aead.aes256Gcm, own)),
+          name: Effect.flatMap(derive(VaultLabel.NAME), (own) => Mac.key(Mac.hmacSha256, own))
+        }).pipe(Effect.orDie)
+      }),
+      wrap: Effect.fn("Vault.wrap")(function* (plain, context) {
+        const { wrap } = yield* unlocked
+        const nonce = yield* random.randomBytes(nonceSize)
+        const cipher = yield* Effect.orDie(aead.encrypt(wrap, plain, { nonce, aad: encoder.encode(context) }))
+        const byte = new Uint8Array(nonce.length + cipher.length)
+        byte.set(nonce)
+        byte.set(cipher, nonce.length)
+        return byte
+      }),
+      unwrap: Effect.fn("Vault.unwrap")(function* (wrapped, context) {
+        const { wrap } = yield* unlocked
+        const [nonce, cipher] = [wrapped.subarray(0, nonceSize), wrapped.subarray(nonceSize)]
+        return yield* Effect.mapError(aead.decrypt(wrap, cipher, { nonce, aad: encoder.encode(context) }), rejected)
+      }),
+      name: Effect.fn("Vault.name")(function* (text) {
+        const { name } = yield* unlocked
+        return yield* Effect.orDie(mac.sign(name, encoder.encode(text)))
       }),
       seal: Effect.fn("Vault.seal")(function* (plain, context) {
-        const key = yield* unlocked
-        const nonce = yield* random.randomBytes(Aead.aes256Gcm.nonceLength)
+        const { seal: key } = yield* unlocked
+        const nonce = yield* random.randomBytes(nonceSize)
         const cipher = yield* Effect.orDie(
           aead.encrypt(key, encoder.encode(Redacted.value(plain)), { nonce, aad: bind(context) })
         )
         return { version: 1, nonce: Base64.encode(nonce), cipher: Base64.encode(cipher) }
       }),
       open: Effect.fn("Vault.open")(function* (sealed, context) {
-        const key = yield* unlocked
+        const { seal: key } = yield* unlocked
         const nonce = yield* byteOf(sealed.nonce)
         const cipher = yield* byteOf(sealed.cipher)
         const plain = yield* Effect.mapError(aead.decrypt(key, cipher, { nonce, aad: bind(context) }), rejected)

@@ -4,7 +4,7 @@ use common::{helper_at, wait};
 use find3r_gpui::{
     client::Client,
     contract::*,
-    service::Service,
+    service::{Death, Service},
     state::place::Place,
     wire::{self, Failure, Reply},
 };
@@ -21,7 +21,7 @@ fn folder() -> PathBuf {
 }
 
 /// The scripted helper plays the case its own file name states.
-fn replay(case: &str) -> (Client, async_channel::Receiver<String>) {
+fn replay(case: &str) -> (Client, async_channel::Receiver<Death>) {
     let folder =
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("replay-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
@@ -42,7 +42,7 @@ fn play<T: Send + 'static>(
     if let Err(Failure::Dead) = reply {
         panic!(
             "{case}: {}",
-            wait(async move { died.recv().await }).unwrap()
+            wait(async move { died.recv().await }).unwrap().reason
         );
     }
     reply
@@ -129,8 +129,20 @@ fn a_watch_is_acknowledged_and_interrupted() {
     assert_eq!(first.listing_id, open.listing_id);
     // The feed is gone, so Interrupt follows Ack. A wrong line would be the reason given here.
     drop(client);
-    let reason = wait(async move { died.recv().await }).unwrap();
+    let Death { reason, .. } = wait(async move { died.recv().await }).unwrap();
     assert!(reason.starts_with("closed"), "{reason}");
+}
+
+#[test]
+fn settings_ask_as_recorded() {
+    assert!(play("update-recall", |client| client.update_recall()).is_ok());
+    assert!(play("update-check", |client| client.update_check(false)).is_ok());
+    let chosen = play("update-choose", |client| client.update_choose(true)).unwrap();
+    assert_eq!(chosen.automatic, Some(true));
+    let kept = play("cache-stat", |client| client.cache_stat()).unwrap();
+    assert!(kept.size.is_some_and(|size| size > 0));
+    let cleared = play("cache-clear", |client| client.cache_clear()).unwrap();
+    assert_eq!(cleared.size, Some(0));
 }
 
 #[test]
@@ -332,10 +344,11 @@ fn every_recorded_reply_can_be_read() {
                 let read = match tag[&id].as_str() {
                     "AppStatus" => read::<AppStatus>(value),
                     "DeskRecall" => read::<Desk>(value),
+                    "UpdateRecall" | "UpdateCheck" | "UpdateChoose" => read::<Update>(value),
+                    "CacheStat" | "CacheClear" => read::<CacheStat>(value),
                     "JobReport" => read::<JobReport>(value),
                     "RemoteList" => read::<Vec<Remote>>(value),
                     "RemoteSave" => read::<Remote>(value),
-                    "RemoteTest" => read::<RemoteCheck>(value),
                     "BucketList" => read::<BucketCatalog>(value),
                     "ListingOpen" | "ListingWatch" | "ListingArrange" | "ListingMore"
                     | "ListingRefresh" => read::<Listing>(value),

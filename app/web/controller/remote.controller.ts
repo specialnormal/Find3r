@@ -5,6 +5,7 @@ import { Html } from "effect/ui/html"
 import { Finder } from "@/client/usecase/finder.usecase"
 import {
   CheckForm,
+  HasOwn,
   IsPlain,
   NeedSecret,
   RemoteFormLogic,
@@ -14,16 +15,15 @@ import {
   WarningOf
 } from "@/client/usecase/remote.usecase"
 import { FinderMessage } from "@/client/usecase/state.usecase"
-import { Addressing, Provider, ProviderPreset, RemoteWarning } from "@/shared/config/remote.config"
+import { Addressing, Ask, Provider, ProviderPreset, RemoteText, RemoteWarning } from "@/shared/config/remote.config"
+
+import { Glyph, GlyphIcon } from "./icon.controller"
 
 const text = {
   [TextField.NAME]: { label: "Name", hint: "" },
   [TextField.ENDPOINT]: { label: "Endpoint", hint: "" },
   [TextField.REGION]: { label: "Region", hint: "" },
-  [TextField.BUCKET]: {
-    label: "Buckets",
-    hint: "Optional. Name them if your key may not list buckets. Separate names with commas."
-  }
+  [TextField.BUCKET]: { label: "Buckets", hint: RemoteText.BUCKET_HINT }
 } as const
 const secret = {
   [SecretField.ACCESS_KEY]: "Access key ID",
@@ -39,10 +39,21 @@ type Closed = typeof Closed.Type
 export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).make({
   update: ($, message) => (message._tag === "Closed" ? $.send(Finder, FinderMessage.ClosedSheet()) : $.model),
   view: (h, model) => {
-    const { busy, check, form, problem, tried } = model
+    const { advanced, anyway, busy, form, problem, tried } = model
     const { remote } = h.props
     const wrong = tried ? CheckForm(form, remote) : {}
     const keep = !NeedSecret(form, remote)
+    const preset = ProviderPreset[form.provider]
+    const isAsked = (one: Ask) => preset.ask.some((each) => each === one)
+    const hidden = [TextField.ENDPOINT, TextField.REGION].filter((one) => !isAsked(one))
+    const open = advanced || HasOwn(form) || hidden.some((one) => wrong[one] !== undefined)
+
+    const placeholder = {
+      [TextField.NAME]: preset.label,
+      [TextField.ENDPOINT]: preset.sample,
+      [TextField.REGION]: preset.region,
+      [TextField.BUCKET]: ""
+    }
 
     const row = (
       id: string,
@@ -73,7 +84,8 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
         : { "aria-describedby": fault === undefined ? `${id}-note` : `${id}-problem` })
     })
     const textRow = (field: (typeof TextField)[keyof typeof TextField]) => {
-      const { hint, label } = text[field]
+      const { label } = text[field]
+      const hint = field === TextField.ENDPOINT ? preset.hint : text[field].hint
       const note = field === TextField.ENDPOINT && IsPlain(form) ? WarningOf[RemoteWarning.PLAIN_HTTP] : hint
       return row(
         field,
@@ -81,7 +93,14 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
         h.input
           .id(field)
           .class("input")
-          .attrs({ type: "text", autocomplete: "off", spellcheck: "false", ...describe(field, note, wrong[field]) })
+          .attrs({
+            type: "text",
+            autocomplete: "off",
+            spellcheck: "false",
+            ...(busy ? { readonly: "" } : {}),
+            placeholder: placeholder[field],
+            ...describe(field, note, wrong[field])
+          })
           .value(form[field])
           .on("input", ({ value }) => RemoteFormMessage.ChangedText({ field, value })),
         note,
@@ -100,7 +119,8 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
             type: field === SecretField.ACCESS_KEY ? "text" : "password",
             autocomplete: "off",
             spellcheck: "false",
-            placeholder: optional ? "Optional" : keep ? "Stored. Leave empty to keep it" : "",
+            ...(busy ? { readonly: "" } : {}),
+            placeholder: optional ? "Optional" : keep ? RemoteText.KEEP : "",
             ...describe(field, "", wrong[field])
           })
           .value(Redacted.value(form[field]))
@@ -122,6 +142,7 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
               .id("provider")
               .class("input", "select")
               .value(form.provider)
+              .disabled(busy)
               .on("change", ({ value }) => {
                 const provider = Object.values(Provider).find((one) => one === value)
                 return provider && RemoteFormMessage.ChoseProvider({ provider })
@@ -130,53 +151,60 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
                 Object.values(Provider).map((one) =>
                   h.option.key(one).attrs({ value: one }).children(ProviderPreset[one].label)
                 )
-              )
+              ),
+            preset.help
           ),
           textRow(TextField.NAME),
-          textRow(TextField.ENDPOINT),
-          textRow(TextField.REGION),
-          row(
-            "addressing",
-            "Addressing",
-            h.select
-              .id("addressing")
-              .class("input", "select")
-              .value(form.addressing)
-              .on("change", ({ value }) => {
-                const found = Object.values(Addressing).find((one) => one === value)
-                return found && RemoteFormMessage.ChoseAddressing({ addressing: found })
-              })
-              .children(
-                Object.values(Addressing).map((one) =>
-                  h.option.key(one).attrs({ value: one }).children(addressing[one])
-                )
-              )
-          ),
-          h.hr,
+          isAsked(Ask.ENDPOINT) && textRow(TextField.ENDPOINT),
+          isAsked(Ask.REGION) && textRow(TextField.REGION),
           secretRow(SecretField.ACCESS_KEY),
           secretRow(SecretField.SECRET_KEY),
-          secretRow(SecretField.SESSION_TOKEN),
-          h.hr,
-          textRow(TextField.BUCKET)
+          textRow(TextField.BUCKET),
+          h.button
+            .class("fold-line")
+            .attrs({ type: "button", "aria-expanded": open ? "true" : "false" })
+            .on("click", RemoteFormMessage.ToggledAdvanced())
+            .children(h.span.class("fold", open && "open").children(GlyphIcon(h, Glyph.CHEVRON)), RemoteText.ADVANCED),
+          open && hidden.map((field) => textRow(field)),
+          open &&
+            row(
+              "addressing",
+              "Addressing",
+              h.select
+                .id("addressing")
+                .class("input", "select")
+                .value(form.addressing)
+                .disabled(busy)
+                .on("change", ({ value }) => {
+                  const found = Object.values(Addressing).find((one) => one === value)
+                  return found && RemoteFormMessage.ChoseAddressing({ addressing: found })
+                })
+                .children(
+                  Object.values(Addressing).map((one) =>
+                    h.option.key(one).attrs({ value: one }).children(addressing[one])
+                  )
+                )
+            ),
+          open && secretRow(SecretField.SESSION_TOKEN)
         ),
         h.p
           .class("form-result", problem !== null && "problem")
           .attrs({ role: "status" })
-          .children(problem ?? check ?? ""),
+          .children(problem ?? ""),
         h.div.class("sheet-foot").children(
-          h.button
-            .class("button")
-            .attrs({ type: "button" })
-            .disabled(busy !== null)
-            .on("click", RemoteFormMessage.RequestedTest())
-            .children(busy === "test" ? "Testing…" : "Test Connection"),
+          anyway &&
+            h.button
+              .class("button")
+              .attrs({ type: "button" })
+              .on("click", RemoteFormMessage.RequestedAnyway())
+              .children(RemoteText.ANYWAY),
           h.span.class("grow"),
           h.button.class("button").attrs({ type: "button" }).on("click", { _tag: "Closed" }).children("Cancel"),
           h.button
             .class("button", "primary")
             .attrs({ type: "submit" })
-            .disabled(busy !== null)
-            .children(busy === "save" ? "Saving…" : "Save")
+            .disabled(busy)
+            .children(busy ? RemoteText.CONNECTING : remote ? RemoteText.SAVE : RemoteText.CONNECT)
         )
       )
   }

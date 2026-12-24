@@ -92,6 +92,10 @@ enum Command {
     RemoteAdd,
     RemoteEdit,
     RemoteRemove,
+    Setting,
+    UpdateCheck,
+    UpdateDaily,
+    CacheClear,
     SignIn,
     Quit,
 }
@@ -132,7 +136,7 @@ enum Choice {
 enum Field {
     Name,
     Filter,
-    Endpoint,
+    Region,
     AccessKey,
     SecretKey,
     Password,
@@ -235,7 +239,7 @@ struct Chooser {
 }
 
 /// The parts of the window with a fixed name.
-const PART: [&str; 19] = [
+const PART: [&str; 20] = [
     "strip",
     "pane-0",
     "title-0",
@@ -243,6 +247,7 @@ const PART: [&str; 19] = [
     "check-again",
     "restart",
     "cancel",
+    "done",
     "save",
     "view-option",
     "field-Rename",
@@ -322,6 +327,7 @@ fn key(command: Command) -> Option<&'static str> {
         Command::Info => "secondary-i",
         Command::JobPanel => "secondary-alt-j",
         Command::Quit => "secondary-q",
+        Command::Setting => "secondary-,",
         _ => return None,
     })
 }
@@ -343,6 +349,8 @@ fn button(command: Command) -> Option<&'static str> {
         Command::Reconnect => "restart",
         Command::CheckAgain => "check-again",
         Command::RemoteAdd => "add-remote",
+        Command::UpdateCheck => "check-update",
+        Command::CacheClear => "clear-cache",
         _ => return None,
     })
 }
@@ -746,6 +754,12 @@ impl Player {
             Command::JobDetail => return self.on_job(on, "Details"),
             Command::Reselect => return self.on_job(on, "Reselect"),
             Command::SignIn => return self.press("sign-in"),
+            Command::UpdateDaily => {
+                let seen = self.find("daily").ok_or(Missing)?;
+                let at = seen.origin + point(px(8.), seen.size.height / 2.);
+                self.click(at, 1, Modifiers::default());
+                return Ok(());
+            }
             Command::OpenApp => {
                 let name = if self.has("look-open") {
                     "look-open"
@@ -811,7 +825,7 @@ impl Player {
                 .find(|name| self.has(name))
                 .ok_or(Missing)?,
             Field::Filter => "field-Filter",
-            Field::Endpoint => "field-Endpoint",
+            Field::Region => "field-Region",
             Field::AccessKey => "field-Access key",
             Field::SecretKey => "field-Secret key",
             Field::Password => "field-Password",
@@ -1194,10 +1208,11 @@ impl Player {
             Some(Sheet::Folder { .. }) => Some("new-folder"),
             Some(Sheet::Remove { .. }) => Some("remote-remove"),
             Some(Sheet::Quit { .. }) => Some("quit"),
+            Some(Sheet::Setting) => Some("setting"),
             None => None,
         });
-        // Every question has a way out, so it is on the screen if its Cancel is.
-        let asked = asked.filter(|_| has("cancel"));
+        // Every question has a way out, so it is on the screen if that is.
+        let asked = asked.filter(|_| has("cancel") || has("done"));
         let dialog = asked.or_else(|| {
             [
                 ("save", "remote"),

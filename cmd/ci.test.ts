@@ -9,6 +9,7 @@ import {
   BuildImportGraph,
   CheckVersionChange,
   CiError,
+  IsMainVersion,
   IsReleaseInput,
   IsSemverAbove,
   NeedsVersionTrial,
@@ -151,8 +152,8 @@ it("runs a desktop job alone for the packaging of that system", () => {
   for (const path of ["cmd/windows.ts", "cmd/windows.bun.ts", "cmd/icon.ts", "cmd/icon.bun.ts", "deploy/icon.ico"]) {
     expect(PlanScope({ changed: [path], baseVerified: true, graph }), path).toMatchObject({ windows: true, mac: false })
   }
-  // A test compares the drawing with the one that the Windows icon was made from.
-  expect(PlanScope({ changed: ["deploy/icon.svg"], baseVerified: true, graph })).toMatchObject({
+  // A test compares the picture with the one that the Windows icon and the page's were made from.
+  expect(PlanScope({ changed: ["deploy/icon.png"], baseVerified: true, graph })).toMatchObject({
     test: true,
     mac: true
   })
@@ -340,7 +341,7 @@ it("classifies every file imported or read by real tests and scripts as affectin
   for (const path of [
     "deploy/gpui.sh",
     "deploy/mac.sh",
-    "deploy/icon.svg",
+    "deploy/icon.png",
     "LICENSE",
     "package.json",
     "bun.lock",
@@ -514,6 +515,12 @@ it.effect("refuses any version decrease or non-generated version edit in package
     expect(malformed).toBeInstanceOf(CiError)
   })
 )
+
+it("lets another line bring the version of main, and nothing else", () => {
+  expect(IsMainVersion("edge", "0.6.0", "0.6.0")).toBe(true)
+  expect(IsMainVersion("edge", "0.6.1", "0.6.0")).toBe(false)
+  expect(IsMainVersion("main", "0.6.0", "0.6.0")).toBe(false)
+})
 
 it("compares semantic versions numerically", () => {
   expect(IsSemverAbove("0.2.0", "0.1.1")).toBe(true)

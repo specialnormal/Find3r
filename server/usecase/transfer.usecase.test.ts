@@ -16,6 +16,7 @@ import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { ConditionMode, S3Memory, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import type { Journal } from "../entity/job.entity"
+import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { JobMemoryFrom } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { ObjectRepository, type ObjectBody } from "../repository/object.repository"
@@ -49,6 +50,7 @@ const elsewhere = RemoteId.make("1c9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22")
 const away = "http://away.test"
 const credential = { accessKeyId: Redacted.make("key"), secretAccessKey: Redacted.make("secret") }
 const world = Layer.mergeAll(
+  CacheMemoryRepositoryLayer,
   RemoteMemoryFrom({
     remote: [
       { setting, credential },
@@ -975,6 +977,34 @@ within("a download is an attachment, and only harmless types are shown", () =>
     expect((yield* open("c")).contentEncoding).toEqual(Option.none())
     expect(yield* Effect.flip(open("nothing"))).toMatchObject({ _tag: "ObjectNotFound" })
     expect(yield* Effect.flip(open("a/../b"))).toMatchObject({ _tag: "ObjectUnaddressable" })
+  })
+)
+
+within("a preview is read once while the object stays, and any part of it comes from that", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    const reads = Effect.map(memory.call, (call) => call.filter((one) => one.operation === "getObject").length)
+    const look = (range?: string) => open("a.txt", ContentMode.INLINE, range, PreviewBound.LOOK)
+    yield* seed(text("a.txt", "0123456789", "text/plain"))
+    // A part alone says nothing about the rest.
+    expect((yield* look("bytes=2-4")).body).toBe("234")
+    expect((yield* look()).body).toBe("0123456789")
+    const before = yield* reads
+    expect(yield* look("bytes=2-4")).toMatchObject({ body: "234", length: 3, size: 10 })
+    expect(yield* look()).toMatchObject({ body: "0123456789", length: 10 })
+    expect(yield* reads).toBe(before)
+    yield* open("a.txt")
+    expect(yield* reads).toBe(before + 1)
+
+    yield* seed(text("a.txt", "another 10", "text/plain"))
+    expect((yield* look()).body).toBe("another 10")
+    // The same weak ETag may stand for other bytes.
+    const weak = (value: string) =>
+      memory.seed(endpoint, bucket, [{ ...text("a.txt", value, "text/plain"), etag: 'W/"same"' }])
+    yield* weak("9876543210")
+    expect((yield* look()).body).toBe("9876543210")
+    yield* weak("abcdefghij")
+    expect((yield* look()).body).toBe("abcdefghij")
   })
 )
 

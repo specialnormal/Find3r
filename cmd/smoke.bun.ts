@@ -778,11 +778,11 @@ const Smoke = Effect.gen(function* () {
     Effect.gen(function* () {
       const app = yield* connect
       const saved = yield* check(
-        "remotes: tests, saves and never returns a secret",
+        "remotes: connects, saves and never returns a secret",
         Effect.gen(function* () {
           for (const draft of [garageDraft, versityDraft]) {
-            yield* same(`${draft.setting.name} buckets`, (yield* app.rpc.RemoteTest(draft)).bucketCount, 4)
-            yield* app.rpc.RemoteSave(draft)
+            const { id: remoteId } = yield* app.rpc.RemoteConnect(draft)
+            yield* same(`${draft.setting.name} buckets`, (yield* app.rpc.BucketList({ remoteId })).bucket.length, 4)
           }
           const moved = { setting: { ...garageDraft.setting, endpoint: versityDraft.setting.endpoint } }
           const refused = yield* Effect.flip(app.rpc.RemoteSave(moved))
@@ -811,7 +811,7 @@ const Smoke = Effect.gen(function* () {
               ...from,
               secretAccessKey: "0".repeat(64)
             })
-            const error = yield* Effect.flip(app.rpc.RemoteTest(wrong))
+            const error = yield* Effect.flip(app.rpc.RemoteConnect(wrong))
             yield* same(name, "reason" in error && error.reason, ProviderReason.INVALID_CREDENTIAL)
           }
         })

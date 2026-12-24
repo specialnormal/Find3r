@@ -51,6 +51,16 @@ fn exception(job: &Job) -> Option<String> {
     (!part.is_empty()).then(|| part.join(", "))
 }
 
+/// How old the rows of a copy are, and whether newer ones are on their way. `None` for rows that are no copy.
+pub(super) fn copied(meta: &Listing) -> Option<String> {
+    let label = &meta.seen.as_ref()?.label;
+    if meta.phase != ListingPhase::Failed {
+        return Some(format!("as of {label}, checking…"));
+    }
+    let why = meta.failure.as_ref().map(text::typed).unwrap_or_default();
+    Some(format!("as of {label}, not updated. {why}"))
+}
+
 impl Finder {
     fn view_info(&self, width: Pixels, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
         let fact = |name: &'static str, value: String| {
@@ -576,6 +586,12 @@ impl Finder {
             "The first"
         };
         let lead = match_.unwrap_or_default();
+        if let Some(copy) = copied(meta) {
+            return (
+                format!("{lead}{}, {copy}", count(meta.loaded_count, "item")),
+                (meta.phase == ListingPhase::Failed).then_some("Try Again"),
+            );
+        }
         match meta.phase {
             ListingPhase::Complete => (format!("{lead}{}", count(meta.loaded_count, "item")), None),
             ListingPhase::Loading => (

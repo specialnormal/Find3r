@@ -4,7 +4,7 @@ import { ViewMode } from "@/shared/config/look.config"
 
 import { CanGo } from "./place.usecase"
 import { ChoiceCount, HasUnsafe, OnlyRow } from "./selection.usecase"
-import { ActivePlace, IsSearching, IsSettled, type FinderModel } from "./state.usecase"
+import { ActivePlace, IsCopy, IsPicking, IsSearching, IsSettled, type FinderModel } from "./state.usecase"
 
 /** What the current view and selection allow. Buttons, menu items and keys all ask here. */
 export const CanDo = (model: FinderModel, action: Action): boolean => {
@@ -16,6 +16,8 @@ export const CanDo = (model: FinderModel, action: Action): boolean => {
   const safe = settled && count > 0 && !HasUnsafe(choice)
   switch (action) {
     case Action.OPEN:
+      // Opening changes nothing, so the rows of a copy are good enough, though not a selection that is still sought.
+      return (settled || (IsCopy(model) && !IsPicking(model))) && only !== undefined && only.addressable
     case Action.RENAME:
       return settled && only !== undefined && only.addressable
     case Action.PARENT:
@@ -54,6 +56,7 @@ export const CanDo = (model: FinderModel, action: Action): boolean => {
     case Action.VIEW_OPTION:
       return place !== undefined
     case Action.CLEAR:
+    case Action.SETTING:
       return true
   }
 }

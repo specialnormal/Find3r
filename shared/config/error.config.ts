@@ -37,6 +37,8 @@ export const RemoteReason = {
   /** Endpoint, region or addressing changed, so the secret must be entered again. */
   SECRET_REQUIRED: "secret-required",
   CREDENTIAL: "credential",
+  /** Buckets have to be named, or named differently. The detail says which and why. */
+  BUCKET: "bucket",
   /** A broken document cannot be edited, only removed. */
   BROKEN: "broken",
   /** A job still uses this remote. */
@@ -91,6 +93,8 @@ export const StateReason = {
   READ: "read",
   WRITE: "write",
   CORRUPT: "corrupt",
+  /** A newer version wrote it. */
+  NEWER: "newer",
   /** The disk is too full. */
   FULL: "full",
   /** Another process holds the data directory. */

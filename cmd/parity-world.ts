@@ -3,6 +3,7 @@ import { SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { S3Memory } from "@/server/adapter/s3.memory.adapter"
+import { CacheMemoryRepositoryLayer } from "@/server/repository/cache.memory.repository"
 import { ObjectMemoryLayer } from "@/server/repository/object.memory.repository"
 import { ObjectRepository } from "@/server/repository/object.repository"
 import { RemoteMemoryFrom } from "@/server/repository/remote.memory.repository"
@@ -206,6 +207,7 @@ const listingLayer = (endless: boolean) =>
         : Layer.empty
     ),
     Layer.provideMerge(ObjectMemoryLayer),
+    Layer.provide(CacheMemoryRepositoryLayer),
     Layer.provide(RemoteMemoryFrom({ remote: [home, office].map((setting) => ({ setting, credential })) })),
     Layer.provide([SecureRandom.layerWebCrypto, DateTime.layerCurrentZoneNamed(zone)])
   )

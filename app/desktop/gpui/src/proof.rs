@@ -81,6 +81,12 @@ impl Finder {
         self.intend();
         self.ask_freeze(range, self.pane().listing.revision(), 0, cx);
     }
+    /// The rows of a copy were read again, which is what a manifest waited for. From now on it may be late.
+    pub(crate) fn limit_freeze(&mut self, cx: &mut Context<Self>) {
+        if let Some(freeze) = self.freezing.take() {
+            self.ask_freeze(freeze.range, freeze.revision, 0, cx);
+        }
+    }
     /// The next try ends the one before it. A manifest that comes too late is released, see [`Client::freeze`].
     ///
     /// [`Client::freeze`]: crate::client::Client::freeze
@@ -95,8 +101,14 @@ impl Finder {
             return;
         };
         let ask = self.client.freeze(&id, revision, &range);
+        // The helper freezes a copy only once it has read the rows again, which may take long and ends by itself.
+        let copy = self.pane().listing.is_copy();
         let task = cx.spawn(async move |this, cx| {
-            let reply = ask.with_timeout(LIMIT, cx.background_executor()).await;
+            let reply = if copy {
+                Ok(ask.await)
+            } else {
+                ask.with_timeout(LIMIT, cx.background_executor()).await
+            };
             let _ = this.update(cx, |this, cx| {
                 match reply {
                     Ok(reply) => this.frozen(reply, cx),

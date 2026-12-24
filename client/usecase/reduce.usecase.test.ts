@@ -21,8 +21,10 @@ import { CreateFolder } from "@/client/repository/object.repository"
 import { PlaceRepositoryLayer } from "@/client/repository/place.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
 import { ConnectionRepository, SessionRepositoryLayer } from "@/client/repository/session.repository"
+import { SettingRepositoryLayer } from "@/client/repository/setting.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
 import { ListingPhase, SortField } from "@/shared/config/listing.config"
+import { RemoteState } from "@/shared/config/remote.config"
 import { FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ManifestId, Revision, type Arrangement, type Listing } from "@/shared/dto/listing.dto"
 import type { Row, Selection } from "@/shared/dto/object.dto"
@@ -55,6 +57,7 @@ const layer = Layer.mergeAll(
   ListingRepositoryLayer,
   CreateFolder.layer,
   RemoveRemote.layer,
+  SettingRepositoryLayer,
   DescribeUpload.layer,
   SaveObject.layer.pipe(Layer.provide(SessionRepositoryLayer)),
   Layer.mergeAll(RecallDesk.layer, SaveLook.layer, SavePlace.layer).pipe(
@@ -264,6 +267,25 @@ test("answers that arrive late", (it) => {
       expect(race.freed.size).toBe(1)
       expect(race.order).toContain("find3r/Notify")
       expectTruth(race)
+    })
+  )
+
+  it.effect("shows and chooses nothing of a remote's earlier settings once it is saved", () =>
+    Effect.gen(function* () {
+      const race = yield* makeRace
+      yield* race.act(Action.SELECT_ALL)
+      yield* race.settle
+      const old = ActivePane(race.model)
+      if (!old?.listing) throw new Error("not open")
+      yield* race.send(
+        M.SavedRemote({ remote: { state: RemoteState.BROKEN, id: old.target.location.remoteId, detail: "" } })
+      )
+      expect(ActivePane(race.model)).toMatchObject({ listing: null, page: [], target: old.target })
+      expect(ChoiceCount(race.model.choice)).toBe(0)
+      yield* race.settle
+      const now = ActivePane(race.model)?.listing
+      expect(now?.rowCount).toBe(count)
+      expect(now?.listingId).not.toBe(old.listing.listingId)
     })
   )
 
@@ -523,6 +545,55 @@ test("answers that arrive late", (it) => {
       }
     }
   })
+
+  it.effect(
+    "lets the rows of a copy be opened and looked at, and nothing be done to them until they are read again",
+    () =>
+      Effect.gen(function* () {
+        const race = yield* makeRace
+        yield* race.act(Action.SELECT_ALL)
+        yield* race.settle
+        yield* race.click(7)
+        const { listing } = ActivePane(race.model) ?? {}
+        const at = race.at(8)
+        if (!listing || !at) throw new Error("not open")
+        let model = race.model
+        let order: ReadonlyArray<string> = []
+        const send = (message: FinderMessage) => {
+          const [next, work] = Reduce(model, message)
+          model = next
+          order = startOf(work)
+        }
+        const show = (own: Partial<Listing>) =>
+          send(M.ChangedListing({ listing: { ...listing, phase: ListingPhase.LOADING, complete: false, ...own } }))
+        /** The folder was opened again, and shows what it had the last time. */
+        const recall = () => {
+          const seen = { epoch: 0, label: "24 Dec 2026, 14:02" }
+          const copy = { ...listing, phase: ListingPhase.LOADING, complete: false, seen }
+          model = { ...model, pane: model.pane.map((pane) => ({ ...pane, listing: copy })) }
+        }
+        const can = () =>
+          [Action.OPEN, Action.LOOK, Action.RENAME, Action.DELETE, Action.COPY].filter((one) => CanDo(model, one))
+
+        recall()
+        send(M.PointedRow({ ...at, pick: true }))
+        expect([nameOf(model.choice.row), can()]).toEqual([["008.txt"], [Action.OPEN, Action.LOOK]])
+        send(M.CheckedRow({ check: model.check?.id ?? -1, gone: [at.row.key], finished: false }))
+        expect(can()).toEqual([Action.OPEN, Action.LOOK])
+        // The provider has the same rows, so the revision is the same as well.
+        show({ phase: ListingPhase.COMPLETE, complete: true })
+        expect(order).toContain("find3r/CheckListing")
+        send(M.CheckedRow({ check: model.check?.id ?? -1, gone: [], finished: true }))
+        expect(can()).toEqual([Action.OPEN, Action.LOOK, Action.RENAME, Action.DELETE, Action.COPY])
+
+        // The server answers Select All once it has read the rows again. Only from then on may it be late.
+        recall()
+        send(M.Acted({ action: Action.SELECT_ALL }))
+        expect([order.includes("find3r/FreezeSelection"), order.includes("LimitPick")]).toEqual([true, false])
+        show({ phase: ListingPhase.COMPLETE, complete: true })
+        expect(order).toContain("LimitPick")
+      })
+  )
 
   it.effect("keeps a selected row until the folder is read to its end, and asks again as it grows", () =>
     Effect.gen(function* () {

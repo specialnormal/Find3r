@@ -82,6 +82,9 @@ export const Feature = {
   REMOTE_ADD: "remote-add",
   REMOTE_EDIT: "remote-edit",
   REMOTE_REMOVE: "remote-remove",
+  SETTING: "setting",
+  UPDATE: "update",
+  CACHE_CLEAR: "cache-clear",
   SIGN_IN: "sign-in",
   WINDOW: "window"
 } as const
