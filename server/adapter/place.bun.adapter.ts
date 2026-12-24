@@ -11,8 +11,8 @@ import { Place, PlaceError } from "./place.adapter"
 const step = <A>(work: () => Promise<A>) =>
   Effect.tryPromise({ try: work, catch: (error) => new PlaceError({ code: CodeOf(error) }) })
 
-/** Without the lock: nobody but Find3r uses these files, and each of them changes as a whole. */
-const within = <A>(directory: string, work: (file: File["Service"]) => Effect.Effect<A, FileError>) =>
+/** Works without the lock. Whoever needs it takes `hold` first. */
+const within = <A, R>(directory: string, work: (file: File["Service"]) => Effect.Effect<A, FileError, R>) =>
   Effect.flatMap(File, work).pipe(
     Effect.mapError(({ detail }) => new PlaceError({ code: detail })),
     Effect.provide(FileBunFrom(directory))
@@ -47,6 +47,7 @@ export const PlaceBunLayer = Layer.succeed(
       ),
     put: (directory, name, content) => within(directory, (file) => file.write(name, content)),
     read: (directory, name) => within(directory, (file) => file.read(name)),
+    hold: (directory) => within(directory, (file) => file.lock),
     list: (directory, folder) => within(directory, (file) => file.list(folder))
   })
 )

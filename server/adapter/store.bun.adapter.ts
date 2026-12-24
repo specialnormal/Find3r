@@ -53,8 +53,8 @@ const step = <A>(reason: StoreError["reason"], work: () => A) =>
     }
   })
 
-/** Where the header of an SQLite file keeps its identity, which never changes. */
-const Header = { SIZE: 100, APPLICATION: 68 } as const
+/** Where the header of an SQLite file keeps its identity, and whether it has a log beside it, which none of ours has. */
+const Header = { SIZE: 100, LOG: 18, APPLICATION: 68 } as const
 
 /** Opens no database, because closing one that another program left half way would finish its work. */
 const inspect = (path: string) => {
@@ -64,11 +64,12 @@ const inspect = (path: string) => {
     const size = readSync(handle, byte, 0, Header.SIZE, 0)
     // Empty is what a first start leaves that stopped here.
     if (size === 0) return
-    if (size === Header.SIZE && byte.readInt32BE(Header.APPLICATION) === Format.APPLICATION) return
+    const isOurs = byte.readInt32BE(Header.APPLICATION) === Format.APPLICATION
+    if (size === Header.SIZE && isOurs && byte[Header.LOG] === 1) return
   } finally {
     closeSync(handle)
   }
-  throw corrupt(`${DataPath.STORE} is not a database of Find3r.`)
+  throw corrupt(`${DataPath.STORE} is not a database of this version of Find3r.`)
 }
 
 const prepare = (database: Database) => {

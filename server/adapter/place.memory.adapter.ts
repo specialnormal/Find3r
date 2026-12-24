@@ -2,8 +2,16 @@ import { Effect, Layer, Option } from "effect"
 
 import { Place, PlaceError } from "./place.adapter"
 
-/** Directories by path, each with its files. `fixed` ones cannot be moved, as when they lie on another disk. */
-export const PlaceMemoryFrom = (disk: Map<string, Map<string, string>>, fixed: ReadonlyArray<string> = []) => {
+/**
+ * Directories by path, each with its files. `fixed` ones cannot be moved, as when they lie on another disk. In `held` ones
+ * another process runs.
+ */
+export const PlaceMemoryFrom = (
+  disk: Map<string, Map<string, string>>,
+  fixed: ReadonlyArray<string> = [],
+  held: ReadonlyArray<string> = []
+) => {
+  const holder = new Set(held)
   const put = (directory: string, name: string, content: string) =>
     Effect.sync(() => void disk.set(directory, new Map([...(disk.get(directory) ?? []), [name, content]])))
   return Layer.succeed(
@@ -24,6 +32,15 @@ export const PlaceMemoryFrom = (disk: Map<string, Map<string, string>>, fixed: R
         Effect.suspend(() => (disk.get(directory)?.has(name) ? Effect.void : put(directory, name, content))),
       put,
       read: (directory, name) => Effect.sync(() => Option.fromUndefinedOr(disk.get(directory)?.get(name))),
+      hold: (directory) =>
+        Effect.acquireRelease(
+          Effect.suspend(() => {
+            if (holder.has(directory)) return Effect.fail(new PlaceError({ code: "LOCKED" }))
+            holder.add(directory)
+            return Effect.void
+          }),
+          () => Effect.sync(() => holder.delete(directory))
+        ),
       list: (directory, folder) =>
         Effect.sync(() =>
           Array.from(disk.get(directory)?.keys() ?? [])
