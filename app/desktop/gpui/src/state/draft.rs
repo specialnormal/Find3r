@@ -28,7 +28,7 @@ fn is_bucket(name: &str) -> bool {
         && name.chars().all(plain)
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Draft {
     pub id: String,
     pub name: String,
@@ -44,22 +44,26 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// `TidyForm` of the web app: makes what people paste into what is meant. An address that is `saved` already keeps
-    /// its region, or a new name alone would ask for the key again.
+    /// `TidyForm` of the web app: makes what people paste into what is meant. An address that is `saved` already stays
+    /// as it is and keeps its region, or a new name alone would ask for the key again.
     pub fn tidy(mut self, saved: Option<&str>) -> Self {
-        self.endpoint = address(self.provider, &self.endpoint);
+        self.endpoint = match saved {
+            Some(saved) if self.endpoint.trim() == saved => saved.into(),
+            _ => address(self.provider, &self.endpoint),
+        };
+        let is_saved = saved == Some(&self.endpoint);
         self.region = self.region.trim().into();
         let host = Url::parse(&self.endpoint)
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
-        if host.ends_with(CLOUDFLARE) {
+        if !is_saved && host.ends_with(CLOUDFLARE) {
             self.split_bucket();
         }
         let region = host
             .strip_prefix("s3.")
             .and_then(|rest| rest.strip_suffix(".backblazeb2.com"));
-        if let Some(region) = region.filter(|_| saved != Some(&self.endpoint)) {
+        if let Some(region) = region.filter(|_| !is_saved) {
             self.region = region.into();
         }
         self.name = match self.name.trim() {
@@ -107,7 +111,10 @@ impl Draft {
             id: self.id.clone(),
             name: self.name.trim().into(),
             provider: self.provider,
-            endpoint: self.endpoint.trim().trim_end_matches('/').into(),
+            endpoint: match self.endpoint.trim() {
+                same if saved.is_some_and(|saved| saved.endpoint == same) => same.into(),
+                other => other.trim_end_matches('/').into(),
+            },
             region: self.region.trim().into(),
             addressing: self.addressing,
             bucket: names(&self.bucket).map(str::to_owned).collect(),
@@ -184,6 +191,20 @@ mod test {
             secret: "SK".into(),
             token: String::new(),
         }
+    }
+
+    #[test]
+    fn a_saved_address_stays_as_it_is_so_that_a_new_name_needs_no_key() {
+        let mut saved = draft().check(None).ok().unwrap().setting;
+        saved.endpoint = "http://nas:9000/".into();
+        let mut renamed = draft().tidy(Some(&saved.endpoint));
+        assert_eq!(renamed.endpoint, saved.endpoint);
+        (renamed.access, renamed.secret) = Default::default();
+        let sent = renamed.check(Some(&saved)).ok().unwrap();
+        assert_eq!(
+            (sent.setting.endpoint, sent.credential.is_none()),
+            (saved.endpoint, true)
+        );
     }
 
     #[test]

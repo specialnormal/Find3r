@@ -97,6 +97,7 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
             type: "text",
             autocomplete: "off",
             spellcheck: "false",
+            ...(busy ? { readonly: "" } : {}),
             placeholder: placeholder[field],
             ...describe(field, note, wrong[field])
           })
@@ -118,6 +119,7 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
             type: field === SecretField.ACCESS_KEY ? "text" : "password",
             autocomplete: "off",
             spellcheck: "false",
+            ...(busy ? { readonly: "" } : {}),
             placeholder: optional ? "Optional" : keep ? RemoteText.KEEP : "",
             ...describe(field, "", wrong[field])
           })
@@ -140,6 +142,7 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
               .id("provider")
               .class("input", "select")
               .value(form.provider)
+              .disabled(busy)
               .on("change", ({ value }) => {
                 const provider = Object.values(Provider).find((one) => one === value)
                 return provider && RemoteFormMessage.ChoseProvider({ provider })
@@ -171,6 +174,7 @@ export const RemoteSheet = Html.component(RemoteFormLogic, { message: Closed }).
                 .id("addressing")
                 .class("input", "select")
                 .value(form.addressing)
+                .disabled(busy)
                 .on("change", ({ value }) => {
                   const found = Object.values(Addressing).find((one) => one === value)
                   return found && RemoteFormMessage.ChoseAddressing({ addressing: found })

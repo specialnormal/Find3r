@@ -153,6 +153,9 @@ it.effect("connects once and forgets the secret, but keeps it after a failure", 
     story.send(M.ChangedSecret({ field: SecretField.SECRET_KEY, value: secret }))
 
     story.send(M.RequestedSave()).send(M.RequestedSave()).expectExact(ConnectRemote)
+    // What is being asked about stays as it is, so that "anyway" means the same.
+    story.send(M.ChangedText({ field: TextField.ENDPOINT, value: "other.local" }))
+    expect(story.model.form.endpoint).toBe("https://nas.local")
     story.fail(
       ConnectRemote,
       new ProviderError({ reason: ProviderReason.UNREACHABLE, detail: "No route.", status: null })

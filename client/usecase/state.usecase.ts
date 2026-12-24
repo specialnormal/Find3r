@@ -323,14 +323,15 @@ export const FinderMessage = UiSchema.TaggedEnum({
   ConfirmedRemove: {},
   RemovedRemote: { remoteId: RemoteId },
   FailedRemove: { text: Schema.String },
-  ChangedUpdate: { update: Update },
+  /** `checked` when it answers the button. Other answers may come while that one is awaited. */
+  ChangedUpdate: { update: Update, checked: Schema.Boolean },
   /** `due` is the daily look, which nobody waits for. */
   AskedUpdate: { due: Schema.Boolean },
   ChoseUpdate: { automatic: Schema.Boolean },
-  MissedUpdate: { text: Schema.String },
+  MissedUpdate: { text: Schema.String, checked: Schema.Boolean },
   ChangedCache: { cache: CacheStat, cleared: Schema.Boolean },
   AskedClear: {},
-  MissedCache: { text: Schema.String },
+  MissedCache: { text: Schema.String, cleared: Schema.Boolean },
   ClosedSheet: {},
   ClosedLook: {},
   ClosedInfo: {},

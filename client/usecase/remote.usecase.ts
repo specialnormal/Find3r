@@ -223,6 +223,25 @@ const submit = RemoteFormDef.update(($, message) => {
     : asked.run(Command.match(ConnectRemote.make(draft), { onSuccess, onFailure }))
 })
 
+const changeForm = (form: RemoteForm, message: typeof RemoteFormMessage.Type): RemoteForm => {
+  switch (message._tag) {
+    case "ChoseProvider":
+      return ChooseProvider(form, message.provider)
+    case "ChoseAddressing":
+      return { ...form, addressing: message.addressing }
+    case "ChangedText":
+      return ChangeText(form, message.field, message.value)
+    case "ChangedSecret":
+      return { ...form, [message.field]: message.value }
+    default:
+      return form
+  }
+}
+/** Not while the provider is asked: its answer is about the form as it was, and so is "Save Anyway". */
+const edit = RemoteFormDef.update(($, message) =>
+  $.model.busy ? $.model : $.evolve({ form: (form) => changeForm(form, message), anyway: false })
+)
+
 /** Adding and editing a remote. The secret goes one way: it is typed, sent and forgotten, never shown again. */
 export const RemoteFormLogic = RemoteFormDef.logic({
   init: ($) => {
@@ -240,10 +259,10 @@ export const RemoteFormLogic = RemoteFormDef.logic({
   },
   update: {
     Identified: ($, { id }) => $.evolve({ id }),
-    ChoseProvider: ($, { provider }) => $.evolve({ form: (form) => ChooseProvider(form, provider), anyway: false }),
-    ChoseAddressing: ($, { addressing }) => $.evolve({ form: (form) => ({ ...form, addressing }), anyway: false }),
-    ChangedText: ($, { field, value }) => $.evolve({ form: (form) => ChangeText(form, field, value), anyway: false }),
-    ChangedSecret: ($, { field, value }) => $.evolve({ form: (form) => ({ ...form, [field]: value }), anyway: false }),
+    ChoseProvider: edit,
+    ChoseAddressing: edit,
+    ChangedText: edit,
+    ChangedSecret: edit,
     ToggledAdvanced: ($) => $.evolve({ advanced: (open) => !open }),
     RequestedSave: submit,
     RequestedAnyway: submit,

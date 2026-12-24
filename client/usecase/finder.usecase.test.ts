@@ -1173,6 +1173,33 @@ test("columns", (it) => {
   )
 })
 
+test("Settings", (it) => {
+  it.effect("wait for the button's own answer, whatever else is answered meanwhile", () =>
+    Effect.gen(function* () {
+      const window = yield* makeOpen
+      const known = { enabled: true, automatic: true, state: null, latest: null, checked: null }
+      const next = (message: Parameters<typeof Reduce>[1]) => (model: Parameters<typeof Reduce>[0]) =>
+        Reduce(model, message)
+      const [asked] = next(M.AskedUpdate({ due: false }))(window.model)
+      const [recalled] = next(M.ChangedUpdate({ update: known, checked: false }))(asked)
+      expect(recalled.setting).toMatchObject({ checking: true, update: known })
+      expect(next(M.AskedUpdate({ due: true }))(recalled)[1]).toEqual([])
+      const [missed] = next(M.MissedUpdate({ text: "No.", checked: false }))(recalled)
+      expect(missed.setting.checking).toBe(true)
+      const [done] = next(M.ChangedUpdate({ update: known, checked: true }))(missed)
+      expect(done.setting).toMatchObject({ checking: false, updateProblem: null })
+
+      const [clearing] = next(M.AskedClear())(done)
+      const [counted] = next(M.ChangedCache({ cache: { size: 5 }, cleared: false }))(clearing)
+      const [uncounted] = next(M.MissedCache({ text: "No.", cleared: false }))(counted)
+      expect(uncounted.setting.clearing).toBe(true)
+      expect(next(M.MissedCache({ text: "No.", cleared: true }))(uncounted)[0].setting.clearing).toBe(false)
+      const [cleared] = next(M.ChangedCache({ cache: { size: 0 }, cleared: true }))(uncounted)
+      expect(cleared.setting).toMatchObject({ clearing: false, cleared: true })
+    })
+  )
+})
+
 test("the connection", (it) => {
   it.effect("tries again when it is asked to, and tells which drag copies", () =>
     Effect.gen(function* () {

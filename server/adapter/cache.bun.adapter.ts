@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite"
 import { join, resolve } from "node:path"
 
-import { Effect, Layer, Option, Schema } from "effect"
+import { Effect, Layer, Option, Schema, Semaphore } from "effect"
 
 import { DataPath } from "@/shared/config/app.config"
 
@@ -67,6 +67,8 @@ export const CacheBunFrom = (directory: string) =>
       const file = yield* File
       const path = join(resolve(directory), DataPath.CACHE)
       let held: Database | undefined
+      /** Two at once would each open a file, and one of them would be removed below the other. */
+      const gate = yield* Semaphore.make(1)
       yield* Effect.addFinalizer(() => Effect.sync(() => held?.close()))
 
       const open = Effect.gen(function* () {
@@ -93,14 +95,16 @@ export const CacheBunFrom = (directory: string) =>
       })
 
       /** Without a cache everything still works, so a failure only leaves it out until the next start. */
-      const renew = Effect.sync(() => {
-        held?.close()
-        held = undefined
-      }).pipe(
-        Effect.andThen(Effect.forEach([`${DataPath.CACHE}-journal`, DataPath.CACHE], file.remove, { discard: true })),
-        Effect.andThen(open),
-        Effect.as(true),
-        Effect.catch(() => Effect.as(Effect.logWarning("Find3r runs without a cache."), false))
+      const renew = gate.withPermit(
+        Effect.sync(() => {
+          held?.close()
+          held = undefined
+        }).pipe(
+          Effect.andThen(Effect.forEach([`${DataPath.CACHE}-journal`, DataPath.CACHE], file.remove, { discard: true })),
+          Effect.andThen(open),
+          Effect.as(true),
+          Effect.catch(() => Effect.as(Effect.logWarning("Find3r runs without a cache."), false))
+        )
       )
       const rebuild = (reason: string | FileError) =>
         Effect.andThen(

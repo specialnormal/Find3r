@@ -555,12 +555,15 @@ impl Finder {
         if matches!(form.outcome, Outcome::Waiting(_)) {
             return;
         }
+        if way == Way::Anyway && !form.may_save_anyway(cx) {
+            return;
+        }
         let draft = form.tidy(window, cx);
         let (provider, endpoint) = (draft.provider, draft.endpoint.clone());
         let draft = match draft.check(form.saved.as_ref()) {
             Ok(draft) => draft,
             Err(why) => {
-                form.outcome = Outcome::Refused { why, anyway: false };
+                form.outcome = Outcome::Refused { why, anyway: None };
                 cx.notify();
                 return;
             }
@@ -578,9 +581,12 @@ impl Finder {
             }
             Err(failure) => {
                 if let Some(form) = &mut this.form {
+                    // The fields were closed meanwhile, so this is what the provider was asked about.
+                    let asked =
+                        (failure.tag() == "ProviderError").then(|| Box::new(form.draft(cx)));
                     form.outcome = Outcome::Refused {
                         why: text::connect(&failure, provider, &endpoint),
-                        anyway: failure.tag() == "ProviderError",
+                        anyway: asked,
                     };
                 }
             }

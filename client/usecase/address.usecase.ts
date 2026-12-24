@@ -24,21 +24,22 @@ const addressOf = (provider: Provider, typed: string) => {
 /**
  * Makes what people paste into what is meant: a bare host gets its scheme, a Cloudflare account ID its host, and a
  * bucket behind a Cloudflare address goes to the buckets. Backblaze has the region in its address. An address that is
- * `saved` already keeps its region, or a new name alone would ask for the key again.
+ * `saved` already stays as it is and keeps its region, or a new name alone would ask for the key again.
  */
 export const TidyForm = <A extends Typed>(form: A, saved: string | null = null): A => {
-  let endpoint = addressOf(form.provider, form.endpoint)
+  let endpoint = form.endpoint.trim() === saved ? saved : addressOf(form.provider, form.endpoint)
+  const isSaved = endpoint === saved
   let bucket = form.bucket
   let region = form.region.trim()
   const host = hostOf(endpoint)
-  if (host.endsWith(CloudflareHost)) {
+  if (!isSaved && host.endsWith(CloudflareHost)) {
     const [, start, name] = /^([^/]+\/\/[^/]+)\/([^/?#]+)$/.exec(endpoint) ?? []
     if (start !== undefined && name !== undefined) {
       endpoint = start
       if (!bucket.split(/[\s,]+/).includes(name)) bucket = bucket.trim() === "" ? name : `${bucket.trim()}, ${name}`
     }
   }
-  if (endpoint !== saved && host.startsWith(BackblazeHost.START) && host.endsWith(BackblazeHost.END)) {
+  if (!isSaved && host.startsWith(BackblazeHost.START) && host.endsWith(BackblazeHost.END)) {
     region = host.slice(BackblazeHost.START.length, -BackblazeHost.END.length)
   }
   const own = form.provider === Provider.CUSTOM && host !== "" ? host : ProviderPreset[form.provider].label

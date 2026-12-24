@@ -443,7 +443,7 @@ fn typed(stage: &mut Stage) -> Option<Draft> {
 }
 fn refused(finder: &Finder) -> Option<(&str, bool)> {
     match &finder.form.as_ref()?.outcome {
-        Outcome::Refused { why, anyway } => Some((why, *anyway)),
+        Outcome::Refused { why, anyway } => Some((why, anyway.is_some())),
         Outcome::Editing | Outcome::Waiting(_) => None,
     }
 }
@@ -474,6 +474,10 @@ fn a_remote_is_saved_once_the_provider_agrees_and_a_refusal_costs_nothing(cx: &m
     assert!(!kept.secret.is_empty(), "it need not be pasted again");
 
     assert!(stage.has("anyway"));
+    let endpoint = kept.endpoint;
+    fill(&mut stage, &[("endpoint", "https://other.example")]);
+    assert!(!stage.has("anyway"), "nobody was asked about that");
+    fill(&mut stage, &[("endpoint", &endpoint)]);
     stage.press("anyway");
     stage.until("the new remote", |finder| {
         finder.form.is_none() && finder.remote.iter().any(|remote| remote.name() == "refuse")

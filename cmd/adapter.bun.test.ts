@@ -231,6 +231,21 @@ it.effect("keeps the cache private and across starts, and wipes a remote that go
   }).pipe(Effect.scoped)
 )
 
+it.effect("empties the cache once for each who asks, and goes on with the file that is there", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const place = new Uint8Array(32).fill(1)
+    yield* Effect.gen(function* () {
+      const cache = yield* Cache
+      yield* Effect.all([cache.renew, cache.renew, cache.renew], { concurrency: "unbounded" })
+      yield* cache.write({ place, remote: "one", kind: CacheKind.PREVIEW, used: 1, sealed: Uint8Array.of(1) })
+    }).pipe(Effect.provide(cacheIn(directory)))
+    // Read by another start, so it is in the file and not in one that nobody can open again.
+    const kept = Effect.flatMap(Cache, (cache) => cache.read(place))
+    expect(Option.isSome(yield* Effect.provide(kept, cacheIn(directory)))).toBe(true)
+  }).pipe(Effect.scoped)
+)
+
 it.effect("makes a cache anew that is damaged or has another format, at the start and later", () =>
   Effect.gen(function* () {
     const make = (change: string) => (path: string) => {

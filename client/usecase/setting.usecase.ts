@@ -43,8 +43,8 @@ export type Offer = ValueOf<typeof Offer>
 /** Nobody is asked before there is something to look at: a question comes badly between a person and their first files. */
 export const OfferOf = ({ update }: Setting, hasRemote: boolean): Offer | null => {
   if (!update?.enabled) return null
-  if (update.state === UpdateState.AVAILABLE) return Offer.AVAILABLE
-  return update.automatic === null && hasRemote ? Offer.ASK : null
+  if (update.automatic === null && hasRemote) return Offer.ASK
+  return update.state === UpdateState.AVAILABLE ? Offer.AVAILABLE : null
 }
 
 export const VersionText = (version: string) => SettingText.VERSION.replace("{version}", version)

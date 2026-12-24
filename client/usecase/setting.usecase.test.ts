@@ -15,6 +15,8 @@ it("asks for consent once there is a remote, and never again after an answer", (
   expect(offer(update)).toBe(Offer.ASK)
   expect(offer({ ...update, automatic: false })).toBeNull()
   expect(offer({ ...update, automatic: true })).toBeNull()
+  // One that was found by hand waits until the question is answered.
+  expect([offer(available), offer(available, false)]).toEqual([Offer.ASK, Offer.AVAILABLE])
   expect(offer({ ...available, automatic: true }, false)).toBe(Offer.AVAILABLE)
   expect(offer({ ...update, enabled: false })).toBeNull()
 })

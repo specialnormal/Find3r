@@ -262,6 +262,24 @@ it.effect("renames without a network, but tries what else has changed", () =>
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("tries a key again that another window saved meanwhile", () =>
+  Effect.gen(function* () {
+    const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
+    yield* s3.seed(setting.endpoint, photo, [])
+    yield* saved
+    const [arrived, hold] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    yield* s3.before("listObject", Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(hold)))
+    const connect = yield* Effect.forkChild(remote.connect({ setting: { ...setting, bucket: [photo] } }))
+    yield* Deferred.await(arrived)
+    yield* remote.save({ setting, credential: { ...credential, secretAccessKey: Redacted.make("another") } })
+    // The first question has passed by now, and the second is about the new key.
+    yield* s3.fail({ after: 1, reason: ProviderReason.INVALID_CREDENTIAL })
+    yield* Deferred.succeed(hold, undefined)
+    expect(yield* Effect.flip(Fiber.join(connect))).toMatchObject({ reason: ProviderReason.INVALID_CREDENTIAL })
+    expect((yield* remote.list(undefined))[0]).toMatchObject({ setting: { bucket: [] } })
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("lists buckets by name, because some providers shuffle them", () =>
   Effect.gen(function* () {
     yield* saved

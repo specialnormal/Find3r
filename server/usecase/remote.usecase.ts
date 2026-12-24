@@ -226,11 +226,13 @@ export const RemoteUsecaseLayer = Layer.effect(
       )
     )
 
-    const save = Effect.fn("RemoteUsecase.save")(function* (draft: RemoteDraft) {
+    /** `tried` is the stored credential that the provider accepted. Nothing is saved when it is another one by now. */
+    const store = Effect.fnUntraced(function* (draft: RemoteDraft, tried?: Connection) {
       const setting = yield* checked(draft)
       return yield* gate.withPermit(
         Effect.gen(function* () {
-          if (!draft.credential) yield* reuse(setting)
+          const reused = draft.credential ? undefined : yield* reuse(setting)
+          if (tried && reused && reused.scope !== tried.scope) return Option.none()
           const old = yield* stored(setting.id)
           const moved = Option.exists(
             old,
@@ -242,27 +244,33 @@ export const RemoteUsecaseLayer = Layer.effect(
           const saved = toRemote(yield* remote.save(setting, draft.credential))
           // Another credential may not see what the old one saw.
           if (draft.credential) yield* kept.clear(setting.id, scope)
-          return saved
+          return Option.some(saved)
         })
       )
     })
 
+    const connect: Call<"RemoteConnect"> = Effect.fn("RemoteUsecase.connect")(function* (draft) {
+      const setting = yield* checked(draft)
+      const { addressing, endpoint, id: remoteId, provider, region } = setting
+      const connection: Connection = draft.credential
+        ? { remoteId, provider, endpoint, region, addressing, credential: draft.credential }
+        : yield* reuse(setting)
+      // A new name needs no provider, so it can be given without a network.
+      const old = draft.credential ? Option.none() : yield* stored(remoteId)
+      const known = Option.exists(old, (one) => one._tag === "Ready" && isSameBucket(one.setting, setting))
+      // Outside the gate, because a slow provider must not hold up another remote.
+      if (!known) yield* reach(connection, setting.bucket[0])
+      const saved = yield* store(draft, known ? undefined : connection)
+      // Another window replaced the key meanwhile, so the new one is tried.
+      return Option.isSome(saved) ? saved.value : yield* connect(draft)
+    })
+
     return RemoteUsecase.of({
       list: () => Effect.map(remote.list, (record) => record.map((item) => toRemote(item))),
-      save,
-      connect: Effect.fn("RemoteUsecase.connect")(function* (draft) {
-        const setting = yield* checked(draft)
-        const { addressing, endpoint, id: remoteId, provider, region } = setting
-        const connection: Connection = draft.credential
-          ? { remoteId, provider, endpoint, region, addressing, credential: draft.credential }
-          : yield* reuse(setting)
-        // A new name needs no provider, so it can be given without a network.
-        const old = draft.credential ? Option.none() : yield* stored(remoteId)
-        const known = Option.exists(old, (one) => one._tag === "Ready" && isSameBucket(one.setting, setting))
-        // Outside the gate, because a slow provider must not hold up another remote.
-        if (!known) yield* reach(connection, setting.bucket[0])
-        return yield* save(draft)
-      }),
+      save: Effect.fn("RemoteUsecase.save")((draft) =>
+        Effect.flatMap(store(draft), (saved) => Effect.orDie(Effect.fromOption(saved)))
+      ),
+      connect,
       remove: Effect.fn("RemoteUsecase.remove")(function* ({ remoteId }) {
         yield* gate.withPermit(
           Effect.gen(function* () {

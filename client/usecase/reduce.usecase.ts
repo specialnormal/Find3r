@@ -166,12 +166,17 @@ const failed = (failure: FinderFailure, say: (trouble: ReturnType<typeof told>) 
   failure._tag === "SessionExpired" ? FinderMessage.Expired() : say(told(failure))
 const complain = (failure: FinderFailure) => failed(failure, FinderMessage.Failed)
 
-const missedUpdate = (failure: FinderFailure) => failed(failure, ({ text }) => FinderMessage.MissedUpdate({ text }))
-const missedCache = (failure: FinderFailure) => failed(failure, ({ text }) => FinderMessage.MissedCache({ text }))
-const changedUpdate = (update: Update): FinderMessage => FinderMessage.ChangedUpdate({ update })
+const missedUpdate = (checked: boolean) => (failure: FinderFailure) =>
+  failed(failure, ({ text }) => FinderMessage.MissedUpdate({ text, checked }))
+const missedCache = (cleared: boolean) => (failure: FinderFailure) =>
+  failed(failure, ({ text }) => FinderMessage.MissedCache({ text, cleared }))
+const changedUpdate =
+  (checked: boolean) =>
+  (update: Update): FinderMessage =>
+    FinderMessage.ChangedUpdate({ update, checked })
 /** What is known about newer versions. The server asks nobody for it. */
 export const AskUpdate = (): Order =>
-  Command.match(RecallUpdate.make(), { onSuccess: changedUpdate, onFailure: missedUpdate })
+  Command.match(RecallUpdate.make(), { onSuccess: changedUpdate(false), onFailure: missedUpdate(false) })
 
 const edit = (model: FinderModel, at: number, change: (pane: Pane) => Pane): FinderModel => ({
   ...model,
@@ -703,7 +708,7 @@ const act = (model: FinderModel, action: Action): Next => {
           AskUpdate(),
           Command.match(StatCache.make(), {
             onSuccess: (cache): FinderMessage => FinderMessage.ChangedCache({ cache, cleared: false }),
-            onFailure: missedCache
+            onFailure: missedCache(false)
           })
         ]
       ]
@@ -1495,7 +1500,12 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     case "ChangedUpdate":
       return stay({
         ...model,
-        setting: { ...model.setting, update: message.update, checking: false, updateProblem: null }
+        setting: {
+          ...model.setting,
+          update: message.update,
+          checking: model.setting.checking && !message.checked,
+          updateProblem: null
+        }
       })
     case "AskedUpdate": {
       const { due } = message
@@ -1505,8 +1515,9 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
         due ? model : { ...model, setting: { ...model.setting, checking: true, updateProblem: null } },
         [
           Command.match(CheckUpdate.make({ due }), {
-            onSuccess: changedUpdate,
-            onFailure: (failure) => (due && failure._tag !== "SessionExpired" ? Component.noop : missedUpdate(failure))
+            onSuccess: changedUpdate(!due),
+            onFailure: (failure) =>
+              due && failure._tag !== "SessionExpired" ? Component.noop : missedUpdate(!due)(failure)
           })
         ]
       ]
@@ -1516,13 +1527,15 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
         model,
         [
           Command.match(ChooseUpdate.make({ automatic: message.automatic }), {
-            onSuccess: changedUpdate,
-            onFailure: missedUpdate
+            onSuccess: changedUpdate(false),
+            onFailure: missedUpdate(false)
           })
         ]
       ]
-    case "MissedUpdate":
-      return stay({ ...model, setting: { ...model.setting, checking: false, updateProblem: message.text } })
+    case "MissedUpdate": {
+      const checking = model.setting.checking && !message.checked
+      return stay({ ...model, setting: { ...model.setting, checking, updateProblem: message.text } })
+    }
     case "AskedClear":
       if (model.setting.clearing) return stay(model)
       return [
@@ -1530,16 +1543,19 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
         [
           Command.match(ClearCache.make(), {
             onSuccess: (cache): FinderMessage => FinderMessage.ChangedCache({ cache, cleared: true }),
-            onFailure: missedCache
+            onFailure: missedCache(true)
           })
         ]
       ]
     case "ChangedCache": {
       const { cache, cleared } = message
-      return stay({ ...model, setting: { ...model.setting, cache, cleared, clearing: false, cacheProblem: null } })
+      const clearing = model.setting.clearing && !cleared
+      return stay({ ...model, setting: { ...model.setting, cache, cleared, clearing, cacheProblem: null } })
     }
-    case "MissedCache":
-      return stay({ ...model, setting: { ...model.setting, clearing: false, cacheProblem: message.text } })
+    case "MissedCache": {
+      const clearing = model.setting.clearing && !message.cleared
+      return stay({ ...model, setting: { ...model.setting, clearing, cacheProblem: message.text } })
+    }
     case "ClosedSheet":
       // Interrupting the count drops the plan on the server.
       return [{ ...model, sheet: null }, model.sheet?._tag === "Counting" ? [Command.interrupt(PlanJob)] : []]

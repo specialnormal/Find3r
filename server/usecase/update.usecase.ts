@@ -86,19 +86,25 @@ export const UpdateUsecaseFrom = ({ archive, enabled, version: own = version }: 
         return past < 0 || past >= Duration.toMillis(UpdateLimit.REST)
       })
 
-      const check = Effect.fn("UpdateUsecase.check")(function* (due: boolean) {
-        if (due && !(yield* isDue)) return yield* recall
-        const found = yield* Effect.option(
-          Effect.tapError(ask, ({ detail }) => Effect.logInfo(`github.com could not be asked: ${detail}`))
-        )
-        const asked = yield* Clock.currentTimeMillis
-        yield* SynchronizedRef.updateEffect(known, (old) => {
-          const next = { ...old, asked, found: Option.getOrElse(found, () => old.found) }
+      /** What is noted counts even when it cannot be kept. */
+      const note = (change: (old: UpdateRecord) => UpdateRecord) =>
+        SynchronizedRef.updateEffect(known, (old) => {
+          const next = change(old)
           return update.save(next).pipe(
-            Effect.catch(({ detail }) => Effect.logWarning(`What was found cannot be kept: ${detail}`)),
+            Effect.catch(({ detail }) => Effect.logWarning(`What is known of updates cannot be kept: ${detail}`)),
             Effect.as(next)
           )
         })
+
+      const check = Effect.fn("UpdateUsecase.check")(function* (due: boolean) {
+        if (due && !(yield* isDue)) return yield* recall
+        // First, so that a look that is cut off counts too.
+        const asked = yield* Clock.currentTimeMillis
+        yield* note((old) => ({ ...old, asked }))
+        const found = yield* Effect.option(
+          Effect.tapError(ask, ({ detail }) => Effect.logInfo(`github.com could not be asked: ${detail}`))
+        )
+        if (Option.isSome(found)) yield* note((old) => ({ ...old, found: found.value }))
         const told = yield* recall
         // Whoever pressed the button wants to know that it did not work. Nobody else does.
         return Option.isNone(found) && !due ? { ...told, state: UpdateState.UNKNOWN, latest: null } : told

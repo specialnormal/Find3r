@@ -22,8 +22,8 @@ pub enum Outcome {
     Waiting(#[allow(dead_code)] Task<()>),
     Refused {
         why: String,
-        /// The provider was the problem, so it may still be saved.
-        anyway: bool,
+        /// The provider was the problem, so exactly this may still be saved.
+        anyway: Option<Box<Draft>>,
     },
 }
 /// What the main button does, and what a person may do about a provider that did not agree.
@@ -142,6 +142,14 @@ impl Form {
         }
     }
 
+    /// Whether the provider has refused what the form says now.
+    pub fn may_save_anyway(&self, cx: &App) -> bool {
+        match &self.outcome {
+            Outcome::Refused { anyway, .. } => anyway.as_deref() == Some(&self.draft(cx)),
+            Outcome::Editing | Outcome::Waiting(_) => false,
+        }
+    }
+
     /// Shows what was understood of what was pasted, and gives it.
     pub fn tidy(&mut self, window: &mut Window, cx: &mut Context<Finder>) -> Draft {
         let saved = self.saved.as_ref().map(|saved| saved.endpoint.as_str());
@@ -176,6 +184,9 @@ impl Form {
 
     /// Fills in a provider's defaults, but never over an address the user typed.
     pub fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Finder>) {
+        if matches!(self.outcome, Outcome::Waiting(_)) {
+            return;
+        }
         let preset = &preset::all()[at];
         let endpoint = self.endpoint.read(cx).value();
         self.provider = preset.provider;
@@ -252,7 +263,9 @@ impl Finder {
             .map(|(at, (value, text))| {
                 chip(("addressing", at), text, form.addressing == value).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        if let Some(form) = &mut this.form {
+                        if let Some(form) = &mut this.form
+                            && !matches!(form.outcome, Outcome::Waiting(_))
+                        {
                             form.addressing = value;
                             cx.notify();
                         }
@@ -264,7 +277,7 @@ impl Finder {
             div()
                 .rounded(px(6.))
                 .bg(tone.field)
-                .child(Input::new(state).h(px(28.)).mask_toggle())
+                .child(Input::new(state).h(px(28.)).mask_toggle().disabled(waiting))
         };
         let endpoint = form.endpoint.read(cx).value();
         let plain = place::is_exposed(&endpoint);
@@ -273,20 +286,20 @@ impl Finder {
             note(warning, tone.caution)
         });
         let refused = match &form.outcome {
-            Outcome::Refused { why, anyway } => Some((why.clone(), *anyway)),
+            Outcome::Refused { why, .. } => Some(why.clone()),
             Outcome::Editing | Outcome::Waiting(_) => None,
         };
-        let anyway = refused.as_ref().is_some_and(|(_, anyway)| *anyway);
+        let anyway = form.may_save_anyway(cx);
         let hint = |text: &'static str| (!text.is_empty()).then(|| note(text, tone.dim));
         // Where the address is asked for, and otherwise under Advanced.
         let address = |d: Div| {
-            d.child(field("Endpoint", &form.endpoint, tone))
+            d.child(field("Endpoint", &form.endpoint, !waiting, tone))
                 .map(|d| match plain {
                     Some(plain) => d.child(plain),
                     None => d.children(hint(&preset.hint)),
                 })
         };
-        let region = || field("Region", &form.region, tone);
+        let region = || field("Region", &form.region, !waiting, tone);
         let (asks_address, asks_region) = (preset.asks(Ask::Endpoint), preset.asks(Ask::Region));
         let fold = row()
             .id("advanced")
@@ -325,18 +338,18 @@ impl Finder {
                     .gap(px(12.))
                     .child(labeled("Provider", provider, tone))
                     .children(hint(&preset.help))
-                    .child(field("Name", &form.name, tone))
+                    .child(field("Name", &form.name, !waiting, tone))
                     .when(asks_region && !asks_address, |d| d.child(region()))
                     .map(|d| if asks_address { address(d) } else { d })
                     .when(asks_region && asks_address, |d| d.child(region()))
-                    .child(field("Access key", &form.access, tone))
+                    .child(field("Access key", &form.access, !waiting, tone))
                     .child(labeled("Secret key", hidden(&form.secret), tone))
-                    .child(field("Buckets", &form.bucket, tone))
+                    .child(field("Buckets", &form.bucket, !waiting, tone))
                     .children(hint(&word.bucket_hint))
                     .child(fold)
                     .when(open, |d| {
                         d.when(!asks_address, |d| {
-                            d.child(field("Endpoint", &form.endpoint, tone))
+                            d.child(field("Endpoint", &form.endpoint, !waiting, tone))
                         })
                         .when(!asks_region, |d| d.child(region()))
                         .child(labeled("Addressing", addressing, tone))
@@ -364,7 +377,7 @@ impl Finder {
                     .child(title),
             )
             .child(body)
-            .children(refused.map(|(why, _)| {
+            .children(refused.map(|why| {
                 div()
                     .debug_selector(|| "refused".into())
                     .flex_none()

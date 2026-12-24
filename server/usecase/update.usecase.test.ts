@@ -139,6 +139,22 @@ it.effect("asks once when several windows want to know", () => {
   }).pipe(Effect.provide(layer))
 })
 
+it.effect("counts a look that was cut off", () => {
+  const { layer, link, publish } = world()
+  return Effect.gen(function* () {
+    const usecase = yield* UpdateUsecase
+    publish("0.6.0")
+    yield* usecase.choose({ automatic: true })
+    link.silent.add(ReleaseUrl.LATEST)
+    const look = yield* Effect.forkChild(usecase.check({ due: true }), { startImmediately: true })
+    yield* TestClock.adjust("1 millis")
+    expect(link.asked).toHaveLength(1)
+    yield* Fiber.interrupt(look)
+    yield* usecase.check({ due: true })
+    expect(link.asked).toHaveLength(1)
+  }).pipe(Effect.provide(layer))
+})
+
 it.effect("tells what it found even when that cannot be kept, but never a choice that was not kept", () => {
   const { layer, publish } = world()
   return Effect.gen(function* () {

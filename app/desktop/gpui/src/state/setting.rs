@@ -157,10 +157,10 @@ impl Setting {
     /// Nobody is asked before there is something to look at.
     pub fn offer(&self, has_remote: bool) -> Option<Offer> {
         let update = self.update.as_ref().filter(|update| update.enabled)?;
-        if update.state == Some(UpdateState::Available) {
-            return Some(Offer::Available(available(update)));
+        if update.automatic.is_none() && has_remote {
+            return Some(Offer::Ask);
         }
-        (update.automatic.is_none() && has_remote).then_some(Offer::Ask)
+        (update.state == Some(UpdateState::Available)).then(|| Offer::Available(available(update)))
     }
     /// What is known about newer versions, in a sentence.
     pub fn update_text(&self) -> Option<String> {
