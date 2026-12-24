@@ -24,11 +24,18 @@ export class BucketQuery extends UiRpc.QueryService<BucketQuery>()("find3r/Bucke
   staleTime: "1 minute"
 }) {}
 
+/** What `BucketQuery` answered the last time, also before a restart. Shown while it is on its way. */
+export class BucketCopyQuery extends UiRpc.QueryService<BucketCopyQuery>()("find3r/BucketCopyQuery", {
+  ...target,
+  tag: "BucketRecall",
+  staleTime: "1 minute"
+}) {}
+
 export class SaveRemote extends UiRpc.CommandService<SaveRemote>()("find3r/SaveRemote", {
   ...target,
   tag: "RemoteSave",
   mode: "switch",
-  invalidates: () => [RemoteQuery, BucketQuery]
+  invalidates: () => [RemoteQuery, BucketQuery, BucketCopyQuery]
 }) {}
 
 export class TestRemote extends UiRpc.CommandService<TestRemote>()("find3r/TestRemote", {
@@ -48,6 +55,7 @@ export const RemoteRepositoryLayer = Layer.mergeAll(
   StatusQuery.layer,
   RemoteQuery.layer,
   BucketQuery.layer,
+  BucketCopyQuery.layer,
   SaveRemote.layer,
   TestRemote.layer,
   RemoveRemote.layer

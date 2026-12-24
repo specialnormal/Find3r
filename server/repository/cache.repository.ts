@@ -7,7 +7,14 @@ import { Compress } from "../adapter/compress.adapter"
 import { Vault } from "../adapter/vault.adapter"
 import { CacheKind, CacheLimit, CacheRoom } from "../config/cache.config"
 import type { Connection } from "../entity/connection.entity"
-import { DecodeListing, EncodeListing, type ListingCopy } from "./cache.mapper"
+import {
+  DecodeBucket,
+  DecodeListing,
+  EncodeBucket,
+  EncodeListing,
+  type BucketCopy,
+  type ListingCopy
+} from "./cache.mapper"
 
 /** Whose entries these are. A connection without a scope is only being tried out, and nothing is kept for it. */
 export type CacheOwner = Pick<Connection, "remoteId" | "endpoint" | "scope">
@@ -29,6 +36,8 @@ export interface CacheShelf<A> {
 export interface CacheRepositoryInterface {
   /** Folders by bucket and prefix. */
   readonly listing: CacheShelf<ListingCopy>
+  /** The buckets of a remote. There is one list, so the address is empty. */
+  readonly bucket: CacheShelf<BucketCopy>
   /** Wipes all that was kept for a remote. */
   readonly clear: (remoteId: RemoteId) => Effect.Effect<void>
   /** Wipes what was kept for every other remote. */
@@ -143,6 +152,7 @@ export const CacheRepositoryLayer = Layer.effect(
 
     return CacheRepository.of({
       listing: shelf(CacheKind.LISTING, EncodeListing, DecodeListing),
+      bucket: shelf(CacheKind.BUCKET, EncodeBucket, DecodeBucket),
       clear: (remoteId) =>
         Effect.suspend(() => {
           cancel((_, task) => task.remoteId === remoteId)

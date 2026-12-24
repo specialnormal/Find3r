@@ -415,6 +415,7 @@ const makeHandler = Effect.gen(function* () {
           deleteIfMatch: GuardState.UNSUPPORTED
         })
       ),
+    BucketRecall: ({ remoteId }) => Effect.as(Effect.andThen(note("BucketRecall"), known(remoteId)), null),
     BucketList: ({ remoteId }) =>
       Effect.andThen(
         note("BucketList"),

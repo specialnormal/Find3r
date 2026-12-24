@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 
-import type { ObjectKey } from "@/shared/dto/key.dto"
+import { BucketName, type ObjectKey } from "@/shared/dto/key.dto"
 import { Count } from "@/shared/dto/number.dto"
 
 /** One row of a folder as the provider gave it. */
@@ -11,6 +11,13 @@ export interface ListingCopyRow {
   readonly epoch: number
   readonly etag: string
 }
+
+/** A remote's buckets as they were listed once, in the order in which they are shown. */
+export const BucketCopy = Schema.Struct({
+  bucket: Schema.Array(Schema.Struct({ name: BucketName, epoch: Schema.NullOr(Schema.Finite) }))
+})
+export interface BucketCopy extends Schema.Schema.Type<typeof BucketCopy> {}
+const BucketText = Schema.fromJsonString(BucketCopy)
 
 /** A folder as it was read once, in the order in which the provider gave it. */
 export interface ListingCopy {
@@ -48,6 +55,14 @@ const PartText = Schema.fromJsonString(Part)
 const slice = 2_048
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
+
+export const EncodeBucket = (copy: BucketCopy) =>
+  Effect.map(Schema.encodeEffect(BucketText)(copy), (text) => encoder.encode(text))
+export const DecodeBucket = (byte: Uint8Array) =>
+  Effect.flatMap(
+    Effect.try(() => decoder.decode(byte)),
+    Schema.decodeEffect(BucketText)
+  )
 
 /** One line for the head and one for each part of the rows. JSON has no line break of its own. */
 export const EncodeListing = Effect.fnUntraced(function* ({ row, ...head }: ListingCopy) {

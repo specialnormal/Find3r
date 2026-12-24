@@ -120,6 +120,24 @@ it.effect("keeps no copy for a remote that is gone or has another credential", (
   })
 )
 
+it.effect("remembers the buckets it listed, for as long as the credential and the address stay", () =>
+  Effect.gen(function* () {
+    const remote = yield* RemoteUsecase
+    yield* Effect.flatMap(S3Memory, (s3) => s3.seed(setting.endpoint, photo, []))
+    yield* remote.save({ setting, credential })
+    expect(yield* remote.recall({ remoteId: id })).toBeNull()
+    const list = yield* remote.bucket({ remoteId: id })
+    expect(list.bucket).toMatchObject([{ name: photo }])
+    expect(yield* remote.recall({ remoteId: id })).toEqual(list)
+    yield* remote.save({ setting: { ...setting, bucket: [photo] } })
+    expect(yield* remote.recall({ remoteId: id })).toBeNull()
+    yield* remote.save({ setting })
+    expect(yield* remote.recall({ remoteId: id })).toEqual(list)
+    yield* remote.save({ setting, credential })
+    expect(yield* remote.recall({ remoteId: id })).toBeNull()
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("warns about plain HTTP only off this machine", () =>
   Effect.gen(function* () {
     const remote = yield* RemoteUsecase

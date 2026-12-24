@@ -27,6 +27,7 @@ export const FinderControllerLayer = FinderRpc.toLayer(
       RemoteTest: (payload) => remote.test(payload),
       RemoteRemove: (payload) => remote.remove(payload),
       RemoteProbe: (payload) => remote.probe(payload),
+      BucketRecall: (payload) => remote.recall(payload),
       BucketList: (payload) => remote.bucket(payload),
       ListingOpen: (payload) => listing.open(payload),
       ListingWatch: (payload) => listing.watch(payload),

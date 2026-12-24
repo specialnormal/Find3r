@@ -42,7 +42,7 @@ const RemoteGroup = Html.component(BucketListLogic, {
   },
   view: (h, { menu, open, over }) => {
     const { carry, place, remote } = h.props
-    const { bucket } = h.queries
+    const { bucket, copy } = h.queries
     const broken = remote.state === RemoteState.BROKEN
     const name = broken ? "Unreadable remote" : remote.setting.name
     const items = [
@@ -98,7 +98,9 @@ const RemoteGroup = Html.component(BucketListLogic, {
 
     if (!open) return h.li.children(header)
     if (broken) return h.li.children(header, h.p.class("side-note").children(remote.detail))
-    const list = AsyncResult.isSuccess(bucket) ? bucket.value.bucket : undefined
+    const seen = AsyncResult.isSuccess(copy) ? copy.value?.bucket : undefined
+    // Without an answer from the provider, what it said the last time is better than nothing.
+    const list = AsyncResult.isSuccess(bucket) ? bucket.value.bucket : seen
     const failure = AsyncResult.isFailure(bucket) ? AsyncResult.error(bucket) : undefined
     return h.li.children(
       header,

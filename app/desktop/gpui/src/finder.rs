@@ -518,23 +518,37 @@ impl Finder {
     }
 
     pub fn load_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.catalog.entry(id.into()).or_insert(Catalog::Loading);
+        if !self.catalog.contains_key(id) {
+            self.catalog.insert(id.into(), Catalog::Loading);
+            let own = id.to_owned();
+            self.ask(self.client.bucket_recall(id), cx, move |this, reply, cx| {
+                // Only until the provider's own answer is here. Whatever goes wrong, that one says it.
+                if let Ok(Some(copy)) = reply
+                    && matches!(this.catalog.get(&own), Some(Catalog::Loading))
+                {
+                    this.list_bucket(&own, Catalog::Ready(copy.bucket), cx);
+                }
+            });
+        }
         let id = id.to_owned();
         self.ask(self.client.bucket_list(&id), cx, move |this, reply, cx| {
             let catalog = match reply {
                 Ok(catalog) => Catalog::Ready(catalog.bucket),
+                // What was seen last is better than nothing.
+                Err(failure) if matches!(this.catalog.get(&id), Some(Catalog::Ready(_))) => {
+                    return this.report(&failure);
+                }
                 Err(failure) => Catalog::Failed(text::failure(&failure)),
             };
-            this.catalog.insert(id.clone(), catalog);
-            let place = Place::remote(&id);
-            if this
-                .pane
-                .iter()
-                .any(|pane| pane.place.as_ref() == Some(&place))
-            {
-                this.show_bucket(cx);
-            }
+            this.list_bucket(&id, catalog, cx);
         });
+    }
+    fn list_bucket(&mut self, id: &str, catalog: Catalog, cx: &mut Context<Self>) {
+        self.catalog.insert(id.into(), catalog);
+        let place = Place::remote(id);
+        if (self.pane.iter()).any(|pane| pane.place.as_ref() == Some(&place)) {
+            self.show_bucket(cx);
+        }
     }
 
     pub fn expand(&mut self, id: &str, cx: &mut Context<Self>) {
