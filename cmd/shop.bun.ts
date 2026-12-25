@@ -68,7 +68,8 @@ export const MakeShop = async (
       status,
       headers: { "content-type": "application/xml" }
     })
-  const refuse = (status: number, code: string) => xml(`<Error><Code>${code}</Code><Message>${code}</Message></Error>`, status)
+  const refuse = (status: number, code: string) =>
+    xml(`<Error><Code>${code}</Code><Message>${code}</Message></Error>`, status)
   const metadataOf = (request: Request) =>
     Object.fromEntries(
       Array.from(request.headers).flatMap(([name, value]) => (name.startsWith("x-amz-meta-") ? [[name, value]] : []))
@@ -166,7 +167,9 @@ export const MakeShop = async (
     }
     own.set(key, one)
     return copying
-      ? xml(`<CopyObjectResult><LastModified>${new Date(one.modified).toISOString()}</LastModified><ETag>${escape(one.etag)}</ETag></CopyObjectResult>`)
+      ? xml(
+          `<CopyObjectResult><LastModified>${new Date(one.modified).toISOString()}</LastModified><ETag>${escape(one.etag)}</ETag></CopyObjectResult>`
+        )
       : new Response(null, { headers: { etag: one.etag } })
   }
   const part = (request: Request, id: string, number: number, body: Uint8Array<ArrayBuffer>) => {
@@ -179,7 +182,9 @@ export const MakeShop = async (
     const etag = `"${md5(byte)}"`
     one.part.set(number, { byte, etag })
     return source
-      ? xml(`<CopyPartResult><LastModified>${new Date(START).toISOString()}</LastModified><ETag>${escape(etag)}</ETag></CopyPartResult>`)
+      ? xml(
+          `<CopyPartResult><LastModified>${new Date(START).toISOString()}</LastModified><ETag>${escape(etag)}</ETag></CopyPartResult>`
+        )
       : new Response(null, { headers: { etag } })
   }
   const complete = (request: Request, id: string, body: string) => {
@@ -238,7 +243,15 @@ export const MakeShop = async (
     }
   }
 
-  const asked = ["if-match", "if-none-match", "range", "x-amz-copy-source", "x-amz-copy-source-if-match", "x-amz-copy-source-range", "x-amz-metadata-directive"]
+  const asked = [
+    "if-match",
+    "if-none-match",
+    "range",
+    "x-amz-copy-source",
+    "x-amz-copy-source-if-match",
+    "x-amz-copy-source-range",
+    "x-amz-metadata-directive"
+  ]
   const listen = async (ask: IncomingMessage, reply: ServerResponse) => {
     const url = new URL(ask.url ?? "/", "http://shop")
     const body = new Uint8Array(Buffer.concat(await Array.fromAsync(ask)))
@@ -279,7 +292,10 @@ export const MakeShop = async (
     put,
     /** Every object of a bucket as text, in order. */
     content: (name: string) =>
-      Array.from(bucket.get(name) ?? [], ([key, one]) => `${key}=${one.byte.length > 64 ? md5(one.byte) : new TextDecoder().decode(one.byte)}`).sort(),
+      Array.from(
+        bucket.get(name) ?? [],
+        ([key, one]) => `${key}=${one.byte.length > 64 ? md5(one.byte) : new TextDecoder().decode(one.byte)}`
+      ).sort(),
     line,
     /** Until everything late is done. */
     rest: async () => void (await Promise.all(late)),

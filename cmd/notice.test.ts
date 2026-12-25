@@ -4,7 +4,7 @@ import { expect, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { Digest } from "effect/crypto"
 
-import { BunProblem, CrateOf, FolderOf, IsOwnText, LicenseIn, LicenseProblem, NoticeOf, TextOf } from "./notice"
+import { BunProblem, CrateOf, FolderOf, HeadOf, IsOwnText, LicenseIn, LicenseProblem, NoticeOf, TextOf } from "./notice"
 
 const crateText = (name: string) => readFileSync(`deploy/notice/crate/${name}`, "utf8")
 const mit = crateText("lyon.txt")
@@ -182,6 +182,26 @@ it("knows Find3r's own crate by its folder on Windows too", () => {
     ])
   }
 })
+
+it("names a patched crate, because others wrote it", () => {
+  const list = "xattr v0.2.3 (/w/app/desktop/gpui/patch/xattr)|MIT/Apache-2.0\nxattr v0.2.4 (D:\\a\\patch\\xattr)|MIT\n"
+  expect(CrateOf(list)).toEqual([
+    { name: "xattr", version: "0.2.3", license: "MIT/Apache-2.0" },
+    { name: "xattr", version: "0.2.4", license: "MIT" }
+  ])
+})
+
+it("takes a licence from the first comment of a source file, or the whole of a text", () => {
+  expect(HeadOf("/*\r\n** The author\r\n**\r\n** disclaims\r\n*/\r\n#define A /* b */")).toBe("The author\n\ndisclaims")
+  expect(HeadOf("MIT License\n\nCopyright\n")).toBe("MIT License\n\nCopyright")
+})
+
+test("holds a complete text for the crates that only Linux links", () =>
+  Effect.gen(function* () {
+    for (const name of ["endi.txt", "wayland.txt", "xim.txt", "zvariant.txt"]) {
+      expect(yield* problem("MIT", crateText(name)), name).toBeUndefined()
+    }
+  }))
 
 it("finds the package folder of a bundled file on Windows", () => {
   const input = ["app\\api\\main.ts", "node_modules\\effect\\dist\\a.js", "..\\node_modules\\@b\\c\\index.js"]

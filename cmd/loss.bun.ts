@@ -33,7 +33,19 @@ const goal = {
   move: [["to/a/1.txt=first", "to/a/2.txt=second", "to/a/=", "to/b.txt=third"], ["own.txt=theirs"]],
   across: [[], ["own.txt=theirs", "to/a/1.txt=first", "to/a/2.txt=second", "to/a/=", "to/b.txt=third"]],
   rename: [["b.txt=third", "to/1.txt=first", "to/2.txt=second", "to/="], ["own.txt=theirs"]],
-  copy: [["a/1.txt=first", "a/2.txt=second", "a/=", "b.txt=third", "to/a/1.txt=first", "to/a/2.txt=second", "to/a/=", "to/b.txt=third"], ["own.txt=theirs"]]
+  copy: [
+    [
+      "a/1.txt=first",
+      "a/2.txt=second",
+      "a/=",
+      "b.txt=third",
+      "to/a/1.txt=first",
+      "to/a/2.txt=second",
+      "to/a/=",
+      "to/b.txt=third"
+    ],
+    ["own.txt=theirs"]
+  ]
 } as const
 
 /** Every text that is nowhere any more. */
@@ -50,7 +62,12 @@ export interface Loss {
 }
 
 /** Plays a job whose request number `after`, counted from its start, goes wrong, and carries it on until it ends. */
-export const PlayLoss = async (command: ReadonlyArray<string>, way: LossWay, fault: LossFault | undefined, after: number): Promise<Loss> => {
+export const PlayLoss = async (
+  command: ReadonlyArray<string>,
+  way: LossWay,
+  fault: LossFault | undefined,
+  after: number
+): Promise<Loss> => {
   const job = { on: false, count: 0, struck: false }
   let kill = async () => {}
   let out: Loss = { count: 0, problem: "It did not end.", state: "" }
@@ -70,7 +87,7 @@ export const PlayLoss = async (command: ReadonlyArray<string>, way: LossWay, fau
       await ask("RemoteSave", { setting: SettingOf(NAS, shop.endpoint), credential: Credential })
       await ask("RemoteSave", { setting: SettingOf(TWO, other.endpoint), credential: Credential })
       const plan = await ask("JobPlan", { jobId, request: request[way] })
-      const count = (plan.stream.at(-1) as any)?.plan?.count
+      const count = plan.stream.at(-1)?.plan?.count
       let restarted: Promise<unknown> | undefined
       kill = async () => {
         restarted = stage.again(command, true)
@@ -90,7 +107,7 @@ export const PlayLoss = async (command: ReadonlyArray<string>, way: LossWay, fau
           return
         }
         const last = (await ask("JobList")).exit.value?.[0]
-        state = last?.state ?? (stream.at(-1) as any)?.state ?? "none"
+        state = last?.state ?? stream.at(-1)?.state ?? "none"
         detail = JSON.stringify((await ask("JobReport", { jobId, offset: 0 })).exit.value?.item ?? [])
         if (state === "succeeded" || state === "waiting") break
         // A plan that was never started is not in the list.
@@ -109,8 +126,17 @@ export const PlayLoss = async (command: ReadonlyArray<string>, way: LossWay, fau
       }
       const wanted = JSON.stringify(goal[way])
       const found = JSON.stringify([shop.content("photo"), other.content("photo")])
-      const problem = state !== "succeeded" ? `It ended ${state}: ${detail}` : found !== wanted ? `Found ${found}, wanted ${wanted}` : undefined
-      out = { count: job.count, problem: problem ?? (fault !== undefined && !job.struck ? "Nothing went wrong." : undefined), state }
+      const problem =
+        state !== "succeeded"
+          ? `It ended ${state}: ${detail}`
+          : found !== wanted
+            ? `Found ${found}, wanted ${wanted}`
+            : undefined
+      out = {
+        count: job.count,
+        problem: problem ?? (fault !== undefined && !job.struck ? "Nothing went wrong." : undefined),
+        state
+      }
     },
     { seed, fault: strike, otherFault: strike }
   )

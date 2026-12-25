@@ -12,13 +12,21 @@ const Library = Schema.Struct({
   sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
   /** The folder that its archive makes. */
   folder: Schema.String,
-  license: Schema.String
+  /** The file with its licence, and words that must stand there. */
+  license: Schema.String,
+  phrase: Schema.String
 })
 export type Library = typeof Library.Type
 export const NativeLock = Schema.Struct({ library: Schema.Array(Library) })
 export type NativeLock = typeof NativeLock.Type
 
 export class NativeError extends Data.TaggedError("NativeError")<{ readonly message: string }> {}
+
+/** What `deploy/curl.ps1` leaves for Windows, which has no curl to link. vcpkg keeps the texts beside the libraries. */
+export const WindowsLibrary = [
+  { name: "curl", license: "windows/share/curl/copyright", phrase: "COPYRIGHT AND PERMISSION NOTICE" },
+  { name: "zlib", license: "windows/share/zlib/copyright", phrase: "Jean-loup Gailly" }
+] as const
 
 /** Why these bytes are not the ones that were reviewed. */
 export const SumProblem = ({ name, sha256 }: Library, sum: string) =>

@@ -1,12 +1,7 @@
 import { DateTime, Effect } from "effect"
 
-import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
-import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
-import { ItemOutcome, JobKind, JobPhase, JobState, JournalStep } from "@/shared/config/job.config"
-import { JobId, JobRequest } from "@/shared/dto/job.dto"
-import { BucketName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
-import { RemoteId } from "@/shared/dto/remote.dto"
 import { JournalEntry, Place, ToLine, type JournalLine } from "@/server/entity/job.entity"
+import { GroupIndex } from "@/server/usecase/group.usecase"
 import {
   ActionOf,
   ApplyEntry,
@@ -17,7 +12,6 @@ import {
   ReservedBy,
   type JobFold
 } from "@/server/usecase/journal.usecase"
-import { GroupIndex } from "@/server/usecase/group.usecase"
 import {
   AlternateName,
   CompressionOf,
@@ -29,6 +23,12 @@ import {
   SafeName
 } from "@/server/usecase/media.usecase"
 import { NaturalKey } from "@/server/usecase/order.usecase"
+import { ItemOutcome, JobKind, JobPhase, JobState, JournalStep } from "@/shared/config/job.config"
+import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
+import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
+import { JobId, JobRequest } from "@/shared/dto/job.dto"
+import { BucketName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { RemoteId } from "@/shared/dto/remote.dto"
 
 /**
  * Questions and their answers, for the service of Edge: what the helper of the main line makes of them is what the
@@ -57,7 +57,11 @@ const remoteId = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
 const bucket = BucketName.make("photo")
 const entry = JournalEntry.cases
 // The last two are one object for a server that knows only one spelling.
-const ref = (dice: Dice) => ({ remoteId, bucket, key: ObjectKey.make(dice.pick(["to/0", "to/1", "e%CC%81", "%C3%A9"])) })
+const ref = (dice: Dice) => ({
+  remoteId,
+  bucket,
+  key: ObjectKey.make(dice.pick(["to/0", "to/1", "e%CC%81", "%C3%A9"]))
+})
 
 const itemOf = (dice: Dice, item: number, size: number) =>
   entry.Item.make({
@@ -211,7 +215,28 @@ export const JournalCase = () => {
   )
 }
 
-const word = ["a", "B", "é", "ก", "เก", "ฤ", "10", "2", "007", " ", "-", ".", "ß", "😀", "ส", "z", "\u0301", "\t", "(", "x:y"] as const
+const word = [
+  "a",
+  "B",
+  "é",
+  "ก",
+  "เก",
+  "ฤ",
+  "10",
+  "2",
+  "007",
+  " ",
+  "-",
+  ".",
+  "ß",
+  "😀",
+  "ส",
+  "z",
+  "\u0301",
+  "\t",
+  "(",
+  "x:y"
+] as const
 const tail = ["", ".pdf", ".JPG", ".tar.gz", ".x", ".toolongext9", ".mp4", ".json", ".é", ".7z", ".Ts", "."] as const
 const nameOf = (dice: Dice) => `${many(dice.roll(5), () => dice.pick(word)).join("")}${dice.pick(tail)}`
 
@@ -221,7 +246,14 @@ export const MediaCase = () => {
   return line(
     many(300, () => {
       const name = nameOf(dice)
-      const stored = dice.pick([undefined, "", "text/csv; charset=utf-8", "IMAGE/PNG", "application/octet-stream", "x/y"])
+      const stored = dice.pick([
+        undefined,
+        "",
+        "text/csv; charset=utf-8",
+        "IMAGE/PNG",
+        "application/octet-stream",
+        "x/y"
+      ])
       const encoding = dice.pick([undefined, "", "gzip", "GZIP, aws-chunked", "identity", "br,gzip", "x"])
       const want = [
         ContentTypeOf(name),

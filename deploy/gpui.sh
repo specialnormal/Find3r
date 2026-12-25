@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds .build/gpui/Find3r.app: the Rust window, the compiled helper, the icon and an ad hoc signature.
 #   HELPER=cmd/helper.bun.ts bash deploy/gpui.sh   # sample data instead of the real helper
+#   SERVICE=<program> bash deploy/gpui.sh          # a service that is built already, as deploy/edge-mac.sh does
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/share/bun-1.5/bin:$HOME/.cargo/bin:$PATH"
@@ -20,10 +21,17 @@ mkdir -p "$next/MacOS" "$next/Resources" .build/gpui
 cargo build --release --locked --quiet --manifest-path app/desktop/gpui/Cargo.toml --bin find3r-gpui &
 window=$!
 # Neither the working directory's .env nor its bunfig.toml may reach an installed app.
-bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
-  "$helper" --outfile "$next/Resources/find3r-service" >"$work/helper.log" 2>&1 &
+build_service() {
+  if [[ -n ${SERVICE:-} ]]; then
+    cp "$SERVICE" "$next/Resources/find3r-service"
+  else
+    bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+      "$helper" --outfile "$next/Resources/find3r-service"
+  fi
+}
+build_service >"$work/helper.log" 2>&1 &
 service=$!
-bun --no-env-file cmd/notice.bun.ts mac "$next/Resources/THIRD-PARTY-NOTICES.txt" >"$work/notice.log" 2>&1 &
+bun --no-env-file cmd/notice.bun.ts "$([[ -n ${SERVICE:-} ]] && echo edge-mac || echo mac)" "$next/Resources/THIRD-PARTY-NOTICES.txt" >"$work/notice.log" 2>&1 &
 notice=$!
 set_icon() {
   local icon="$work/Find3r.iconset" size

@@ -18,12 +18,23 @@ const jobId = (serial: number) => `00000000-0000-4000-8000-00000000000${serial}`
 const at = (prefix: string, remoteId = NAS) => ({ remoteId, bucket: "photo", prefix })
 const pick = (...key: string[]) => ({ remoteId: NAS, bucket: "photo", selection: { _tag: "Pick", key } })
 const byName = { field: "name", order: "ascending", filter: "", group: "none" }
-const look = { view: "gallery", field: "size", order: "descending", group: "kind", iconSize: "large", itemInfo: false, detail: true }
+const look = {
+  view: "gallery",
+  field: "size",
+  order: "descending",
+  group: "kind",
+  iconSize: "large",
+  itemInfo: false,
+  detail: true
+}
 const open = { target: { _tag: "Folder", location: at("") }, arrangement: byName }
 
 /** Leaves something of every kind on the disk. */
 const leave = async ({ ask, other, shop }: Stage) => {
-  await ask("RemoteSave", { setting: SettingOf(NAS, shop.endpoint, { name: "ที่บ้าน" }), credential: { ...Credential, sessionToken: "token/é".slice(0, 6) } })
+  await ask("RemoteSave", {
+    setting: SettingOf(NAS, shop.endpoint, { name: "ที่บ้าน" }),
+    credential: { ...Credential, sessionToken: "token/é".slice(0, 6) }
+  })
   await ask("RemoteSave", { setting: SettingOf(TWO, other.endpoint, { bucket: ["photo"] }), credential: Credential })
   await ask("DeskSave", { place: { _tag: "Folder", location: at("a/") }, look })
   await ask("BucketList", { remoteId: NAS })
@@ -34,7 +45,7 @@ const leave = async ({ ask, other, shop }: Stage) => {
   await ask("PreviewFetch", { ...ref, bound: "look", version: value.version })
   const run = async (serial: number, request: unknown, conflict: string) => {
     const { stream } = await ask("JobPlan", { jobId: jobId(serial), request })
-    const count = (stream.at(-1) as any).plan.count
+    const count = stream.at(-1).plan.count
     await ask("JobStart", { jobId: jobId(serial), count, conflict })
     await ask("JobWatch", { jobId: jobId(serial) }, ({ state }) => state === "waiting")
   }
@@ -51,7 +62,14 @@ const find = async ({ ask, note, other, shop, tell }: Stage) => {
   const asked = shop.line.length
   const { exit } = await ask("ListingOpen", open)
   note("listing", { ...exit.value, revision: 0 })
-  const { value } = (await ask("ListingWindow", { listingId: exit.value.listingId, revision: exit.value.revision, offset: 0, limit: 500 })).exit
+  const { value } = (
+    await ask("ListingWindow", {
+      listingId: exit.value.listingId,
+      revision: exit.value.revision,
+      offset: 0,
+      limit: 500
+    })
+  ).exit
   note("row", value.row)
   // It came from the disk alone.
   note("asked", shop.line.length - asked)
@@ -66,8 +84,11 @@ const find = async ({ ask, note, other, shop, tell }: Stage) => {
   await tell("JobResume", { jobId: jobId(1) })
   await tell("JobResume", { jobId: jobId(2) })
   const { stream } = await ask("JobWatch", { jobId: jobId(2) }, ({ state }) => state === "waiting")
-  const { conflict }: any = stream.at(-1)
-  await ask("JobResolve", { jobId: jobId(2), resolution: { questionId: conflict.questionId, choice: "keep-both", everyItem: false } })
+  const { conflict } = stream.at(-1)
+  await ask("JobResolve", {
+    jobId: jobId(2),
+    resolution: { questionId: conflict.questionId, choice: "keep-both", everyItem: false }
+  })
   await ask("JobWatch", { jobId: jobId(2) })
   note("content", [shop.content("photo"), other.content("photo")])
   for (const serial of [1, 2]) await tell("JobDismiss", { jobId: jobId(serial) })
@@ -84,7 +105,8 @@ const pass = (first: ReadonlyArray<string>, second: ReadonlyArray<string>) =>
     },
     {
       seed: (shop, other) => {
-        for (const key of ["a/", "a/1.txt", "a.txt", "b.txt", "to/a.txt", "ภาพ/1.jpg"]) shop.put("photo", key, key.endsWith("/") ? "" : `of ${key}`)
+        for (const key of ["a/", "a/1.txt", "a.txt", "b.txt", "to/a.txt", "ภาพ/1.jpg"])
+          shop.put("photo", key, key.endsWith("/") ? "" : `of ${key}`)
         other.put("photo", "b.txt", "theirs")
       }
     }
@@ -93,7 +115,12 @@ const pass = (first: ReadonlyArray<string>, second: ReadonlyArray<string>) =>
 it.skipIf(!service)(
   "Edge and the main line read each other's data directory, down to a job in the middle",
   async () => {
-    const [wanted, ...all] = await Promise.all([pass(HELPER, HELPER), pass(HELPER, edge), pass(edge, HELPER), pass(edge, edge)])
+    const [wanted, ...all] = await Promise.all([
+      pass(HELPER, HELPER),
+      pass(HELPER, edge),
+      pass(edge, HELPER),
+      pass(edge, edge)
+    ])
     for (const one of all) expect(one.note).toEqual(wanted.note)
   },
   60_000
@@ -115,7 +142,11 @@ const code = async (command: ReadonlyArray<string>, directory: string, own: Read
 it.skipIf(!service)(
   "a start that cannot work ends with the code that tells the window why, whoever made the directory",
   async () => {
-    for (const [first, second] of [[HELPER, edge], [edge, HELPER], [edge, edge]] as const) {
+    for (const [first, second] of [
+      [HELPER, edge],
+      [edge, HELPER],
+      [edge, edge]
+    ] as const) {
       await using folder = await directoryOf()
       const holder = StartService(first, folder.path)
       await holder.ask("RemoteList")
@@ -138,7 +169,11 @@ it.skipIf(!service)(
   async () => {
     await using folder = await directoryOf()
     const start = async () => {
-      const one = StartService(edge, folder.path, { FIND3R_DATA_DIR: "", FIND3R_MASTER_KEY: "", ...(IsWindows ? { USERPROFILE: folder.path } : {}) })
+      const one = StartService(edge, folder.path, {
+        FIND3R_DATA_DIR: "",
+        FIND3R_MASTER_KEY: "",
+        ...(IsWindows ? { USERPROFILE: folder.path } : {})
+      })
       const { exit } = await one.ask("AppStatus")
       expect(exit.value).toMatchObject({ host: "desktop", keySource: "data-file", warning: [] })
       expect(await one.close()).toBe(0)

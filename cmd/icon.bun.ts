@@ -4,7 +4,7 @@ import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Console, Effect, FileSystem } from "effect"
 import { ChildProcess } from "effect/process"
 
-import { CutOf, IconError, IconPath, IconSize, IcoOf, PngOf, ReadPng, RecordOf, WebIcon } from "./icon"
+import { CutOf, EdgeIconPath, IconError, IconPath, IconSize, IcoOf, PngOf, ReadPng, RecordOf, WebIcon } from "./icon"
 
 /**
  * Cuts the body out of `deploy/icon.png` and draws it as `deploy/icon.ico`, for the Windows app, and as the files of
@@ -25,11 +25,14 @@ const sips = (...argument: ReadonlyArray<string>) =>
 const program = Effect.gen(function* () {
   const system = yield* FileSystem.FileSystem
   const work = yield* system.makeTempDirectoryScoped()
-  const source = yield* system.readFile(join(root, IconPath.SOURCE))
-  const body = yield* CutOf(yield* ReadPng(source))
-  const whole = join(work, "body.png")
-  yield* system.writeFile(whole, PngOf(body))
-  const draw = Effect.fnUntraced(function* (size: number) {
+  const cut = Effect.fnUntraced(function* (path: string) {
+    const source = yield* system.readFile(join(root, path))
+    yield* record(path, source)
+    const whole = join(work, path.replaceAll("/", "-"))
+    yield* system.writeFile(whole, PngOf(yield* CutOf(yield* ReadPng(source))))
+    return whole
+  })
+  const draw = Effect.fnUntraced(function* (whole: string, size: number) {
     const file = join(work, `${size}.png`)
     yield* sips("-z", `${size}`, `${size}`, whole, "--out", file)
     return { size, png: yield* system.readFile(file) }
@@ -43,11 +46,12 @@ const program = Effect.gen(function* () {
     yield* record(path, body)
     yield* Console.log(`${path} ${body.length} bytes`)
   })
-  yield* write(IconPath.WINDOWS, IcoOf(yield* Effect.forEach(IconSize, draw)))
-  yield* Effect.forEach(WebIcon, ({ path, size }) => Effect.flatMap(draw(size), ({ png }) => write(path, png)), {
-    discard: true
-  })
-  yield* record(IconPath.SOURCE, source)
+  const own = yield* cut(IconPath.SOURCE)
+  yield* write(IconPath.WINDOWS, IcoOf(yield* Effect.forEach(IconSize, (size) => draw(own, size))))
+  for (const { path, size } of WebIcon) yield* write(path, (yield* draw(own, size)).png)
+  const edge = yield* cut(EdgeIconPath.SOURCE)
+  yield* write(EdgeIconPath.WINDOWS, IcoOf(yield* Effect.forEach(IconSize, (size) => draw(edge, size))))
+  yield* write(EdgeIconPath.LINUX, (yield* draw(edge, 512)).png)
 }).pipe(Effect.scoped)
 
 BunRuntime.runMain(Effect.provide(program, BunServices.layer))

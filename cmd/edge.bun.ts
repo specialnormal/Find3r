@@ -1,0 +1,117 @@
+import { join, resolve } from "node:path"
+
+import { BunRuntime, BunServices } from "@effect/platform-bun"
+import { Console, Effect, FileSystem, Stream } from "effect"
+import { Argument, Command } from "effect/cli"
+import { ChildProcess } from "effect/process"
+
+import {
+  EdgeAnswerProblem,
+  EdgeArchive,
+  EdgeError,
+  EdgeFile,
+  EdgeFileProblem,
+  EdgeHost,
+  EdgeNoticeProblem,
+  ServiceProblem
+} from "./edge"
+import { ReadVersion, RunIn, RunInherit } from "./git.bun"
+import { Environment } from "./stage.bun"
+
+/**
+ * The part of a Find3r Edge package that is the same on every system.
+ *
+ *   service           builds the service and its C libraries into .build/edge/
+ *   name <host>       says what the archive of FIND3R_EDGE_VERSION is called
+ *   check <host> <folder>   judges what a person unpacked there: its files, its notices, and that the service, which has
+ *                     no JavaScript runtime in it, answers and works as the helper of the main line does
+ */
+
+const root = resolve(import.meta.dirname, "..")
+const Place = {
+  SERVICE: join(root, "edge/service"),
+  BUILT: join(root, ".build/edge", process.platform === "win32" ? "find3r-service.exe" : "find3r-service"),
+  QUESTION: join(root, "app/desktop/frame/app-status.in.ndjson")
+} as const
+/** Each compares the unpacked service with the helper from source, over the same strict S3 server. */
+const Live = ["cmd/twin.bun.test.ts", "cmd/disk.bun.test.ts", "cmd/loss.bun.test.ts", "cmd/crowd.bun.test.ts"] as const
+const Vitest = ["x", "--bun", "vitest", "run", "--config", "vitest.live.config.ts"] as const
+
+const service = Effect.gen(function* () {
+  const file = yield* FileSystem.FileSystem
+  yield* file.makeDirectory(join(root, ".build/edge"), { recursive: true })
+  yield* RunInherit("bun", "--no-env-file", join(root, "cmd/native.bun.ts"))
+  yield* RunInherit("bash", join(root, "deploy/native.sh"))
+  yield* RunIn(Place.SERVICE, "blood", "build", "-o", Place.BUILT, "--release")
+  const { size } = yield* file.stat(Place.BUILT)
+  yield* Console.log(`${Place.BUILT} ${(Number(size) / 1_000_000).toFixed(1)} MB`)
+})
+
+const name = Effect.fnUntraced(function* (host: EdgeHost) {
+  const version = process.env["FIND3R_EDGE_VERSION"] ?? `${yield* ReadVersion(root)}-edge.dev`
+  yield* Console.log(EdgeArchive[host](version))
+})
+
+const ask = Effect.fnUntraced(
+  function* (program: string, data: string) {
+    const file = yield* FileSystem.FileSystem
+    const child = yield* ChildProcess.make(program, [], {
+      stdin: file.stream(Place.QUESTION),
+      stderr: "inherit",
+      env: Environment({ FIND3R_DATA_DIR: data, FIND3R_MASTER_KEY: "0".repeat(64) })
+    })
+    return yield* Stream.mkString(Stream.decodeText(child.stdout))
+  },
+  Effect.scoped,
+  Effect.timeout("1 minute")
+)
+
+const live = Effect.fnUntraced(function* (test: ReadonlyArray<string>, own: Readonly<Record<string, string>>) {
+  const child = yield* ChildProcess.make("bun", [...Vitest, ...test], {
+    cwd: root,
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+    env: Environment(own)
+  })
+  const code = yield* child.exitCode
+  if (code !== 0) return yield* new EdgeError({ message: `The live tests ended with ${code}.` })
+}, Effect.scoped)
+
+const check = Effect.fnUntraced(function* (host: EdgeHost, given: string) {
+  const file = yield* FileSystem.FileSystem
+  const folder = resolve(given)
+  const found = yield* file.readDirectory(folder, { recursive: true })
+  const kept = yield* Effect.filter(found, (one) =>
+    Effect.map(file.stat(join(folder, one)), ({ type }) => type !== "Directory")
+  )
+  const own = EdgeFile[host]
+  const program = join(folder, own.SERVICE)
+  const text = (path: string) => file.readFileString(join(folder, path))
+  const missing = EdgeFileProblem(host, kept)
+  if (missing.length > 0) return yield* new EdgeError({ message: missing.join("\n") })
+  const data = yield* file.makeTempDirectoryScoped()
+  const problem = [
+    ...ServiceProblem(host, yield* file.readFile(program)),
+    ...EdgeNoticeProblem(yield* text(own.NOTICE)),
+    ...((yield* text(own.LICENSE)) === (yield* file.readFileString(join(root, "LICENSE")))
+      ? []
+      : ["The LICENSE is another one."]),
+    ...EdgeAnswerProblem(yield* ask(program, data), yield* ReadVersion(root))
+  ]
+  if (problem.length > 0) return yield* new EdgeError({ message: problem.join("\n") })
+  yield* Console.log("The package holds its files, and no JavaScript runtime. Now its service works.")
+  yield* live(Live, { FIND3R_EDGE: program })
+  yield* live(["cmd/helper.bun.test.ts", "--testNamePattern", "downloads"], { FIND3R_HELPER: program })
+}, Effect.scoped)
+
+const host = Argument.Literals("host", Object.values(EdgeHost))
+const Edge = Command.make("edge").pipe(
+  Command.withSubcommands([
+    Command.make("service", {}, () => service),
+    Command.make("name", { host }, ({ host }) => name(host)),
+    Command.make("check", { host, folder: Argument.String("folder") }, ({ folder, host }) => check(host, folder))
+  ])
+)
+
+Edge.pipe(Command.run({ version: "0" }), Effect.provide(BunServices.layer), BunRuntime.runMain)

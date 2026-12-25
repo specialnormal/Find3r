@@ -4,6 +4,13 @@ namespace service
 /// So many requests are worked on at once. Each needs two threads, and one that waits for a third must get it.
 const CALL_MOST: u64 = 64
 
+/// What goes on until the client has had enough of it.
+const CALL_ENDLESS: [str; 3] = ["JobFeed", "JobWatch", "ListingWatch"]
+fn is_endless(tag: str) -> bool {
+    for one in CALL_ENDLESS { if one == tag { return true } }
+    false
+}
+
 struct OpenCall { number: u64, call: Call, lane: str, begun: bool, stopped: bool, acked: u64 }
 
 pub shareable service Calls {
@@ -15,6 +22,8 @@ pub shareable service Calls {
     /// The client took it back. Returns how many of them nobody had begun with: nobody will.
     fn stop(id: str) -> u64;
     fn stop_all();
+    /// Whether everything that has an end has come to it.
+    fn is_settled() -> bool;
     fn is_stopped(number: u64) -> bool;
     /// Whether `stop_all` was called, after which the program ends.
     fn is_over() -> bool;
@@ -92,6 +101,12 @@ pub layer Calls.Live: Calls needs { Signal } {
         }
         for one in all { Signal.bump("call $one") }
         Signal.bump("over")
+    }
+    fn is_settled() -> bool {
+        state.with { held =>
+            for one in held.open { if !is_endless(one.call.tag) { return false } }
+            true
+        }
     }
     fn is_over() -> bool { state.with { held => held.over } }
     fn ack(id: str) {

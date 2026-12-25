@@ -284,6 +284,13 @@ fn put_away(move all: Vec<CallTask>) -> Vec<CallTask> needs { Calls, std.tasks.T
 }
 fn end_tasks(move all: Vec<CallTask>) needs { std.tasks.Tasks } { std.Vec.drain_with(move all) { move one => let CallTask { first: _, task } = move one; std.tasks.Task.join_ok(move task) } }
 
+/// The window saves its desk and goes. What it asked last may still end, but it does not keep the program for long.
+const CALL_LAST: u64 = 500000000
+fn wait_settled() needs { Calls, std.sys.Clock } {
+    let end = std.sys.Clock.now() + CALL_LAST
+    while !Calls.is_settled() && std.sys.Clock.now() < end { let _ = pause(5000000) }
+}
+
 /// Answers requests until the client has gone, and then waits for those that it left behind.
 pub fn serve_calls() needs { Finder, Http } {
     let held = LineHold.new()
@@ -303,6 +310,7 @@ pub fn serve_calls() needs { Finder, Http } {
             }
             if all.len() > CALL_REST { all = put_away(move all) }
         }
+        wait_settled()
         Calls.stop_all()
         end_tasks(move all)
     }

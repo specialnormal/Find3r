@@ -8,21 +8,37 @@ import { Environment } from "./stage.bun"
 /** One run of a service: the helper of the main line, or the one that Edge is made of. */
 export const HELPER: ReadonlyArray<string> = ["bun", "--no-env-file", "app/desktop/main.bun.ts"]
 
+/** What a service says, before anybody has looked at its shape. The scenarios compare it and read what they need. */
+export type Loose = ReturnType<typeof JSON.parse>
+
 /** What came back: the chunks of a stream, and the end of the request. */
 export interface Said {
-  readonly stream: unknown[]
-  readonly exit: { readonly _tag: string; readonly value?: any; readonly cause?: any }
+  readonly stream: Loose[]
+  readonly exit: { readonly _tag: string; readonly value?: Loose; readonly cause?: Loose }
 }
 
 /** A service over a data directory, asked over stdio as the window does it. */
-export const StartService = (command: ReadonlyArray<string>, directory: string, own: Readonly<Record<string, string>> = {}) => {
+export const StartService = (
+  command: ReadonlyArray<string>,
+  directory: string,
+  own: Readonly<Record<string, string>> = {}
+) => {
   const child = Bun.spawn([...command], {
-    env: Environment({ HOME: directory, FIND3R_DATA_DIR: join(directory, "data"), FIND3R_MASTER_KEY: "0".repeat(64), TZ: "Asia/Bangkok", ...own }),
+    env: Environment({
+      HOME: directory,
+      FIND3R_DATA_DIR: join(directory, "data"),
+      FIND3R_MASTER_KEY: "0".repeat(64),
+      TZ: "Asia/Bangkok",
+      ...own
+    }),
     stdin: "pipe",
     stdout: "pipe",
     stderr: process.env["FIND3R_LOUD"] ? "inherit" : "ignore"
   })
-  const open = new Map<string, { readonly chunk: (all: unknown[]) => boolean; readonly end: (exit: Said["exit"]) => void }>()
+  const open = new Map<
+    string,
+    { readonly chunk: (all: unknown[]) => boolean; readonly end: (exit: Said["exit"]) => void }
+  >()
   let serial = 0
   const send = (frame: unknown) => {
     if (child.killed || child.exitCode !== null || child.signalCode !== null) return
@@ -43,7 +59,8 @@ export const StartService = (command: ReadonlyArray<string>, directory: string, 
       for (const text of all) {
         const frame = JSON.parse(text)
         const one = open.get(frame.requestId)
-        if (frame._tag === "Chunk") send({ _tag: one?.chunk(frame.values) === false ? "Interrupt" : "Ack", requestId: frame.requestId })
+        if (frame._tag === "Chunk")
+          send({ _tag: one?.chunk(frame.values) === false ? "Interrupt" : "Ack", requestId: frame.requestId })
         else if (frame._tag === "Exit") {
           open.delete(frame.requestId)
           one?.end(frame.exit)
@@ -55,9 +72,9 @@ export const StartService = (command: ReadonlyArray<string>, directory: string, 
     open.clear()
   })()
   /** `until` ends a stream that would go on. */
-  const ask = (tag: string, payload: unknown = null, until?: (value: any) => boolean) => {
+  const ask = (tag: string, payload: unknown = null, until?: (value: Loose) => boolean) => {
     const id = String(++serial)
-    const stream: unknown[] = []
+    const stream: Loose[] = []
     return new Promise<Said>((resolve) => {
       open.set(id, {
         chunk: (all) => {
@@ -66,7 +83,8 @@ export const StartService = (command: ReadonlyArray<string>, directory: string, 
         },
         end: (exit) => resolve({ stream, exit })
       })
-      if (child.exitCode !== null || child.signalCode !== null) resolve({ stream, exit: { _tag: "Dead", value: child.signalCode ?? child.exitCode } })
+      if (child.exitCode !== null || child.signalCode !== null)
+        resolve({ stream, exit: { _tag: "Dead", value: child.signalCode ?? child.exitCode } })
       send({ _tag: "Request", id, tag, payload, headers: [] })
     })
   }
@@ -111,7 +129,7 @@ export interface Stage extends Pick<Service, "ask"> {
   /** Adds something to what is compared. */
   readonly note: (name: string, value: unknown) => void
   /** Asks, and compares what came. */
-  readonly tell: (tag: string, payload?: unknown, until?: (value: any) => boolean) => Promise<Said>
+  readonly tell: (tag: string, payload?: unknown, until?: (value: Loose) => boolean) => Promise<Said>
 }
 
 const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g
@@ -127,7 +145,9 @@ export const Plain = (value: unknown, folder: ReadonlyArray<readonly [string, st
       seen.set(id, own)
       return own
     })
-    .replace(/\{"epoch":(\d+),"label":"[^"]*"\}/g, (all, epoch) => (Math.abs(Number(epoch) - now) < 86_400_000 ? '"now"' : all))
+    .replace(/\{"epoch":(\d+),"label":"[^"]*"\}/g, (all, epoch) =>
+      Math.abs(Number(epoch) - now) < 86_400_000 ? '"now"' : all
+    )
     .replace(/upload-\d+-\d+/g, "upload")
     // The words for a mistake of a program are for its log alone.
     .replace(/"defect":"(?:[^"\\]|\\.)*"/g, '"defect":""')
@@ -148,7 +168,11 @@ export interface Told {
 export const Play = async (
   command: ReadonlyArray<string>,
   scenario: (stage: Stage) => Promise<void>,
-  option: { readonly seed?: (shop: Shop, other: Shop) => void; readonly fault?: Strike; readonly otherFault?: Strike } = {}
+  option: {
+    readonly seed?: (shop: Shop, other: Shop) => void
+    readonly fault?: Strike
+    readonly otherFault?: Strike
+  } = {}
 ): Promise<Told> => {
   const directory = await fs.mkdtemp(join(await fs.realpath(tmpdir()), "find3r-twin-"))
   const shop = await MakeShop(option.fault ? { fault: option.fault } : {})
@@ -189,7 +213,11 @@ export const Play = async (
     [shop.endpoint, "<shop>"],
     [other.endpoint, "<other>"]
   ] as const
-  const [note_, content, request] = [all, [shop.content("photo"), other.content("photo")], [...shop.line, ...other.line].sort()]
+  const [note_, content, request] = [
+    all,
+    [shop.content("photo"), other.content("photo")],
+    [...shop.line, ...other.line].sort()
+  ]
   return {
     note: Plain(note_, folder),
     content,

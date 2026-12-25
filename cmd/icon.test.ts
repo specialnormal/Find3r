@@ -8,6 +8,7 @@ import { Effect } from "effect"
 import {
   type Bitmap,
   CutOf,
+  EdgeIconPath,
   IconDigest,
   IconPath,
   IconSize,
@@ -244,7 +245,7 @@ it.effect("has no shadow left in the edge of any picture", () =>
 )
 
 it("has the source and every file as the last drawing left them", () => {
-  const path = [IconPath.SOURCE, IconPath.WINDOWS, ...WebIcon.map((one) => one.path)]
+  const path = [IconPath.SOURCE, IconPath.WINDOWS, ...WebIcon.map((one) => one.path), ...Object.values(EdgeIconPath)]
   expect(Object.keys(IconDigest)).toEqual(path)
   const digest = path.map((one) => [one, createHash("sha256").update(file(one)).digest("hex")])
   expect(Object.fromEntries(digest), "draw them again on a Mac: bun run icon").toEqual(IconDigest)
