@@ -1,0 +1,53 @@
+namespace service
+
+fn code_of(done: Result<(), OsError>) -> str {
+    match done { .Ok(_) => "", .Err(error) => error.code.clone() }
+}
+
+test "files are made, read, listed, renamed and removed" {
+    provide { std.sys.Host, OsNative } {
+        let root = stage()?
+        defer unstage(root)
+        let sep = sep()
+        let one = "$root${sep}ก b"
+        assert look_for(one)?.is_none()
+        assert code_of(try fill_file(one, "x")) == "ENOENT"
+        sure_done(OsNative.create_private(one, 0i32))?
+        assert code_of(try sure_done(OsNative.create_private(one, 0i32))) == "EEXIST"
+        assert OsNative.is_private(one) == 1i32
+        fill_file(one, "hello")?
+        let fact = look(one)?
+        assert fact.kind == Kind.File && fact.size == 5 && fact.epoch() > 1700000000000i64
+        let out = std.Vec.filled(16, 0u8)
+        assert OsNative.read_private(one, mut out.items.slice_mut(0, 16)) == 5i64
+        assert out[0] == 'h' && out[4] == 'o' && out[5] == 0u8
+
+        sure_done(OsNative.make_folder("$root${sep}sub"))?
+        let two = "$root${sep}sub${sep}two"
+        sure_done(OsNative.link(one, two))?
+        assert code_of(try sure_done(OsNative.link(one, two))) == "EEXIST"
+        assert look(two)?.id == fact.id
+        let found = names_in(root)?
+        assert found.len() == 2
+        assert found[0].name == "sub" && found[0].kind == Kind.Folder
+        assert found[1].name == "ก b" && found[1].kind == Kind.File
+        assert OsNative.remove_folder("$root${sep}sub") != 0i32
+        sure_done(OsNative.rename(one, two))?
+        sure_done(OsNative.remove(two))?
+        sure_done(OsNative.remove(one))? 
+        sure_done(OsNative.remove_folder("$root${sep}sub"))?
+        sure_done(OsNative.sync_folder(root))?
+        assert code_of(try sure_done(OsNative.remove(one))) == "ENOENT"
+        assert names_in(root)?.is_empty()
+        assert OsNative.free(root) > 0i64
+    }
+}
+
+test "a folder of many names is read whole" {
+    provide { std.sys.Host, OsNative } {
+        let root = stage()?
+        defer unstage(root)
+        for i in 0..600 { sure_done(OsNative.create_private("$root/a-rather-long-name-of-a-file-$i", 0i32))? }
+        assert names_in(root)?.len() == 600
+    }
+}

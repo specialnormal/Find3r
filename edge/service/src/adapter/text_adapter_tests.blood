@@ -1,0 +1,50 @@
+namespace service
+
+/// The sum over every letter there is, as `bun cmd/case.bun.ts` prints it.
+fn sum_of(kind: i32) -> str needs { TextNative, Crypto } fails { CryptoError } {
+    let state = Crypto.sum_start()?
+    let line = std.bytes.Bytes.new()
+    for code in 0u32..0x110000u32 {
+        if code >= 0xd800u32 && code < 0xe000u32 { continue }
+        let one = std.bytes.Bytes.new()
+        let _ = one.push_scalar(code)
+        line.push_str(mapped(std.text.from_utf8(one.into_vec()) ?? "", kind))
+        line.push_str("\n")
+        if line.len() > 60000 {
+            Crypto.sum_add(mut state, line.view_of())?
+            line.clear()
+        }
+    }
+    Crypto.sum_add(mut state, line.view_of())?
+    hex(Crypto.sum_end(mut state)?)
+}
+
+test "every letter is mapped as in JavaScript" {
+    provide { TextNative, Text.Live, CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        assert sum_of(3)? == "005f260e7d81c641d00a10f051ebbb3880d7a41fcc39c8bf0da0013be7f5a95c"
+        assert sum_of(4)? == "2da6a85d4c6155398091503195dfc7f222140f7e7e6f389b28670a6623ff1b68"
+    }
+}
+
+test "every letter has the normal forms of JavaScript" {
+    provide { TextNative, Text.Live, CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        assert sum_of(0)? == "9cc65524a9d8082bf10840c616cd199bd2ac12ee49a3381bd6fb7957711f342b"
+        assert sum_of(1)? == "acbdeb7e8b807ccf13f21be69a6825f6233d7c6af87d13dbd843a7ee95c9a803"
+        assert sum_of(2)? == "55622aaa86a1dc9e3e6664d3683f7b63ba2fe12381f2cbfcd6e499251dd949fd"
+    }
+}
+
+test "whole texts" {
+    provide { TextNative, Text.Live } {
+        assert Text.lower("ΟΔΟΣ ΣΑΣ Σ") == "οδος σας σ"
+        assert Text.lower("ΑΣ.Β ΑΣ. İX") == "ασ.β ας. i̇x"
+        assert Text.upper("straße ŉ") == "STRASSE ʼN"
+        assert Text.normal("Cafe\u{301} ที่นี่", Form.Nfc) == "Café ที่นี่"
+        assert Text.normal("ﷺ", Form.Nfkd) == "صلى الله عليه وسلم"
+        assert Text.normal("", Form.Nfd) == "" && Text.lower("") == ""
+        assert Text.letter('ß', true) == ['S', 'S']
+        assert Text.letter('a', false) == ['a']
+    }
+}

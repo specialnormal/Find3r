@@ -1,0 +1,27 @@
+/// Texts in the order of JavaScript, which goes by UTF-16. Both helpers sort alike, and a cache of one is one of both.
+namespace service
+
+/// Letters outside the first plane come as a pair from U+D800 on there, and so before U+E000.
+fn weight(byte: u8) -> u8 {
+    if byte >= 0xf0u8 { byte - 2u8 } else if byte >= 0xeeu8 { byte + 5u8 } else { byte }
+}
+
+pub fn in_order(left: str, right: str) -> std.Ordering {
+    let size = if left.len() < right.len() { left.len() } else { right.len() }
+    for i in 0..size {
+        let a = left.byte(i)
+        let b = right.byte(i)
+        if a != b { return if weight(a) < weight(b) { std.Ordering.Less } else { std.Ordering.Greater } }
+    }
+    if left.len() < right.len() { std.Ordering.Less } else if left.len() > right.len() { std.Ordering.Greater } else { std.Ordering.Equal }
+}
+
+/// The length as JavaScript and the contract count it.
+pub fn wide_len(text: str) -> u64 {
+    let count = 0u64
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte & 0xc0u8 != 0x80u8 { count += if byte >= 0xf0u8 { 2 } else { 1 } }
+    }
+    count
+}

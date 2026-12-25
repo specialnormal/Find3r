@@ -29,7 +29,7 @@ fn chosen_or(name: str, otherwise: str) -> str needs { std.sys.Env } {
 
 /// Two tasks write frames, and a frame must stay whole.
 fn send(out: view std.sync.Mutex<u64>, frame: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    out.with_try { mut count =>
+    out.with { mut count =>
         std.sys.Stdio.write_out(frame)?
         count += 1
     }

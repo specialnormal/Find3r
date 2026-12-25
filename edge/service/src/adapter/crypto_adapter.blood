@@ -1,0 +1,94 @@
+/// AES-256-GCM, HKDF, HMAC and SHA-256 of TF-PSA-Crypto. Blood's own `std.crypto` is unaudited by its maker's word.
+namespace service
+
+pub shareable extern service CryptoNative {
+    fn start() -> i32 = "f3_crypto_start";
+    fn random(mut out: [u8]) -> i32 = "f3_random";
+    fn seal(key: [u8], nonce: [u8], with: [u8], plain: [u8], mut out: [u8]) -> i32 = "f3_seal";
+    fn open(key: [u8], nonce: [u8], with: [u8], sealed: [u8], mut out: [u8]) -> i32 = "f3_open";
+    fn hmac(key: [u8], text: [u8], mut out: [u8]) -> i32 = "f3_hmac";
+    fn hkdf(key: [u8], salt: [u8], info: [u8], mut out: [u8]) -> i32 = "f3_hkdf";
+    fn sha256(text: [u8], mut out: [u8]) -> i32 = "f3_sha256";
+    fn sum_size() -> u64 = "f3_sum_size";
+    fn sum_start(mut state: [u8]) -> i32 = "f3_sum_start";
+    fn sum_add(mut state: [u8], text: [u8]) -> i32 = "f3_sum_add";
+    fn sum_end(mut state: [u8], mut out: [u8]) -> i32 = "f3_sum_end";
+}
+
+pub const TAG_BYTE: u64 = 16
+pub const SUM_BYTE: u64 = 32
+
+/// The library refused. For `open_sealed` that means: another key, other data around it, or changed bytes.
+@derive(Copy, Eq, Show)
+pub struct CryptoError { pub code: i32 }
+
+pub shareable service Crypto {
+    fn random(size: u64) -> Vec<u8> fails { CryptoError };
+    /// The bytes and a tag of 16 more. A nonce is used once for a key.
+    fn seal(key: [u8], nonce: [u8], with: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError };
+    fn open_sealed(key: [u8], nonce: [u8], with: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError };
+    fn hmac(key: [u8], text: [u8]) -> Vec<u8> fails { CryptoError };
+    fn hkdf(key: [u8], salt: [u8], info: [u8], size: u64) -> Vec<u8> fails { CryptoError };
+    fn sha256(text: [u8]) -> Vec<u8> fails { CryptoError };
+    /// A sum over many pieces: the state that `sum_add` and `sum_end` go on with.
+    fn sum_start() -> Vec<u8> fails { CryptoError };
+    fn sum_add(mut state: Vec<u8>, text: [u8]) fails { CryptoError };
+    fn sum_end(mut state: Vec<u8>) -> Vec<u8> fails { CryptoError };
+}
+
+fn sure(code: i32) fails { CryptoError } {
+    if code != 0i32 { fail CryptoError { code } }
+}
+
+/// `CryptoNative.start` must have run.
+pub layer Crypto.Live: Crypto needs { CryptoNative } {
+    fn random(size: u64) -> Vec<u8> fails { CryptoError } {
+        let out = std.Vec.filled(size, 0u8)
+        sure(CryptoNative.random(mut out.items.slice_mut(0, size)))?
+        out
+    }
+    fn seal(key: [u8], nonce: [u8], with: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+        let size = plain.len() + TAG_BYTE
+        let out = std.Vec.filled(size, 0u8)
+        sure(CryptoNative.seal(key, nonce, with, plain, mut out.items.slice_mut(0, size)))?
+        out
+    }
+    fn open_sealed(key: [u8], nonce: [u8], with: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+        if sealed.len() < TAG_BYTE { fail CryptoError { code: -1i32 } }
+        let size = sealed.len() - TAG_BYTE
+        let out = std.Vec.filled(size, 0u8)
+        sure(CryptoNative.open(key, nonce, with, sealed, mut out.items.slice_mut(0, size)))?
+        out
+    }
+    fn hmac(key: [u8], text: [u8]) -> Vec<u8> fails { CryptoError } {
+        let out = std.Vec.filled(SUM_BYTE, 0u8)
+        sure(CryptoNative.hmac(key, text, mut out.items.slice_mut(0, SUM_BYTE)))?
+        out
+    }
+    fn hkdf(key: [u8], salt: [u8], info: [u8], size: u64) -> Vec<u8> fails { CryptoError } {
+        let out = std.Vec.filled(size, 0u8)
+        sure(CryptoNative.hkdf(key, salt, info, mut out.items.slice_mut(0, size)))?
+        out
+    }
+    fn sha256(text: [u8]) -> Vec<u8> fails { CryptoError } {
+        let out = std.Vec.filled(SUM_BYTE, 0u8)
+        sure(CryptoNative.sha256(text, mut out.items.slice_mut(0, SUM_BYTE)))?
+        out
+    }
+    fn sum_start() -> Vec<u8> fails { CryptoError } {
+        let size = CryptoNative.sum_size()
+        let state = std.Vec.filled(size, 0u8)
+        sure(CryptoNative.sum_start(mut state.items.slice_mut(0, size)))?
+        state
+    }
+    fn sum_add(mut state: Vec<u8>, text: [u8]) fails { CryptoError } {
+        let size = state.len()
+        sure(CryptoNative.sum_add(mut state.items.slice_mut(0, size), text))?
+    }
+    fn sum_end(mut state: Vec<u8>) -> Vec<u8> fails { CryptoError } {
+        let size = state.len()
+        let out = std.Vec.filled(SUM_BYTE, 0u8)
+        sure(CryptoNative.sum_end(mut state.items.slice_mut(0, size), mut out.items.slice_mut(0, SUM_BYTE)))?
+        out
+    }
+}

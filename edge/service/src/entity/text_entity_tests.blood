@@ -1,0 +1,10 @@
+namespace service
+
+test "texts stand in the order of JavaScript" {
+    // As `["\u{1f600}", "\ufb01", "\ud7ff", "z", "", "zz"].sort()` has it.
+    let text = ["\u{1f600}".clone(), "\u{fb01}".clone(), "\u{d7ff}".clone(), "z".clone(), "".clone(), "zz".clone(), "\u{e000}".clone(), "\u{10ffff}".clone()]
+    text.sort_by { left, right => in_order(left, right) }
+    assert text == ["".clone(), "z".clone(), "zz".clone(), "\u{d7ff}".clone(), "\u{1f600}".clone(), "\u{10ffff}".clone(), "\u{e000}".clone(), "\u{fb01}".clone()]
+    assert in_order("a", "a") is .Equal
+    assert wide_len("aก\u{1f600}") == 4
+}
