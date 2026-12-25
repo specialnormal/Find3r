@@ -138,7 +138,9 @@ export const Plain = (value: unknown, folder: ReadonlyArray<readonly [string, st
   const seen = new Map<string, string>()
   const now = Date.now()
   const text = folder
-    .reduce((all, [from, to]) => all.replaceAll(from, to), JSON.stringify(value))
+    // As JSON writes them, for the paths of Windows.
+    .reduce((all, [from, to]) => all.replaceAll(JSON.stringify(from).slice(1, -1), to), JSON.stringify(value))
+    .replace(/find3r-[0-9a-f]{16}/g, "find3r-gift")
     .replace(uuid, (id) => {
       if (id === NAS || id === TWO || id.startsWith("00000000-")) return id
       const own = seen.get(id) ?? `id ${seen.size}`

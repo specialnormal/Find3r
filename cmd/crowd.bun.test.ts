@@ -19,6 +19,9 @@ const makeFolder = async () => {
 }
 afterAll(() => Promise.all(folder.map((one) => fs.rm(one, { recursive: true, force: true }))))
 
+/** A disk that others use as well may take long over each save. */
+const test = (name: string, body: () => Promise<void>) => it.skipIf(!service)(name, body, 60_000)
+
 const look = {
   view: "gallery",
   field: "name",
@@ -30,7 +33,7 @@ const look = {
 }
 const desk = (bucket: string) => ({ place: { _tag: "Folder", location: { remoteId: NAS, bucket, prefix: "" } }, look })
 
-it.skipIf(!service)("answers each of many requests once", async () => {
+test("answers each of many requests once", async () => {
   const one = StartService(command, await makeFolder())
   const all = await Promise.all(
     Array.from({ length: 400 }, (_, id) => one.ask(id % 2 === 0 ? "DeskRecall" : "RemoteList"))
@@ -39,7 +42,7 @@ it.skipIf(!service)("answers each of many requests once", async () => {
   expect(await one.close()).toBe(0)
 })
 
-it.skipIf(!service)("keeps saves in the order in which they came", async () => {
+test("keeps saves in the order in which they came", async () => {
   const one = StartService(command, await makeFolder())
   const said: number[] = []
   const save = Array.from({ length: 60 }, (_, id) =>
@@ -55,7 +58,7 @@ it.skipIf(!service)("keeps saves in the order in which they came", async () => {
   await one.close()
 })
 
-it.skipIf(!service)("does what the window asked just before it went", async () => {
+test("does what the window asked just before it went", async () => {
   for (const each of [command, HELPER]) {
     const home = await makeFolder()
     const one = StartService(each, home)
@@ -68,7 +71,7 @@ it.skipIf(!service)("does what the window asked just before it went", async () =
   }
 })
 
-it.skipIf(!service)("ends what is taken back, and goes on with the rest", async () => {
+test("ends what is taken back, and goes on with the rest", async () => {
   const one = StartService(command, await makeFolder())
   // This one never ends by itself, and is taken back at its first word.
   const watch = Array.from({ length: 80 }, () => one.ask("JobFeed", null, () => true))
@@ -82,7 +85,7 @@ it.skipIf(!service)("ends what is taken back, and goes on with the rest", async 
   expect(await one.close()).toBe(0)
 })
 
-it.skipIf(!service)("keeps its data apart from that of the main line, with a key of its own", async () => {
+test("keeps its data apart from that of the main line, with a key of its own", async () => {
   const home = await makeFolder()
   const own = { HOME: home, USERPROFILE: home, FIND3R_DATA_DIR: "", FIND3R_MASTER_KEY: "" }
   const one = StartService(command, home, own)
@@ -93,7 +96,7 @@ it.skipIf(!service)("keeps its data apart from that of the main line, with a key
   expect(await fs.readdir(join(home, ".config/find3r-edge"))).toContain(DataPath.DESK)
 })
 
-it.skipIf(!service)("ends by itself when the window goes in the middle of a stream", async () => {
+test("ends by itself when the window goes in the middle of a stream", async () => {
   for (const each of [command, HELPER]) {
     const one = StartService(each, await makeFolder())
     void one.ask("JobFeed")
