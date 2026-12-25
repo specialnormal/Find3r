@@ -4,6 +4,7 @@ namespace service
 pub const PATH_LENGTH: u64 = 4096
 
 pub fn on_windows() -> bool { std.os.target() is .Windows }
+pub fn on_mac() -> bool { std.os.target() is .MacOs }
 
 pub fn is_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') }
 

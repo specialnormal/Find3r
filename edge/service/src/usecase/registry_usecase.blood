@@ -298,7 +298,7 @@ fn taken_of(held: RegistryState, object: [ObjectRef], own: str, now: i64) -> Opt
     for one in object { if until.get_cloned(object_name(one.bucket, one.key)) is .Some(end) { return .Some(Reserved { at: one.clone(), until: end }) } }
     .None
 }
-fn free_label(epoch: i64) -> str needs { std.sys.Clock } { moment_label(epoch, zone_at(epoch)) }
+fn free_label(epoch: i64) -> str needs { std.sys.Clock } { moment_label(epoch, zone_at(epoch), on_mac()) }
 
 fn append_lines(id: str, slot: LineSlot, entry: [JournalEntry]) -> Vec<JournalEntry> needs { File } fails { Refusal } {
     if !slot.why.is_empty() { fail refuse_state("write", slot.why) }

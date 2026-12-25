@@ -41,17 +41,18 @@ fn capped_epoch(epoch: i64) -> i64 {
     if epoch > EPOCH_MOST { EPOCH_MOST } else if epoch < 0i64 - EPOCH_MOST { 0i64 - EPOCH_MOST } else { epoch }
 }
 
-/// As `en-GB` writes it, such as `3 Sept 2026, 04:05`.
-pub fn moment_label(epoch: i64, offset: i64) -> str {
+/// As `en-GB` writes it, such as `3 Sept 2026, 04:05`. Apple writes `3 Sep 2026 at 04:05`, and so the main line does there.
+pub fn moment_label(epoch: i64, offset: i64, mac: bool) -> str {
     let second = std.i64.div_floor(capped_epoch(epoch), 1000i64) + offset
     let number = std.i64.div_floor(second, 86400i64)
     let rest = second - number * 86400i64
     let day = day_of(number)
-    "${day.day} ${MONTH[day.month - 1]} ${day.year}, ${two(rest / 3600i64)}:${two(rest / 60i64 % 60i64)}"
+    let month = if mac && day.month == 9 { "Sep" } else { MONTH[day.month - 1].clone() }
+    "${day.day} $month ${day.year}${if mac { " at" } else { "," }} ${two(rest / 3600i64)}:${two(rest / 60i64 % 60i64)}"
 }
 
 pub fn moment_json(epoch: i64) -> str needs { std.sys.Clock } {
-    "{\"epoch\":$epoch,\"label\":\"${moment_label(epoch, zone_at(epoch))}\"}"
+    "{\"epoch\":$epoch,\"label\":\"${moment_label(epoch, zone_at(epoch), on_mac())}\"}"
 }
 pub fn now_epoch() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1000000i64) }
 

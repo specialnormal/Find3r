@@ -17,11 +17,12 @@ test "a key has one spelling, and is shown as text" {
 }
 
 test "times are told as on every other Find3r" {
-    assert moment_label(0i64, 0i64) == "1 Jan 1970, 00:00"
-    assert moment_label(1788408300000i64, 0i64) == "3 Sept 2026, 04:05"
-    assert moment_label(1788408300000i64, 25200i64) == "3 Sept 2026, 11:05"
-    assert moment_label(951782400000i64, -60i64) == "28 Feb 2000, 23:59"
-    assert moment_label(-1i64, 0i64) == "31 Dec 1969, 23:59"
+    assert moment_label(0i64, 0i64, false) == "1 Jan 1970, 00:00"
+    assert moment_label(1788408300000i64, 0i64, false) == "3 Sept 2026, 04:05"
+    assert moment_label(1788408300000i64, 25200i64, false) == "3 Sept 2026, 11:05"
+    assert moment_label(951782400000i64, -60i64, false) == "28 Feb 2000, 23:59"
+    assert moment_label(1788408300000i64, 0i64, true) == "3 Sep 2026 at 04:05"
+    assert moment_label(-1i64, 0i64, false) == "31 Dec 1969, 23:59"
     for number in [0i64, 11016i64, -1i64, -719468i64, 20812i64, 47541i64] { assert number_of(day_of(number)) == number }
 }
 
