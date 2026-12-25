@@ -1,0 +1,82 @@
+namespace service
+
+test "a key has one spelling, and is shown as text" {
+    assert is_key("a%20b/%E0%B8%81") && !is_key("a b") && !is_key("%2f") && !is_key("") && is_key_prefix("")
+    assert !is_key("a".repeat(1025)) && is_key("a".repeat(1024))
+    assert encode_key("ก b/ไ") == "%E0%B8%81%20b/%E0%B9%84"
+    assert canonical_key("a+b%2fc%zz") == "a%20b/c%25zz"
+    assert display_key("a%FFb") == "a\u{fffd}b"
+    assert display_name("x/%E0%B8%81/") == "ก" && display_name("a") == "a" && display_name("/") == ""
+    assert parent_prefix("a/b/c") == "a/b/" && parent_prefix("a/b/") == "a/" && parent_prefix("a") == "" && parent_prefix("a//") == "a/"
+    assert is_addressable("a/.b/...") && !is_addressable("a/../b") && !is_addressable("./") && !is_addressable("a/.")
+    assert compare_key("a%7E", "a%80") is .Less && compare_key("b", "a") is .Greater
+    assert is_entry_name("a:b") && !is_entry_name("..") && !is_entry_name("a/b") && !is_entry_name("a\0")
+    provide { TextNative, Text.Live } {
+        assert normal_key("e%CC%81") == "%C3%A9" && normal_key("e%CC%81%FF") == "e%CC%81%FF"
+    }
+}
+
+test "times are told as on every other Find3r" {
+    assert moment_label(0i64, 0i64) == "1 Jan 1970, 00:00"
+    assert moment_label(1788408300000i64, 0i64) == "3 Sept 2026, 04:05"
+    assert moment_label(1788408300000i64, 25200i64) == "3 Sept 2026, 11:05"
+    assert moment_label(951782400000i64, -60i64) == "28 Feb 2000, 23:59"
+    assert moment_label(-1i64, 0i64) == "31 Dec 1969, 23:59"
+    for number in [0i64, 11016i64, -1i64, -719468i64, 20812i64, 47541i64] { assert number_of(day_of(number)) == number }
+}
+
+test "names are ordered as Finder orders them" {
+    provide { TextNative, Text.Live } {
+        let all: Vec<str> = ["a10", "a2", "a02", "B1", "b", "1", "เก", "ขา", "é", "f", "_", "กา", "A2"]
+        all.sort_by { left, right => in_order(natural_key(left), natural_key(right)) }
+        assert join_text(all, " ") == "1 _ A2 a02 a2 a10 b B1 é f กา เก ขา"
+        assert natural_key("a007b") == "a017b\0a007b"
+    }
+}
+
+fn read(text: str) -> str {
+    if read_address(text) is .Some(one) { "${one.scheme()}//${one.host()}${one.path}" } else { "bad" }
+}
+
+test "addresses are read as browsers read them" {
+    let all: [(str, str); 27] = [
+        ("http://a.b", "http://a.b/"), ("HTTP://A.b:80/", "http://a.b/"), ("https://a.b:443/x/../y", "https://a.b/y"),
+        ("https://a.b/x y", "https://a.b/x%20y"), ("http://0x7f.1", "http://127.0.0.1/"),
+        ("http://[::ffff:1.2.3.4]:9", "http://[::ffff:102:304]:9/"), ("http://a_b.c", "http://a_b.c/"),
+        ("http://a..b", "http://a..b/"), ("http://a.b.", "http://a.b./"), ("http://1.2.3", "http://1.2.0.3/"),
+        ("http://1.2.3.256", "bad"), ("http://a:99999", "bad"), ("http:a.b", "http://a.b/"), ("http:///a.b", "http://a.b/"),
+        ("http://a%41.b", "http://aa.b/"), ("http://a b", "bad"), ("https://a.b//c/", "https://a.b//c/"),
+        ("http://a.b\\c", "http://a.b/c"), ("http://user@a.b", "bad"), ("http://a.b:", "http://a.b/"), ("http://1e3", "http://1e3/"),
+        ("http://a.09", "bad"), ("http://[::1", "bad"), (" http://a.b ", "http://a.b/"), ("http://a.b/%zz/é", "http://a.b/%zz/%C3%A9"),
+        ("ftp://a.b", "bad"), ("https://a.b/?x", "bad"),
+    ]
+    for one in all { assert read(one.0) == one.1 }
+    assert read("http://[1:0:0:2:0:0:0:3]") == "http://[1:0:0:2::3]/" && read("http://[0:0:0:0:0:0:0:0]") == "http://[::]/"
+}
+
+test "addresses that give away the credentials of a computer are blocked" {
+    for one in ["http://169.254.169.254", "http://0xa9fea9fe", "http://[fe80::1]", "http://[::ffff:169.254.1.1]", "http://metadata.google.internal.", "http://[fd00:ec2::254]", "http://[64:ff9b::a9fe:a9fe]", "http://[2002:a9fe:a9fe::]", "http://100.100.100.200", "http://168.63.129.16", "http://192.0.0.192", "http://[fd20:ce::254]"] {
+        let .Some(address) = read_address(one) else { assert false; return }
+        assert is_blocked(address)
+    }
+    for one in ["http://10.0.0.1", "http://[::1]", "https://s3.amazonaws.com", "http://metadata.local", "http://[2001:db8::1]"] {
+        let .Some(address) = read_address(one) else { assert false; return }
+        assert !is_blocked(address)
+    }
+    assert is_loopback("localhost") && is_loopback("127.0.0.1") && is_loopback("[::1]") && !is_loopback("127.a.b") && is_loopback("a.localhost")
+}
+
+test "failures are written as the contract has them" {
+    assert refusal_json(refuse_provider("timeout", "x", .None)) == "{\"_tag\":\"ProviderError\",\"reason\":\"timeout\",\"detail\":\"x\",\"status\":null}"
+    assert refusal_json(refuse_named("ObjectNotFound", "a")) == "{\"_tag\":\"ObjectNotFound\",\"key\":\"a\"}"
+    let stale = Refusal { tag: "RevisionStale", detail: "i", number: .Some(3) }
+    assert refusal_json(stale) == "{\"_tag\":\"RevisionStale\",\"listingId\":\"i\",\"current\":3}"
+}
+
+test "what is sent is read with care" {
+    let at = std.json.Cursor.new("{\"a\":[\"x\",\"\\u0e01\"],\"n\":-1,\"z\":null,\"t\":\"q\"}")
+    assert want_texts(at, "a", 2)? == ["x", "ก"]
+    assert (try want_texts(at, "a", 1)) is .Err(_) && (try want_count(at, "n")) is .Err(_) && (try want_text(at, "none")) is .Err(_)
+    assert want_maybe(at, "z")?.is_none() && have(at, "z").is_none() && may(at, "z").is_some()
+    assert (try elements(std.json.Cursor.new("[1,"))) is .Err(_)
+}

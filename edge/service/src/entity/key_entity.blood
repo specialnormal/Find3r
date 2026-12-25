@@ -1,0 +1,100 @@
+/// Keys in the one percent-encoding of the contract: `shared/dto/key.dto.ts`. One key has exactly one spelling, so equal
+/// texts are equal keys. A key need not be UTF-8, so it is never built from what is shown.
+namespace service
+
+fn push_wire(mut out: str, byte: u8) {
+    if stays_plain(byte) { out.push_byte(byte) } else {
+        out.push("%")
+        out.push_byte(std.enc.hex_digit_upper(byte.to_u64() / 16))
+        out.push_byte(std.enc.hex_digit_upper(byte.to_u64() % 16))
+    }
+}
+pub fn key_wire(byte: [u8]) -> str {
+    let out = ""
+    for one in byte { push_wire(mut out, one) }
+    out
+}
+
+/// Undoes the encoding. What is no valid escape is taken as it is.
+pub fn key_byte(wire: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < wire.len() {
+        let byte = wire.byte(i)
+        if byte == '%' && i + 2 < wire.len() && is_hex(wire.byte(i + 1), false) && is_hex(wire.byte(i + 2), false) {
+            out.push(hex_of(wire.byte(i + 1)) * 16u8 + hex_of(wire.byte(i + 2)))
+            i += 3
+        } else {
+            out.push(byte)
+            i += 1
+        }
+    }
+    out
+}
+fn hex_of(byte: u8) -> u8 { if byte >= 'a' { byte - 'a' + 10u8 } else { hex_value(byte) } }
+
+/// The start of a key, for a search. It need not end at a folder.
+pub fn is_key_prefix(wire: str) -> bool {
+    let byte = key_byte(wire)
+    byte.len() <= KEY_BYTE && key_wire(byte) == wire
+}
+pub fn is_key(wire: str) -> bool { !wire.is_empty() && is_key_prefix(wire) }
+
+/// One part of a path as the user typed it.
+pub fn is_entry_name(name: str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !holds(name, 0, 0u8)
+}
+
+/// Readable text, such as a typed name, as part of a key.
+pub fn encode_key(text: str) -> str { key_wire(std.bytes.of_str(text)) }
+
+/// A key of an answer that was asked for with `encoding-type=url`. Providers differ in the case of the digits and in what
+/// they encode, and Amazon writes a space as `+`.
+pub fn canonical_key(wire: str) -> str { key_wire(key_byte(wire.replace("+", "%20"))) }
+
+/// The key with its text composed (NFC), so that two spellings of one name become equal. Only some servers take them for
+/// one object: see `key_identity`. A key that is not UTF-8 stays as it is.
+pub fn normal_key(wire: str) -> str needs { Text } {
+    if !wire.contains("%") { return wire.clone() }
+    let text = try { std.text.from_utf8(key_byte(wire))? } catch { std.Malformed { .. } => return wire.clone() }
+    encode_key(Text.normal(text, Form.Nfc))
+}
+
+/// Readable text. Bytes that are not UTF-8 show as U+FFFD, so this is never identity.
+pub fn display_key(wire: str) -> str { std.text.from_utf8_lossy(key_byte(wire)) }
+
+fn without_end(wire: str) -> str { if wire.ends_with("/") { wire[0..wire.len() - 1].clone() } else { wire.clone() } }
+fn last_slash(wire: str) -> u64 {
+    let i = wire.len()
+    while i > 0 {
+        if wire.byte(i - 1) == '/' { return i }
+        i -= 1
+    }
+    0
+}
+/// The readable last part, without the slash of a folder.
+pub fn display_name(wire: str) -> str {
+    let whole = without_end(wire)
+    display_key(whole[last_slash(whole)..].clone())
+}
+/// The folder that directly holds a key or a folder.
+pub fn parent_prefix(wire: str) -> str {
+    let whole = without_end(wire)
+    whole[0..last_slash(whole)].clone()
+}
+
+/// False for a key with a `.` or `..` part. Clients and proxies fold those, so a request could reach another object.
+/// Such keys are listed, but nothing is done to them.
+pub fn is_addressable(wire: str) -> bool {
+    for one in wire.split("/") { if one == "." || one == ".." { return false } }
+    true
+}
+
+/// The order of S3, which goes by the bytes of the keys.
+pub fn compare_key(left: str, right: str) -> std.Ordering {
+    let a = key_byte(left)
+    let b = key_byte(right)
+    let size = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..size { if a[i] != b[i] { return if a[i] < b[i] { std.Ordering.Less } else { std.Ordering.Greater } } }
+    if a.len() < b.len() { std.Ordering.Less } else if a.len() > b.len() { std.Ordering.Greater } else { std.Ordering.Equal }
+}

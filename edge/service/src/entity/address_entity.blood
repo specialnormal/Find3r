@@ -1,0 +1,262 @@
+/// The address of a server as browsers read it, as far as a remote may have one: `shared/dto/remote.dto.ts` and
+/// `server/usecase/address.usecase.ts`.
+namespace service
+
+@derive(Eq, Show)
+pub struct Address {
+    pub secure: bool,
+    /// Lower case. An IPv6 address keeps its brackets.
+    pub name: str,
+    /// Zero for the port of the scheme.
+    pub port: u64,
+    /// Begins with a slash.
+    pub path: str,
+}
+pub fn Address.scheme(it: Address) -> str { if it.secure { "https:" } else { "http:" } }
+/// With the port, when it is not the scheme's own.
+pub fn Address.host(it: Address) -> str { if it.port == 0 { it.name.clone() } else { "${it.name}:${it.port}" } }
+
+fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// One part of an IPv4 address: decimal, `0x` or, with a leading zero, octal.
+fn part_number(text: str) -> Option<u64> {
+    let base = 10u64
+    let from = 0u64
+    if text.len() >= 2 && text.byte(0) == '0' && text.byte(1) == 'x' { base = 16; from = 2 } else if text.len() >= 2 && text.byte(0) == '0' { base = 8; from = 1 }
+    let out = 0u64
+    for i in from..text.len() {
+        let byte = text.byte(i)
+        if !is_hex(byte, false) { return .None }
+        let digit = hex_of(byte).to_u64()
+        if digit >= base { return .None }
+        out = out * base + digit
+        if out > 0xffffffff { return .None }
+    }
+    .Some(out)
+}
+/// Whether a name is meant as an IPv4 address, which its last part tells.
+fn ends_in_number(name: str) -> bool {
+    let part = name.split(".")
+    let last = part.len()
+    if last > 1 && part[last - 1].is_empty() { last -= 1 }
+    let text = part[last - 1].clone()
+    if text.is_empty() { return false }
+    let digits = true
+    for i in 0..text.len() { if !is_digit(text.byte(i)) { digits = false } }
+    digits || (text.starts_with("0x") && part_number(text).is_some())
+}
+fn read_v4(name: str) -> Option<u64> {
+    let part = name.split(".")
+    if part.len() > 1 && part[part.len() - 1].is_empty() { part.truncate(part.len() - 1) }
+    if part.len() > 4 { return .None }
+    let out = 0u64
+    for i in 0..part.len() {
+        if part[i].is_empty() { return .None }
+        let .Some(value) = part_number(part[i]) else { return .None }
+        if i + 1 < part.len() {
+            if value > 255 { return .None }
+            out = out * 256 + value
+        } else {
+            let room = 1u64
+            for _ in i..4 { room *= 256 }
+            if value >= room { return .None }
+            out = out * room + value
+        }
+    }
+    .Some(out)
+}
+fn v4_text(value: u64) -> str { "${value / 16777216}.${value / 65536 % 256}.${value / 256 % 256}.${value % 256}" }
+
+fn half_groups(text: str, last: bool) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if text.is_empty() { return .Some(out) }
+    let part = text.split(":")
+    for i in 0..part.len() {
+        let one = part[i].clone()
+        if last && i + 1 == part.len() && one.contains(".") {
+            let number = one.split(".")
+            if number.len() != 4 { return .None }
+            let value = 0u64
+            for each in number {
+                if each.is_empty() || each.len() > 3 || (each.len() > 1 && each.byte(0) == '0') { return .None }
+                let byte = std.text.parse_u64(each) ?? 256
+                if byte > 255 { return .None }
+                value = value * 256 + byte
+            }
+            out.push(value / 65536)
+            out.push(value % 65536)
+            continue
+        }
+        if one.is_empty() || one.len() > 4 { return .None }
+        let value = 0u64
+        for j in 0..one.len() {
+            if !is_hex(one.byte(j), false) { return .None }
+            value = value * 16 + hex_of(one.byte(j)).to_u64()
+        }
+        out.push(value)
+    }
+    .Some(out)
+}
+/// The eight groups of an IPv6 address without its brackets.
+pub fn read_v6(text: str) -> Option<Vec<u64>> {
+    let at = text.find("::") ?? text.len()
+    if at == text.len() {
+        let .Some(all) = half_groups(text, true) else { return .None }
+        return if all.len() == 8 { .Some(all) } else { .None }
+    }
+    let .Some(head) = half_groups(text[0..at].clone(), false) else { return .None }
+    let .Some(tail) = half_groups(text[at + 2..].clone(), true) else { return .None }
+    if head.len() + tail.len() > 7 { return .None }
+    let out: Vec<u64> = head.clone()
+    for _ in head.len() + tail.len()..8 { out.push(0) }
+    for one in tail { out.push(one) }
+    .Some(out)
+}
+/// The longest run of two zeros or more is left out, the first one of equals.
+fn v6_text(group: [u64]) -> str {
+    let best = 8u64
+    let length = 1u64
+    let i = 0u64
+    while i < 8 {
+        let end = i
+        while end < 8 && group[end] == 0 { end += 1 }
+        if end - i > length { best = i; length = end - i }
+        i = if end > i { end } else { i + 1 }
+    }
+    let out = ""
+    i = 0
+    while i < 8 {
+        if i == best {
+            out.push("::")
+            i += length
+            continue
+        }
+        if i > 0 && !out.ends_with(":") { out.push(":") }
+        std.text.push_hex_u64(mut out, group[i], 1)
+        i += 1
+    }
+    out
+}
+
+fn is_host_byte(byte: u8) -> bool {
+    if byte <= 0x20u8 || byte >= 0x7fu8 { return false }
+    for one in std.bytes.of_str("#/:<>?@[\\]^|%") { if one == byte { return false } }
+    true
+}
+fn read_name(text: str) -> Option<str> {
+    if text.starts_with("[") {
+        if !text.ends_with("]") || text.len() < 4 { return .None }
+        let .Some(group) = read_v6(text[1..text.len() - 1].clone()) else { return .None }
+        return .Some("[${v6_text(group)}]")
+    }
+    let byte = key_byte(text)
+    for one in byte { if !is_host_byte(one) { return .None } }
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(byte))
+    if name.is_empty() { return .None }
+    if ends_in_number(name) {
+        let .Some(value) = read_v4(name) else { return .None }
+        return .Some(v4_text(value))
+    }
+    .Some(name)
+}
+
+fn read_path(text: str) -> str {
+    let part: Vec<str> = []
+    let all = text.replace("\\", "/").split("/")
+    // The first is what stands before the first slash, which is nothing.
+    for i in 1..all.len() {
+        let low = std.text.ascii_lower_str(all[i]).replace("%2e", ".")
+        let last = i + 1 == all.len()
+        if low == ".." {
+            if !part.is_empty() { part.truncate(part.len() - 1) }
+            if last { part.push("") }
+        } else if low == "." { if last { part.push("") } } else {
+            let out = ""
+            for one in std.bytes.of_str(all[i]) {
+                if one <= 0x20u8 || one >= 0x7fu8 || one == '"' || one == '<' || one == '>' || one == '`' || one == '{' || one == '}' || one == '^' {
+                    push_wire(mut out, one)
+                } else { out.push_byte(one) }
+            }
+            part.push(out)
+        }
+    }
+    "/${join_text(part, "/")}"
+}
+
+/// `None` for what no remote may have: another scheme, a name in it, a query, or a host outside ASCII, whose encoded form
+/// has to be entered.
+pub fn read_address(given: str) -> Option<Address> {
+    let text = given.trim()
+    if wide_len(given) > 2048 || text.contains("?") || text.contains("#") { return .None }
+    let low = std.text.ascii_lower_str(text)
+    let secure = low.starts_with("https:")
+    if !secure && !low.starts_with("http:") { return .None }
+    let from = if secure { 6u64 } else { 5u64 }
+    while from < text.len() && (text.byte(from) == '/' || text.byte(from) == '\\') { from += 1 }
+    let end = from
+    while end < text.len() && text.byte(end) != '/' && text.byte(end) != '\\' { end += 1 }
+    let place = text[from..end].clone()
+    if place.contains("@") { return .None }
+    let colon = place.len()
+    let i = place.len()
+    while i > 0 && place.byte(i - 1) != ']' {
+        if place.byte(i - 1) == ':' { colon = i - 1; break }
+        i -= 1
+    }
+    let port = 0u64
+    if colon + 1 < place.len() {
+        for j in colon + 1..place.len() {
+            if !is_digit(place.byte(j)) { return .None }
+            port = port * 10 + (place.byte(j) - '0').to_u64()
+            if port > 65535 { return .None }
+        }
+        if port == (if secure { 443u64 } else { 80u64 }) { port = 0 } else if port == 0 { return .None }
+    }
+    let .Some(name) = read_name(place[0..colon].clone()) else { return .None }
+    .Some(Address { secure, name, port, path: read_path(if end < text.len() { text[end..].clone() } else { "/" }) })
+}
+
+/// Names and addresses that never leave this computer.
+pub fn is_loopback(name: str) -> bool {
+    name == "localhost" || (name.ends_with(".localhost") && name.len() > 10) || name == "[::1]" || (name.starts_with("127.") && ends_in_number(name))
+}
+
+/// The IPv4 address that packets for this IPv6 address may end up at.
+fn inner_v4(group: [u64]) -> Option<u64> {
+    let tail = group[6] * 65536 + group[7]
+    let zeros = 0u64
+    while zeros < 6 && group[zeros] == 0 { zeros += 1 }
+    // Mapped, compatible and translated addresses, then both NAT64 prefixes, then 6to4.
+    if zeros == 6 || (zeros == 5 && group[5] == 0xffff) || (zeros == 4 && group[4] == 0xffff && group[5] == 0) { return .Some(tail) }
+    if group[0] == 0x64 && group[1] == 0xff9b {
+        if group[2] == 1 || (group[2] == 0 && group[3] == 0 && group[4] == 0 && group[5] == 0) { return .Some(tail) }
+    }
+    if group[0] == 0x2002 { return .Some(group[1] * 65536 + group[2]) }
+    .None
+}
+/// Amazon, Google, Azure and most others answer on 169.254.169.254. The rest are Alibaba, Oracle and Azure's own host.
+fn is_blocked_v4(value: u64) -> bool {
+    value / 65536 == 0xa9fe || value == 0x646464c8 || value == 0xc00000c0 || value == 0xa83f8110
+}
+/// `google.internal` alone would become the metadata host through a virtual-host bucket called `metadata`.
+const BLOCKED_NAME: [str; 8] = [
+    "metadata.google.internal", "google.internal", "metadata.goog", "goog", "metadata", "instance-data",
+    "instance-data.ec2.internal", "metadata.azure.internal",
+]
+
+/// True for link-local and cloud metadata hosts, which would hand out the credentials of this computer. A public name
+/// that leads to such an address is not caught here.
+pub fn is_blocked(address: Address) -> bool {
+    let name = if address.name.ends_with(".") { address.name[0..address.name.len() - 1].clone() } else { address.name.clone() }
+    if name.starts_with("[") {
+        let .Some(group) = read_v6(name[1..name.len() - 1].clone()) else { return true }
+        if group[0] >= 0xfe80 && group[0] <= 0xfebf { return true }
+        if group[7] == 0x254 && group[2] == 0 && group[3] == 0 && group[4] == 0 && group[5] == 0 && group[6] == 0 {
+            if group[0] == 0xfd20 && group[1] == 0xce { return true }
+        }
+        if group[0] == 0xfd00 && group[1] == 0xec2 && group[2] == 0 && group[3] == 0 && group[4] == 0 && group[5] == 0 && group[6] == 0 && group[7] == 0x254 { return true }
+        return if inner_v4(group) is .Some(value) { is_blocked_v4(value) } else { false }
+    }
+    if ends_in_number(name) { return if read_v4(name) is .Some(value) { is_blocked_v4(value) } else { true } }
+    known(BLOCKED_NAME, name)
+}

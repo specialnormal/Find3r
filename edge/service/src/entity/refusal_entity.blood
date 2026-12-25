@@ -1,0 +1,61 @@
+/// Every failure that crosses the wire: `shared/dto/error.dto.ts`. `reason` drives the window. `detail` is free of
+/// credentials, signatures, signed addresses and paths of this computer.
+namespace service
+
+@derive(Eq, Show)
+pub struct Refusal {
+    /// The name in the contract, `Die` for a mistake of a program, or `Quit` when the caller has gone.
+    pub tag: str,
+    pub reason: str = "",
+    /// The text, or the key or id that the failure names.
+    pub detail: str = "",
+    /// The status of the provider, or the revision that is current.
+    pub number: Option<u64> = .None,
+    /// The question of a conflict, as JSON.
+    pub question: str = "",
+}
+
+pub fn refuse_state(reason: str, detail: str) -> Refusal { Refusal { tag: "StateError", reason: reason.clone(), detail: detail.clone() } }
+pub fn refuse_remote(reason: str, detail: str) -> Refusal { Refusal { tag: "RemoteInvalid", reason: reason.clone(), detail: detail.clone() } }
+pub fn refuse_job(reason: str, detail: str) -> Refusal { Refusal { tag: "JobRejected", reason: reason.clone(), detail: detail.clone() } }
+pub fn refuse_upload(reason: str, detail: str) -> Refusal { Refusal { tag: "UploadRejected", reason: reason.clone(), detail: detail.clone() } }
+pub fn refuse_provider(reason: str, detail: str, status: Option<u64>) -> Refusal {
+    Refusal { tag: "ProviderError", reason: reason.clone(), detail: detail.clone(), number: status }
+}
+/// A failure that only names something: `ObjectNotFound`, `ListingExpired` and their like.
+pub fn refuse_named(tag: str, name: str) -> Refusal { Refusal { tag: tag.clone(), detail: name.clone() } }
+pub fn refuse_quit() -> Refusal { Refusal { tag: "Quit" } }
+
+pub fn Refusal.is(it: Refusal, tag: str) -> bool { it.tag == tag }
+/// Whether the provider said so.
+pub fn Refusal.says(it: Refusal, reason: str) -> bool { it.tag == "ProviderError" && it.reason == reason }
+
+const NAMED: [(str, str); 9] = [
+    ("RemoteNotFound", "remoteId"), ("ObjectNotFound", "key"), ("ObjectConflict", "key"), ("ObjectChanged", "key"),
+    ("ObjectUnaddressable", "key"), ("ListingExpired", "listingId"), ("ManifestExpired", "manifestId"),
+    ("JobNotFound", "jobId"), ("UploadNotFound", "uploadId"),
+]
+
+pub fn refusal_json(it: Refusal) -> str {
+    let out = Obj {}
+    out.tag(it.tag)
+    if it.tag == "RevisionStale" {
+        out.text("listingId", it.detail)
+        out.count("current", it.number ?? 0)
+        return out.done()
+    }
+    for one in NAMED {
+        if one.0 == it.tag {
+            out.text(one.1, it.detail)
+            if !it.question.is_empty() { out.raw("question", it.question) }
+            return out.done()
+        }
+    }
+    out.text("reason", it.reason)
+    out.text("detail", it.detail)
+    if it.tag == "ProviderError" { if it.number is .Some(status) { out.count("status", status) } else { out.raw("status", "null") } }
+    out.done()
+}
+
+/// The text for a log or a record.
+pub fn refusal_text(it: Refusal) -> str { if it.detail.is_empty() { it.tag.clone() } else { it.detail.clone() } }

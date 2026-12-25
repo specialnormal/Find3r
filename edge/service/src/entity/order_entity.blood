@@ -1,0 +1,55 @@
+/// The order of names in a folder: `server/usecase/order.usecase.ts`.
+namespace service
+
+fn is_printable(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 0x20u8 || text.byte(i) > 0x7eu8 { return false } }
+    true
+}
+
+/// Without accents, and with a Thai vowel that is written before its consonant after it.
+fn folded(name: str) -> str needs { Text } {
+    let letter: Vec<u32> = []
+    for one in scalars(Text.normal(name, Form.Nfkd)) {
+        if (one >= 0x300u32 && one <= 0x36fu32) || (one >= 0xe47u32 && one <= 0xe4eu32) { continue }
+        letter.push(one)
+    }
+    let out = ""
+    let i = 0u64
+    while i < letter.len() {
+        let one = letter[i]
+        if one >= 0xe40u32 && one <= 0xe44u32 && i + 1 < letter.len() && letter[i + 1] >= 0xe01u32 && letter[i + 1] <= 0xe2eu32 {
+            out.push_scalar(letter[i + 1])
+            i += 1
+        }
+        out.push_scalar(one)
+        i += 1
+    }
+    Text.lower(out)
+}
+
+/// A text whose plain order, as `in_order` has it, is that of Finder: numbers by value, no regard to case or accents, and
+/// Thai vowels after their consonant. The name itself follows as a tie-break, so the order is total.
+pub fn natural_key(name: str) -> str needs { Text } {
+    let text = if is_printable(name) { std.text.ascii_lower_str(name) } else { folded(name) }
+    let out = ""
+    let from = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) < '0' || text.byte(i) > '9' { i += 1; continue }
+        out.push(text[from..i])
+        let end = i
+        while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+        while i + 1 < end && text.byte(i) == '0' { i += 1 }
+        // A run of digits starts with "0" and its length, so a longer number is greater, and numbers come before letters.
+        let size = if end - i < 0x1000 { end - i } else { 0x1000u64 }
+        out.push("0")
+        out.push_scalar(0x30u32 + size.to_u32())
+        out.push(text[i..end])
+        i = end
+        from = end
+    }
+    out.push(text[from..])
+    out.push_scalar(0u32)
+    out.push(name)
+    out
+}

@@ -3,7 +3,10 @@ namespace service
 
 fn scalars(text: str) -> Vec<u32> {
     let all: Vec<u32> = []
-    for one in text.chars() { all.push(one) }
+    for one in text.chars() {
+        let code: u32 = one
+        all.push(code)
+    }
     all
 }
 

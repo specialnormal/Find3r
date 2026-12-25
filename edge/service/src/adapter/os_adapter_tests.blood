@@ -34,7 +34,8 @@ test "files are made, read, listed, renamed and removed" {
         assert OsNative.remove_folder("$root${sep}sub") != 0i32
         sure_done(OsNative.rename(one, two))?
         sure_done(OsNative.remove(two))?
-        sure_done(OsNative.remove(one))? 
+        // Where both names are one file, POSIX leaves both.
+        if !on_windows() { sure_done(OsNative.remove(one))? }
         sure_done(OsNative.remove_folder("$root${sep}sub"))?
         sure_done(OsNative.sync_folder(root))?
         assert code_of(try sure_done(OsNative.remove(one))) == "ENOENT"
