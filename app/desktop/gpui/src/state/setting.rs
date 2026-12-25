@@ -125,9 +125,7 @@ impl Why {
             Self::Locked => &text.locked,
             Self::Key => &text.key,
             Self::Newer => &text.newer,
-            Self::Absent => {
-                host.name(&text.absent_mac, &text.absent_windows, &text.absent_linux)
-            },
+            Self::Absent => host.name(&text.absent_mac, &text.absent_windows, &text.absent_linux),
             Self::Other => {
                 "The Find3r service stopped. Jobs that were running can be resumed after a restart."
             }

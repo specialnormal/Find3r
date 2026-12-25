@@ -87,17 +87,25 @@ impl Finder {
                 .h(BAR)
                 .child(
                     button("minimize", "window-minimize", Area::Min, back, front)
-                        .when(linux, |d| d.on_click(|_, window, _| window.minimize_window())),
+                        .when(linux, |d| {
+                            d.on_click(|_, window, _| window.minimize_window())
+                        }),
                 )
                 .child(
                     button("maximize", size, Area::Max, back, front)
                         .when(linux, |d| d.on_click(|_, window, _| window.zoom_window())),
                 )
                 .child(
-                    button("close-window", "window-close", Area::Close, tone.leave, tone.on_accent)
-                        .when(linux, |d| {
-                            d.on_click(|_, window, cx| window.dispatch_action(Box::new(Close), cx))
-                        }),
+                    button(
+                        "close-window",
+                        "window-close",
+                        Area::Close,
+                        tone.leave,
+                        tone.on_accent,
+                    )
+                    .when(linux, |d| {
+                        d.on_click(|_, window, cx| window.dispatch_action(Box::new(Close), cx))
+                    }),
                 )
         })
     }
@@ -124,14 +132,42 @@ impl Finder {
         };
         // The corners come last and lie over the ends of the sides.
         vec![
-            edge("edge-top", Tall, ResizeEdge::Top).top_0().left_0().right_0().h(EDGE),
-            edge("edge-bottom", Tall, ResizeEdge::Bottom).bottom_0().left_0().right_0().h(EDGE),
-            edge("edge-left", Wide, ResizeEdge::Left).left_0().top_0().bottom_0().w(EDGE),
-            edge("edge-right", Wide, ResizeEdge::Right).right_0().top_0().bottom_0().w(EDGE),
-            edge("edge-top-left", Fall, ResizeEdge::TopLeft).top_0().left_0().size(EDGE * 2.),
-            edge("edge-top-right", Rise, ResizeEdge::TopRight).top_0().right_0().size(EDGE * 2.),
-            edge("edge-bottom-left", Rise, ResizeEdge::BottomLeft).bottom_0().left_0().size(EDGE * 2.),
-            edge("edge-bottom-right", Fall, ResizeEdge::BottomRight).bottom_0().right_0().size(EDGE * 2.),
+            edge("edge-top", Tall, ResizeEdge::Top)
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(EDGE),
+            edge("edge-bottom", Tall, ResizeEdge::Bottom)
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(EDGE),
+            edge("edge-left", Wide, ResizeEdge::Left)
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(EDGE),
+            edge("edge-right", Wide, ResizeEdge::Right)
+                .right_0()
+                .top_0()
+                .bottom_0()
+                .w(EDGE),
+            edge("edge-top-left", Fall, ResizeEdge::TopLeft)
+                .top_0()
+                .left_0()
+                .size(EDGE * 2.),
+            edge("edge-top-right", Rise, ResizeEdge::TopRight)
+                .top_0()
+                .right_0()
+                .size(EDGE * 2.),
+            edge("edge-bottom-left", Rise, ResizeEdge::BottomLeft)
+                .bottom_0()
+                .left_0()
+                .size(EDGE * 2.),
+            edge("edge-bottom-right", Fall, ResizeEdge::BottomRight)
+                .bottom_0()
+                .right_0()
+                .size(EDGE * 2.),
         ]
     }
 }

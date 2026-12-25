@@ -1383,7 +1383,8 @@ fn plays_every_scenario_that_both_apps_must_pass() {
         .collect();
     if let Ok(path) = std::env::var("FIND3R_PARITY_REPORT") {
         let run = std::env::var("FIND3R_PARITY_RUN").unwrap_or_default();
-        let report = json!({"platform":Host::OWN.name("mac", "windows", "linux"),"run":run,"result":result});
+        let report =
+            json!({"platform":Host::OWN.name("mac", "windows", "linux"),"run":run,"result":result});
         fs::write(path, report.to_string()).unwrap();
     }
     assert!(broken.is_empty(), "{}", broken.join("\n"));

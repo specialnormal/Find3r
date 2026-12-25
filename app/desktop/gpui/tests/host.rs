@@ -194,12 +194,13 @@ fn linux_closes_by_its_own_button_and_asks_while_a_job_runs(cx: &mut TestAppCont
         "current":null,"conflict":null,"action":["cancel"],"detail":null,"created":time,"updated":time
     }))
     .unwrap();
-    stage.finder.update(stage.cx, |finder, _| finder.board.replace(vec![job]));
+    stage
+        .finder
+        .update(stage.cx, |finder, _| finder.board.replace(vec![job]));
     stage.press("close-window");
-    stage.until(
-        "whether to stop it",
-        |finder| matches!(finder.sheet, Some(Sheet::Quit { active: 1 })),
-    );
+    stage.until("whether to stop it", |finder| {
+        matches!(finder.sheet, Some(Sheet::Quit { active: 1 }))
+    });
 }
 
 /// Some desktops keep the title bar to themselves. The menu button stays, as nothing else holds it.

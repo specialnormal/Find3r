@@ -279,7 +279,13 @@ it("fills the Windows cache without running anything else, and only from main", 
 
 it("runs the live suites for whatever they import", () => {
   const graph = buildRepoGraph()
-  const suite = walkFiles("cmd").filter((path) => path.endsWith(".bun.test.ts") && path !== "cmd/stop.bun.test.ts")
+  const every = walkFiles("cmd").filter((path) => path.endsWith(".bun.test.ts") && path !== "cmd/stop.bun.test.ts")
+  // Those of the service of Edge belong to edge.yml, which runs them for every pull request to its branch.
+  const judge = readFileSync("cmd/edge.bun.ts", "utf8")
+  const edge = every.filter((path) => readFileSync(path, "utf8").includes("FIND3R_EDGE"))
+  const suite = every.filter((path) => !edge.includes(path))
+  for (const path of edge) expect(judge).toContain(`"${path}"`)
+  expect(readFileSync(".github/workflows/edge.yml", "utf8")).toMatch(/pull_request:\n {4}branches: \[edge\]\n/)
   expect(suite.length).toBeGreaterThan(3)
   for (const path of TraceImport(suite, readRepoFile)) {
     const scope = PlanScope({ changed: [path], baseVerified: true, graph })
