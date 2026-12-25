@@ -253,13 +253,14 @@ fn run_call(number: u64) needs { Finder, Http } {
         }
     }
     let _ = std.sync.Atomic.into_inner(move ended)
+    // An answer that crosses its interrupt still goes out: the client then knows what it has to undo. It goes before the
+    // next of its lane begins, so that answers keep the order as well.
+    Wire.send(if last.is_empty() { interrupt_frame(call.id) } else { last })
     Calls.end(number)
     let lane = lane_of(call)
     if !lane.is_empty() { Signal.bump("lane $lane"); Signal.end("lane $lane") }
     Signal.end(signal)
     Signal.end("ack ${call.id}")
-    // An answer that crosses its interrupt still goes out: the client then knows what it has to undo.
-    Wire.send(if last.is_empty() { interrupt_frame(call.id) } else { last })
 }
 /// Answers this request, and then those that had to wait.
 fn run_calls(first: u64) needs { Finder, Http } {

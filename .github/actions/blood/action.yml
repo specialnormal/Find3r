@@ -1,0 +1,44 @@
+name: Blood
+description: Installs the Blood compiler that workspace.blood names, and the C compiler it calls.
+runs:
+  using: composite
+  steps:
+    # Blood needs Clang 16 or newer, which Ubuntu 22.04 does not have.
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        if ! sudo apt-get install -y -qq clang-18 lld-18 llvm-18 2>/dev/null; then
+          . /etc/os-release
+          curl -fsSL --retry 5 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo "deb http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-18 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 lld-18 llvm-18
+        fi
+        echo /usr/lib/llvm-18/bin >>"$GITHUB_PATH"
+    - if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood)
+        curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$RUNNER_TEMP/blood.sh"
+        for try in 1 2 3; do sh "$RUNNER_TEMP/blood.sh" --version "$version" && break; [[ $try < 3 ]] && sleep 10; done
+        echo "$HOME/.blood/bin" >>"$GITHUB_PATH"
+        "$HOME/.blood/bin/blood" --version
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $version = [regex]::Match((Get-Content -Raw workspace.blood), 'toolchain: "(.*?)"').Groups[1].Value
+        Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile $env:RUNNER_TEMP\blood.ps1 -MaximumRetryCount 5 -RetryIntervalSec 5
+        pwsh -File $env:RUNNER_TEMP\blood.ps1 -Version $version
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+        "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+    - id: curl
+      if: runner.os == 'Windows'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: edge/service/native/vendor/windows
+        key: edge-curl-1-${{ hashFiles('deploy/curl.ps1') }}
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: .\deploy\curl.ps1

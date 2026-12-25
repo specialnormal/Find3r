@@ -72,7 +72,7 @@ const live = Effect.fnUntraced(function* (test: ReadonlyArray<string>, own: Read
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
-    env: Environment(own)
+    env: { ...process.env, ...own }
   })
   const code = yield* child.exitCode
   if (code !== 0) return yield* new EdgeError({ message: `The live tests ended with ${code}.` })

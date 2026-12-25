@@ -195,23 +195,37 @@ hand.
 
 <img src="deploy/edge-icon.png" width="96" alt="The icon of Find3r Edge">
 
-The `edge` branch builds a second Mac app, `Find3r-Edge.app`. It has the same window and the same features. Its service
-is being rewritten in [Blood](https://github.com/anomalyco/blood), part by part, in [`edge/service`](edge/service).
-[RULES.md](RULES.md#edge) says which part is where.
+The `edge` branch builds Find3r a second time, for macOS, Linux and Windows. It has the same window and the same features.
+Its service is written in [Blood](https://github.com/anomalyco/blood) and C, in [`edge/service`](edge/service), and there
+is no JavaScript runtime in it, so the app takes a quarter of the space. [RULES.md](RULES.md#edge) says how it works, and
+how it is held against the main line. Blood is an alpha: use Find3r itself for what you cannot lose.
 
-Edge keeps its data in `~/.config/find3r-edge`. You can use it beside Find3r, but you must add your remotes again. Builds
-before 0.6.0-edge.1 kept theirs in `~/Library/Application Support/Find3r Edge`; add those again too. Edge does not look for
-new versions, because the newest release is always one of Find3r itself.
+| System             | File                                      | Needs                                               |
+| ------------------ | ----------------------------------------- | --------------------------------------------------- |
+| macOS, Apple chip  | `Find3r-Edge-<version>-macos-arm64.zip`   | macOS 15                                            |
+| Linux, x86-64      | `find3r-edge-<version>-linux-x64.tar.gz`  | glibc 2.35, libcurl, Vulkan, X11 or Wayland         |
+| Windows, x86-64    | `Find3r-Edge-<version>-windows-x64.zip`   | Windows 10 version 1903                             |
 
-It needs macOS 15 on Apple silicon. Every push to `edge` publishes a prerelease. To build it yourself, install Blood
-0.0.19 and what the Mac app needs, then run:
+On Linux, `./install.sh` in the unpacked folder puts the app into your menu, without root, and `./install.sh remove` takes
+it away again.
+
+Edge keeps its data in `~/.config/find3r-edge`, on Windows in `%USERPROFILE%\.config\find3r-edge`. You can use it beside
+Find3r, but you must add your remotes again. Builds before 0.6.0-edge.1 kept theirs in
+`~/Library/Application Support/Find3r Edge`; add those again too. Edge does not look for new versions, because the newest
+release is always one of Find3r itself.
+
+Every push to `edge` publishes a prerelease. To build it yourself, install the Blood that `workspace.blood` names, Clang
+16 or newer and what the window needs, then run the line for your system:
 
 ```sh
-blood check && blood test
-bun run build:edge
+bun cmd/native.bun.ts && bash deploy/native.sh && (cd edge/service && blood test)
+
+bash deploy/edge-mac.sh
+bash deploy/edge-linux.sh && bash deploy/edge-look.sh
+deploy\curl.ps1; bun cmd/edge.bun.ts service; bun cmd/windows.bun.ts build edge; bun cmd/windows.bun.ts pack edge
 ```
 
-With the test servers running, this plays a script in the real window and leaves pictures in `.eval/gpui/`:
+With the test servers running, this plays a script in the real window of the Mac and leaves pictures in `.eval/gpui/`:
 
 ```sh
 APP=.build/edge/Find3r-Edge.app bash deploy/drive.sh

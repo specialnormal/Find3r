@@ -1,0 +1,53 @@
+namespace service
+
+const LOOK: str = "{\"view\":\"gallery\",\"field\":\"size\",\"order\":\"descending\",\"group\":\"modified\",\"iconSize\":\"large\",\"itemInfo\":false,\"detail\":true}"
+fn sent(place: str, look: str) -> Option<Desk> { desk_sent(std.json.Cursor.new("{\"place\":$place,\"look\":$look}")) }
+
+test "a sent desk comes back the same" {
+    let place = "{\"_tag\":\"Folder\",\"location\":{\"remoteId\":\"$NAS_ID\",\"bucket\":\"photo\",\"prefix\":\"trip/%E0%B8%81/\"}}"
+    let .Some(desk) = sent(place, LOOK) else { assert false; return }
+    assert desk_json(desk) == "{\"place\":$place,\"look\":$LOOK}"
+    assert desk_saved(desk_json(desk)) == desk
+}
+
+test "a payload that breaks the contract is not ours" {
+    assert sent("null", LOOK).is_some()
+    assert sent("{\"_tag\":\"Remote\",\"remoteId\":\"x\"}", LOOK).is_none()
+    assert sent("null", LOOK.replace("gallery", "tree")).is_none()
+    assert sent("null", LOOK.replace("false", "0")).is_none()
+}
+
+test "one unknown value of a saved desk costs only itself" {
+    let desk = desk_saved("{\"place\":{\"_tag\":\"Tab\"},\"look\":{\"view\":\"tree\",\"group\":\"kind\",\"detail\":false}}")
+    assert desk.place == Place.Nowhere
+    assert desk.look.view == "list"
+    assert desk.look.group == "kind"
+    assert desk.look.detail == false
+    assert desk.look.item_info
+    assert desk_saved("") == Desk {}
+    assert desk_saved("no document") == Desk {}
+}
+
+test "a prefix has one spelling" {
+    assert is_prefix("")
+    assert is_prefix("a/b-c_d.e~/")
+    assert is_prefix("%20/")
+    assert !is_prefix("a")
+    assert !is_prefix("%2f/")
+    assert !is_prefix("%41/")
+    assert !is_prefix(" /")
+    assert !is_prefix("%2")
+}
+
+test "names are checked as in the contract" {
+    assert is_uuid(NAS_ID)
+    assert !is_uuid("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d1g")
+    assert !is_uuid("0b9f2c5e-6d0a-0c57-9a53-0f3c3c1a7d11")
+    assert !is_uuid("0b9f2c5e-6d0a-4c57-7a53-0f3c3c1a7d11")
+    assert is_uuid("00000000-0000-0000-0000-000000000000")
+    assert is_uuid("FFFFFFFF-FFFF-FFFF-FFFF-ffffffffffff")
+    assert is_bucket("217-cluster.postgres")
+    assert !is_bucket("a")
+    assert !is_bucket("-ab")
+    assert !is_bucket("a/b")
+}
