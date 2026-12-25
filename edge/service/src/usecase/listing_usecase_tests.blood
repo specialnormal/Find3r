@@ -73,6 +73,8 @@ fn wait_for(fits: () -> bool) needs { std.sys.Clock } {
     assert false
 }
 
+fn is_complete(id: str) -> bool needs { Listings } { try { Listings.snapshot(id)?.phase == PHASE_COMPLETE } catch { Refusal { .. } => false } }
+
 fn at_prefix(prefix: str) -> Location { Location { remote_id: NAS_ID, bucket: "photo", prefix: prefix.clone() } }
 fn folder_at(prefix: str) -> ListingTarget { ListingTarget { location: at_prefix(prefix), start: .None } }
 fn search_at(start: str) -> ListingTarget { ListingTarget { location: at_prefix(""), start: .Some(start.clone()) } }
@@ -391,7 +393,10 @@ test "a reload keeps the revision for the same rows and takes a new one for any 
                     defer end_shadow(move own, id)
                     let first = told_phase(id, PHASE_COMPLETE)
                     let _ = Listings.refresh(id)?
-                    assert told_phase(id, PHASE_COMPLETE).revision == first.revision && page_call() == 6
+                    // Its first word may still be about the state before.
+                    wait_for({ => page_call() == 6 })
+                    wait_for({ => is_complete(id) })
+                    assert Listings.snapshot(id)?.revision == first.revision && page_call() == 6
                     Memory.put(NAS_ID, "photo", "f7", "other")
                     // The old rows stay until the long reload is done.
                     Memory.hold("list_object", 1)

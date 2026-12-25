@@ -3,6 +3,18 @@ namespace service
 
 @derive(Eq)
 struct MemoryObject { byte: Vec<u8>, head: ObjectHead }
+@derive(Eq)
+struct MemoryCall { name: str, server: str, key: str }
+/// Fails calls by their number: the first `after` pass, and then `count` fail. `applied` ones do their work first.
+struct Strike { after: u64, count: u64 = 1, applied: bool = false, name: Vec<str> = [], reason: str = "" }
+/// What somebody else does right before a call.
+enum MeddleAct {
+    Put { server: str, key: str, text: str, title: str },
+    /// Another address leads to this server from now on.
+    Alias { endpoint: str, server: str },
+}
+/// Acts once, before the call of this name that comes after `skip` others. It begins to count with a call of `gate`.
+struct Meddle { gate: str = "", name: str = "", skip: u64 = 0, act: MeddleAct }
 struct MemoryUpload { address: UploadAddress, header: ObjectHeader, part: Vec<(Part, Vec<u8>)> }
 struct MemoryState {
     object: std.BTreeMap<str, MemoryObject> = std.BTreeMap.new(),
@@ -16,20 +28,51 @@ struct MemoryState {
     /// Calls that wait until `go`, and how many come before each.
     held: Vec<(str, u64)> = [],
     waiting: u64 = 0,
+    call: Vec<MemoryCall> = [],
+    strike: Option<Strike> = .None,
+    struck: u64 = 0,
+    meddle: Vec<Meddle> = [],
+    /// How many calls had been made when somebody else acted, and what was there right after.
+    acted: Vec<u64> = [],
+    after: Vec<str> = [],
+    /// The server that an address leads to. By itself each remote has its own.
+    alias: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    flaw: Vec<str> = [],
 }
 shareable service Memory {
     fn put(remote: str, bucket: str, key: str, text: str);
     fn put_as(remote: str, bucket: str, key: str, size: u64, content_type: str, encoding: str);
+    /// With the title "Mine", unless another one is given.
+    fn put_titled(server: str, key: str, text: str, title: str);
+    fn title(server: str, key: str) -> str;
+    /// The title and text of every object.
+    fn everything() -> Vec<str>;
     fn text(remote: str, bucket: str, key: str) -> Option<str>;
     fn keys(remote: str, bucket: str) -> Vec<str>;
     fn upload_count() -> u64;
     /// The next call of this name fails so.
     fn trip(name: str, fault: S3Fault);
+    fn strike(one: Strike);
+    /// Ends every fault.
+    fn heal();
+    fn meddle(one: Meddle);
+    fn acted() -> Vec<u64>;
+    /// `everything` right after somebody else acted last.
+    fn after() -> Vec<str>;
+    /// "spoil" stores wrong bytes, "lie" copies nothing, "short" ends bodies early, "unguarded" refuses conditional deletes,
+    /// "still" gives every object one time.
+    fn flaw(name: str);
+    fn has_flaw(name: str) -> bool;
+    fn lead(endpoint: str, server: str);
+    fn server(on: Connection) -> str;
+    fn calls() -> Vec<MemoryCall>;
     fn asked() -> Vec<str>;
     fn forget();
     fn set_page(size: u64);
     /// Sets when every object of this key was changed last.
     fn age(key: str, epoch: i64);
+    /// Says that every object of this key has so many bytes.
+    fn swell(key: str, size: u64);
     /// Gives every object of this key another ETag.
     fn label(key: str, etag: str);
     /// One call of this name waits until `go`, after `skip` others.
@@ -40,9 +83,12 @@ shareable service Memory {
     /// For the layer of `S3`: whether this call has to wait, and whether it still has to.
     fn stop(name: str) -> bool;
     fn is_stopped() -> bool;
+    /// A provider here does one thing at a time, so the order of `calls` is the order in which they took effect.
+    fn enter();
+    fn leave();
     fn left();
     /// For the layer of `S3`.
-    fn begin(name: str, note: str) -> Option<S3Fault>;
+    fn begin(name: str, server: str, key: str, note: str) -> Option<S3Fault>;
     fn finish(name: str) -> Option<S3Fault>;
     fn find(place: str) -> Option<MemoryObject>;
     fn store(place: str, key: str, byte: Vec<u8>, header: ObjectHeader) -> str;
@@ -69,8 +115,56 @@ fn trip_of(mut held: MemoryState, name: str) -> Option<S3Fault> {
     .None
 }
 
+fn titled(title: str) -> ObjectHeader { ObjectHeader { content_type: .Some("text/plain"), metadata: [("title", title.clone())] } }
+fn title_in(it: MemoryObject) -> str {
+    for one in it.head.header.metadata { if one.0 == "title" { return one.1.clone() } }
+    ""
+}
+fn all_in(held: MemoryState) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in held.object.entries_cloned() { out.push("${title_in(one.1)} ${std.text.from_utf8_lossy(one.1.byte)}") }
+    out
+}
+fn meddle_in(mut held: MemoryState, name: str) {
+    let rest: Vec<Meddle> = []
+    let now: Vec<Meddle> = []
+    for i in 0..held.meddle.len() {
+        let one = held.meddle[i].clone()
+        if !one.gate.is_empty() {
+            if one.gate == name { one.gate = "" }
+            rest.push(one)
+        } else if !one.name.is_empty() && one.name != name { rest.push(one) } else if one.skip > 0 {
+            one.skip -= 1
+            rest.push(one)
+        } else { now.push(one) }
+    }
+    held.meddle = rest
+    for one in now {
+        match one.act {
+            .Put { server, key, text, title } => { let _ = store_in(mut held, "$server/photo/$key", key, std.bytes.of_str(text), titled(title)) },
+            .Alias { endpoint, server } => { let _ = held.alias.insert(endpoint.clone(), server.clone()) },
+        }
+        held.acted.push(held.call.len() - 1)
+        held.after = all_in(held)
+    }
+}
+fn strike_in(mut held: MemoryState, name: str) -> Option<S3Fault> {
+    let .Some(one) = held.strike else { return .None }
+    if !one.name.is_empty() && !one.name.contains(name) { return .None }
+    let at = held.struck
+    held.struck += 1
+    if at < one.after || at - one.after >= one.count { return .None }
+    let fault = S3Fault { reason: if !one.reason.is_empty() { one.reason.clone() } else if one.applied { "timeout" } else { "unreachable" }, detail: "$name failed." }
+    if !one.applied { return .Some(fault) }
+    held.fault.push(("+$name", fault))
+    .None
+}
+
 layer Memory.Held: Memory {
     let state: std.sync.Mutex<MemoryState> = std.sync.Mutex.new(MemoryState {})
+    let busy: std.sync.Semaphore = std.sync.Semaphore.new(1)
+    fn enter() { busy.acquire(1) }
+    fn leave() { busy.release(1) }
     fn put(remote: str, bucket: str, key: str, text: str) {
         let _ = memory_store(state, "$remote/$bucket/$key", key, std.bytes.of_str(text), ObjectHeader { content_type: .Some("text/plain") })
     }
@@ -80,6 +174,19 @@ layer Memory.Held: Memory {
         if !encoding.is_empty() { header.content_encoding = .Some(encoding.clone()) }
         let _ = memory_store(state, "$remote/$bucket/$key", key, std.Vec.filled(size, 120u8), header)
     }
+    fn put_titled(server: str, key: str, text: str, title: str) { let _ = memory_store(state, "$server/photo/$key", key, std.bytes.of_str(text), titled(title)) }
+    fn title(server: str, key: str) -> str { state.with { held => if held.object.get_view("$server/photo/$key") is .Some(one) { title_in(one) } else { "" } } }
+    fn everything() -> Vec<str> { state.with { held => all_in(held) } }
+    fn strike(one: Strike) { state.with { mut held => held.strike = .Some(one.clone()); held.struck = 0 } }
+    fn heal() { state.with { mut held => held.strike = .None; held.fault = [] } }
+    fn meddle(one: Meddle) { state.with { mut held => held.meddle.push(one.clone()) } }
+    fn acted() -> Vec<u64> { state.with { held => held.acted.clone() } }
+    fn after() -> Vec<str> { state.with { held => held.after.clone() } }
+    fn flaw(name: str) { state.with { mut held => held.flaw.push(name.clone()) } }
+    fn has_flaw(name: str) -> bool { state.with { held => held.flaw.contains(name) } }
+    fn lead(endpoint: str, server: str) { state.with { mut held => let _ = held.alias.insert(endpoint.clone(), server.clone()) } }
+    fn server(on: Connection) -> str { state.with { held => held.alias.get_cloned(on.endpoint) ?? on.remote_id.clone() } }
+    fn calls() -> Vec<MemoryCall> { state.with { held => held.call.clone() } }
     fn text(remote: str, bucket: str, key: str) -> Option<str> {
         state.with { held => if held.object.get_view("$remote/$bucket/$key") is .Some(one) { Option.Some(std.text.from_utf8_lossy(one.byte)) } else { .None } }
     }
@@ -117,8 +224,19 @@ layer Memory.Held: Memory {
             }
         }
     }
+    fn swell(key: str, size: u64) {
+        state.with { mut held =>
+            for one in held.object.entries_cloned() {
+                if one.1.head.entry.key == key {
+                    let next = one.1.clone()
+                    next.head.entry.size = size
+                    let _ = held.object.insert(one.0.clone(), next)
+                }
+            }
+        }
+    }
     fn hold(name: str, skip: u64) { state.with { mut held => held.held.push((name.clone(), skip)) } }
-    fn go() { state.with { mut held => held.held = []; held.waiting = 0 } }
+    fn go() { state.with { mut held => held.waiting = 0 } }
     fn waiting() -> u64 { state.with { held => held.waiting } }
     fn stop(name: str) -> bool {
         state.with { mut held =>
@@ -134,9 +252,13 @@ layer Memory.Held: Memory {
     }
     fn is_stopped() -> bool { state.with { held => held.waiting > 0 } }
     fn left() { state.with { mut held => if held.waiting > 0 { held.waiting -= 1 } } }
-    fn begin(name: str, note: str) -> Option<S3Fault> {
+    fn begin(name: str, server: str, key: str, note: str) -> Option<S3Fault> {
         state.with { mut held =>
             held.asked.push("$name $note")
+            held.call.push(MemoryCall { name: name.clone(), server: server.clone(), key: key.clone() })
+            meddle_in(mut held, name)
+            let struck = strike_in(mut held, name)
+            if struck.is_some() { return struck }
             trip_of(mut held, name)
         }
     }
@@ -209,37 +331,47 @@ fn memory_page(held: MemoryState, start: str, input: ListInput) -> ObjectPage {
     out
 }
 fn memory_store(state: std.sync.Mutex<MemoryState>, place: str, key: str, byte: Vec<u8>, header: ObjectHeader) -> str {
-    state.with { mut held =>
-        held.serial += 1
-        // As with real ones, the same bytes have the same ETag.
-        let sum = 7u64
-        for one in byte { sum = (sum * 257 + one.to_u64()) % 1000000007 }
-        let etag = "\"$sum-${byte.len()}\""
-        let head = ObjectHead {
-            entry: ObjectEntry { key: key.clone(), size: byte.len(), etag: etag.clone(), modified: MEMORY_EPOCH + held.serial.to_i64() * 1000i64, storage_class: .None },
-            header: header.clone(),
-        }
-        let _ = held.object.insert(place.clone(), MemoryObject { byte: byte.clone(), head })
-        etag
+    state.with { mut held => store_in(mut held, place, key, byte, header) }
+}
+fn store_in(mut held: MemoryState, place: str, key: str, byte: Vec<u8>, header: ObjectHeader) -> str {
+    held.serial += 1
+    // As with real ones, the same bytes have the same ETag.
+    let sum = 7u64
+    for one in byte { sum = (sum * 257 + one.to_u64()) % 1000000007 }
+    let etag = "\"$sum-${byte.len()}\""
+    let head = ObjectHead {
+        entry: ObjectEntry { key: key.clone(), size: byte.len(), etag: etag.clone(), modified: MEMORY_EPOCH + (if held.flaw.contains("still") { 0i64 } else { held.serial.to_i64() * 1000i64 }), storage_class: .None },
+        header: header.clone(),
     }
+    let _ = held.object.insert(place.clone(), MemoryObject { byte: byte.clone(), head })
+    etag
 }
 
 fn memory_fault(reason: str) -> S3Fault { S3Fault { reason: reason.clone(), detail: "$reason.", status: .Some(500) } }
 fn lost_answer() -> S3Fault { S3Fault { reason: "timeout", detail: "No answer." } }
-fn begin_call(name: str, note: str) needs { Memory, std.sys.Clock } fails { S3Fault } {
+const MEMORY_CHANGE: [str; 7] = ["put_object", "copy_object", "delete_object", "create_upload", "upload_part", "copy_part", "complete_upload"]
+/// As the real one, a call that changes something gets two more seconds after it was given up.
+fn begin_call(on: Connection, name: str, key: str, note: str) needs { Memory, std.sys.Clock } fails { S3Fault } {
     if Memory.stop(name) {
+        let until = 0u64
         while Memory.is_stopped() {
-            if std.tasks.scope_cancelled() {
+            if until == 0 && std.tasks.scope_cancelled() { until = std.sys.Clock.now() + (if known(MEMORY_CHANGE, name) { 2000000000u64 } else { 0u64 }) }
+            if until > 0 && std.sys.Clock.now() >= until {
                 Memory.left()
                 fail S3Fault { reason: "quit", detail: "" }
             }
             std.sys.Clock.sleep(std.time.nanos(1000000))
         }
     }
-    if Memory.begin(name, note) is .Some(fault) { fail fault }
+    let server = Memory.server(on)
+    Memory.enter()
+    if Memory.begin(name, server, key, note) is .Some(fault) {
+        Memory.leave()
+        fail fault
+    }
 }
 fn end_call(name: str) needs { Memory } fails { S3Fault } { if Memory.finish(name) is .Some(fault) { fail fault } }
-fn place_in(on: Connection, bucket: str, key: str) -> str { "${on.remote_id}/$bucket/$key" }
+fn place_in(on: Connection, bucket: str, key: str) -> str needs { Memory } { "${Memory.server(on)}/$bucket/$key" }
 fn needed(on: Connection, bucket: str, key: str) -> MemoryObject needs { Memory } fails { S3Fault } {
     if Memory.find(place_in(on, bucket, key)) is .Some(found) { return found }
     fail S3Fault { reason: "no-such-key", detail: "It is not there.", status: .Some(404) }
@@ -248,85 +380,111 @@ fn condition_failed() -> S3Fault { S3Fault { reason: "precondition-failed", deta
 
 layer S3.Memory: S3 needs { Memory, std.sys.Clock } {
     fn list_bucket(on: Connection) -> Vec<Bucket> fails { S3Fault } {
-        begin_call("list_bucket", on.remote_id)?
+        begin_call(on, "list_bucket", "", on.remote_id)?
+        defer Memory.leave()
         [Bucket { name: "b", created: .Some(MEMORY_EPOCH) }, Bucket { name: "a", created: .None }]
     }
     fn head_bucket(on: Connection, bucket: str) -> str fails { S3Fault } { "us-east-1" }
     fn list_object(on: Connection, input: ListInput) -> ObjectPage fails { S3Fault } {
-        begin_call("list_object", "${input.bucket} ${input.prefix}")?
-        let out = Memory.page("${on.remote_id}/${input.bucket}/", input)
+        begin_call(on, "list_object", input.prefix, "${input.bucket} ${input.prefix}")?
+        defer Memory.leave()
+        let out = Memory.page("${Memory.server(on)}/${input.bucket}/", input)
         end_call("list_object")?
         out
     }
     fn head_object(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault } {
-        begin_call("head_object", "$bucket $key")?
-        needed(on, bucket, key)?.head.clone()
+        begin_call(on, "head_object", key, "$bucket $key")?
+        defer Memory.leave()
+        let out = needed(on, bucket, key)?.head.clone()
+        end_call("head_object")?
+        out
     }
     fn open_object(on: Connection, input: GetInput) -> Body fails { S3Fault } {
-        begin_call("open_object", "${input.bucket} ${input.key}")?
+        begin_call(on, "open_object", input.key, "${input.bucket} ${input.key}")?
+        defer Memory.leave()
         let found = needed(on, input.bucket, input.key)?
         if input.if_match is .Some(etag) { if etag != found.head.entry.etag { fail condition_failed() } }
+        end_call("open_object")?
         let byte = found.byte.clone()
         if input.range is .Some(range) { byte = found.byte[range.start..range.end + 1].to_vec() }
         Body { id: Memory.open(byte.clone()), head: found.head.clone(), length: byte.len(), left: byte.len(), excess: false, status: 200 }
     }
     fn read_object(mut body: Body, most: u64) -> Vec<u8> fails { S3Fault } {
-        begin_call("read_object", "")?
-        Memory.take(body.id, most)
+        if Memory.begin("read_object", "", "", "") is .Some(fault) { fail fault }
+        let out = Memory.take(body.id, most)
+        if Memory.has_flaw("short") && !out.is_empty() { fail S3Fault { reason: "byte-count", detail: "expected more bytes", status: .Some(200) } }
+        end_call("read_object")?
+        out
     }
     fn close_object(body: Body) {}
     fn put_object(on: Connection, input: PutInput, byte: [u8]) -> str fails { S3Fault } {
-        begin_call("put_object", "${input.bucket} ${input.key}${if input.if_none_match { " guarded" } else { "" }}")?
+        begin_call(on, "put_object", input.key, "${input.bucket} ${input.key}${if input.if_none_match { " guarded" } else { "" }}")?
+        defer Memory.leave()
         let place = place_in(on, input.bucket, input.key)
         if input.if_none_match && Memory.find(place).is_some() { fail condition_failed() }
-        let etag = Memory.store(place, input.key, byte.to_vec(), input.header)
+        let own = byte.to_vec()
+        if Memory.has_flaw("spoil") && !own.is_empty() { own[0] = own[0] ^ 1u8 }
+        let etag = Memory.store(place, input.key, own, input.header)
         end_call("put_object")?
         etag
     }
     fn copy_object(on: Connection, input: CopyInput) -> str fails { S3Fault } {
-        begin_call("copy_object", "${input.source_bucket} ${input.source_key} ${input.key}${if input.source_if_match.is_some() { " guarded" } else { "" }}")?
+        begin_call(on, "copy_object", input.key, "${input.source_bucket} ${input.source_key} ${input.key}${if input.source_if_match.is_some() { " guarded" } else { "" }}")?
+        defer Memory.leave()
         let found = needed(on, input.source_bucket, input.source_key)?
         if input.source_if_match is .Some(etag) { if etag != found.head.entry.etag { fail condition_failed() } }
+        if Memory.has_flaw("lie") { return "\"0\"" }
         let etag = Memory.store(place_in(on, input.bucket, input.key), input.key, found.byte.clone(), found.head.header.clone())
         end_call("copy_object")?
         etag
     }
     fn delete_object(on: Connection, bucket: str, key: str, if_match: Option<str>) fails { S3Fault } {
-        begin_call("delete_object", "$bucket $key${if if_match.is_some() { " guarded" } else { "" }}")?
+        begin_call(on, "delete_object", key, "$bucket $key${if if_match.is_some() { " guarded" } else { "" }}")?
+        defer Memory.leave()
+        if if_match.is_some() && Memory.has_flaw("unguarded") { fail S3Fault { reason: "condition-unsupported", detail: "No conditions here.", status: .Some(501) } }
         let place = place_in(on, bucket, key)
         if if_match is .Some(etag) { if Memory.find(place) is .Some(found) { if etag != found.head.entry.etag { fail condition_failed() } } }
         Memory.drop(place)
         end_call("delete_object")?
     }
     fn create_upload(on: Connection, bucket: str, key: str, header: ObjectHeader) -> UploadAddress fails { S3Fault } {
-        begin_call("create_upload", "$bucket $key")?
-        Memory.new_upload(place_in(on, bucket, key), UploadAddress { bucket: bucket.clone(), key: key.clone(), upload_id: "" }, header)
+        begin_call(on, "create_upload", key, "$bucket $key")?
+        defer Memory.leave()
+        let out = Memory.new_upload(place_in(on, bucket, key), UploadAddress { bucket: bucket.clone(), key: key.clone(), upload_id: "" }, header)
+        end_call("create_upload")?
+        out
     }
     fn upload_part(on: Connection, upload: UploadAddress, number: u64, byte: [u8]) -> Part fails { S3Fault } {
-        begin_call("upload_part", "$number")?
+        begin_call(on, "upload_part", upload.key, "$number")?
+        defer Memory.leave()
         let part = Part { number, etag: "\"p$number\"", size: byte.len() }
         if !Memory.add_part(upload.upload_id, part, byte.to_vec()) { fail S3Fault { reason: "no-such-upload", detail: "It is gone.", status: .Some(404) } }
         end_call("upload_part")?
         part
     }
     fn copy_part(on: Connection, input: CopyPartInput) -> Part fails { S3Fault } {
-        begin_call("copy_part", "${input.number}")?
+        begin_call(on, "copy_part", input.target.key, "${input.number}")?
+        defer Memory.leave()
         let found = needed(on, input.source_bucket, input.source_key)?
         if input.source_if_match is .Some(etag) { if etag != found.head.entry.etag { fail condition_failed() } }
         let byte = found.byte[input.range.start..input.range.end + 1].to_vec()
         let part = Part { number: input.number, etag: "\"p${input.number}\"", size: byte.len() }
         if !Memory.add_part(input.target.upload_id, part, byte) { fail S3Fault { reason: "no-such-upload", detail: "It is gone.", status: .Some(404) } }
+        end_call("copy_part")?
         part
     }
     fn list_part(on: Connection, upload: UploadAddress) -> Vec<Part> fails { S3Fault } {
-        begin_call("list_part", "")?
+        begin_call(on, "list_part", upload.key, "")?
+        defer Memory.leave()
         let .Some(all) = Memory.parts(upload.upload_id) else { fail S3Fault { reason: "no-such-upload", detail: "It is gone.", status: .Some(404) } }
         let out: Vec<Part> = []
         for one in all { out.push(one.0.clone()) }
+        end_call("list_part")?
         out
     }
     fn complete_upload(on: Connection, upload: UploadAddress, part: [Part], if_none_match: bool) -> str fails { S3Fault } {
-        begin_call("complete_upload", "${upload.key}${if if_none_match { " guarded" } else { "" }}")?
+        begin_call(on, "complete_upload", upload.key, "${upload.key}${if if_none_match { " guarded" } else { "" }}")?
+        defer Memory.leave()
         let .Some(all) = Memory.parts(upload.upload_id) else { fail S3Fault { reason: "no-such-upload", detail: "It is gone.", status: .Some(404) } }
         let place = place_in(on, upload.bucket, upload.key)
         if if_none_match && Memory.find(place).is_some() { fail condition_failed() }
@@ -338,8 +496,10 @@ layer S3.Memory: S3 needs { Memory, std.sys.Clock } {
         etag
     }
     fn abort_upload(on: Connection, upload: UploadAddress) fails { S3Fault } {
-        begin_call("abort_upload", "")?
+        begin_call(on, "abort_upload", upload.key, "")?
+        defer Memory.leave()
         Memory.end_upload(upload.upload_id)
+        end_call("abort_upload")?
     }
 }
 

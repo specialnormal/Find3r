@@ -1,0 +1,65 @@
+/// The data directory in memory. It outlives a program, and the power can be cut after any line.
+namespace service
+
+shareable service Diskette {
+    fn find(name: str) -> Option<str>;
+    fn put(name: str, content: str);
+    fn drop(name: str);
+    fn names(folder: str) -> Vec<str>;
+    /// Nothing is written any more after so many appends. The next one leaves only a part.
+    fn cut_after(count: u64);
+    fn heal();
+    /// Whether a write still works. `one` counts it.
+    fn spend(one: bool) -> bool;
+}
+struct DisketteState { file: std.BTreeMap<str, str>, left: u64 }
+fn make_diskette() -> DisketteState { DisketteState { file: std.BTreeMap.new(), left: NEVER } }
+layer Diskette.Held: Diskette {
+    let state: std.sync.Mutex<DisketteState> = std.sync.Mutex.new(make_diskette())
+    fn find(name: str) -> Option<str> { state.with { held => held.file.get_cloned(name) } }
+    fn put(name: str, content: str) { state.with { mut held => let _ = held.file.insert(name.clone(), content.clone()) } }
+    fn drop(name: str) { state.with { mut held => let _ = held.file.remove(name) } }
+    fn names(folder: str) -> Vec<str> {
+        state.with { held =>
+            let out: Vec<str> = []
+            for one in held.file.keys_cloned() { if one.starts_with("$folder/") { out.push(one[folder.len() + 1..].clone()) } }
+            out
+        }
+    }
+    fn cut_after(count: u64) { state.with { mut held => held.left = count } }
+    fn heal() { state.with { mut held => held.left = NEVER } }
+    fn spend(one: bool) -> bool {
+        state.with { mut held =>
+            if held.left == 0 { return false }
+            if one && held.left < NEVER { held.left -= 1 }
+            true
+        }
+    }
+}
+fn full(name: str) -> FileError { FileError { reason: FileReason.Write, name: name.clone(), detail: "The disk is full." } }
+layer File.Held: File needs { Diskette } {
+    fn read(name: str) -> Option<str> fails { FileError } { Diskette.find(name) }
+    fn modified(name: str) -> Option<i64> fails { FileError } { if Diskette.find(name).is_some() { .Some(1000000i64) } else { .None } }
+    fn write(name: str, content: str) fails { FileError } {
+        if !Diskette.spend(false) { fail full(name) }
+        Diskette.put(name, content)
+    }
+    fn create(name: str, content: str) fails { FileError } {
+        if !Diskette.spend(false) { fail full(name) }
+        if Diskette.find(name).is_some() { fail FileError { reason: FileReason.Exists, name: name.clone(), detail: "It is there." } }
+        Diskette.put(name, content)
+    }
+    fn append(name: str, content: str) fails { FileError } {
+        let before = Diskette.find(name) ?? ""
+        if !Diskette.spend(true) {
+            if before.is_empty() || before.ends_with("\n") { Diskette.put(name, "$before${content[0..content.len() / 2]}") }
+            fail full(name)
+        }
+        Diskette.put(name, "$before$content")
+    }
+    fn list(folder: str) -> Vec<str> fails { FileError } { Diskette.names(folder) }
+    fn remove(name: str) fails { FileError } {
+        if !Diskette.spend(false) { fail full(name) }
+        Diskette.drop(name)
+    }
+}

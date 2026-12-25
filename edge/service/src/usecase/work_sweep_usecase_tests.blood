@@ -1,0 +1,180 @@
+/// The systematic cases of `server/usecase/work.usecase.test.ts`: a move that fails, is killed or meets another writer at
+/// every point there is. What a user may never see is an object that is neither where it was nor, complete, where it goes.
+namespace service
+
+const REQUEST_NEVER: u64 = 1000000
+
+fn sure_kept(one: Case) needs { Memory, std.sys.Stdio } {
+    for item in tree() {
+        let kept = Memory.text(NAS_ID, "photo", item.0) ?? Memory.text(one.target, "photo", "to/${item.0}") ?? "nothing"
+        sure_case(kept == item.1, one, "${item.0} is lost: ${content(NAS_ID)} | ${content(one.target)}")
+    }
+}
+/// Settling with a failure before the delete phase means that every source is still there.
+fn sure_source(one: Case, view: JobView) needs { Memory, std.sys.Stdio } {
+    if view.phase == STEP_TRANSFER { for item in tree() { sure_case(Memory.text(NAS_ID, "photo", item.0) == Option.Some(item.1.clone()), one, "the source ${item.0} is gone during the copies") } }
+    if view.state == STATE_SUCCEEDED { sure_moved(one) }
+}
+fn sure_moved(one: Case) needs { Memory, std.sys.Stdio } {
+    sure_case(content(one.target).contains(TREE_MOVED), one, "not moved: ${content(one.target)}")
+    for key in Memory.keys(NAS_ID, "photo") { sure_case(!key.starts_with("a/"), one, "$key was left behind") }
+}
+
+fn play_struck(one: Case) -> u64 needs { World } fails { Refusal } {
+    let calls = run_case(one, 0)?
+    sure_moved(one)
+    sure_case(Memory.upload_count() == 0, one, "an upload stayed open")
+    calls
+}
+fn act_struck(one: Case) -> u64 needs { Program } fails { Refusal } {
+    put_tree()
+    let plan = plan_of(move_to(one.target, ["a/"]))?
+    assert plan.count == 5
+    let before = Memory.calls().len()
+    if one.strike is .Some(strike) { Memory.strike(strike) }
+    begin_plan(plan, CONFLICT_ASK)?
+    let first = settle()?
+    sure_kept(one)
+    sure_source(one, first)
+    Memory.heal()
+    if first.state != STATE_SUCCEEDED {
+        go_on()?
+        // Once the provider has answered, the name is free for everyone, so a copy that was never verified is a question,
+        // and an answer covers only what the user has seen.
+        for _ in 0..5 { if settle()?.state == STATE_WAITING { reply_job(CONFLICT_REPLACE, true)? } }
+        let second = settle()?
+        sure_case(second.state == STATE_SUCCEEDED && second.tally.done == 5, one, "resumed, it is ${second.state}: ${second.detail ?? ""}")
+    }
+    Memory.calls().len() - before
+}
+fn struck_cases(target: str) needs { Ground } {
+    let total = enact_told(Case { name: "struck", target: target.clone() })
+    assert total > 30
+    let all: Vec<Case> = []
+    for after in 0..total {
+        for applied in [false, true] { for count in [1u64, 6, REQUEST_NEVER] { all.push(Case { name: "struck", target: target.clone(), strike: .Some(Strike { after, count, applied }) }) } }
+    }
+    let _ = enact_all(all)
+}
+test "a move inside one remote that fails at any request loses nothing and can be resumed" {
+    provide { std.sys.Host, ShopBase } { struck_cases(NAS_ID) }
+}
+test "a move between two remotes that fails at any request loses nothing and can be resumed" {
+    provide { std.sys.Host, ShopBase } { struck_cases(TWO_ID) }
+}
+
+fn play_killed(one: Case) -> u64 needs { World } fails { Refusal } {
+    let done = run_case(one, 1)?
+    sure_kept(one)
+    Diskette.heal()
+    let _ = run_case(one, 2)?
+    sure_moved(one)
+    done
+}
+/// From one line on nothing reaches the disk, as after a power cut. 1 when the job was done before that.
+fn act_until_cut(one: Case) -> u64 needs { Program } fails { Refusal } {
+    put_tree()
+    let plan = plan_of(move_to(one.target, ["a/"]))?
+    // Starting is the first one.
+    Diskette.cut_after(one.cut + 1)
+    begin_plan(plan, CONFLICT_ASK)?
+    let first = settle()?
+    sure_source(one, first)
+    if first.state == STATE_SUCCEEDED { 1 } else { 0 }
+}
+fn act_after_cut(one: Case) -> u64 needs { Program } fails { Refusal } {
+    let found = view_for(JOB_ID)?
+    if found.state == STATE_SUCCEEDED { return 1 }
+    sure_case(found.state == STATE_INTERRUPTED, one, "after the start it is ${found.state}")
+    let before = Memory.calls().len()
+    let _ = pause(1000000000)
+    sure_case(Memory.calls().len() == before, one, "it went on by itself")
+    go_on()?
+    let view = settle()?
+    sure_case(view.state == STATE_SUCCEEDED && view.tally.done == 5, one, "resumed, it is ${view.state}: ${view.detail ?? ""}")
+    1
+}
+fn killed_cases(target: str) needs { Ground } {
+    let all: Vec<Case> = []
+    for cut in 0..60 { all.push(Case { name: "killed", target: target.clone(), cut }) }
+    let done = enact_all(all)
+    let first = 0u64
+    while first < done.len() && done[first] == 0 { first += 1 }
+    assert first > 20 && first < done.len()
+}
+test "a move that is killed at any journal line loses nothing and never resumes by itself" {
+    provide { std.sys.Host, ShopBase } { killed_cases(NAS_ID); killed_cases(TWO_ID) }
+}
+
+/// What a second writer does to one item while the move is under way. The last two write the same bytes again.
+const MEDDLER: [(str, bool, str); 4] = [("edits the source", true, "edited"), ("takes the copy's place", false, "theirs"), ("gives the source a title", true, "first"), ("puts a twin at the destination", false, "first")]
+fn first_call(all: Vec<MemoryCall>, from: u64, name: str, server: str, key: str) -> u64 {
+    for i in from..all.len() { if (name.is_empty() || all[i].name == name) && all[i].server == server && all[i].key == key { return i } }
+    NEVER
+}
+fn play_contest(one: Case) -> u64 needs { World } fails { Refusal } { run_case(one, 0)? }
+/// One move of two files with one failing request and one write by someone else, who acts right before request number
+/// `skip + 1` of the run, on the source or on the destination. Whatever happens, what the other one wrote stays, and each
+/// file with its metadata is still somewhere. 0 when that request never came.
+///
+/// Two moments are beyond anyone's reach, and the plan announces them. They are told from the log of requests and not from
+/// the outcome: a write to the destination of a copy inside one remote after the last look at it, because S3 has no
+/// condition for it, and a write after the last look before a delete, where the ETag says nothing about metadata and
+/// nothing at all about the copy.
+fn act_contest(one: Case) -> u64 needs { Program } fails { Refusal } {
+    let at_source = MEDDLER[one.who].1
+    let text = MEDDLER[one.who].2.clone()
+    Memory.put_titled(NAS_ID, "a/1.txt", "first", "Mine")
+    Memory.put_titled(NAS_ID, "a/2.txt", "second", "Mine")
+    let plan = plan_of(move_to(one.target, ["a/"]))?
+    let base = Memory.calls().len()
+    if one.strike is .Some(strike) { Memory.strike(strike) }
+    let server = if at_source { NAS_ID.clone() } else { one.target.clone() }
+    let key = if at_source { "a/1.txt" } else { "to/a/1.txt" }
+    Memory.meddle(Meddle { skip: one.skip, act: MeddleAct.Put { server: server.clone(), key: key.clone(), text: text.clone(), title: "Theirs" } })
+    begin_plan(plan, CONFLICT_ASK)?
+    for _ in 0..4 {
+        let view = settle()?
+        if view.state == STATE_SUCCEEDED { break }
+        Memory.heal()
+        if view.question.is_some() { reply_job(CONFLICT_BOTH, true)? } else { go_on()? }
+    }
+    let _ = settle()?
+    if Memory.acted().is_empty() { return 0 }
+    let at = Memory.acted()[0]
+    let left = Memory.everything()
+    // A request that failed on the way did nothing.
+    let call = Memory.calls()
+    if one.strike is .Some(strike) { if !strike.applied && base + strike.after < call.len() { call[base + strike.after].name = "failed" ; call[base + strike.after].key = "" } }
+    let next = first_call(call, at, "", server, key)
+    let next_name = if next < NEVER { call[next].name.clone() } else { "" }
+    let looked = first_call(call, at, "head_object", one.target, "to/a/1.txt")
+    let deleted = first_call(call, at, "delete_object", NAS_ID, "a/1.txt")
+    // Nobody looked at the copy between their write and the delete.
+    let unseen = !at_source && deleted < NEVER && looked > deleted
+    let overtaken = next_name == "copy_object" || (text == "first" && next_name == "delete_object")
+    sure_case(left.contains("Mine second"), one, "the second file is lost")
+    if Memory.after().contains("Mine first") && !unseen { sure_case(left.contains("Mine first"), one, "the first file is lost: ${join_text(left, ", ")}") }
+    if !overtaken { sure_case(Memory.text(server, "photo", key) == Option.Some(text.clone()) && Memory.title(server, key) == "Theirs", one, "what they wrote is gone, and ${next_name} came after it") }
+    1
+}
+fn contest_cases(target: str, who: u64) needs { Ground } {
+    let first: Vec<Case> = []
+    for skip in 0..80 { first.push(Case { name: "contest", target: target.clone(), who, skip }) }
+    let came = enact_all(first)
+    let count = tally_of(came, 1)
+    assert count > 15 && count < 80
+    let all: Vec<Case> = []
+    for skip in 0..count {
+        for applied in [false, true] {
+            // The write comes up to five requests after the fault, which is as long as any doubt lasts.
+            for after in (if skip < 5 { 0 } else { skip - 5 })..skip + 2 { all.push(Case { name: "contest", target: target.clone(), who, skip, strike: .Some(Strike { after, applied }) }) }
+        }
+    }
+    // One that failed early may end before the other one acts.
+    assert tally_of(enact_all(all), 1) > all.len() / 2
+}
+test "a move inside one remote loses nothing when someone else changes the source" { provide { std.sys.Host, ShopBase } { contest_cases(NAS_ID, 0); contest_cases(NAS_ID, 2) } }
+test "a move inside one remote loses nothing when someone else takes the destination" { provide { std.sys.Host, ShopBase } { contest_cases(NAS_ID, 1); contest_cases(NAS_ID, 3) } }
+test "a move between two remotes loses nothing when someone else changes the source" { provide { std.sys.Host, ShopBase } { contest_cases(TWO_ID, 0); contest_cases(TWO_ID, 2) } }
+test "a move between two remotes loses nothing when someone else takes the destination" { provide { std.sys.Host, ShopBase } { contest_cases(TWO_ID, 1); contest_cases(TWO_ID, 3) } }
