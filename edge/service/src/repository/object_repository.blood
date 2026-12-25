@@ -1,0 +1,257 @@
+/// Objects in the terms of the usecases, over the S3 adapter: `server/repository/object.repository.ts`.
+///
+/// Every write and delete takes the state that the caller relied on and protects it the same way: a fresh HEAD, then the
+/// request with its condition. When the provider refuses the condition itself, that is remembered for the bucket, the HEAD
+/// is repeated and the request goes without it. A failed condition always means changed, and is never dropped.
+///
+/// A `ProviderError` with `timeout`, or a `Quit` after the request was sent, means that the outcome is unknown.
+namespace service
+
+/// What is known about a condition on one bucket. Only a refusal proves support.
+@derive(Copy, Eq, Show)
+pub enum GuardState { Unknown, Proven, Unsupported }
+/// Requests that can carry a condition. A provider may honour it on one and ignore it on another.
+@derive(Copy, Eq, Show)
+pub enum Guarded { CopyObject, CopyPart, PutObject, CompleteUpload, DeleteObject }
+
+/// It is remembered for the life of the process.
+pub shareable service Guards {
+    fn state(name: str) -> GuardState;
+    fn learn(name: str, state: GuardState);
+}
+pub layer Guards.Held: Guards {
+    let known: std.sync.Mutex<std.BTreeMap<str, GuardState>> = std.sync.Mutex.new(std.BTreeMap.new())
+    fn state(name: str) -> GuardState { known.with { held => held.get_cloned(name) ?? GuardState.Unknown } }
+    fn learn(name: str, state: GuardState) { known.with { mut held => let _ = held.insert(name.clone(), state) } }
+}
+/// The endpoint is a part of the name, because an edited remote may lead to another provider.
+fn guard_slot(on: Connection, bucket: str, operation: Guarded) -> str { "${on.remote_id} ${on.endpoint} $bucket $operation" }
+fn guard_state(on: Connection, bucket: str, operation: Guarded) -> GuardState needs { Guards } { Guards.state(guard_slot(on, bucket, operation)) }
+fn is_unproven(on: Connection, bucket: str, operation: [Guarded]) -> bool needs { Guards } {
+    for one in operation { if !(guard_state(on, bucket, one) is .Proven) { return true } }
+    false
+}
+/// Whether a new object could take the place of another one here, because nothing has shown that the condition holds.
+pub fn is_create_unproven(on: Connection, bucket: str) -> bool needs { Guards } { is_unproven(on, bucket, [Guarded.PutObject, Guarded.CompleteUpload]) }
+pub fn is_delete_unproven(on: Connection, bucket: str) -> bool needs { Guards } { is_unproven(on, bucket, [Guarded.DeleteObject]) }
+/// Whether any of the conditions is not proven.
+pub fn is_any_unproven(on: Connection, bucket: str) -> bool needs { Guards } {
+    is_create_unproven(on, bucket) || is_delete_unproven(on, bucket) || is_unproven(on, bucket, [Guarded.CopyObject, Guarded.CopyPart])
+}
+
+/// What is told around each request that changes an object, and around nothing else. The looks before it are outside, so a
+/// caller learns the one thing that a failure cannot tell: whether something was sent. What it answers to `Before` stops
+/// the request, and what it answers to `After` takes the place of the outcome.
+pub enum Sending { Before, After { fault: Option<Refusal> } }
+
+fn provider_refusal(it: S3Fault) -> Refusal {
+    if it.reason == QUIT { refuse_quit() } else { refuse_provider(it.reason, it.detail, it.status) }
+}
+/// For reads, where a missing key or a failed condition is an answer about the object.
+fn read_refusal(it: S3Fault, key: str) -> Refusal {
+    if it.reason == "no-such-key" { return refuse_named("ObjectNotFound", key) }
+    if it.reason == "precondition-failed" { return refuse_named("ObjectChanged", key) }
+    provider_refusal(it)
+}
+fn sure_s3<T>(move it: Result<T, S3Fault>) -> T fails { Refusal } {
+    match move it { .Ok(value) => value, .Err(fault) => fail provider_refusal(fault) }
+}
+
+pub fn list_provider_bucket(on: Connection) -> Vec<Bucket> needs { S3 } fails { Refusal } { sure_s3(try S3.list_bucket(on))? }
+/// Confirms that the files of a bucket can be listed, by asking for one. HEAD of a bucket would not do: Backblaze wants
+/// another right for it.
+pub fn browse_bucket(on: Connection, bucket: str) needs { S3 } fails { Refusal } {
+    let _ = sure_s3(try S3.list_object(on, ListInput { bucket: bucket.clone(), limit: 1 }))?
+}
+/// Up to 1,000 entries in the order of the provider.
+pub fn page_object(on: Connection, bucket: str, prefix: str, delimiter: bool, cursor: Option<str>) -> ObjectPage needs { S3 } fails { Refusal } {
+    sure_s3(try S3.list_object(on, ListInput { bucket: bucket.clone(), prefix: prefix.clone(), delimiter, cursor: cursor.clone() }))?
+}
+/// None when absent. It always asks the provider.
+pub fn head_object(on: Connection, bucket: str, key: str) -> Option<ObjectHead> needs { S3 } fails { Refusal } {
+    match try S3.head_object(on, bucket, key) {
+        .Ok(found) => .Some(found),
+        .Err(fault) => if fault.reason == "no-such-key" { .None } else { fail provider_refusal(fault) },
+    }
+}
+
+pub struct ReadInput {
+    pub bucket: str,
+    pub key: str,
+    pub range: Option<ByteRange> = .None,
+    /// The object must still be this one.
+    pub version: Option<Version> = .None,
+    /// The bytes are only shown or given to a person. A weak ETag is then not sent as a condition, since none may match.
+    /// The version of the answer is compared in any case.
+    pub show: bool = false,
+}
+/// Whoever opens it closes it with `S3.close_object`.
+pub fn open_object(on: Connection, input: ReadInput) -> Body needs { S3 } fails { Refusal } {
+    let if_match: Option<str> = .None
+    if input.version is .Some(version) { if_match = read_condition(version, input.show) }
+    let body = match try S3.open_object(on, GetInput { bucket: input.bucket.clone(), key: input.key.clone(), range: input.range, if_match }) {
+        .Ok(found) => found,
+        .Err(fault) => fail read_refusal(fault, input.key),
+    }
+    if input.version is .Some(version) {
+        // The condition may be missing or ignored, and it does not cover metadata.
+        if !is_version(version, body.head.entry.version()) {
+            S3.close_object(body)
+            fail refuse_named("ObjectChanged", input.key)
+        }
+    }
+    body
+}
+pub fn next_byte(mut body: Body, most: u64) -> Vec<u8> needs { S3 } fails { Refusal } { sure_s3(try S3.read_object(mut body, most))? }
+
+/// Sends one change between the two things that are told about it.
+fn send_told(attempt: Sending -> Option<Refusal>, send: () -> Result<str, S3Fault>) -> str fails { Refusal } {
+    if attempt(Sending.Before) is .Some(stopped) { fail stopped }
+    match send() {
+        .Ok(etag) => {
+            if attempt(Sending.After { fault: .None }) is .Some(stopped) { fail stopped }
+            etag
+        },
+        .Err(fault) => {
+            let refusal = provider_refusal(fault)
+            if attempt(Sending.After { fault: .Some(refusal.clone()) }) is .Some(stopped) { fail stopped }
+            fail refusal
+        },
+    }
+}
+
+/// Checks with HEAD, then sends the request with its condition. When the condition itself is refused, it checks again and
+/// sends without it.
+fn send_guarded(
+    on: Connection, bucket: str, operation: Guarded, changed: Refusal,
+    check: () -> Option<Refusal>, attempt: Sending -> Option<Refusal>, send: bool -> Result<str, S3Fault>,
+) -> str needs { Guards } fails { Refusal } {
+    if check() is .Some(refused) { fail refused }
+    let slot = guard_slot(on, bucket, operation)
+    let conditional = !(Guards.state(slot) is .Unsupported)
+    let error = match try send_told({ told => attempt(told) }, { => send(conditional) }) {
+        .Ok(etag) => return etag,
+        .Err(error) => error,
+    }
+    if conditional && error.says("condition-unsupported") {
+        if check() is .Some(refused) { fail refused }
+        let etag = send_told({ told => attempt(told) }, { => send(false) })?
+        // Only now is it certain that the condition was the problem.
+        Guards.learn(slot, GuardState.Unsupported)
+        return etag
+    }
+    if !error.says("precondition-failed") { fail error }
+    if conditional { Guards.learn(slot, GuardState.Proven) }
+    fail changed.clone()
+}
+
+/// What must be at the destination: nothing, or exactly the object that the user agreed to replace.
+fn target_fault(on: Connection, bucket: str, key: str, expect: Option<Version>) -> Option<Refusal> needs { S3 } {
+    let found = try { head_object(on, bucket, key)? } catch { error => return .Some(error) }
+    if expect is .Some(version) {
+        if found is .Some(head) { if is_version(version, head.entry.version()) { return .None } }
+        return .Some(refuse_named("ObjectChanged", key))
+    }
+    if found.is_some() { .Some(refuse_named("ObjectConflict", key)) } else { .None }
+}
+fn source_head(on: Connection, bucket: str, key: str, version: Version) -> ObjectHead needs { S3 } fails { Refusal } {
+    let .Some(found) = head_object(on, bucket, key)? else { fail refuse_named("ObjectNotFound", key) }
+    if !is_version(version, found.entry.version()) { fail refuse_named("ObjectChanged", key) }
+    found
+}
+fn source_fault(on: Connection, bucket: str, key: str, version: Version) -> Option<Refusal> needs { S3 } {
+    try { let _ = source_head(on, bucket, key, version)?; .None } catch { error => .Some(error) }
+}
+
+/// A replacement has no condition in the contract of S3, so only an absent object can be protected by the provider.
+fn send_written(
+    on: Connection, operation: Guarded, bucket: str, key: str, expect: Option<Version>,
+    attempt: Sending -> Option<Refusal>, send: bool -> Result<str, S3Fault>,
+) -> str needs { S3, Guards } fails { Refusal } {
+    if expect.is_some() {
+        if target_fault(on, bucket, key, expect) is .Some(refused) { fail refused }
+        return send_told({ told => attempt(told) }, { => send(false) })?
+    }
+    send_guarded(on, bucket, operation, refuse_named("ObjectConflict", key),
+        { => target_fault(on, bucket, key, .None) }, { told => attempt(told) }, { conditional => send(conditional) })?
+}
+
+pub struct WriteInput {
+    pub bucket: str,
+    pub key: str,
+    pub header: ObjectHeader = ObjectHeader {},
+    pub expect: Option<Version> = .None,
+}
+pub fn write_object(on: Connection, input: WriteInput, byte: [u8], attempt: Sending -> Option<Refusal>) -> str needs { S3, Guards } fails { Refusal } {
+    send_written(on, Guarded.PutObject, input.bucket, input.key, input.expect, { told => attempt(told) }, { conditional =>
+        try S3.put_object(on, PutInput { bucket: input.bucket.clone(), key: input.key.clone(), header: input.header.clone(), if_none_match: conditional }, byte)
+    })?
+}
+
+pub struct CloneInput {
+    pub source_bucket: str,
+    pub source_key: str,
+    /// The source must still be this version, otherwise `ObjectChanged` names it.
+    pub version: Version,
+    pub bucket: str,
+    pub key: str,
+    /// Checked with HEAD only, because one 412 cannot say which condition failed.
+    pub expect: Option<Version> = .None,
+}
+/// One request inside one remote, so at most 5 GB.
+pub fn clone_object(on: Connection, input: CloneInput, attempt: Sending -> Option<Refusal>) -> str needs { S3, Guards } fails { Refusal } {
+    send_guarded(on, input.source_bucket, Guarded.CopyObject, refuse_named("ObjectChanged", input.source_key), { =>
+        let wrong = target_fault(on, input.bucket, input.key, input.expect)
+        if wrong.is_some() { wrong } else { source_fault(on, input.source_bucket, input.source_key, input.version) }
+    }, { told => attempt(told) }, { conditional =>
+        try S3.copy_object(on, CopyInput {
+            source_bucket: input.source_bucket.clone(), source_key: input.source_key.clone(), bucket: input.bucket.clone(), key: input.key.clone(),
+            source_if_match: if conditional { Option.Some(input.version.tag()) } else { .None },
+        })
+    })?
+}
+
+/// Deletes the object only while it is this version. An absent one is a success. `accept` sees the very HEAD that the
+/// delete relies on, and its answer keeps the object.
+pub fn erase_object(
+    on: Connection, bucket: str, key: str, version: Version,
+    accept: ObjectHead -> Option<Refusal>, attempt: Sending -> Option<Refusal>,
+) needs { S3, Guards } fails { Refusal } {
+    try {
+        let _ = send_guarded(on, bucket, Guarded.DeleteObject, refuse_named("ObjectChanged", key), { =>
+            try { accept(source_head(on, bucket, key, version)?) } catch { error => Option.Some(error) }
+        }, { told => attempt(told) }, { conditional =>
+            let if_match: Option<str> = if conditional { .Some(version.tag()) } else { .None }
+            match try S3.delete_object(on, bucket, key, if_match) { .Ok(_) => Result.Ok(""), .Err(fault) => Result.Err(fault) }
+        })?
+    } catch { error => if !error.is("ObjectNotFound") { fail error } }
+}
+
+pub fn create_upload(on: Connection, bucket: str, key: str, header: ObjectHeader) -> UploadAddress needs { S3 } fails { Refusal } {
+    sure_s3(try S3.create_upload(on, bucket, key, header))?
+}
+pub fn upload_part(on: Connection, upload: UploadAddress, number: u64, byte: [u8]) -> Part needs { S3 } fails { Refusal } {
+    sure_s3(try S3.upload_part(on, upload, number, byte))?
+}
+/// Copies a range inside one remote. The source must still be this version.
+pub fn copy_part(on: Connection, input: CloneInput, upload: UploadAddress, number: u64, range: ByteRange) -> Part needs { S3, Guards } fails { Refusal } {
+    let size = range.size()
+    let etag = send_guarded(on, input.source_bucket, Guarded.CopyPart, refuse_named("ObjectChanged", input.source_key), { =>
+        source_fault(on, input.source_bucket, input.source_key, input.version)
+    }, { told => .None }, { conditional =>
+        match try S3.copy_part(on, CopyPartInput {
+            source_bucket: input.source_bucket.clone(), source_key: input.source_key.clone(), target: upload.clone(), number, range,
+            source_if_match: if conditional { Option.Some(input.version.tag()) } else { .None },
+        }) { .Ok(part) => Result.Ok(part.etag.clone()), .Err(fault) => Result.Err(fault) }
+    })?
+    Part { number, etag, size }
+}
+pub fn list_part(on: Connection, upload: UploadAddress) -> Vec<Part> needs { S3 } fails { Refusal } { sure_s3(try S3.list_part(on, upload))? }
+pub fn complete_upload(on: Connection, upload: UploadAddress, part: [Part], expect: Option<Version>, attempt: Sending -> Option<Refusal>) -> str needs { S3, Guards } fails { Refusal } {
+    send_written(on, Guarded.CompleteUpload, upload.bucket, upload.key, expect, { told => attempt(told) }, { conditional => try S3.complete_upload(on, upload, part, conditional) })?
+}
+/// Succeeds when the upload is gone already.
+pub fn abort_upload(on: Connection, upload: UploadAddress) needs { S3 } fails { Refusal } { sure_s3(try S3.abort_upload(on, upload))? }
+
+/// Equal texts mean one object, even through two remotes. Different ones do not prove two.
+pub fn locate_object(on: Connection, bucket: str, key: str) -> str needs { Text } { object_address(on.endpoint, on.provider, bucket, key) }

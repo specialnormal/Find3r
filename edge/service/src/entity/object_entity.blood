@@ -80,6 +80,8 @@ pub struct Version {
     pub size: u64 = 0,
     pub modified: i64 = 0,
 }
+/// No version of an object lacks an ETag, so an empty one matches nothing.
+pub fn Version.tag(it: Version) -> str { if it.etag is .Some(etag) { etag.clone() } else { "" } }
 fn second_of(epoch: i64) -> i64 { std.i64.div_floor(epoch, 1000i64) }
 /// Whether something is still what was planned. The ETag alone is not enough: the same bytes with other metadata keep
 /// it. HEAD rounds to seconds and a listing does not, so objects are compared by the second.
@@ -109,7 +111,7 @@ pub fn is_strong_etag(etag: str) -> bool { etag.len() > 2 && etag.starts_with("\
 /// What a read asks of the object. A weak ETag never matches where a provider follows RFC 9110, so a read that only
 /// shows something goes without it.
 pub fn read_condition(version: Version, show: bool) -> Option<str> {
-    let etag = version.etag ?? ""
+    let etag = version.tag()
     if show && etag.starts_with("W/") { return .None }
     .Some(etag)
 }
