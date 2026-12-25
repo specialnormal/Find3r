@@ -1,0 +1,534 @@
+/// The one place that holds jobs: `server/usecase/registry.usecase.ts`. What a journal says goes through `JobFold`, and
+/// the rest is what only a running process knows.
+namespace service
+
+/// The question of a waiting job. An answer to any other question is refused.
+@derive(Eq, Show)
+pub struct JobQuestion { pub question_id: str, pub item: u64, pub name: str, pub source_size: u64, pub target_size: u64, pub target_modified: i64 }
+
+struct JobRecord {
+    fold: JobFold,
+    serial: u64,
+    question: Option<JobQuestion>,
+    current: Option<str>,
+    /// Bytes moved of items in progress, by item.
+    moving: std.BTreeMap<u64, u64>,
+    /// Somebody works on it, or cleans up after that.
+    working: bool,
+    /// A cancel wants the work to end.
+    stopping: bool,
+    /// A dismissal failed to abort an upload once. The user may insist.
+    warned: bool,
+    /// Requests that a cancel left behind because the provider did not answer them.
+    silent: u64,
+    /// The file ends where the last whole line does.
+    clean: bool,
+}
+
+pub struct JobView {
+    pub job_id: str, pub kind: str, pub state: str, pub phase: str, pub label: str, pub target: Option<str>,
+    pub count: u64, pub tally: Tally, pub size: u64, pub done_size: u64, pub current: Option<str>, pub question: Option<JobQuestion>,
+    pub action: Vec<str>, pub detail: Option<str>, pub created: i64, pub updated: i64, pub serial: u64,
+}
+pub fn job_view_json(it: JobView) -> str needs { std.sys.Clock } {
+    let out = Obj {}
+    out.text("jobId", it.job_id)
+    out.text("kind", it.kind)
+    out.text("state", it.state)
+    out.text("phase", it.phase)
+    out.text("label", it.label)
+    out.maybe("target", it.target)
+    out.count("count", it.count)
+    out.count("doneCount", it.tally.done)
+    out.count("skippedCount", it.tally.skipped)
+    out.count("failedCount", it.tally.failed)
+    out.count("keptCount", it.tally.kept)
+    out.count("size", it.size)
+    out.count("doneSize", it.done_size)
+    out.maybe("current", it.current)
+    if it.question is .Some(one) {
+        let question = Obj {}
+        question.text("questionId", one.question_id)
+        question.count("item", one.item)
+        question.text("name", one.name)
+        question.count("sourceSize", one.source_size)
+        question.count("targetSize", one.target_size)
+        question.raw("targetModified", moment_json(one.target_modified))
+        out.raw("conflict", question.done())
+    } else { out.raw("conflict", "null") }
+    out.raw("action", text_list_json(it.action))
+    out.maybe("detail", it.detail)
+    out.raw("created", moment_json(it.created))
+    out.raw("updated", moment_json(it.updated))
+    out.done()
+}
+
+/// Everything about a job but its items.
+pub struct JobFact {
+    pub job_id: str, pub header: Option<JobHeader>, pub kind: str, pub state: str, pub phase: str, pub damaged: bool,
+    pub count: Option<u64>, pub conflict: Option<str>, pub blanket: Option<str>, pub tally: Tally, pub question: Option<JobQuestion>,
+    pub working: bool, pub stopping: bool, pub warned: bool, pub silent: u64,
+}
+pub struct ReportRow { pub item: u64, pub name: str, pub outcome: str, pub detail: str }
+pub struct JobReport { pub total: u64, pub row: Vec<ReportRow> }
+
+/// Changes of a job that its journal does not know.
+pub enum JobNote {
+    /// The item that is worked on.
+    Current { name: Option<str> },
+    Moving { item: u64, size: u64 },
+    Still { item: u64 },
+    /// The state in memory only. After a restart every unfinished job is interrupted anyway.
+    Turned { state: str, detail: Option<str> },
+    Asking { question: JobQuestion },
+    /// Nobody waits for an answer any more.
+    Asked,
+    Dropped { item: u64 },
+    Silent,
+    Warned,
+    Working { on: bool },
+    Stopping { on: bool },
+}
+
+pub shareable service Registry {
+    /// Reads the journals, once. It is tried again after a failure.
+    fn load() fails { Refusal };
+    /// Whether a record of this id exists, also one of a dismissed job.
+    fn has(id: str) -> bool fails { Refusal };
+    /// None for a job that is unknown or dismissed.
+    fn fact(id: str) -> Option<JobFact> fails { Refusal };
+    fn view(id: str) -> Option<JobView> fails { Refusal };
+    /// Started jobs, newest first.
+    fn started() -> Vec<JobView> fails { Refusal };
+    /// Writes a complete journal, then shows the job. A failed one leaves nothing.
+    fn create(id: str, entry: [JournalEntry]) fails { Refusal };
+    /// Makes lines durable and only then applies them, so memory never runs ahead of the disk. Only that a request got no
+    /// answer counts even when the disk refuses it, and is written with the next lines.
+    fn write(id: str, entry: [JournalEntry]) fails { Refusal };
+    /// Changes the state. Once a job has ended, each request that is still open counts as answered.
+    fn enter(id: str, state: str, detail: Option<str>) fails { Refusal };
+    fn note(id: str, note: JobNote);
+    /// Forgets a job. While it still reserves an object, its record stays on disk and is only hidden.
+    fn drop(id: str) fails { Refusal };
+    /// Removes the records of dropped jobs that reserve nothing any more.
+    fn forget() fails { Refusal };
+    /// Why one of these objects must not be written now: a request that never got an answer may still write or delete it,
+    /// whatever a look shows. None when all are free. A job does not stand in its own way. Ask again while holding the
+    /// turn of the object, right before the request.
+    fn reserved(object: [ObjectRef], own: str) -> Option<str> fails { Refusal };
+    fn item(id: str, item: u64) -> Option<ItemState>;
+    /// Some lines of the manifest.
+    fn entries(id: str, from: u64, most: u64) -> Vec<ItemEntry>;
+    /// The items that a step still has to do.
+    fn waiting(id: str, step: str, marker: bool) -> Vec<u64>;
+    /// The items with an unfinished upload.
+    fn uploading(id: str) -> Vec<u64>;
+    fn report(id: str, offset: u64) -> JobReport;
+    /// Whether this item keeps this object from everyone else.
+    fn holds(id: str, item: u64, at: ObjectRef, now: i64) -> bool;
+    /// Whether the journal still waits for the answer to a request of this item for this object.
+    fn pends(id: str, item: u64, at: ObjectRef) -> bool;
+    /// Whether a started job that has not ended works with this remote.
+    fn uses(remote_id: str) -> bool fails { Refusal };
+    /// Nothing is written any more once this returns. A request that outlives this run must not write behind the lines of
+    /// the next one.
+    fn close();
+}
+
+struct RegistryState { record: Vec<JobRecord>, loaded: bool, closed: bool, serial: u64 }
+fn make_registry() -> RegistryState { RegistryState { record: [], loaded: false, closed: false, serial: 0 } }
+fn RegistryState.at(it: RegistryState, id: str) -> Option<u64> {
+    for i in 0..it.record.len() { if it.record[i].fold.job_id == id { return .Some(i) } }
+    .None
+}
+fn RegistryState.shown(it: RegistryState, id: str) -> Option<u64> {
+    let .Some(i) = it.at(id) else { return .None }
+    if it.record[i].fold.dismissed { .None } else { .Some(i) }
+}
+fn RegistryState.adopt(mut it: RegistryState, move fold: JobFold, clean: bool) {
+    it.serial += 1
+    let serial = it.serial
+    it.record.push(JobRecord {
+        fold, serial, question: .None, current: .None, moving: std.BTreeMap.new(), working: false, stopping: false, warned: false, silent: 0, clean,
+    })
+}
+fn RegistryState.forget(mut it: RegistryState, id: str) { if it.at(id) is .Some(i) { let _ = it.record.remove(i) ?? return } }
+
+fn view_of(it: JobRecord) -> JobView {
+    let fold = it.fold
+    let moving = 0u64
+    it.moving.for_each { _, size => moving += size }
+    // Without a header nothing is known about the job except that it was there.
+    let label = "Unreadable job"
+    let target: Option<str> = .None
+    let created = 0i64
+    if fold.header is .Some(header) {
+        label = header.label.clone()
+        target = header.target.clone()
+        created = header.epoch
+    }
+    if fold.conflict.is_some() { created = fold.started }
+    let count = fold.item.len()
+    let size = 0u64
+    if fold.sealed is .Some(sealed) { count = sealed.count; size = sealed.size }
+    JobView {
+        job_id: fold.job_id.clone(), kind: fold.kind(), state: fold.state.clone(), phase: fold.phase.clone(), label, target, count, tally: fold.tally.clone(),
+        size, done_size: fold.tally.size + moving, current: if is_active(fold.state) { it.current.clone() } else { Option.None }, question: it.question.clone(),
+        action: fold.action(), detail: fold.detail.clone(), created, updated: fold.updated, serial: it.serial,
+    }
+}
+fn job_fact(it: JobRecord) -> JobFact {
+    let fold = it.fold
+    let count: Option<u64> = .None
+    if fold.sealed is .Some(sealed) { count = .Some(sealed.count) }
+    JobFact {
+        job_id: fold.job_id.clone(), header: fold.header.clone(), kind: fold.kind(), state: fold.state.clone(), phase: fold.phase.clone(), damaged: fold.damaged, count,
+        conflict: fold.conflict.clone(), blanket: fold.blanket.clone(), tally: fold.tally.clone(), question: it.question.clone(), working: it.working, stopping: it.stopping,
+        warned: it.warned, silent: it.silent,
+    }
+}
+fn report_of(fold: JobFold, offset: u64) -> JobReport {
+    let out = JobReport { total: 0, row: [] }
+    for i in 0..fold.item.len() {
+        if fold.item[i].outcome() is .Some(result) {
+            if result.outcome == OUTCOME_DONE { continue }
+            if out.total >= offset && out.row.len() < JOB_SAMPLE {
+                out.row.push(ReportRow { item: i, name: fold.item[i].entry.name(), outcome: result.outcome.clone(), detail: result.detail.clone() })
+            }
+            out.total += 1
+        }
+    }
+    out
+}
+fn waiting_of(fold: JobFold, step: str, marker: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let deletes = fold.kind() == KIND_DELETE
+    for i in 0..fold.item.len() {
+        if fold.item[i].entry.marker != marker { continue }
+        let open = if step == STEP_TRANSFER { fold.item[i].transfer.is_none() } else { fold.item[i].removal.is_none() && (deletes || fold.item[i].transferred() == OUTCOME_DONE) }
+        if open { out.push(i) }
+    }
+    out
+}
+fn JobRecord.take(mut it: JobRecord, note: JobNote) {
+    match note {
+        .Current { name } => it.current = name.clone(),
+        .Moving { item, size } => { let _ = it.moving.insert(item, size) },
+        .Still { item } => { let _ = it.moving.remove(item) },
+        .Turned { state, detail } => {
+            it.fold.state = state.clone()
+            if detail.is_some() { it.fold.detail = detail.clone() }
+        },
+        .Asking { question } => {
+            it.question = .Some(question.clone())
+            it.fold.state = STATE_WAITING.clone()
+        },
+        .Asked => {
+            it.question = .None
+            if it.fold.state == STATE_WAITING { it.fold.state = STATE_RUNNING.clone() }
+        },
+        .Dropped { item } => it.fold.drop_upload(item),
+        .Silent => it.silent += 1,
+        .Warned => it.warned = true,
+        .Working { on } => {
+            it.working = on
+            if !on { it.current = .None; it.moving = std.BTreeMap.new(); it.question = .None }
+        },
+        .Stopping { on } => { it.stopping = on; if on { it.silent = 0 } },
+    }
+}
+
+/// What to put before the lines, and where they go.
+struct LineSlot { owed: Vec<JournalEntry>, seq: u64, clean: bool, why: str }
+fn line_slot(held: RegistryState, id: str) -> LineSlot {
+    let out = LineSlot { owed: [], seq: 0, clean: false, why: "" }
+    if held.closed { out.why = "Find3r is stopping."; return out }
+    let .Some(i) = held.at(id) else { out.why = "The job's record is missing."; return out }
+    // What the damage hides is not known, so nothing may be written behind it.
+    if held.record[i].fold.damaged { out.why = "The job's record is damaged."; return out }
+    out.owed = held.record[i].fold.owed()
+    out.seq = held.record[i].fold.seq
+    out.clean = held.record[i].clean
+    out
+}
+fn put_lines(mut held: RegistryState, id: str, entry: [JournalEntry]) needs { Text } {
+    let .Some(i) = held.at(id) else { return }
+    held.record[i].clean = true
+    for one in entry { held.record[i].fold.apply(one) }
+}
+/// Only what nobody waits for any more counts without the disk.
+fn lose_lines(mut held: RegistryState, id: str, entry: [JournalEntry]) needs { Text } {
+    let .Some(i) = held.at(id) else { return }
+    held.record[i].clean = false
+    for one in entry { if one is .Unanswered { item, target, epoch } { held.record[i].fold.lose(item, target, epoch) } }
+}
+fn answers_of(held: RegistryState, id: str) -> Vec<JournalEntry> {
+    let out: Vec<JournalEntry> = []
+    if held.at(id) is .Some(i) { for one in held.record[i].fold.pending() { out.push(JournalEntry.Answered { item: one.item, target: one.at.clone() }) } }
+    out
+}
+/// Dropped jobs that reserve nothing any more.
+fn done_with(held: RegistryState, now: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..held.record.len() {
+        let fold = held.record[i].fold
+        // A folder whose end the disk refused still looks active.
+        if !fold.dismissed || (is_active(fold.state) && fold.owed().is_empty()) || !fold.reserved(now, true).is_empty() { continue }
+        out.push(fold.job_id.clone())
+    }
+    out
+}
+/// The first of these objects that another job reserves, and until when.
+fn taken_of(held: RegistryState, object: [ObjectRef], own: str, now: i64) -> Option<Reserved> needs { Text } {
+    let until: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    for i in 0..held.record.len() {
+        let fold = held.record[i].fold
+        if fold.hold.is_empty() || fold.job_id == own { continue }
+        for one in fold.reserved(now, !is_active(fold.state)) {
+            let name = object_name(one.at.bucket, one.at.key)
+            if (until.get_cloned(name) ?? 0i64) < one.until { let _ = until.insert(name, one.until) }
+        }
+    }
+    if until.is_empty() { return .None }
+    for one in object { if until.get_cloned(object_name(one.bucket, one.key)) is .Some(end) { return .Some(Reserved { at: one.clone(), until: end }) } }
+    .None
+}
+fn free_label(epoch: i64) -> str needs { std.sys.Clock } { moment_label(epoch, zone_at(epoch)) }
+
+fn append_lines(id: str, slot: LineSlot, entry: [JournalEntry]) -> Vec<JournalEntry> needs { File } fails { Refusal } {
+    if !slot.why.is_empty() { fail refuse_state("write", slot.why) }
+    let all = slot.owed.clone()
+    for one in entry { all.push(one.clone()) }
+    append_journal(id, all, slot.seq, slot.clean)?
+    all
+}
+/// Reads every journal that is a job. Planning that stopped before its manifest was complete was never confirmed.
+fn read_every() -> Vec<JobFold> needs { File, Text } fails { Refusal } {
+    let out: Vec<JobFold> = []
+    for id in list_journal()? {
+        let .Some(journal) = read_journal(id)? else { continue }
+        let fold = read_fold(id, journal)
+        if !fold.damaged && fold.sealed.is_none() { remove_journal(id)? } else { out.push(move fold) }
+    }
+    out
+}
+
+fn forget_done(state: std.sync.Mutex<RegistryState>) needs { File, Text, std.sys.Clock } fails { Refusal } {
+    let now = now_epoch()
+    for id in (state.with { held => done_with(held, now) }) {
+        remove_journal(id)?
+        state.with { mut held => held.forget(id) }
+    }
+}
+fn load_registry(state: std.sync.Mutex<RegistryState>) needs { Signal, Turn, File, Text, std.sys.Clock } fails { Refusal } {
+    if (state.with { held => held.loaded }) { return }
+    let _ = Turn.take("registry", true)
+    defer Turn.leave("registry")
+    if (state.with { held => held.loaded }) { return }
+    let all = read_every()?
+    state.with { mut held =>
+        while !all.is_empty() { held.adopt(all.remove(0) ?? break, false) }
+        held.loaded = true
+    }
+    // Another start will try again.
+    try { forget_done(state)? } catch { Refusal { .. } => {} }
+}
+fn write_registry(state: std.sync.Mutex<RegistryState>, id: str, entry: [JournalEntry]) needs { Signal, Turn, File, Text } fails { Refusal } {
+    let _ = Turn.take("write $id", true)
+    defer Turn.leave("write $id")
+    let slot = state.with { held => line_slot(held, id) }
+    let all = try { append_lines(id, slot, entry)? } catch {
+        error => {
+            state.with { mut held => lose_lines(mut held, id, entry) }
+            fail error
+        }
+    }
+    state.with { mut held => put_lines(mut held, id, all) }
+    Signal.bump("job $id")
+    Signal.bump("job")
+}
+
+pub layer Registry.Live: Registry needs { Signal, Turn, File, Text, std.sys.Clock } {
+    let state: std.sync.Mutex<RegistryState> = std.sync.Mutex.new(make_registry())
+    fn load() fails { Refusal } { load_registry(state)? }
+    fn write(id: str, entry: [JournalEntry]) fails { Refusal } { write_registry(state, id, entry)? }
+    fn forget() fails { Refusal } { forget_done(state)? }
+    fn has(id: str) -> bool fails { Refusal } {
+        load_registry(state)?
+        state.with { held => held.at(id).is_some() }
+    }
+    fn fact(id: str) -> Option<JobFact> fails { Refusal } {
+        load_registry(state)?
+        state.with { held => if held.shown(id) is .Some(i) { Option.Some(job_fact(held.record[i])) } else { Option.None } }
+    }
+    fn view(id: str) -> Option<JobView> fails { Refusal } {
+        load_registry(state)?
+        state.with { held => if held.shown(id) is .Some(i) { Option.Some(view_of(held.record[i])) } else { Option.None } }
+    }
+    fn started() -> Vec<JobView> fails { Refusal } {
+        load_registry(state)?
+        let out: Vec<JobView> = []
+        state.with { held =>
+            for i in 0..held.record.len() {
+                if !held.record[i].fold.dismissed && held.record[i].fold.state != STATE_PLANNED { out.push(view_of(held.record[i])) }
+            }
+        }
+        out.sort_by { a, b => if a.created != b.created { b.created.cmp(a.created) } else { b.serial.cmp(a.serial) } }
+        out
+    }
+    fn create(id: str, entry: [JournalEntry]) fails { Refusal } {
+        load_registry(state)?
+        let fold = empty_fold(id)
+        for one in entry { fold.apply(one) }
+        create_journal(id, entry)?
+        state.with { mut held => held.adopt(move fold, true) }
+        Signal.bump("job $id")
+        Signal.bump("job")
+    }
+    fn enter(id: str, next: str, detail: Option<str>) fails { Refusal } {
+        let all: Vec<JournalEntry> = if is_active(next) { [] } else { state.with { held => answers_of(held, id) } }
+        all.push(JournalEntry.State { state: next.clone(), detail: detail.clone(), epoch: now_epoch() })
+        write_registry(state, id, all)?
+    }
+    fn note(id: str, note: JobNote) {
+        state.with { mut held => if held.at(id) is .Some(i) { held.record[i].take(note) } }
+        Signal.bump("job $id")
+        Signal.bump("job")
+    }
+    fn drop(id: str) fails { Refusal } {
+        let damaged = state.with { held => if held.at(id) is .Some(i) { held.record[i].fold.damaged } else { false } }
+        if !damaged {
+            let answer = state.with { held => answers_of(held, id) }
+            if !answer.is_empty() { write_registry(state, id, answer)? }
+        }
+        let now = now_epoch()
+        let left = state.with { held => if held.at(id) is .Some(i) { held.record[i].fold.reserved(now, true) } else { let none: Vec<Reserved> = []; none } }
+        if !left.is_empty() {
+            // Nothing can be added to a damaged record, so it has to stay as it is.
+            if damaged { fail refuse_state("write", "A request of this job may still change ${display_key(left[0].at.key)}. Dismiss it after ${free_label(left[0].until)}.") }
+            write_registry(state, id, [JournalEntry.State { state: STATE_CANCELED.clone(), detail: .None, epoch: now }, JournalEntry.Dismissed])?
+            return
+        }
+        remove_journal(id)?
+        state.with { mut held => held.forget(id) }
+        Signal.end("job $id")
+        Signal.bump("job")
+    }
+    fn reserved(object: [ObjectRef], own: str) -> Option<str> fails { Refusal } {
+        load_registry(state)?
+        let now = now_epoch()
+        let .Some(taken) = (state.with { held => taken_of(held, object, own, now) }) else { return .None }
+        .Some("The provider never answered an earlier change of ${display_key(taken.at.key)}, which may still happen. The name is free again after ${free_label(taken.until)}.")
+    }
+    fn item(id: str, item: u64) -> Option<ItemState> {
+        state.with { held =>
+            if held.at(id) is .Some(i) { if item < held.record[i].fold.item.len() { Option.Some(held.record[i].fold.item[item].clone()) } else { Option.None } } else { Option.None }
+        }
+    }
+    fn entries(id: str, from: u64, most: u64) -> Vec<ItemEntry> {
+        let out: Vec<ItemEntry> = []
+        state.with { held =>
+            if held.at(id) is .Some(i) {
+                let end = if from + most < held.record[i].fold.item.len() { from + most } else { held.record[i].fold.item.len() }
+                for one in from..end { out.push(held.record[i].fold.item[one].entry.clone()) }
+            }
+        }
+        out
+    }
+    fn waiting(id: str, step: str, marker: bool) -> Vec<u64> {
+        state.with { held => if held.at(id) is .Some(i) { waiting_of(held.record[i].fold, step, marker) } else { let none: Vec<u64> = []; none } }
+    }
+    fn uploading(id: str) -> Vec<u64> {
+        let out: Vec<u64> = []
+        state.with { held =>
+            if held.at(id) is .Some(i) { for one in 0..held.record[i].fold.item.len() { if held.record[i].fold.item[one].upload.is_some() { out.push(one) } } }
+        }
+        out
+    }
+    fn report(id: str, offset: u64) -> JobReport {
+        state.with { held => if held.at(id) is .Some(i) { report_of(held.record[i].fold, offset) } else { JobReport { total: 0, row: [] } } }
+    }
+    fn holds(id: str, item: u64, at: ObjectRef, now: i64) -> bool {
+        state.with { held => if held.at(id) is .Some(i) { held.record[i].fold.holds(item, at, now) } else { false } }
+    }
+    fn pends(id: str, item: u64, at: ObjectRef) -> bool {
+        let found = false
+        state.with { held => if held.at(id) is .Some(i) { for one in held.record[i].fold.pending() { if one.item == item && one.at == at { found = true } } } }
+        found
+    }
+    fn uses(remote_id: str) -> bool fails { Refusal } {
+        load_registry(state)?
+        state.with { held =>
+            let found = false
+            for i in 0..held.record.len() {
+                let fold = held.record[i].fold
+                if fold.damaged || fold.dismissed || fold.conflict.is_none() || fold.state == STATE_SUCCEEDED || fold.state == STATE_FAILED || fold.state == STATE_CANCELED { continue }
+                if fold.header is .Some(header) { for one in header.request.remote() { if one == remote_id { found = true } } }
+            }
+            found
+        }
+    }
+    fn close() {
+        let all: Vec<str> = []
+        state.with { mut held =>
+            held.closed = true
+            for i in 0..held.record.len() { all.push(held.record[i].fold.job_id.clone()) }
+        }
+        for id in all {
+            let _ = Turn.take("write $id", true)
+            Turn.leave("write $id")
+        }
+    }
+}
+
+/// A part of a bucket or disk that a job reads or changes.
+@derive(Eq, Show)
+pub struct Territory { pub place: str, pub prefix: str }
+fn overlaps(left: [Territory], right: [Territory]) -> bool {
+    for one in left { for other in right { if one.place == other.place && (one.prefix.starts_with(other.prefix) || other.prefix.starts_with(one.prefix)) { return true } } }
+    false
+}
+/// Puts jobs on overlapping territory one after another. Waiting only for earlier ones keeps it free of deadlock.
+pub shareable service Lane {
+    /// Takes a place in the queue at once, so the order of calls is the order of work.
+    fn join(territory: [Territory]) -> LaneTicket;
+    /// False when the call was given up first.
+    fn wait(ticket: LaneTicket) -> bool;
+    fn leave(ticket: LaneTicket);
+}
+pub struct LaneTicket { pub own: u64, pub earlier: Vec<u64> }
+struct LaneJob { serial: u64, territory: Vec<Territory> }
+struct LaneState { job: Vec<LaneJob>, serial: u64 }
+fn make_lane() -> LaneState { LaneState { job: [], serial: 0 } }
+fn join_lane(mut held: LaneState, territory: [Territory]) -> LaneTicket {
+    let earlier: Vec<u64> = []
+    for one in held.job { if overlaps(one.territory, territory) { earlier.push(one.serial) } }
+    held.serial += 1
+    let own = held.serial
+    held.job.push(LaneJob { serial: own, territory: territory.to_vec() })
+    LaneTicket { own, earlier }
+}
+fn is_lane_busy(held: LaneState, earlier: [u64]) -> bool {
+    for one in held.job { for other in earlier { if one.serial == other { return true } } }
+    false
+}
+fn leave_lane(mut held: LaneState, own: u64) {
+    for i in 0..held.job.len() { if held.job[i].serial == own { let _ = held.job.remove(i) ?? return; return } }
+}
+pub layer Lane.Live: Lane needs { Signal } {
+    let state: std.sync.Mutex<LaneState> = std.sync.Mutex.new(make_lane())
+    fn join(territory: [Territory]) -> LaneTicket { state.with { mut held => join_lane(mut held, territory) } }
+    fn wait(ticket: LaneTicket) -> bool {
+        while true {
+            let seen = Signal.now("lane")
+            if !(state.with { held => is_lane_busy(held, ticket.earlier) }) { return true }
+            if std.tasks.scope_cancelled() { return false }
+            Signal.after("lane", seen, NEVER, false)
+        }
+        false
+    }
+    fn leave(ticket: LaneTicket) {
+        state.with { mut held => leave_lane(mut held, ticket.own) }
+        Signal.bump("lane")
+    }
+}
