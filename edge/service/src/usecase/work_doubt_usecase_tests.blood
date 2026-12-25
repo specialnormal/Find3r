@@ -1,0 +1,268 @@
+/// The cases of `server/usecase/work.usecase.test.ts` about doubt: whose object it is that stands at a name, and what an
+/// answer of the user covers.
+namespace service
+
+const SECOND_NAME: str = "to/a%20%282%29.txt"
+/// The request that makes a small copy there.
+fn copying_call(target: str) -> str { if target == NAS_ID { "copy_object" } else { "put_object" } }
+fn put_there(server: str, key: str, text: str, title: str) -> MeddleAct { MeddleAct.Put { server: server.clone(), key: key.clone(), text: text.clone(), title: title.clone() } }
+fn put_mine() needs { Memory } { Memory.put_titled(NAS_ID, "a.txt", "first", "Mine") }
+fn left_at(server: str, key: str) -> str needs { Memory } { Memory.text(server, "photo", key) ?? "nothing" }
+/// How many calls of this name came before call number `end`.
+fn calls_before(name: str, end: u64) -> u64 needs { Memory } {
+    let out = 0u64
+    let all = Memory.calls()
+    for i in 0..end { if all[i].name == name { out += 1 } }
+    out
+}
+fn play_twice(one: Case) -> u64 needs { World } fails { Refusal } {
+    let out = run_case(one, 1)?
+    if out == 0 || !one.again { return out }
+    run_case(one, 2)?
+}
+/// The job goes on in a second run, and asks.
+fn asks_again(one: Case) -> u64 needs { Program } fails { Refusal } {
+    go_on()?
+    let view = settle()?
+    sure_case(view.state == STATE_WAITING && left_at(NAS_ID, "a.txt") == "first", one, "resumed, it is ${view.state}")
+    1
+}
+/// Every place there is, one after another, until the other writer does not come any more. How often it came.
+fn count_places(one: Case) -> u64 needs { Ground } {
+    let all: Vec<Case> = []
+    for skip in 0..16 { all.push(Case { skip, ..one.clone() }) }
+    let came = enact_all(all)
+    sure_case(came[0] > 0 && came[15] == 0, one, "it came at the wrong places")
+    let out = 0u64
+    for each in came { out += each }
+    out
+}
+
+fn act_source_changed(one: Case) -> u64 needs { Program } fails { Refusal } {
+    if one.again { Memory.flaw("unguarded") }
+    put_text(NAS_ID, "a.txt", "first")
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    Memory.meddle(Meddle { name: one.way.clone(), skip: one.skip, act: put_there(NAS_ID, "a.txt", "newer", "") })
+    begin_plan(plan, CONFLICT_ASK)?
+    let view = settle()?
+    if Memory.acted().is_empty() { return 0 }
+    sure_case(left_at(NAS_ID, "a.txt") == "newer" && view.state == STATE_FAILED && reason_in()?[0].contains("changed"), one, "${view.state}: ${content(NAS_ID)}")
+    1
+}
+/// 2 when it came between the copy and the last look at it, which is when it has to be seen.
+fn act_place_taken(one: Case) -> u64 needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    Memory.meddle(Meddle { name: "head_object", skip: one.skip, act: put_there(NAS_ID, "to/a.txt", "theirs", "") })
+    begin_plan(plan, CONFLICT_ASK)?
+    let _ = settle()?
+    if Memory.acted().is_empty() { return 0 }
+    let at = Memory.acted()[0]
+    let all = Memory.calls()
+    let looked = 0u64
+    for i in 0..all.len() { if all[i].name == "head_object" && all[i].key == "to/a.txt" { looked = i } }
+    if calls_before("copy_object", at) == 0 || at > looked { return 1 }
+    sure_case(content(NAS_ID) == "a.txt=first to/a.txt=theirs", one, content(NAS_ID))
+    2
+}
+test "a source that someone changes during a move is never deleted" {
+    provide { std.sys.Host, ShopBase } {
+        for way in ["head_object", "copy_object", "delete_object"] {
+            for again in [false, true] {
+                // Without a conditional delete the very last request cannot be protected. The plan says so.
+                if way == "delete_object" && again { continue }
+                assert count_places(Case { name: "source changed", way: way.clone(), again }) > 0
+            }
+        }
+    }
+}
+test "a destination that someone changes before the delete keeps the source" {
+    provide { std.sys.Host, ShopBase } {
+        let all: Vec<Case> = []
+        for skip in 0..16 { all.push(Case { name: "place taken", skip }) }
+        let came = enact_all(all)
+        assert tally_of(came, 2) > 1 && came[15] == 0
+    }
+}
+
+/// Someone writes the same bytes after our look and before the check of the write itself, with the title `way`.
+fn act_refused_write(one: Case, part: u64) -> u64 needs { Program } fails { Refusal } {
+    if part == 2 { return asks_again(one)? }
+    put_mine()
+    let plan = plan_of(move_to(one.target, ["a.txt"]))?
+    Memory.meddle(Meddle { name: "head_object", skip: if one.target == NAS_ID { 1 } else { 2 }, act: put_there(one.target, "to/a.txt", "first", one.way) })
+    begin_plan(plan, CONFLICT_ASK)?
+    let view = settle()?
+    sure_case(view.state == STATE_WAITING && left_at(NAS_ID, "a.txt") == "first", one, "it is ${view.state}")
+    1
+}
+/// A look gets no answer, and right then someone puts the very same object at the destination. 0 when a write had been sent.
+fn act_failed_look(one: Case, part: u64) -> u64 needs { Program } fails { Refusal } {
+    if part == 2 { return asks_again(one)? }
+    put_mine()
+    let plan = plan_of(move_to(one.target, ["a.txt"]))?
+    Memory.strike(Strike { after: one.skip, name: ["head_object"] })
+    Memory.meddle(Meddle { name: "head_object", skip: one.skip, act: put_there(one.target, "to/a.txt", "first", "Mine") })
+    begin_plan(plan, CONFLICT_ASK)?
+    let view = settle()?
+    if Memory.acted().is_empty() || calls_before(copying_call(one.target), Memory.acted()[0]) > 0 { return 0 }
+    sure_case(view.state == STATE_WAITING && calls_of(copying_call(one.target)) == 0 && !line_tags(JOB_ID)?.contains("Intent"), one, "it is ${view.state}")
+    1
+}
+fn act_never_left(one: Case) needs { Program } fails { Refusal } {
+    let name = copying_call(one.target)
+    put_mine()
+    let plan = plan_of(move_to(one.target, ["a.txt"]))?
+    Memory.strike(Strike { after: 0, name: [name.clone()], reason: "unreachable" })
+    // The very same object appears before the next look.
+    Memory.meddle(Meddle { gate: name.clone(), name: "head_object", act: put_there(one.target, "to/a.txt", "first", "Mine") })
+    begin_plan(plan, CONFLICT_ASK)?
+    let view = settle()?
+    let line: Vec<str> = []
+    for tag in line_tags(JOB_ID)? { if tag == "Intent" || tag == "Refused" { line.push(tag.clone()) } }
+    sure_case(view.state == STATE_WAITING && line == ["Intent", "Refused"] && left_at(NAS_ID, "a.txt") == "first", one, "it is ${view.state}: ${join_text(line, " ")}")
+}
+test "a write that did nothing leaves nothing to recover, so an equal object is another writer's" {
+    provide { std.sys.Host, ShopBase } {
+        let all: Vec<Case> = []
+        for target in [NAS_ID, TWO_ID] {
+            for again in [false, true] { for way in ["", "Mine"] { all.push(Case { name: "refused write", target: target.clone(), again, way: way.clone() }) } }
+            all.push(Case { name: "never left", target: target.clone() })
+        }
+        assert tally_of(enact_all(all), 1) == all.len()
+        assert count_places(Case { name: "failed look", target: NAS_ID, again: true }) > 0 && count_places(Case { name: "failed look", target: TWO_ID, again: true }) > 0
+    }
+}
+
+fn act_one_version() needs { Program } fails { Refusal } {
+    put_mine()
+    Memory.put_titled(NAS_ID, "to/a.txt", "theirs", "Old")
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    Memory.put_titled(NAS_ID, "to/a.txt", "theirs", "New")
+    begin_plan(plan, CONFLICT_REPLACE)?
+    assert settle()?.state == STATE_WAITING && Memory.title(NAS_ID, "to/a.txt") == "New"
+    // Now the source gets a new title while the question is open.
+    Memory.put_titled(NAS_ID, "a.txt", "first", "New")
+    reply_job(CONFLICT_REPLACE, false)?
+    assert settle()?.state == STATE_FAILED && Memory.title(NAS_ID, "a.txt") == "New" && Memory.title(NAS_ID, "to/a.txt") == "New"
+}
+fn act_lands_late() needs { Program } fails { Refusal } {
+    put_mine()
+    Memory.strike(Strike { after: 0, count: NEVER, name: ["put_object"], reason: "timeout" })
+    assert carry_out(move_to(TWO_ID, ["a.txt"]), CONFLICT_ASK)?.state == STATE_FAILED
+    Memory.heal()
+    // The write that never got its answer arrives between our look and the new write.
+    Memory.meddle(Meddle { name: "head_object", skip: 1, act: put_there(TWO_ID, "to/a.txt", "first", "Mine") })
+    go_on()?
+    let view = settle()?
+    assert view.state == STATE_SUCCEEDED && view.tally.done == 1 && Memory.acted().len() == 1
+    assert content(TWO_ID) == "to/a.txt=first" && content(NAS_ID).is_empty()
+}
+fn act_their_metadata() needs { Program } fails { Refusal } {
+    put_mine()
+    let plan = plan_of(move_to(TWO_ID, ["a.txt"]))?
+    Memory.strike(Strike { after: 0, name: ["put_object"], reason: "timeout" })
+    Memory.meddle(Meddle { name: "put_object", act: put_there(TWO_ID, "to/a.txt", "first", "Theirs") })
+    begin_plan(plan, CONFLICT_ASK)?
+    assert settle()?.state == STATE_WAITING && content(NAS_ID) == "a.txt=first"
+    reply_job(CONFLICT_REPLACE, false)?
+    assert settle()?.state == STATE_SUCCEEDED && Memory.title(TWO_ID, "to/a.txt") == "Mine"
+}
+
+fn play_next_name(one: Case) -> u64 needs { World } fails { Refusal } {
+    let name = copying_call(one.target)
+    let _ = run_case(one, 1)?
+    if Memory.acted().len() < 2 || calls_before(name, Memory.acted()[1]) != 1 { return 0 }
+    Memory.heal()
+    if one.again { let _ = run_case(one, 2)? }
+    // The source may only go when a copy was sent after the answer, to a name that was free.
+    let sent: Vec<str> = []
+    for call in Memory.calls() { if call.name == name { sent.push(call.key.clone()) } }
+    if sent.len() == 1 { sure_case(left_at(NAS_ID, "a.txt") == "first", one, "the source is gone, and nothing was copied") } else {
+        sure_case(last_of(sent) != SECOND_NAME && left_at(one.target, last_of(sent)) == "first", one, "the copy went to ${last_of(sent)}")
+    }
+    sure_case(left_at(one.target, "to/a.txt") == "other" && left_at(one.target, SECOND_NAME) == "first", one, content(one.target))
+    1
+}
+fn act_next_name(one: Case, part: u64) -> u64 needs { Program } fails { Refusal } {
+    if part == 2 {
+        go_on()?
+        let _ = settle()?
+        return 1
+    }
+    let name = copying_call(one.target)
+    put_mine()
+    let plan = plan_of(move_to(one.target, ["a.txt"]))?
+    // The first copy gets no answer, and something else is at its name by the next look.
+    Memory.strike(Strike { after: 0, name: [name.clone()], reason: "timeout" })
+    Memory.meddle(Meddle { gate: name.clone(), name: "head_object", act: put_there(one.target, "to/a.txt", "other", "Other") })
+    begin_plan(plan, CONFLICT_ASK)?
+    let view = settle()?
+    sure_case(view.state == STATE_WAITING && calls_of(name) == 1, one, "it is ${view.state}")
+    // Now a look fails, and right then the very same object appears under the second name.
+    Memory.strike(Strike { after: one.skip, count: if one.again { NEVER } else { 1 }, name: ["head_object"] })
+    Memory.meddle(Meddle { name: "head_object", skip: one.skip, act: put_there(one.target, SECOND_NAME, "first", "Mine") })
+    reply_job(CONFLICT_BOTH, false)?
+    let _ = settle()?
+    1
+}
+fn act_next_question(every: bool) needs { Program } fails { Refusal } {
+    put_mine()
+    Memory.put_titled(NAS_ID, "to/a.txt", "theirs", "A")
+    let .Some(first) = carry_out(move_to(NAS_ID, ["a.txt"]), CONFLICT_ASK)?.question else { assert false; return }
+    // The same bytes were written again before the answer, so there is a new question.
+    Memory.put_titled(NAS_ID, "to/a.txt", "theirs", "B")
+    let answer = Resolution { question_id: first.question_id, choice: CONFLICT_REPLACE, every }
+    let _ = resolve_job(JOB_ID, answer)?
+    let .Some(second) = settle()?.question else { assert false; return }
+    // The first answer arrives once more.
+    assert (try { let _ = resolve_job(JOB_ID, answer)?; "" } catch { Refusal { tag, .. } => tag.clone() }) == "JobRejected"
+    let .Some(still) = settle()?.question else { assert false; return }
+    assert still.question_id == second.question_id && Memory.title(NAS_ID, "to/a.txt") == "B"
+    reply_job(CONFLICT_REPLACE, false)?
+    assert settle()?.state == STATE_SUCCEEDED && Memory.title(NAS_ID, "to/a.txt") == "Mine"
+}
+test "an answer and a lost copy speak for one name and one version" {
+    provide { std.sys.Host, ShopBase } {
+        assert tally_of(enact_all([Case { name: "next question" }, Case { name: "next question", again: true }]), 1) == 2
+        play_all(["one version", "lands late", "their metadata"])
+        for target in [NAS_ID, TWO_ID] { for again in [false, true] { assert count_places(Case { name: "next name", target: target.clone(), again }) > 0 } }
+    }
+}
+
+/// Files that go down or up while the record is cut at every line. 2 when the job was done before that.
+fn play_cut(one: Case) -> u64 needs { World } fails { Refusal } {
+    let done = run_case(one, 1)?
+    Diskette.heal()
+    if done != 2 { let _ = run_case(one, 2)? }
+    let left = if one.way == "download" { planted(one.root) } else { content(NAS_ID).replace("to/", "") }
+    sure_case(left == "a/1.txt=first a/b/2.txt=second a/b/3.txt=third", one, left)
+    done
+}
+fn act_cut(one: Case, part: u64) -> u64 needs { Program } fails { Refusal } {
+    if part == 2 {
+        go_on()?
+        let view = settle()?
+        sure_case(view.state == STATE_SUCCEEDED, one, "resumed, it is ${view.state}: ${view.detail ?? ""}")
+        return 1
+    }
+    if one.way == "download" {
+        put_tree()
+        plant(one.root, "x", "")
+        remove_quiet(join_path(one.root, "h/x"))
+    } else { for each in tree() { if !each.0.ends_with("/") { plant(one.root, each.0, each.1) } } }
+    let plan = plan_of(if one.way == "download" { download_into(one.root) } else { upload_from(one.root, "a") })?
+    Diskette.cut_after(one.cut + 1)
+    begin_plan(plan, CONFLICT_ASK)?
+    if settle()?.state == STATE_SUCCEEDED { 2 } else { 1 }
+}
+test "files that go down or up and are killed at any journal line continue without a second copy" {
+    provide { std.sys.Host, ShopBase } {
+        for way in ["download", "upload"] {
+            let all: Vec<Case> = []
+            for cut in 0..40 { all.push(Case { name: "cut", way: way.clone(), cut }) }
+            let done = enact_all(all)
+            assert done[5] == 1 && done[39] == 2
+        }
+    }
+}

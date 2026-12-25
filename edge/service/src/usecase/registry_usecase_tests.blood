@@ -57,19 +57,12 @@ test "a job lives in its journal, and what may still change keeps its name" {
 }
 
 test "jobs on one place follow each other in the order of their start" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Signal.Live, Lane.Live } {
-        let seen: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([])
+    provide { std.sys.Host, Lane.Live } {
         let first = Lane.join([Territory { place: "bucket a", prefix: "x/" }])
         let second = Lane.join([Territory { place: "bucket a", prefix: "x/y/" }])
         let other = Lane.join([Territory { place: "bucket a", prefix: "z/" }, Territory { place: "disk", prefix: "x/" }])
-        assert Lane.wait(first) && Lane.wait(other) && second.earlier == [first.own]
-        scope {
-            let next = fork { let ok = Lane.wait(second); keep_number(seen, 2); ok }
-            let _ = pause(30000000)
-            keep_number(seen, 1)
-            Lane.leave(first)
-            assert std.tasks.Task.join_ok(move next)
-        }
-        assert std.sync.Mutex.into_inner(move seen) == [1, 2]
+        assert Lane.is_free(first) && Lane.is_free(other) && second.earlier == [first.own] && !Lane.is_free(second)
+        Lane.leave(first)
+        assert Lane.is_free(second)
     }
 }

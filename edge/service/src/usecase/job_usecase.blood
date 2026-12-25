@@ -2,34 +2,37 @@
 /// it, so no caller can take it down with it.
 namespace service
 
-/// Jobs on their way to `drive_jobs`.
+/// Jobs on their way to `drive_jobs`. One that waits for another is only an entry here, never a task: hundreds of waiting
+/// tasks would hold every thread there is, and the job they wait for could not go on.
 pub shareable service Orders {
     fn put(order: JobOrder);
-    /// The number of the next one. None when there is none yet.
-    fn next() -> Option<u64>;
-    fn take(serial: u64) -> Option<JobOrder>;
+    /// The ones that do not run yet, in the order in which they came.
+    fn all() -> Vec<JobOrder>;
+    /// Says that this one runs now.
+    fn give(own: u64);
+    /// Takes one out. A task gets its order this way, because it can only be handed a number.
+    fn take(own: u64) -> Option<JobOrder>;
 }
 pub struct JobOrder { id: str, binding: Binding, ticket: LaneTicket }
-struct OrderState { waiting: std.BTreeMap<u64, JobOrder>, put: u64, given: u64 }
-fn make_orders() -> OrderState { OrderState { waiting: std.BTreeMap.new(), put: 0, given: 0 } }
-fn take_order(mut held: OrderState, serial: u64) -> Option<JobOrder> {
-    let found = held.waiting.get_cloned(serial)
-    let _ = held.waiting.remove(serial)
-    found
+struct OrderState { waiting: Vec<JobOrder>, given: Vec<JobOrder> }
+fn take_order(mut held: Vec<JobOrder>, own: u64) -> Option<JobOrder> {
+    for i in 0..held.len() { if held[i].ticket.own == own { return try { Option.Some(held.remove(i)?) } catch { std.NotFound { .. } => .None } } }
+    .None
 }
 pub layer Orders.Live: Orders needs { Signal } {
-    let all: std.sync.Mutex<OrderState> = std.sync.Mutex.new(make_orders())
+    let state: std.sync.Mutex<OrderState> = std.sync.Mutex.new(make_orders())
     fn put(order: JobOrder) {
-        all.with { mut held => held.put += 1; let _ = held.waiting.insert(held.put, order.clone()) }
+        state.with { mut held => held.waiting.push(order.clone()) }
         Signal.bump("order")
     }
-    fn next() -> Option<u64> { all.with { mut held => if held.given == held.put { Option.None } else { held.given += 1; Option.Some(held.given) } } }
-    fn take(serial: u64) -> Option<JobOrder> { all.with { mut held => take_order(mut held, serial) } }
+    fn all() -> Vec<JobOrder> { state.with { held => held.waiting.clone() } }
+    fn give(own: u64) { state.with { mut held => if take_order(mut held.waiting, own) is .Some(one) { held.given.push(one.clone()) } } }
+    fn take(own: u64) -> Option<JobOrder> { state.with { mut held => if take_order(mut held.given, own) is .Some(one) { Option.Some(one.clone()) } else { take_order(mut held.waiting, own) } } }
 }
+fn make_orders() -> OrderState { OrderState { waiting: [], given: [] } }
 
 fn work_order(order: JobOrder)
 needs { Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } {
-    if !Lane.wait(order.ticket) { return }
     try { run_job(order.id, order.binding.clone())? } catch {
         Refusal { .. } => { try { Registry.enter(order.id, STATE_FAILED, .Some("The job stopped because of an internal error."))? } catch { Refusal { .. } => {} } }
     }
@@ -40,10 +43,17 @@ needs { Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, Cutting,
     Signal.bump("job ${order.id}")
 }
 fn is_stopping(id: str) -> bool needs { Registry } { try { if Registry.fact(id)? is .Some(fact) { fact.stopping } else { true } } catch { Refusal { .. } => false } }
+/// Gives up the place of a job that does not run any more.
+fn leave_order(order: JobOrder) needs { Registry, Lane, Signal } {
+    Lane.leave(order.ticket)
+    Registry.note(order.id, JobNote.Working { on: false })
+    // Another one may have waited for it.
+    Signal.bump("order")
+}
 /// Runs one job until it ends or a cancel stops it.
-fn watch_order(serial: u64)
+fn watch_order(own: u64)
 needs { Orders, Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } {
-    let .Some(order) = Orders.take(serial) else { return }
+    let .Some(order) = Orders.take(own) else { return }
     let signal = "job ${order.id}"
     let ended: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     scope {
@@ -56,8 +66,7 @@ needs { Orders, Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, 
         }
     }
     let _ = std.sync.Atomic.into_inner(move ended)
-    Lane.leave(order.ticket)
-    Registry.note(order.id, JobNote.Working { on: false })
+    leave_order(order)
 }
 /// Runs jobs until its own call is given up, and then waits a moment for the requests in flight. A shutdown writes nothing.
 pub fn drive_jobs()
@@ -66,7 +75,14 @@ needs { Orders, Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, 
         let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         while !std.tasks.scope_cancelled() {
             let seen = Signal.now("order")
-            if Orders.next() is .Some(serial) { all.push(fork { watch_order(serial) }) } else { Signal.after("order", seen, NEVER, false) }
+            for order in Orders.all() {
+                let own = order.ticket.own
+                if is_stopping(order.id) { if Orders.take(own).is_some() { leave_order(order) } } else if Lane.is_free(order.ticket) {
+                    Orders.give(own)
+                    all.push(fork { watch_order(own) })
+                }
+            }
+            Signal.after("order", seen, NEVER, false)
         }
         std.Vec.drain_with(move all) { move one => std.tasks.Task.join_ok(move one) }
     }
@@ -189,6 +205,8 @@ pub fn resolve_job(id: str, given: Resolution) -> JobView needs { Registry, Turn
 /// Waits for the requests in flight, but not for long. The work may also finish its last item just now.
 fn stop_job(id: str) needs { Registry, Signal } fails { Refusal } {
     Registry.note(id, JobNote.Stopping { on: true })
+    // It may not have begun yet.
+    Signal.bump("order")
     defer Registry.note(id, JobNote.Stopping { on: false })
     rest_job(id)?
 }

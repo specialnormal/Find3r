@@ -503,8 +503,8 @@ fn overlaps(left: [Territory], right: [Territory]) -> bool {
 pub shareable service Lane {
     /// Takes a place in the queue at once, so the order of calls is the order of work.
     fn join(territory: [Territory]) -> LaneTicket;
-    /// False when the call was given up first.
-    fn wait(ticket: LaneTicket) -> bool;
+    /// Whether every earlier one in its way has left.
+    fn is_free(ticket: LaneTicket) -> bool;
     fn leave(ticket: LaneTicket);
 }
 pub struct LaneTicket { pub own: u64, pub earlier: Vec<u64> }
@@ -526,20 +526,9 @@ fn is_lane_busy(held: LaneState, earlier: [u64]) -> bool {
 fn leave_lane(mut held: LaneState, own: u64) {
     for i in 0..held.job.len() { if held.job[i].serial == own { let _ = held.job.remove(i) ?? return; return } }
 }
-pub layer Lane.Live: Lane needs { Signal } {
+pub layer Lane.Live: Lane {
     let state: std.sync.Mutex<LaneState> = std.sync.Mutex.new(make_lane())
     fn join(territory: [Territory]) -> LaneTicket { state.with { mut held => join_lane(mut held, territory) } }
-    fn wait(ticket: LaneTicket) -> bool {
-        while true {
-            let seen = Signal.now("lane")
-            if !(state.with { held => is_lane_busy(held, ticket.earlier) }) { return true }
-            if std.tasks.scope_cancelled() { return false }
-            Signal.after("lane", seen, NEVER, false)
-        }
-        false
-    }
-    fn leave(ticket: LaneTicket) {
-        state.with { mut held => leave_lane(mut held, ticket.own) }
-        Signal.bump("lane")
-    }
+    fn is_free(ticket: LaneTicket) -> bool { state.with { held => !is_lane_busy(held, ticket.earlier) } }
+    fn leave(ticket: LaneTicket) { state.with { mut held => leave_lane(mut held, ticket.own) } }
 }

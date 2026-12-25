@@ -6,6 +6,10 @@ fn play_case(one: Case) -> u64 needs { World } fails { Refusal } {
         "struck" => play_struck(one)?,
         "killed" => play_killed(one)?,
         "contest" => play_contest(one)?,
+        "refused write" | "failed look" => play_twice(one)?,
+        "next name" => play_next_name(one)?,
+        "cut" => play_cut(one)?,
+        "quit" | "restart" | "damaged" | "moved server" | "lost line" => play_runs(one)?,
         _ => run_case(one, 0)?,
     }
 }
@@ -43,7 +47,19 @@ fn act_case(one: Case, part: u64) -> u64 needs { Program } fails { Refusal } {
         "struck" => act_struck(one)?,
         "killed" => if part == 1 { act_until_cut(one)? } else { act_after_cut(one)? },
         "contest" => act_contest(one)?,
-        _ => { assert false; 0 },
+        "source changed" => act_source_changed(one)?,
+        "place taken" => act_place_taken(one)?,
+        "refused write" => act_refused_write(one, part)?,
+        "failed look" => act_failed_look(one, part)?,
+        "never left" => { act_never_left(one)?; 1 },
+        "one version" => { act_one_version()?; 1 },
+        "lands late" => { act_lands_late()?; 1 },
+        "their metadata" => { act_their_metadata()?; 1 },
+        "next name" => act_next_name(one, part)?,
+        "next question" => { act_next_question(one.again)?; 1 },
+        "cut" => act_cut(one, part)?,
+        "quarrel" => act_quarrel(one)?,
+        _ => { act_job(one, part)?; 1 },
     }
 }
 fn act_one_copy() needs { Program } fails { Refusal } {

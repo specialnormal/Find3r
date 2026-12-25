@@ -38,6 +38,8 @@ struct MemoryState {
     /// The server that an address leads to. By itself each remote has its own.
     alias: std.BTreeMap<str, str> = std.BTreeMap.new(),
     flaw: Vec<str> = [],
+    gated: bool = false,
+    served: u64 = 0,
 }
 shareable service Memory {
     fn put(remote: str, bucket: str, key: str, text: str);
@@ -86,6 +88,11 @@ shareable service Memory {
     /// A provider here does one thing at a time, so the order of `calls` is the order in which they took effect.
     fn enter();
     fn leave();
+    /// From now on every call waits for `go` before it does anything, one at a time. `served` counts those that are over.
+    fn gate(on: bool);
+    fn knock() -> bool;
+    fn is_gated() -> bool;
+    fn served() -> u64;
     fn left();
     /// For the layer of `S3`.
     fn begin(name: str, server: str, key: str, note: str) -> Option<S3Fault>;
@@ -164,7 +171,19 @@ layer Memory.Held: Memory {
     let state: std.sync.Mutex<MemoryState> = std.sync.Mutex.new(MemoryState {})
     let busy: std.sync.Semaphore = std.sync.Semaphore.new(1)
     fn enter() { busy.acquire(1) }
-    fn leave() { busy.release(1) }
+    fn leave() {
+        state.with { mut held => held.served += 1 }
+        busy.release(1)
+    }
+    fn gate(on: bool) { state.with { mut held => held.gated = on } }
+    fn is_gated() -> bool { state.with { held => held.gated } }
+    fn knock() -> bool {
+        state.with { mut held =>
+            if held.gated { held.waiting += 1 }
+            held.gated
+        }
+    }
+    fn served() -> u64 { state.with { held => held.served } }
     fn put(remote: str, bucket: str, key: str, text: str) {
         let _ = memory_store(state, "$remote/$bucket/$key", key, std.bytes.of_str(text), ObjectHeader { content_type: .Some("text/plain") })
     }
@@ -352,19 +371,22 @@ fn lost_answer() -> S3Fault { S3Fault { reason: "timeout", detail: "No answer." 
 const MEMORY_CHANGE: [str; 7] = ["put_object", "copy_object", "delete_object", "create_upload", "upload_part", "copy_part", "complete_upload"]
 /// As the real one, a call that changes something gets two more seconds after it was given up.
 fn begin_call(on: Connection, name: str, key: str, note: str) needs { Memory, std.sys.Clock } fails { S3Fault } {
-    if Memory.stop(name) {
+    let gated = Memory.is_gated()
+    if gated { Memory.enter() }
+    if (if gated { Memory.knock() } else { Memory.stop(name) }) {
         let until = 0u64
         while Memory.is_stopped() {
             if until == 0 && std.tasks.scope_cancelled() { until = std.sys.Clock.now() + (if known(MEMORY_CHANGE, name) { 2000000000u64 } else { 0u64 }) }
             if until > 0 && std.sys.Clock.now() >= until {
                 Memory.left()
+                if gated { Memory.leave() }
                 fail S3Fault { reason: "quit", detail: "" }
             }
             std.sys.Clock.sleep(std.time.nanos(1000000))
         }
     }
     let server = Memory.server(on)
-    Memory.enter()
+    if !gated { Memory.enter() }
     if Memory.begin(name, server, key, note) is .Some(fault) {
         Memory.leave()
         fail fault

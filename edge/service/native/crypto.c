@@ -31,9 +31,12 @@ static int32_t said(psa_status_t status) {
     return status == PSA_SUCCESS ? 0 : -1;
 }
 
-/* Once, before anything else and before a second thread. */
+/* Before anything else. The library does not guard its own start, and a second one does nothing. */
 int32_t f3_crypto_start(void) {
-    return said(psa_crypto_init());
+    TAKE();
+    psa_status_t status = psa_crypto_init();
+    GIVE();
+    return said(status);
 }
 
 int32_t f3_random(uint8_t *out, size_t size) {

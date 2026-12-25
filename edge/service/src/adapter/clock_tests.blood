@@ -7,11 +7,17 @@ shareable service Shift {
     fn add(milli: i64);
     /// When a fast clock was started.
     fn begin(now: u64);
+    /// How much faster time goes than it really does. Only before `begin`.
+    fn pace() -> u64;
+    fn hurry(pace: u64);
     fn from() -> u64;
 }
 layer Shift.Held: Shift {
     let at: std.sync.Mutex<i64> = std.sync.Mutex.new(1000000i64)
     let start: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    let speed: std.sync.Mutex<u64> = std.sync.Mutex.new(QUICK)
+    fn pace() -> u64 { speed.with { held => held } }
+    fn hurry(pace: u64) { speed.with { mut held => held = pace } }
     fn begin(now: u64) { start.with { mut held => held = now } }
     fn from() -> u64 { start.with { held => held } }
     fn epoch() -> i64 { at.with { held => held } }
@@ -25,12 +31,11 @@ layer ClockShifted: std.sys.Clock needs { Shift, std.sys.Clock } {
     fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
 }
 
-/// How much faster time goes than it really does.
 const QUICK: u64 = 100
 /// A fast clock, for what waits between its tries. Its day begins where `Shift` says, at `Shift.begin`.
 layer ClockQuick: std.sys.Clock needs { Shift, std.sys.Clock } {
-    fn now() -> u64 { std.sys.Clock.now() * QUICK }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: Shift.epoch() * 1000000i64 + ((std.sys.Clock.now() - Shift.from()) * QUICK).to_i64() } }
+    fn now() -> u64 { std.sys.Clock.now() * Shift.pace() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: Shift.epoch() * 1000000i64 + ((std.sys.Clock.now() - Shift.from()) * Shift.pace()).to_i64() } }
     fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 25200i64 }
-    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(std.time.nanos(d.ns.to_u64() / QUICK)) }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(std.time.nanos(d.ns.to_u64() / Shift.pace())) }
 }

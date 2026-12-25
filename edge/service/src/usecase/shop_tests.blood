@@ -21,13 +21,14 @@ layer ShopWorld = { Signal.Live, Turn.Live, Memory.Held, S3.Memory, Drawer.Held,
 layer ShopProgram = { Registry.Live, Lane.Live, Orders.Live }
 
 /// One case. What the numbers mean is its own business.
-struct Case { name: str, root: str = "", target: str = NAS_ID, strike: Option<Strike> = .None, who: u64 = 0, skip: u64 = 0, cut: u64 = 0, again: bool = false, way: str = "" }
+struct Case { name: str, root: str = "", target: str = NAS_ID, strike: Option<Strike> = .None, who: u64 = 0, skip: u64 = 0, cut: u64 = 0, again: bool = false, way: str = "", pace: u64 = QUICK }
 
 fn enact(one: Case) -> u64 needs { Ground } fails { Refusal, OsError, StoreError, CryptoError } {
     provide { Crypto.Live, Text.Live, Shift.Held } {
         assert CryptoNative.start() == 0i32
         let root = stage()?
         defer unstage(root)
+        Shift.hurry(one.pace)
         Shift.begin(std.sys.Clock.now())
         provide { ClockQuick } {
             provide { ShopWorld, Budget.Live(BUDGET_BYTE), Cutting.Live(SHOP_PART, SHOP_SINGLE, SHOP_PART), Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {

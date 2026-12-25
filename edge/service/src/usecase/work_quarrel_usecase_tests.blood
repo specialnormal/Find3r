@@ -1,0 +1,160 @@
+/// One move of two files onto two others, with a second writer and a client whose answers come late, twice or in the wrong
+/// order. Every version has its own title and time. When the last object with a title goes, the request that did it is
+/// known, and then one of these must be true: the user agreed to replace that version, or the other writer wrote at that
+/// place after our last look at it, which the race notice covers.
+namespace service
+
+/// Where the other writer wrote a version or over one, and how many requests had been made by then.
+struct Written { title: str, server: str, key: str, after: u64 }
+struct Quarrel {
+    /// A small generator with a seed, so that a failing round can be run again.
+    state: u64, one: Case, serial: u64 = 0, wrong: Vec<str> = [], planned: Vec<str> = [], shown: Vec<JobQuestion> = [], answered: Vec<str> = [], approved: Vec<str> = [],
+    /// The title that each time stands for.
+    time: Vec<(i64, str)> = [], written: Vec<Written> = [], known: Vec<(str, str)> = [], write: u64 = 0, stale: u64 = 0, fresh: u64 = 0, race: u64 = 0,
+}
+fn roll(mut it: Quarrel, side: u64) -> u64 {
+    it.state = (it.state * 1103515245 + 12345) & 0x7fffffff
+    it.state * side / 0x80000000
+}
+fn spot_of(it: Quarrel, i: u64) -> (str, str) {
+    match i {
+        0 => (NAS_ID.clone(), "a/1.txt".clone()),
+        1 => (NAS_ID.clone(), "a/2.txt".clone()),
+        2 => (it.one.target.clone(), "to/a/1.txt".clone()),
+        3 => (it.one.target.clone(), "to/a/2.txt".clone()),
+        _ => (it.one.target.clone(), "to/a/1%20%282%29.txt".clone()),
+    }
+}
+/// The title of every object, by its place.
+fn title_snapshot(target: str) -> Vec<(str, str)> needs { Memory } {
+    let out: Vec<(str, str)> = []
+    for server in [NAS_ID, target.clone()] {
+        for key in Memory.keys(server, "photo") { out.push(("$server $key", Memory.title(server, key))) }
+        if target == NAS_ID { break }
+    }
+    out
+}
+fn write_version(mut it: Quarrel, i: u64) -> str needs { Memory } {
+    let (server, key) = spot_of(it, i)
+    it.serial += 1
+    let title = "V${it.serial}"
+    let after = Memory.calls().len()
+    it.written.push(Written { title: title.clone(), server: server.clone(), key: key.clone(), after })
+    if Memory.find("$server/photo/$key") is .Some(old) { it.written.push(Written { title: title_in(old), server: server.clone(), key: key.clone(), after }) }
+    // Mostly the same bytes, which is what an ETag cannot tell apart.
+    Memory.put_titled(server, key, if roll(mut it, 4) == 0 { title.clone() } else { "same" }, title)
+    if Memory.find("$server/photo/$key") is .Some(new) { it.time.push((new.head.entry.modified, title.clone())) }
+    title
+}
+/// Finds out what the requests since the last look have destroyed.
+fn inspect_loss(mut it: Quarrel) needs { Memory } {
+    let now = title_snapshot(it.one.target)
+    let all = Memory.calls()
+    for old in it.known {
+        let title = old.1.clone()
+        let kept = it.approved.contains(title)
+        for one in now { if one.1 == title { kept = true } }
+        if kept { continue }
+        let race = false
+        for one in it.written {
+            if one.title != title { continue }
+            let looked = false
+            for i in one.after..all.len() { if all[i].name == "head_object" && all[i].server == one.server && all[i].key == one.key { looked = true } }
+            if !looked { race = true }
+        }
+        if race { it.race += 1 } else { it.wrong.push("$title is gone after request ${all.len()}, and nobody agreed to that") }
+    }
+    it.known = now
+}
+/// The other writer. What it replaces is its own business.
+fn write_other(mut it: Quarrel) needs { Memory } {
+    let i = if roll(mut it, 4) == 0 { roll(mut it, 2) } else { 2 + roll(mut it, 3) }
+    it.write += 1
+    let _ = write_version(mut it, i)
+    it.known = title_snapshot(it.one.target)
+}
+fn look_question(mut it: Quarrel) -> Option<JobQuestion> needs { Registry } fails { Refusal } {
+    let .Some(now) = view_for(JOB_ID)?.question else { return .None }
+    if it.shown.is_empty() || it.shown[it.shown.len() - 1].question_id != now.question_id { it.shown.push(now.clone()) }
+    .Some(now)
+}
+fn send_answer(mut it: Quarrel, fresh: bool) needs { Program } fails { Refusal } {
+    let current = look_question(mut it)?
+    if it.shown.is_empty() || (fresh && current.is_none()) { return }
+    let question = if fresh { current.clone() ?? it.shown[0].clone() } else { it.shown[roll(mut it, it.shown.len())].clone() }
+    let choice = if roll(mut it, 2) == 0 { CONFLICT_REPLACE.clone() } else { CONFLICT_CHOICE[roll(mut it, 3)].clone() }
+    let every = roll(mut it, 4) == 0
+    let stale = if current is .Some(one) { one.question_id != question.question_id } else { true }
+    if choice == CONFLICT_REPLACE {
+        // The user means the version that this question showed, and with "every conflict" also those of the plan.
+        for one in it.time { if one.0 == question.target_modified { it.approved.push(one.1.clone()) } }
+        if every && !stale { for title in it.planned { it.approved.push(title.clone()) } }
+    }
+    let went = try { let _ = resolve_job(JOB_ID, Resolution { question_id: question.question_id.clone(), choice, every })?; true } catch { Refusal { .. } => false }
+    if stale { it.stale += 1 } else { it.fresh += 1 }
+    if !went {
+        // Another answer may have been quicker. Then the job asks something else by now, or nothing.
+        if look_question(mut it)? is .Some(now) { if now.question_id == question.question_id { it.wrong.push("An open question refused its answer") } }
+    } else if stale || it.answered.contains(question.question_id) { it.wrong.push("A question took an answer that was not its own") } else { it.answered.push(question.question_id.clone()) }
+}
+/// Lets the requests come one by one, and does something between them, until the job settles or asks.
+fn referee(mut it: Quarrel) -> JobView needs { Program } fails { Refusal } {
+    while true {
+        let view = view_for(JOB_ID)?
+        if Memory.waiting() == 1 {
+            inspect_loss(mut it)
+            if roll(mut it, 6) == 0 { write_other(mut it) }
+            if roll(mut it, 3) == 0 { let fresh = roll(mut it, 4) == 0; send_answer(mut it, fresh)? }
+            let served = Memory.served()
+            Memory.go()
+            while Memory.served() == served { let _ = pause(5000000) }
+            continue
+        }
+        if view.state != STATE_QUEUED && view.state != STATE_RUNNING { return view }
+        // Long enough to give the thread to the job.
+        let _ = pause(20000000)
+    }
+    view_for(JOB_ID)?
+}
+/// Bits of what happened: 1 the other one wrote, 2 a late answer, 4 one in time, 8 a race.
+fn act_quarrel(given: Case) -> u64 needs { Program } fails { Refusal } {
+    let it = Quarrel { state: given.skip * 7919 + 1, one: given.clone() }
+    it.one.target = if roll(mut it, 2) == 0 { NAS_ID.clone() } else { TWO_ID.clone() }
+    for i in 0..4 { let title = write_version(mut it, i); if i > 1 { it.planned.push(title) } }
+    let plan = plan_of(move_to(it.one.target, ["a/"]))?
+    it.known = title_snapshot(it.one.target)
+    Memory.gate(true)
+    if roll(mut it, 3) == 0 { let after = roll(mut it, 30); let count = 1 + roll(mut it, 7); Memory.strike(Strike { after, count, applied: roll(mut it, 2) == 0 }) }
+    begin_plan(plan, CONFLICT_ASK)?
+    let resumed = 0u64
+    for _ in 0..60 {
+        let view = referee(mut it)?
+        if view.state == STATE_SUCCEEDED { break }
+        if view.state == STATE_WAITING {
+            if roll(mut it, 4) == 0 { write_other(mut it) }
+            let fresh = roll(mut it, 3) > 0
+            send_answer(mut it, fresh)?
+        } else if resumed < 2 {
+            resumed += 1
+            Memory.heal()
+            go_on()?
+        } else { break }
+    }
+    inspect_loss(mut it)
+    Memory.gate(false)
+    Memory.go()
+    for one in it.wrong { sure_case(false, it.one, one) }
+    (if it.write > 0 { 1 } else { 0 }) + (if it.stale > 0 { 2 } else { 0 }) + (if it.fresh > 0 { 4 } else { 0 }) + (if it.race > 0 { 8 } else { 0 })
+}
+test "late, repeated and reordered answers replace nothing that the user did not agree to" {
+    provide { std.sys.Host, ShopBase } {
+        let all: Vec<Case> = []
+        for skip in 0..400 { all.push(Case { name: "quarrel", skip }) }
+        let done = enact_all(all)
+        for bit in [1u64, 2, 4, 8] {
+            let count = 0u64
+            for one in done { if one & bit > 0 { count += 1 } }
+            assert count > 30
+        }
+    }
+}
