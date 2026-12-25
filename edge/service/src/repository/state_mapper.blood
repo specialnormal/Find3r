@@ -1,0 +1,13 @@
+/// Failures of the adapters in the terms that the window sees: `server/repository/state.mapper.ts`. The adapters leave
+/// content and absolute paths out of `detail` already.
+namespace service
+
+pub fn file_refusal(it: FileError) -> Refusal {
+    refuse_state(match it.reason { .Read => "read", .Locked => "locked", _ => "write" }, it.detail)
+}
+pub fn store_refusal(it: StoreError) -> Refusal {
+    refuse_state(match it.reason { .Read => "read", .Corrupt => "corrupt", .Newer => "newer", _ => "write" }, it.detail)
+}
+pub fn vault_refusal() -> Refusal { refuse_state("corrupt", "Sealed data does not open with this key.") }
+/// The library of the system gave no random bytes, or something as unlikely.
+pub fn crypto_refusal(it: CryptoError) -> Refusal { refuse_state("read", "The cryptography of this program failed (${it.code}).") }

@@ -1,0 +1,80 @@
+/// The key, the vault and the remotes on a real data directory.
+namespace service
+
+fn nas(name: str) -> RemoteSetting {
+    RemoteSetting { id: "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11", name: name.clone(), provider: "minio", endpoint: "http://nas.local:9000", area: "us-east-1", addressing: "path" }
+}
+fn why<T>(it: Result<T, Refusal>) -> str { match it { .Ok(_) => "ok", .Err(error) => "${error.tag} ${error.reason}" } }
+
+test "a new directory gets a key, and only that key opens it again" {
+    provide { std.sys.Host, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        let key: Vec<u8> = []
+        provide { File.Disk(root.clone()), Store.Disk(root.clone()) } {
+            let first = unlock(KeyOption {})?
+            key = first.key.clone()
+            assert first.source == KEY_DATA_FILE && key.len() == 32
+            assert File.read(DATA_MASTER_KEY)? == .Some("${hex_text(key)}\n")
+            assert find_record()? == .Some(VaultRecord { source: KEY_DATA_FILE, fingerprint: fingerprint_of(key)?, warning: [KEY_BESIDE_DATA] })
+            assert unlock(KeyOption {})?.key == key
+            assert why(try unlock(KeyOption { text: .Some("nonsense") })) == "StateError key-invalid"
+            assert unlock(KeyOption { text: .Some(hex_text(std.Vec.filled(32, 1u8))) })?.key == key
+            File.write(DATA_MASTER_KEY, hex_text(std.Vec.filled(32, 7u8)))?
+            assert why(try unlock(KeyOption {})) == "StateError key-wrong"
+            File.remove(DATA_MASTER_KEY)?
+            assert why(try unlock(KeyOption {})) == "StateError key-missing"
+        }
+    }
+}
+
+test "remotes are kept sealed, and a damaged one is shown" {
+    provide { std.sys.Host, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { File.Disk(root.clone()), Store.Disk(root.clone()) } {
+            provide { Vault.Held(unlock(KeyOption {})?.key.clone()) } {
+                let id = nas("a").id
+                assert why(try connect_remote(id)) == "RemoteNotFound "
+                assert save_remote(nas("b"), .None)? == RemoteRecord.Ready { setting: nas("b"), has_secret: false }
+                assert why(try connect_remote(id)) == "RemoteInvalid broken"
+                let _ = save_remote(nas("b"), .Some(example()))?
+                let one = connect_remote(id)?
+                assert one.credential == example() && is_uuid(one.scope)
+                let _ = save_remote(nas("c"), .None)?
+                assert connect_remote(id)? == one
+                let moved = nas("c")
+                moved.endpoint = "http://elsewhere:9000"
+                assert why(try save_remote(moved, .None)) == "RemoteInvalid secret-required"
+                let _ = save_remote(moved, .Some(example()))?
+                assert connect_remote(id)?.scope != one.scope
+                let sealed = Store.read(id)? ?? ""
+                assert !sealed.contains("elsewhere")
+                let other = "11111111-6d0a-4c57-9a53-0f3c3c1a7d11"
+                Store.write(other, sealed)?
+                let all = list_remote()?
+                assert all.len() == 2 && all[1] == RemoteRecord.Broken { remote_id: other.clone(), detail: "The document was altered or sealed for another remote." }
+                assert why(try save_remote(RemoteSetting { id: other.clone(), name: "x", provider: "aws", endpoint: "https://a", area: "r", addressing: "path" }, .None)) == "RemoteInvalid broken"
+                remove_remote(other)?
+                remove_remote(id)?
+                assert why(try remove_remote(id)) == "RemoteNotFound " && list_remote()?.is_empty()
+            }
+            Store.write(nas("a").id, "x")?
+        }
+        remove_shared(join_path(root, DATA_STORE))?
+    }
+}
+
+test "a cache opens only what this key sealed for this place" {
+    provide { CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0i32
+        provide { Vault.Held(std.Vec.filled(32, 9u8)) } {
+            let wrapped = Vault.wrap("bytes", "here")?
+            assert std.text.from_utf8(Vault.unwrap(wrapped, "here")?)? == "bytes"
+            assert (try Vault.unwrap(wrapped, "there")).is_err() && (try Vault.unwrap("x", "here")).is_err()
+            assert Vault.name("a")? != Vault.name("b")? && Vault.name("a")?.len() == 32
+        }
+    }
+}

@@ -1,0 +1,116 @@
+/// Remotes as the window sends them and the store keeps them: `shared/dto/remote.dto.ts`.
+namespace service
+
+pub const PROVIDER: [str; 7] = ["aws", "cloudflare-r2", "backblaze-b2", "wasabi", "minio", "garage", "custom"]
+pub const ADDRESSING: [str; 2] = ["path", "virtual-host"]
+const REMOTE_NAME: u64 = 100
+const REMOTE_AREA: u64 = 64
+const REMOTE_BUCKET: u64 = 200
+const ACCESS_KEY_SIZE: u64 = 256
+const SECRET_KEY_SIZE: u64 = 1024
+const SESSION_TOKEN_SIZE: u64 = 8192
+
+/// What the user edits and the store keeps, without the credential.
+@derive(Eq, Show)
+pub struct RemoteSetting {
+    pub id: str,
+    pub name: str,
+    pub provider: str,
+    pub endpoint: str,
+    /// The region.
+    pub area: str,
+    pub addressing: str,
+    /// Buckets to show when the key may not list them. Empty means ask the provider.
+    pub bucket: Vec<str> = [],
+}
+/// Where the credential is sent and how it is signed. Two equal ones lead to the same server.
+@derive(Eq, Show)
+pub struct Server { pub endpoint: str, pub area: str, pub addressing: str }
+pub fn RemoteSetting.server(it: RemoteSetting) -> Server {
+    Server { endpoint: it.endpoint.clone(), area: it.area.clone(), addressing: it.addressing.clone() }
+}
+pub fn Connection.server(it: Connection) -> Server {
+    Server { endpoint: it.endpoint.clone(), area: it.area.clone(), addressing: it.addressing.clone() }
+}
+
+/// A connection that a draft would make. It has no scope, so nothing is kept for it.
+pub fn connection_of(it: RemoteSetting, credential: Credential, scope: str) -> Connection {
+    Connection {
+        remote_id: it.id.clone(), provider: it.provider.clone(), endpoint: it.endpoint.clone(), area: it.area.clone(),
+        addressing: it.addressing.clone(), credential: credential.clone(), scope: scope.clone(),
+    }
+}
+
+/// A text of at least one and at most `most` letters, as the contract counts them.
+pub fn want_sized(at: std.json.Cursor, name: str, most: u64) -> str fails { Broken } {
+    let text = want_text(at, name)?
+    if text.is_empty() || wide_len(text) > most { fail broken("$name has the wrong length") }
+    text
+}
+pub fn want_bucket(at: std.json.Cursor, name: str) -> str fails { Broken } {
+    let text = want_text(at, name)?
+    if !is_bucket(text) { fail broken("$name is no name of a bucket") }
+    text
+}
+
+pub fn read_setting(at: std.json.Cursor) -> RemoteSetting fails { Broken } {
+    let bucket = want_texts(at, "bucket", REMOTE_BUCKET)?
+    for one in bucket { if !is_bucket(one) { fail broken("bucket is no name of a bucket") } }
+    let endpoint = want_text(at, "endpoint")?
+    if read_address(endpoint).is_none() { fail broken("endpoint is no address of a server") }
+    RemoteSetting {
+        id: want_uuid(at, "id")?,
+        name: want_sized(at, "name", REMOTE_NAME)?,
+        provider: want_known(at, "provider", PROVIDER)?,
+        endpoint,
+        area: want_sized(at, "region", REMOTE_AREA)?,
+        addressing: want_known(at, "addressing", ADDRESSING)?,
+        bucket,
+    }
+}
+pub fn setting_json(it: RemoteSetting) -> str {
+    let out = Obj {}
+    out.text("id", it.id)
+    out.text("name", it.name)
+    out.text("provider", it.provider)
+    out.text("endpoint", it.endpoint)
+    out.text("region", it.area)
+    out.text("addressing", it.addressing)
+    out.raw("bucket", text_list_json(it.bucket))
+    out.done()
+}
+
+pub fn read_credential(at: std.json.Cursor) -> Credential fails { Broken } {
+    let session_token: Option<str> = .None
+    if may(at, "sessionToken").is_some() { session_token = .Some(want_sized(at, "sessionToken", SESSION_TOKEN_SIZE)?) }
+    Credential {
+        access_key: want_sized(at, "accessKeyId", ACCESS_KEY_SIZE)?,
+        secret_key: want_sized(at, "secretAccessKey", SECRET_KEY_SIZE)?,
+        session_token,
+    }
+}
+pub fn credential_json(it: Credential) -> str {
+    let out = Obj {}
+    out.text("accessKeyId", it.access_key)
+    out.text("secretAccessKey", it.secret_key)
+    if it.session_token is .Some(token) { out.text("sessionToken", token) }
+    out.done()
+}
+
+/// Leave the credential out to keep the stored one, which works only while the server stays the same.
+pub struct RemoteDraft { pub setting: RemoteSetting, pub credential: Option<Credential> }
+pub fn read_draft(at: std.json.Cursor) -> RemoteDraft fails { Broken } {
+    let credential: Option<Credential> = .None
+    if may(at, "credential") is .Some(found) { credential = .Some(read_credential(found)?) }
+    RemoteDraft { setting: read_setting(want(at, "setting")?)?, credential }
+}
+
+/// A stored remote, or one whose document cannot be used. `detail` never quotes it.
+@derive(Eq, Show)
+pub enum RemoteRecord {
+    Ready { setting: RemoteSetting, has_secret: bool },
+    Broken { remote_id: str, detail: str },
+}
+pub fn RemoteRecord.id(it: RemoteRecord) -> str {
+    match it { .Ready { setting, .. } => setting.id.clone(), .Broken { remote_id, .. } => remote_id.clone() }
+}

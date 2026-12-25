@@ -1,0 +1,110 @@
+/// Seals secrets with one master key held in memory: `server/adapter/vault.adapter.ts`. It knows nothing about files or
+/// where the key came from. Every label is a part of the stored format, which the main line reads and writes too.
+namespace service
+
+pub const KEY_BYTE_COUNT: u64 = 32
+const NONCE_BYTE: u64 = 12
+const LABEL_FINGERPRINT: str = "find3r master key fingerprint v1\0"
+const LABEL_CONTEXT: str = "find3r credential v1\0"
+/// What the keys of the cache are derived with. A change only empties the cache.
+const LABEL_WRAP: str = "find3r cache content v1\0"
+const LABEL_NAME: str = "find3r cache place v1\0"
+/// The most that a key's text may have. Whoever read more may have stopped there.
+const KEY_TEXT_BYTE: u64 = 4096
+
+/// Wrong key, wrong context or altered bytes, which AES-GCM cannot tell apart. Or the library failed.
+@derive(Eq, Show)
+pub struct VaultRejected { pub why: str }
+fn rejected() -> VaultRejected { VaultRejected { why: "It does not open." } }
+
+pub shareable service Vault {
+    /// The sealed text as JSON. `context` is authenticated but not stored, and `open` needs the same text.
+    fn seal(plain: str, context: str) -> str fails { VaultRejected };
+    fn open(sealed: str, context: str) -> str fails { VaultRejected };
+    /// Like `seal`, for the many bytes of a cache and under a key of their own. The nonce comes first in the answer.
+    fn wrap(plain: [u8], context: str) -> Vec<u8> fails { VaultRejected };
+    fn unwrap(wrapped: [u8], context: str) -> Vec<u8> fails { VaultRejected };
+    /// 32 bytes that stand for a text. Without the key nobody can tell which, or check a guess.
+    fn name(text: str) -> Vec<u8> fails { VaultRejected };
+}
+
+/// Identifies a key without revealing it.
+pub fn fingerprint_of(key: [u8]) -> str needs { Crypto } fails { CryptoError } {
+    let text: Vec<u8> = std.bytes.of_str(LABEL_FINGERPRINT)
+    text.append_copy(key.to_vec())
+    hex_text(Crypto.sha256(text)?)
+}
+
+/// Reads a master key as an operator writes it: base64 or hex, with white space around it. Hex goes first, because 64 hex
+/// digits are also valid base64, of 48 bytes.
+pub fn read_key_text(text: str) -> Option<Vec<u8>> {
+    if text.len() > KEY_TEXT_BYTE { return .None }
+    let trimmed = text.trim()
+    let key: Vec<u8> = []
+    if trimmed.len() == KEY_BYTE_COUNT * 2 {
+        let hex = true
+        for i in 0..trimmed.len() { if !is_hex(trimmed.byte(i), false) { hex = false } }
+        if hex {
+            let _ = key.push_hex_decoded(trimmed) ?? 0u64
+            return if key.len() == KEY_BYTE_COUNT { .Some(key) } else { .None }
+        }
+    }
+    let found = std.enc.base64_decode_vec(std.bytes.of_str(trimmed), std.enc.Base64.Standard) ?? key
+    if found.len() == KEY_BYTE_COUNT { .Some(found) } else { .None }
+}
+
+fn sealed_field(at: std.json.Cursor, name: str) -> Vec<u8> fails { VaultRejected } {
+    let text = try { want_text(at, name)? } catch { Broken { .. } => fail rejected() }
+    let none: Vec<u8> = []
+    let out = std.enc.base64_decode_vec(std.bytes.of_str(text), std.enc.Base64.Standard) ?? none
+    if out.is_empty() { fail rejected() }
+    out
+}
+
+struct VaultKey { seal: Vec<u8>, wrap: Vec<u8>, name: Vec<u8> }
+fn derive_key(move key: Vec<u8>) -> VaultKey needs { Crypto } fails { CryptoError } {
+    let wrap = Crypto.hkdf(key, "", LABEL_WRAP, KEY_BYTE_COUNT)?
+    let name = Crypto.hkdf(key, "", LABEL_NAME, KEY_BYTE_COUNT)?
+    VaultKey { seal: key, wrap, name }
+}
+
+/// `key` has 32 bytes and was checked against the record of the data directory.
+pub layer Vault.Held(move key: Vec<u8>): Vault needs { Crypto } fails { CryptoError } {
+    let held: VaultKey = derive_key(move key)?
+    fn seal(plain: str, context: str) -> str fails { VaultRejected } {
+        try {
+            let nonce = Crypto.random(NONCE_BYTE)?
+            let cipher = Crypto.seal(held.seal, nonce, "$LABEL_CONTEXT$context", plain)?
+            let out = Obj {}
+            out.count("version", 1)
+            out.text("nonce", std.enc.base64_str(nonce, std.enc.Base64.Standard))
+            out.text("cipher", std.enc.base64_str(cipher, std.enc.Base64.Standard))
+            out.done()
+        } catch { CryptoError { .. } => fail rejected() }
+    }
+    fn open(sealed: str, context: str) -> str fails { VaultRejected } {
+        let at = std.json.Cursor.new(sealed)
+        if (want_int(at, "version") ?? 0i64) != 1i64 { fail rejected() }
+        let nonce = sealed_field(at, "nonce")?
+        let cipher = sealed_field(at, "cipher")?
+        if nonce.len() != NONCE_BYTE { fail rejected() }
+        try { std.text.from_utf8(Crypto.open_sealed(held.seal, nonce, "$LABEL_CONTEXT$context", cipher)?)? } catch {
+            CryptoError { .. } => fail rejected(),
+            std.Malformed { .. } => fail rejected(),
+        }
+    }
+    fn wrap(plain: [u8], context: str) -> Vec<u8> fails { VaultRejected } {
+        try {
+            let out = Crypto.random(NONCE_BYTE)?
+            out.append_copy(Crypto.seal(held.wrap, out, context, plain)?)
+            out
+        } catch { CryptoError { .. } => fail rejected() }
+    }
+    fn unwrap(wrapped: [u8], context: str) -> Vec<u8> fails { VaultRejected } {
+        if wrapped.len() < NONCE_BYTE { fail rejected() }
+        try { Crypto.open_sealed(held.wrap, wrapped[0..NONCE_BYTE], context, wrapped[NONCE_BYTE..])? } catch { CryptoError { .. } => fail rejected() }
+    }
+    fn name(text: str) -> Vec<u8> fails { VaultRejected } {
+        try { Crypto.hmac(held.name, text)? } catch { CryptoError { .. } => fail rejected() }
+    }
+}

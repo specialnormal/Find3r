@@ -1,0 +1,57 @@
+/// Chooses and checks the master key: `server/usecase/vault.usecase.ts`. It runs before anything is served.
+///
+/// - The recorded source is the only one tried. A missing key is `key-missing`; a different one is `key-wrong`.
+/// - A key that was configured and is no key is `key-invalid`, even when another source would work.
+/// - Without a record but with remotes it refuses with `key-missing`.
+/// - Only an empty data directory may get a new key.
+/// - What a version before 0.4 left has to go through the main line first, which knows its password stores.
+namespace service
+
+pub struct Unlocked { pub key: Vec<u8>, pub source: str }
+
+fn needed_key(option: KeyOption, source: str) -> Vec<u8> needs { File, OsNative } fails { Refusal } {
+    let found = read_vault_key(option, source)?
+    if found is .Some(key) { return key.clone() }
+    fail refuse_state("key-missing", "The key source \"$source\" holds no key. Restore the key to go on.")
+}
+fn print_of(key: [u8]) -> str needs { Crypto } fails { Refusal } {
+    try { fingerprint_of(key)? } catch { error => fail crypto_refusal(error) }
+}
+
+pub fn unlock(option: KeyOption) -> Unlocked needs { File, Store, OsNative, Crypto } fails { Refusal } {
+    let configured: Vec<str> = []
+    if option.file.is_some() { configured.push(KEY_ENV_FILE.clone()) }
+    if option.text.is_some() { configured.push(KEY_ENV.clone()) }
+    if find_record()? is .Some(record) {
+        for one in configured {
+            if one == record.source { continue }
+            // Another configured key is not used, but one that is no key at all means the operator made a mistake.
+            try { let _ = read_vault_key(option, one)? } catch { error => if error.reason == "key-invalid" { fail error } }
+        }
+        let key = needed_key(option, record.source)?
+        if print_of(key)? != record.fingerprint {
+            fail refuse_state("key-wrong", "The key from \"${record.source}\" is not the one that protects this directory.")
+        }
+        return Unlocked { key, source: record.source }
+    }
+    let former = is_former()?
+    if has_ciphertext()? {
+        if former { fail refuse_state("read", "A version before 0.4 made this directory. Open it once with Find3r itself, and then with Find3r Edge.") }
+        fail refuse_state("key-missing", "Remotes are stored here, but the record of the key that protects them is gone.")
+    }
+    let named: Option<Unlocked> = .None
+    for one in configured {
+        let key = needed_key(option, one)?
+        if named.is_none() { named = .Some(Unlocked { key, source: one.clone() }) }
+    }
+    let warning: Vec<str> = []
+    let chosen = if named is .Some(found) { found } else {
+        warning.push(KEY_BESIDE_DATA.clone())
+        // A first start that stopped half way may have left one.
+        let key = if read_vault_key(option, KEY_DATA_FILE)? is .Some(found) { found } else { create_key()? }
+        Unlocked { key, source: KEY_DATA_FILE }
+    }
+    if former { mark_moved()? }
+    save_record(VaultRecord { source: chosen.source.clone(), fingerprint: print_of(chosen.key)?, warning })?
+    chosen
+}
