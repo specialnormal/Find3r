@@ -33,7 +33,7 @@ const toolchain = {
   [path]: [process.env[path] ?? "", join(homedir(), ".cargo/bin")].join(delimiter)
 }
 
-/** The Mac and the Windows app have one player, which reports the system that it runs on. */
+/** The apps with a window of their own have one player, which reports the system that it runs on. */
 const desktop = [
   "cargo",
   "test",
@@ -46,7 +46,8 @@ const desktop = [
 const Player = {
   [Platform.WEB]: ["bunx", "vitest", "run", "cmd/parity-web.test.ts"],
   [Platform.MAC]: desktop,
-  [Platform.WINDOWS]: desktop
+  [Platform.WINDOWS]: desktop,
+  [Platform.LINUX]: desktop
 } as const satisfies Record<Platform, readonly [string, ...string[]]>
 
 class ParityError extends Data.TaggedError("ParityError")<{ readonly message: string }> {}

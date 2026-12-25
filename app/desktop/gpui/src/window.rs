@@ -1,5 +1,6 @@
 //! One Finder window. On a Mac it has native traffic lights, a transparent title bar and the system's blur. On Windows
-//! it draws its own buttons and is opaque, because dragging a blurred window lags there.
+//! and Linux it draws its own buttons and is opaque, because dragging a blurred window lags on Windows and Linux has no
+//! blur that every desktop knows.
 use crate::{action, finder::Finder, host::Host, view::tone};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme};
@@ -32,6 +33,9 @@ pub fn open(program: PathBuf, cx: &mut App) -> Result<WindowHandle<Root>> {
             WindowBackgroundAppearance::Opaque,
         ),
         window_min_size: Some(smallest(Host::OWN)),
+        // Asked for on Linux only. The other systems never look at it.
+        window_decorations: Some(WindowDecorations::Client),
+        app_id: Some("find3r-edge".into()),
         ..Default::default()
     };
     cx.open_window(option, |window, cx| {

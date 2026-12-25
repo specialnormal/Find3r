@@ -43,11 +43,13 @@ impl Finder {
         } else {
             px(72.)
         };
-        let own = match (mac, self.sidebar) {
-            (true, _) => px(0.),
-            (false, true) => caption::WIDTH,
-            (false, false) => caption::WIDTH + px(42.),
+        let caption = if self.has_caption(window) {
+            caption::WIDTH
+        } else {
+            px(0.)
         };
+        let menu = if mac || self.sidebar { px(0.) } else { px(42.) };
+        let own = caption + menu;
         let left = room - taken - lights - own;
         // The path bar and the window's own title say it too.
         let title = if left > px(44.) {
@@ -58,10 +60,10 @@ impl Finder {
         let active = self.board.active();
         self.handle(row().h(BAR).w_full().flex_none(), window)
             .pl(px(12.) + lights)
-            .pr(if mac {
-                px(12.)
+            .pr(if caption > px(0.) {
+                caption + px(4.)
             } else {
-                caption::WIDTH + px(4.)
+                px(12.)
             })
             .gap(if tight { px(6.) } else { px(10.) })
             .bg(tone.bar)

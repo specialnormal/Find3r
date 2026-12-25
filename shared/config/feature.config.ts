@@ -1,7 +1,7 @@
 import { PreviewKind } from "./preview.config"
 import type { ValueOf } from "./value.config"
 
-export const Platform = { WEB: "web", MAC: "mac", WINDOWS: "windows" } as const
+export const Platform = { WEB: "web", MAC: "mac", WINDOWS: "windows", LINUX: "linux" } as const
 export type Platform = ValueOf<typeof Platform>
 
 /**
@@ -142,5 +142,6 @@ export const FeatureGap = {
     [Feature.WINDOW]: { miss: "quit", reason: "The window belongs to the browser." }
   },
   [Platform.MAC]: DesktopGap,
-  [Platform.WINDOWS]: DesktopGap
+  [Platform.WINDOWS]: DesktopGap,
+  [Platform.LINUX]: DesktopGap
 } as const satisfies Record<Platform, Partial<Record<Feature, Gap>>>

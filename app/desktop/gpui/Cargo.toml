@@ -55,3 +55,7 @@ unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("cargo-cl
 opt-level = 2
 strip = true
 debug = false
+
+# GPUI needs this old version, which no longer compiles for Linux. One constant differs from the original.
+[patch.crates-io]
+xattr = { path = "patch/xattr" }

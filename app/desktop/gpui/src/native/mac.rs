@@ -3,7 +3,7 @@ use objc::{class, msg_send, runtime::Object, sel, sel_impl};
 
 /// Moves the window with the current mouse press. GPUI's own call is empty on macOS,
 /// and the system only drags by its 28 pt strip, not by a whole unified toolbar.
-pub fn drag_window() {
+pub fn drag_window(_: &gpui::Window) {
     // SAFETY: runs on the main thread from a GPUI mouse handler. Each object is owned
     // by AppKit for the length of the call, and messaging nil is defined.
     unsafe {
@@ -115,4 +115,8 @@ pub fn capture(path: &std::path::Path) -> Result<(), String> {
             Err("the picture could not be written".into())
         }
     }
+}
+
+pub fn framed(_: &gpui::Window) -> bool {
+    false
 }

@@ -22,5 +22,6 @@ export const StartText = {
   /** The helper is not there. */
   ABSENT_MAC: "Find3r is not complete. Unpack the download again and move Find3r to Applications.",
   ABSENT_WINDOWS:
-    "Find3r is not complete. Choose Extract All on the zip you downloaded, and open Find3r.exe in the new folder."
+    "Find3r is not complete. Choose Extract All on the zip you downloaded, and open Find3r.exe in the new folder.",
+  ABSENT_LINUX: "Find3r is not complete. Unpack the download again and keep all of its files in one folder."
 } as const

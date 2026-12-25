@@ -58,6 +58,7 @@ struct Reason {
     newer: String,
     absent_mac: String,
     absent_windows: String,
+    absent_linux: String,
 }
 #[derive(Deserialize)]
 struct Start {
@@ -124,7 +125,9 @@ impl Why {
             Self::Locked => &text.locked,
             Self::Key => &text.key,
             Self::Newer => &text.newer,
-            Self::Absent => host.pick(&text.absent_mac, &text.absent_windows),
+            Self::Absent => {
+                host.name(&text.absent_mac, &text.absent_windows, &text.absent_linux)
+            },
             Self::Other => {
                 "The Find3r service stopped. Jobs that were running can be resumed after a restart."
             }
@@ -271,6 +274,7 @@ mod test {
             .into();
         let other = Why::Other;
         assert_eq!(why, [Why::Locked, Why::Key, Why::Newer, other, other]);
-        assert_ne!(Why::Absent.text(Host::Mac), Why::Absent.text(Host::Windows));
+        let absent = [Host::Mac, Host::Windows, Host::Linux].map(|host| Why::Absent.text(host));
+        assert!(absent[0] != absent[1] && absent[1] != absent[2] && absent[0] != absent[2]);
     }
 }

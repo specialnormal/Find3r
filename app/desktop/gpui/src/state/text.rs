@@ -139,7 +139,7 @@ pub fn app_warning(warning: AppWarning) -> &'static str {
             "This key is stored beside the data it protects. Anyone who copies this volume can read the credentials."
         }
         AppWarning::KeychainUnavailable => {
-            HOST.pick("The macOS Keychain was unavailable at first setup, so the key is stored in a file only you can read.", "Windows Credential Manager was unavailable at first setup, so the key is stored in a file only you can read.")
+            HOST.name("The macOS Keychain was unavailable at first setup, so the key is stored in a file only you can read.", "Windows Credential Manager was unavailable at first setup, so the key is stored in a file only you can read.", "The key is stored in a file only you can read.")
         }
         AppWarning::NoPassword => {
             "No operator password is set. Find3r only accepts connections from this machine."
@@ -206,9 +206,11 @@ mod test {
 
     #[test]
     fn texts_name_the_system_they_are_read_on() {
-        let (own, other) = match Host::OWN {
-            Host::Mac => (["Mac", "macOS"], ["this PC", "Windows"]),
-            Host::Windows => (["PC", "Windows"], ["Mac", "macOS"]),
+        let (own, other): (_, &[&str]) = match Host::OWN {
+            Host::Mac => (["Mac", "macOS"], &["this PC", "Windows"]),
+            Host::Windows => (["PC", "Windows"], &["Mac", "macOS"]),
+            // There the key has no other place, so its text names no system.
+            Host::Linux => (["PC", "The key is"], &["Mac", "macOS", "Windows"]),
         };
         for text in local() {
             let text = text.replace("This PC", "this PC");

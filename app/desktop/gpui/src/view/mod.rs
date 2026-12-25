@@ -185,5 +185,6 @@ impl Render for Finder {
             .children(self.view_form(tone, cx))
             .children(self.view_sheet(window, tone, cx))
             .children(self.view_caption(window, tone))
+            .children(self.view_edge(window))
     }
 }

@@ -1,7 +1,7 @@
 //! Windows moves a window by the part of it that is named as its title bar, see `view/caption.rs`. No script can drive
 //! this one yet.
 
-pub fn drag_window() {}
+pub fn drag_window(_: &gpui::Window) {}
 
 #[cfg(feature = "drive")]
 #[derive(Clone, Copy)]
@@ -23,4 +23,8 @@ pub fn point(_: Pointer, _: f64, _: f64, _: Held) {}
 #[cfg(feature = "drive")]
 pub fn capture(_: &std::path::Path) -> Result<(), String> {
     Err("not written for Windows yet".into())
+}
+
+pub fn framed(_: &gpui::Window) -> bool {
+    false
 }
