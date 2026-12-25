@@ -342,13 +342,17 @@ fn answer_fault(on: Connection, call: S3Call, status: u64, code: str, message: s
 struct Explained { fault: S3Fault, hint: Option<str> }
 /// Reads an error and closes it. The region may be named in a header or in the body.
 fn explain(on: Connection, call: S3Call, reply: Reply, until: u64) -> Explained needs { Http, std.sys.Clock } {
-    let text = take_text(call, reply, until) ?? ""
+    let given_up = reply.last > 0
+    let status = reply.head.status
+    let named = reply.head.get("x-amz-bucket-region")
+    // The patience for a call that was given up ends with the whole answer. Without one, nobody knows what it did.
+    let text = try { take_text(call, reply, until)? } catch { fault => if given_up || std.tasks.scope_cancelled() { return Explained { fault, hint: .None } } else { "" } }
     let root = read_xml(text) ?? XmlNode { name: "" }
     let is_error = root.name == "Error"
     let code = if is_error { (root.field("Code") ?? "").trim() } else { "" }
     let message = if is_error { (root.field("Message") ?? "").trim() } else { "" }
-    let hint: Option<str> = if reply.head.get("x-amz-bucket-region") is .Some(found) { .Some(found.clone()) } else if is_error { root.field("Region") } else { .None }
-    Explained { fault: answer_fault(on, call, reply.head.status, code, message), hint }
+    let hint: Option<str> = if named is .Some(found) { .Some(found.clone()) } else if is_error { root.field("Region") } else { .None }
+    Explained { fault: answer_fault(on, call, status, code, message), hint }
 }
 
 /// Asks where a bucket is, for providers whose HEAD fails without saying why.
