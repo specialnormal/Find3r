@@ -1,6 +1,8 @@
 /// Files below the data directory: `shared/config/app.config.ts`. Folder names carry no slash.
 namespace service
 
+pub const APP_NAME: str = "Find3r"
+
 /// The key's record and the remotes, each remote sealed as a whole.
 pub const DATA_STORE: str = "find3r.db"
 /// What was seen last, sealed. It may be deleted at any time, and is made anew when anything is wrong with it.

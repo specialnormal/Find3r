@@ -19,6 +19,7 @@ struct MemoryState {
 }
 shareable service Memory {
     fn put(remote: str, bucket: str, key: str, text: str);
+    fn put_as(remote: str, bucket: str, key: str, size: u64, content_type: str, encoding: str);
     fn text(remote: str, bucket: str, key: str) -> Option<str>;
     fn keys(remote: str, bucket: str) -> Vec<str>;
     fn upload_count() -> u64;
@@ -29,6 +30,8 @@ shareable service Memory {
     fn set_page(size: u64);
     /// Sets when every object of this key was changed last.
     fn age(key: str, epoch: i64);
+    /// Gives every object of this key another ETag.
+    fn label(key: str, etag: str);
     /// One call of this name waits until `go`, after `skip` others.
     fn hold(name: str, skip: u64);
     fn go();
@@ -71,6 +74,12 @@ layer Memory.Held: Memory {
     fn put(remote: str, bucket: str, key: str, text: str) {
         let _ = memory_store(state, "$remote/$bucket/$key", key, std.bytes.of_str(text), ObjectHeader { content_type: .Some("text/plain") })
     }
+    fn put_as(remote: str, bucket: str, key: str, size: u64, content_type: str, encoding: str) {
+        let header = ObjectHeader {}
+        if !content_type.is_empty() { header.content_type = .Some(content_type.clone()) }
+        if !encoding.is_empty() { header.content_encoding = .Some(encoding.clone()) }
+        let _ = memory_store(state, "$remote/$bucket/$key", key, std.Vec.filled(size, 120u8), header)
+    }
     fn text(remote: str, bucket: str, key: str) -> Option<str> {
         state.with { held => if held.object.get_view("$remote/$bucket/$key") is .Some(one) { Option.Some(std.text.from_utf8_lossy(one.byte)) } else { .None } }
     }
@@ -86,6 +95,17 @@ layer Memory.Held: Memory {
     fn asked() -> Vec<str> { state.with { held => held.asked.clone() } }
     fn forget() { state.with { mut held => held.asked = [] } }
     fn set_page(size: u64) { state.with { mut held => held.page = size } }
+    fn label(key: str, etag: str) {
+        state.with { mut held =>
+            for one in held.object.entries_cloned() {
+                if one.1.head.entry.key == key {
+                    let next = one.1.clone()
+                    next.head.entry.etag = etag.clone()
+                    let _ = held.object.insert(one.0.clone(), next)
+                }
+            }
+        }
+    }
     fn age(key: str, epoch: i64) {
         state.with { mut held =>
             for one in held.object.entries_cloned() {

@@ -1,0 +1,202 @@
+/// The same cases as `server/usecase/preview.usecase.test.ts` and `gift.usecase.test.ts`, on a real disk.
+namespace service
+
+fn photo_at(key: str) -> ObjectRef { ObjectRef { remote_id: NAS_ID, bucket: "photo", key: key.clone() } }
+fn put_sized(key: str, size: u64, content_type: str, encoding: str) needs { Memory } { Memory.put_as(NAS_ID, "photo", key, size, content_type, encoding) }
+fn fetch_at(key: str, bound: str) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, OsNative, Crypto, Text, Turn } fails { Refusal } {
+    let version: Option<str> = if bound == BOUND_NONE { .None } else { .Some(describe_object(photo_at(key))?.version) }
+    fetch_preview(PreviewRequest { at: photo_at(key), bound: bound.clone(), version })?
+}
+fn read_call() -> u64 needs { Memory } { let n = 0u64; for one in Memory.asked() { if one.starts_with("open_object ") { n += 1 } }; n }
+fn size_at(path: str) -> i64 needs { OsNative } { try { look(path)?.size.to_i64() } catch { OsError { .. } => -1i64 } }
+fn text_at(path: str) -> str needs { OsNative } { try { std.text.from_utf8_lossy(read_file(path, 1000000)?) } catch { OsError { .. } => "?" } }
+fn write_at(path: str, text: str) needs { OsNative, Crypto } fails { DiskError } {
+    let version: Option<DiskVersion> = .None
+    let _ = save_file(DiskSaveInput { directory: folder_of(path), name: base_name("/$path"), size: text.len(), replace: version }, std.bytes.of_str(text))?
+}
+/// Names below `root` in one of its folders, with what is in them.
+fn left_in(root: str, folder: str) -> Vec<str> needs { OsNative } {
+    let out: Vec<str> = []
+    let .Ok(all) = try names_in(join_path(root, folder)) else { return out }
+    for one in all {
+        let path = join_path(join_path(root, folder), one.name)
+        if one.kind is .Folder { for below in left_in(root, "$folder/${one.name}") { out.push(below.clone()) } } else { out.push("${one.name} ${text_at(path)}") }
+    }
+    out.sort_by { left, right => left.cmp(right) }
+    out
+}
+
+test "only types from the list are shown, within what a window can hold" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        for one in [
+            ("a.png", 5u64, "", "", "image", 5u64, true), ("b.png", PREVIEW_IMAGE_BYTE + 1, "", "", "none", 0u64, false), ("c.log", PREVIEW_TEXT_BYTE + 1, "", "", "text", PREVIEW_TEXT_BYTE, true),
+            ("d.log", PREVIEW_TEXT_BYTE + 1, "", "gzip", "none", 0u64, false), ("e.svg", 5u64, "image/svg+xml", "", "none", 0u64, false), ("f.png", 5u64, "text/html", "", "none", 0u64, false),
+            ("g", 5u64, "application/pdf", "", "pdf", 5u64, false), ("h.png", PREVIEW_AUTOMATIC_IMAGE, "", "", "image", PREVIEW_AUTOMATIC_IMAGE, true), ("i.png", PREVIEW_AUTOMATIC_IMAGE + 1, "", "", "image", PREVIEW_AUTOMATIC_IMAGE + 1, false),
+            ("empty.txt", 0u64, "", "", "text", 0u64, true), ("zipped.txt", 9u64, "", "gzip", "text", 9u64, false), ("signed.txt", 1000000000u64, "", "aws-chunked", "text", PREVIEW_TEXT_BYTE, true),
+            ("a.mp4", 5u64, "", "", "video", 5u64, false),
+        ] {
+            let header = ObjectHeader {}
+            if !one.2.is_empty() { header.content_type = .Some(one.2.clone()) }
+            if !one.3.is_empty() { header.content_encoding = .Some(one.3.clone()) }
+            let found = describe_preview(photo_at(one.0), ObjectHead { entry: ObjectEntry { key: one.0.clone(), size: one.1, etag: "\"e\"", modified: 5000i64 }, header })
+            assert found.kind == one.4 && found.preview_size == one.5 && found.automatic == one.6 && found.name == one.0 && found.size == one.1
+        }
+        let text = describe_preview(photo_at("a%20b.txt"), ObjectHead { entry: ObjectEntry { key: "a%20b.txt", size: 5, etag: "\"e\"", modified: 5999i64 }, header: ObjectHeader {} })
+        assert preview_json(text) == "{\"ref\":{\"remoteId\":\"$NAS_ID\",\"bucket\":\"photo\",\"key\":\"a%20b.txt\"},\"name\":\"a b.txt\",\"kind\":\"text\",\"contentType\":\"text/plain\",\"size\":5,\"previewSize\":5,\"automatic\":true,\"version\":\"\\\"e\\\" 5 5 text/plain  5 true\"}"
+        assert fits_disk(10, 2, 3, 5) && !fits_disk(10, 2, 4, 5)
+    } }
+}
+
+test "a look is read once, bounded, and only for the version that was shown" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            put_sized("a.png", 50, "", "")
+            put_sized("long.txt", 1000000, "", "")
+            put_sized("big.png", COPY_PREVIEW + 1, "", "")
+            put_sized("a.zip", 5, "", "")
+            put_sized("x/a%5Cb.png", 5, "", "")
+            for round in 0..2 {
+                provide { Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT), Gifts.Live(root.clone(), 0) } {
+                    let one = fetch_at("a.png", BOUND_LOOK)?
+                    assert one.path.ends_with("a.png") && size_at(one.path) == 50i64 && fetch_at("a.png", BOUND_GALLERY)?.path == one.path
+                    // Shown again after a restart without reading it.
+                    assert read_call() == if round == 0 { 1 } else { 5 }
+                    let part = fetch_at("long.txt", BOUND_GALLERY)?
+                    assert size_at(part.path) == PREVIEW_AUTOMATIC_TEXT.to_i64() && part.preview.preview_size == PREVIEW_AUTOMATIC_TEXT
+                    let more = fetch_at("long.txt", BOUND_LOOK)?
+                    assert size_at(more.path) == PREVIEW_TEXT_BYTE.to_i64() && more.path != part.path
+                    // One that is too large to be kept is read again after a restart.
+                    let big = fetch_at("big.png", BOUND_LOOK)?
+                    assert size_at(big.path) == COPY_PREVIEW.to_i64() + 1i64
+                    for one in [("big.png", BOUND_GALLERY), ("a.zip", BOUND_GALLERY), ("a.zip", BOUND_LOOK)] { assert (try fetch_at(one.0, one.1)) is .Err(error) && error.says("too-large") }
+                    assert fetch_at("x/a%5Cb.png", BOUND_LOOK)?.path.ends_with("a_b.png")
+                    end_previews()
+                    assert size_at(big.path) == -1i64 && size_at(one.path) == -1i64
+                }
+            }
+            assert read_call() == 6
+            provide { Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT), Gifts.Live(root.clone(), 0) } {
+                assert tag_of(try describe_object(photo_at("nothing"))) == "ObjectNotFound" && tag_of(try describe_object(photo_at("a/./b"))) == "ObjectUnaddressable"
+                let old = describe_object(photo_at("a.png"))?.version
+                assert tag_of(try fetch_preview(PreviewRequest { at: photo_at("a.png"), bound: BOUND_LOOK, version: .None })) == "ObjectChanged"
+                let one = fetch_at("a.png", BOUND_LOOK)?
+                put_sized("a.png", 51, "", "")
+                assert tag_of(try fetch_preview(PreviewRequest { at: photo_at("a.png"), bound: BOUND_LOOK, version: .Some(old) })) == "ObjectChanged"
+                let two = fetch_at("a.png", BOUND_LOOK)?
+                assert two.path == one.path && size_at(two.path) == 51i64
+                // Somebody cut the copy short.
+                remove_quiet(two.path)
+                write_at(two.path, "x")?
+                assert size_at(fetch_at("a.png", BOUND_LOOK)?.path) == 51i64
+                // Replaced after the look and before the read, by something of the same version that means something else.
+                for one in [("image/png", ""), ("text/plain", "gzip"), ("text/plain", "aws-chunked,x-secret")] {
+                    put_sized("w.txt", 5, "text/plain", "")
+                    Memory.label("w.txt", "W/\"same\"")
+                    Memory.age("w.txt", 1000i64)
+                    Memory.hold("open_object", 0)
+                    scope {
+                        let looking = fork { tag_of(try fetch_at("w.txt", BOUND_LOOK)) }
+                        wait_for({ => Memory.waiting() == 1 })
+                        put_sized("w.txt", 5, one.0, one.1)
+                        Memory.label("w.txt", "W/\"same\"")
+                        Memory.age("w.txt", 1000i64)
+                        Memory.go()
+                        assert std.tasks.Task.join_ok(move looking) == "ObjectChanged"
+                    }
+                }
+                end_previews()
+            }
+        }
+    } }
+}
+
+test "copies for previews make room for others, but not while somebody reads them" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)), Previews.Live(50, 2), Gifts.Live(root.clone(), 0) } {
+            save_nas("https://one.test")?
+            for i in 0..7 { put_sized("$i.png", 10 + i, "", "") }
+            put_sized("huge.png", 1000, "", "")
+            let first = fetch_at("0.png", BOUND_LOOK)?
+            Memory.hold("open_object", 0)
+            scope {
+                let slow = fork { path_or(try fetch_at("6.png", BOUND_LOOK)) }
+                wait_for({ => Memory.waiting() == 1 })
+                let one = path_or(try fetch_at("1.png", BOUND_LOOK))
+                let two = path_or(try fetch_at("2.png", BOUND_LOOK))
+                let again = path_or(try fetch_at("0.png", BOUND_LOOK))
+                let huge = path_or(try fetch_at("huge.png", BOUND_LOOK))
+                // The last two stay whatever they weigh, and the one that is still on its way.
+                let left = [size_at(one), size_at(two), size_at(again), size_at(huge)]
+                Memory.go()
+                let late = std.tasks.Task.join_ok(move slow)
+                assert left == [-1i64, -1i64, 10i64, 1000i64] && again == first.path && size_at(late) == 16i64
+                assert size_at(huge) == 1000i64 && size_at(again) == -1i64
+            }
+            end_previews()
+        }
+    } }
+}
+fn path_or(it: Result<PreviewFile, Refusal>) -> str { match it { .Ok(one) => one.path.clone(), .Err(error) => error.tag.clone() } }
+
+test "another app gets a file of its own, which it may change and nobody else touches" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            for name in ["a.txt", "b.txt", "c.txt"] { Memory.put(NAS_ID, "photo", name, "hello") }
+            provide { Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT), Gifts.Live(root.clone(), 0) } {
+                let one = fetch_at("a.txt", BOUND_NONE)?
+                let two = fetch_at("a.txt", BOUND_NONE)?
+                assert one.path != two.path && text_at(one.path) == "hello" && fetch_at("a.txt", BOUND_LOOK)?.path != one.path
+                // Some apps put another file in its place, as long as before.
+                remove_quiet(one.path)
+                write_at(one.path, "edits")?
+                let other = fetch_at("b.txt", BOUND_NONE)?
+                write_at(join_path(folder_of(other.path), "b copy.txt"), "copy")?
+                write_at(join_path(folder_of(other.path), "pack"), "x")?
+                make_folder(root, DATA_KEPT, true)?
+                write_at(join_path(join_path(root, DATA_KEPT), "a.txt"), "last week")?
+                // Nothing of ours.
+                write_at(join_path(join_path(root, DATA_OPEN), "readme.txt"), "mine")?
+                // One that does not arrive leaves nothing.
+                Memory.trip("read_object", memory_fault("unreachable"))
+                assert tag_of(try fetch_at("c.txt", BOUND_NONE)) == "ProviderError"
+                assert left_in(root, DATA_PARTIAL).is_empty() && left_in(root, DATA_OPEN).len() == 6
+                settle_gifts(false)
+                assert left_in(root, DATA_KEPT) == ["a (2).txt edits", "a.txt last week", "b copy.txt copy", "pack x"]
+                assert left_in(root, DATA_OPEN) == ["readme.txt mine"] && left_in(root, DATA_GIFT).is_empty()
+                end_previews()
+            }
+            // A crash leaves a gift, a torn note and half a download. The next start clears them, but not what it gave itself.
+            provide { Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT), Gifts.Live(root.clone(), 0) } {
+                let lost = fetch_at("a.txt", BOUND_NONE)?
+                let torn = fetch_at("b.txt", BOUND_NONE)?
+                File.write(gift_note(base_name(folder_of(torn.path))), "{")?
+                let _ = lost
+            }
+            let draft = open_gift(root, JOB_ID, 9)?
+            write_save(mut draft, std.bytes.of_str("hel"))?
+            shut_quiet(draft.handle)
+            provide { Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT), Gifts.Live(root.clone(), 0) } {
+                let own = fetch_at("c.txt", BOUND_NONE)?
+                settle_gifts(true)
+                assert text_at(own.path) == "hello" && left_in(root, DATA_PARTIAL).is_empty() && left_in(root, DATA_OPEN) == ["c.txt hello", "readme.txt mine"]
+                assert left_in(root, DATA_KEPT).contains("b.txt hello") && left_in(root, DATA_GIFT).len() == 1
+                settle_gifts(false)
+                assert left_in(root, DATA_OPEN) == ["readme.txt mine"]
+            }
+            provide { Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT), Gifts.Live(root.clone(), 1000000000000000000) } {
+                assert (try fetch_at("a.txt", BOUND_NONE)) is .Err(error) && error.reason == "full" && error.detail.starts_with("“a.txt” was not opened")
+            }
+        }
+    } }
+}

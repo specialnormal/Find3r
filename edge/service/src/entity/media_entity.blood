@@ -102,7 +102,7 @@ fn extension_of(name: str) -> str {
     if at == name.len() { "" } else { std.text.ascii_lower_str(name[at + 1..].clone()) }
 }
 
-const MEDIA_ANY: str = "application/octet-stream"
+pub const MEDIA_ANY: str = "application/octet-stream"
 pub fn content_type_of(name: str) -> str { if media_of(extension_of(name)) is .Some(one) { one.mime } else { MEDIA_ANY.clone() } }
 /// The text of the Kind column.
 pub fn kind_label(name: str) -> str {

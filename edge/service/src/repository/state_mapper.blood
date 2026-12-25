@@ -11,3 +11,4 @@ pub fn store_refusal(it: StoreError) -> Refusal {
 pub fn vault_refusal() -> Refusal { refuse_state("corrupt", "Sealed data does not open with this key.") }
 /// The library of the system gave no random bytes, or something as unlikely.
 pub fn crypto_refusal(it: CryptoError) -> Refusal { refuse_state("read", "The cryptography of this program failed (${it.code}).") }
+pub fn disk_refusal(it: DiskError) -> Refusal { refuse_state(if it.reason == DiskReason.Full { "full" } else { "write" }, it.detail) }

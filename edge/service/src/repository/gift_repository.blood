@@ -1,0 +1,109 @@
+/// Files that other apps were given: `server/repository/gift.repository.ts`, where the order of the steps is explained.
+/// Each lies in `open/<id>/` with a note in `gift/<id>.json`. A download arrives in `partial/<id>/` and moves over only when
+/// it is whole and its note is durable, so a file in `open` without its note is not ours.
+namespace service
+
+/// What a file was when it was given.
+@derive(Eq, Show)
+pub struct GiftNote { pub name: str, pub size: u64, pub modified: i64, pub digest: str }
+/// What lies in the folder of a gift now, and the note of it.
+pub struct GiftState { pub file: Vec<DiskFile>, pub note: Option<GiftNote> }
+const GIFT_FORMAT: i64 = 1
+
+fn gift_note(id: str) -> str { "$DATA_GIFT/$id.json" }
+pub fn gift_folder(root: str, id: str) -> str { join_path(join_path(root, DATA_OPEN), id) }
+fn gift_draft(root: str, id: str) -> str { join_path(join_path(root, DATA_PARTIAL), id) }
+
+fn encode_gift(it: GiftNote) -> str {
+    let out = Obj {}
+    out.int("version", GIFT_FORMAT)
+    out.text("name", it.name)
+    out.count("size", it.size)
+    out.int("modifiedEpoch", it.modified)
+    out.text("digest", it.digest)
+    out.done()
+}
+/// None for a note that is torn or of another version.
+fn decode_gift(text: str) -> Option<GiftNote> {
+    try {
+        let at = std.json.Cursor.new(text)
+        if want_int(at, "version")? != GIFT_FORMAT { fail broken("version") }
+        Option.Some(GiftNote { name: want_text(at, "name")?, size: want_count(at, "size")?, modified: want_int(at, "modifiedEpoch")?, digest: want_text(at, "digest")? })
+    } catch { Broken { .. } => .None }
+}
+
+/// What is directly in a folder. An absent one is empty.
+fn gift_entry(folder: str) -> Vec<DiskFile> needs { OsNative } fails { DiskError } {
+    try { child_file(folder)? } catch { error => { if error.reason == DiskReason.NotFound { return [] }; fail error } }
+}
+fn plain_folder(path: str) -> DiskFile { DiskFile { path: path.clone(), name: "", folder: true, size: 0, epoch: 0i64 } }
+/// Deletes a folder where everything is ours.
+fn empty_draft(path: str) needs { OsNative } fails { DiskError } {
+    for one in gift_entry(path)? { remove_file(one)? }
+    remove_file(plain_folder(path))?
+}
+fn gift_id(entry: [DiskFile]) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in entry { if one.folder && is_uuid(one.name) { out.push(one.name.clone()) } }
+    out
+}
+
+/// Every gift, those of earlier runs included.
+pub fn list_gift(root: str) -> Vec<str> needs { File, OsNative } fails { Refusal } {
+    let out = try { gift_id(gift_entry(join_path(root, DATA_OPEN))?) } catch { error => fail disk_refusal(error) }
+    for name in (try { File.list(DATA_GIFT)? } catch { error => fail file_refusal(error) }) {
+        if !name.ends_with(".json") { continue }
+        let id = name[0..name.len() - 5].clone()
+        if is_uuid(id) && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+/// Downloads that no run finished.
+pub fn list_draft(root: str) -> Vec<str> needs { OsNative } { try { gift_id(gift_entry(join_path(root, DATA_PARTIAL))?) } catch { DiskError { .. } => [] } }
+pub fn drop_draft(root: str, id: str) needs { OsNative } { try { empty_draft(gift_draft(root, id))? } catch { DiskError { .. } => {} } }
+
+pub fn find_gift(root: str, id: str) -> GiftState needs { File, OsNative } fails { DiskError } {
+    let text: Option<str> = try { File.read(gift_note(id))? } catch { FileError { .. } => .None }
+    let note: Option<GiftNote> = if text is .Some(own) { decode_gift(own) } else { .None }
+    GiftState { note, file: gift_entry(gift_folder(root, id))? }
+}
+/// Moves a file or folder to `kept/<name>`. False when that name is taken.
+pub fn keep_gift(root: str, file: DiskFile, name: str) -> bool needs { OsNative } fails { DiskError } {
+    make_folder(root, DATA_KEPT, true)?
+    try { move_file(file, join_path(root, DATA_KEPT), name, false)?; true } catch { error => { if error.reason == DiskReason.Exists { return false }; fail error } }
+}
+/// Deletes the folder, which must be empty, and then the note.
+pub fn forget_gift(root: str, id: str) needs { File, OsNative } fails { DiskError } {
+    remove_file(plain_folder(gift_folder(root, id)))?
+    try { File.remove(gift_note(id))? } catch { FileError { detail, .. } => fail disk_error(DiskReason.Io, id, detail) }
+}
+
+/// Where the bytes of a gift go first.
+pub fn open_gift(root: str, id: str, size: u64) -> DiskSave needs { OsNative, Crypto } fails { DiskError } {
+    make_folder(root, "$DATA_PARTIAL/$id", true)?
+    open_save(DiskSaveInput { directory: gift_draft(root, id), name: id.clone(), size, closed: true, foreign: true })?
+}
+/// Gives a whole download its name, which nobody may write, once its note is durable. Returns its folder.
+pub fn finish_gift(root: str, id: str, name: str, saving: DiskSave) -> str needs { File, OsNative, Crypto } fails { Refusal } {
+    try {
+        let written = finish_save(saving)?
+        let note = GiftNote { name: name.clone(), size: written.size, modified: written.epoch, digest: digest_file(written)? }
+        try { File.write(gift_note(id), encode_gift(note))? } catch { error => fail file_refusal(error) }
+        make_folder(root, "$DATA_OPEN/$id", true)?
+        move_file(written, gift_folder(root, id), name, true)?
+    } catch {
+        DiskError { reason, path, detail } => fail disk_refusal(DiskError { reason, path, detail }),
+        Refusal { tag, reason, detail, number, question } => fail Refusal { tag, reason, detail, number, question },
+    }
+    // The next start tries again.
+    drop_draft(root, id)
+    gift_folder(root, id)
+}
+/// Nobody was told of it, so nobody can have changed it.
+pub fn undo_gift(root: str, id: str) needs { File, OsNative } {
+    drop_draft(root, id)
+    try {
+        for one in gift_entry(gift_folder(root, id))? { remove_file(one)? }
+        forget_gift(root, id)?
+    } catch { DiskError { .. } => {} }
+}
