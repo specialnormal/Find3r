@@ -265,16 +265,19 @@ fn head_of(on: Connection, key: str, head: HttpHead, size: Option<u64>) -> Optio
 }
 
 /// An answer that is still open.
-struct Reply { id: i32, head: HttpHead }
+///
+/// `last` is when a change that was given up has had its time, for the head and the body together. 0 when it was not.
+struct Reply { id: i32, head: HttpHead, last: u64 = 0 }
 fn Reply.is_good(it: Reply) -> bool { it.head.status >= 200 && it.head.status < 300 }
 
 /// Sends once and waits for the head. A change that was given up gets a little more time to tell what it did.
 fn send_once(on: Connection, call: S3Call, body: [u8], area: str, until: u64) -> Reply needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
     let target = target_of(on, area, call)?
-    for one in call.header { if !is_header(one.0, one.1) { fail s3_fault(call, "internal", "unusable header", .None) } }
     let signed = try {
         sign(SignInput { method: call.method.clone(), host: target.host.clone(), path: target.path.clone(), query: call.query.clone(), header: call.header.clone(), area: area.clone(), epoch: now_epoch() }, on.credential)?
     } catch { CryptoError { .. } => fail s3_fault(call, "internal", "could not sign", .None) }
+    // The region stands in one of them, and the user may have typed anything there.
+    for one in signed { if !is_header(one.0, one.1) { fail s3_fault(call, "internal", "unusable header", .None) } }
     // Not signed, because proxies rewrite it. It keeps them from handing over a changed object.
     let line = "accept-encoding: identity"
     for one in signed { line.push("\n${one.0}: ${one.1}") }
@@ -285,11 +288,15 @@ fn send_once(on: Connection, call: S3Call, body: [u8], area: str, until: u64) ->
     try {
         let id = Http.open(HttpRequest { method: call.method.clone(), url, header: line, changes, has_body: call.has_body }, body)?
         errdefer Http.close(id)
+        let last = 0u64
         let head = try { Http.head(id, until, false)? } catch {
-            HttpError.Quit => if changes { Http.head(id, std.sys.Clock.now() + S3_PATIENCE_MILLIS * MILLI, true)? } else { fail HttpError.Quit },
+            HttpError.Quit => if changes {
+                last = std.sys.Clock.now() + S3_PATIENCE_MILLIS * MILLI
+                Http.head(id, last, true)?
+            } else { fail HttpError.Quit },
             _ => ?,
         }
-        Reply { id, head }
+        Reply { id, head, last }
     } catch { error => fail http_fault(call, error) }
 }
 
@@ -298,8 +305,8 @@ fn take_text(call: S3Call, reply: Reply, until: u64) -> str needs { Http, std.sy
     defer Http.close(reply.id)
     if call.method == "HEAD" { return "" }
     let all: Vec<u8> = []
-    let patient = false
-    let last = until
+    let patient = reply.last > 0
+    let last = if patient { reply.last } else { until }
     while true {
         let now = std.sys.Clock.now()
         if now >= last { fail http_fault(call, HttpError.Late) }

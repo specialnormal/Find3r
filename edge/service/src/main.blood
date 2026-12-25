@@ -5,6 +5,8 @@ namespace service
 const ENV_DATA: str = "FIND3R_DATA_DIR"
 const ENV_KEY: str = "FIND3R_MASTER_KEY"
 const ENV_KEY_FILE: str = "FIND3R_MASTER_KEY_FILE"
+/// A file of certificates to trust beside those of the system, as Node and OpenSSL name it.
+const ENV_TRUST: [str; 2] = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]
 const ENV_ZONE: str = "TZ"
 /// Beside the data of the main line and never the same, so that an Edge build cannot harm it.
 const FOLDER: str = ".config/find3r-edge"
@@ -70,8 +72,8 @@ fn serve() needs { Finder, Http } {
     end_previews()
 }
 /// The library of the system that carries the requests.
-fn start_http() needs { HttpNative } fails { Refusal } {
-    let code = HttpNative.start("")
+fn start_http() needs { HttpNative, std.sys.Env } fails { Refusal } {
+    let code = HttpNative.start(env_text(ENV_TRUST[0]) ?? env_text(ENV_TRUST[1]) ?? "")
     if code == -2i32 { fail refuse_state("read", "libcurl is not installed.") }
     if code != 0i32 { fail refuse_state("read", "libcurl does not start.") }
 }

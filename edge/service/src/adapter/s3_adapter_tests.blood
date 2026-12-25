@@ -1,7 +1,7 @@
 namespace service
 
 /// Answers requests in order and keeps what was asked. An answer is a status, its header lines and its body. Status 0
-/// never connects, 1 gives no answer, and 2 is given up.
+/// never connects, 1 gives no answer, and 2 is given up. 3 is given up too, but answers 200 to whoever is patient.
 struct Scripted { status: u64, header: str = "", body: str = "" }
 shareable service Script {
     /// Keeps what was asked and gives the number of its answer.
@@ -34,9 +34,15 @@ layer Http.Script: Http needs { Script } {
         let .Some(one) = Script.answer(id.to_u64()) else { fail HttpError.Full }
         if one.status == 1 { fail HttpError.Lost { code: 0i32 } }
         if one.status == 2 { fail HttpError.Quit }
-        parse_head(std.bytes.of_str("HTTP/1.1 ${one.status} x\n${one.header}\n"), one.status)
+        if one.status == 3 && !patient { fail HttpError.Quit }
+        let status = if one.status == 3 { 200 } else { one.status }
+        parse_head(std.bytes.of_str("HTTP/1.1 $status x\n${one.header}\n"), status)
     }
-    fn read(id: i32, most: u64, idle: u64, patient: bool) -> Vec<u8> fails { HttpError } { std.bytes.of_str(Script.body(id.to_u64())) }
+    fn read(id: i32, most: u64, idle: u64, patient: bool) -> Vec<u8> fails { HttpError } {
+        // One patience is for the head and the body together.
+        if Script.answer(id.to_u64()) is .Some(one) { if one.status == 3 && !(patient && idle <= S3_PATIENCE_MILLIS + 1) { fail HttpError.Lost { code: 0i32 } } }
+        std.bytes.of_str(Script.body(id.to_u64()))
+    }
     fn close(id: i32) {}
     fn ring() {}
 }
@@ -105,7 +111,7 @@ test "a read is tried again, a change only when that is safe" {
         Scripted { status: 200, body: "<Error><Code>InternalError</Code></Error>" },
         Scripted { status: 403, body: "<Error><Code>AccessDenied</Code><Message>AKIAIOSFODNN7EXAMPLE</Message></Error>" },
         Scripted { status: 403, body: "<Error><Code>AKIAIOSFODNN7EXAMPLE</Code></Error>" },
-        Scripted { status: 200 }, Scripted { status: 2 }, Scripted { status: 0 },
+        Scripted { status: 200 }, Scripted { status: 2 }, Scripted { status: 0 }, Scripted { status: 3, header: "etag: late\n" },
     ]
     provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
         assert CryptoNative.start() == 0i32
@@ -122,8 +128,10 @@ test "a read is tried again, a change only when that is safe" {
         assert reason_text(try S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")) == "protocol 200 putObject failed: no ETag in the answer"
         assert reason_text(try S3.list_bucket(on)) == "quit 0 listBucket failed: given up"
         assert reason_text(try S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")) == "unreachable 0 putObject failed: could not connect"
+        assert S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")? == "\"late\""
+        assert reason_text(try S3.list_bucket(Connection { area: "x\ny: z", ..on_nas() })) == "internal 0 listBucket failed: unusable header"
         let seen = Script.seen()
-        assert seen.len() == 14 && seen[4].starts_with("PUT http://nas.local:9000/s3/b/k?uploadId=u%2F1&partNumber=3\n")
+        assert seen.len() == 15 && seen[4].starts_with("PUT http://nas.local:9000/s3/b/k?uploadId=u%2F1&partNumber=3\n")
     }
 }
 

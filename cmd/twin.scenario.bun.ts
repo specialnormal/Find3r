@@ -99,7 +99,11 @@ const settle = async (
   count: number,
   reply?: { choice: string; everyItem: boolean }
 ) => {
-  note("start", await ask("JobStart", { jobId, count, conflict }))
+  // Whether a job has begun by the time its start is answered depends on the computer.
+  const start = JSON.stringify(await ask("JobStart", { jobId, count, conflict }))
+    .replace('"state":"queued"', '"state":"running"')
+    .replace(/"current":(?:null|"(?:[^"\\]|\\.)*")/, '"current":null')
+  note("start", JSON.parse(start))
   let settled: Loose
   const question: string[] = []
   for (;;) {

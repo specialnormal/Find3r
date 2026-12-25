@@ -15,6 +15,8 @@ trap 'rm -rf "$work"' EXIT
 next=$work/find3r-edge
 mkdir -p .build/release .build/edge "$work/run" "$next"
 
+# The notices quote what this fetches.
+bun --no-env-file cmd/native.bun.ts
 cargo build --release --locked --quiet --manifest-path app/desktop/gpui/Cargo.toml --bin find3r-gpui &
 window=$!
 bun --no-env-file cmd/notice.bun.ts edge-linux "$work/notice.txt" >"$work/notice.log" 2>&1 &

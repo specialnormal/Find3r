@@ -20,6 +20,7 @@ fn act_plan(one: Case) needs { Program } fails { Refusal } {
         "conflicts" => act_conflicts()?,
         "notices" => act_notices()?,
         "same id" => act_same_id()?,
+        "stray" => act_stray()?,
         "given up" => act_given_up()?,
         "local" => act_local(one.root)?,
         "collision" => act_collision(one.root)?,
@@ -168,6 +169,11 @@ fn act_notices() needs { Program } fails { Refusal } {
     put_named(TWO_ID, ["to/a"])
     assert plan_once(away)?.notice == [NOTICE_METADATA, NOTICE_RACE] && plan_once(delete_of(["a"]))?.notice == [NOTICE_VERSION]
 }
+fn act_stray() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a/", "a/1", "b"])
+    Memory.flaw("stray")
+    assert no_plan(delete_of(["a/"])) == "protocol" && no_plan(copy_to(NAS_ID, ["a/"])) == "protocol"
+}
 fn act_same_id() needs { Program } fails { Refusal } {
     put_named(NAS_ID, ["a", "b"])
     let first = job_plan_json(plan_of(copy_to(NAS_ID, ["a"]))?)
@@ -228,7 +234,7 @@ fn act_awkward(root: str) needs { Program } fails { Refusal } {
 }
 test "a plan holds everything that was chosen, and refuses what would do harm" {
     provide { std.sys.Host, ShopBase } {
-        play_all(["whole folder", "rename", "every page", "own source", "two names", "missing", "everything", "what is left", "names", "conflicts", "notices", "same id", "given up"])
+        play_all(["whole folder", "rename", "every page", "own source", "two names", "missing", "everything", "what is left", "names", "conflicts", "notices", "same id", "stray", "given up"])
     }
 }
 test "a plan gives files names that the disk can hold" {

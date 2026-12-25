@@ -42,7 +42,7 @@ static pthread_cond_t bell = PTHREAD_COND_INITIALIZER;
     use(curl_easy_init) use(curl_easy_setopt) use(curl_easy_getinfo) use(curl_easy_cleanup) use(curl_easy_pause)        \
     use(curl_multi_init) use(curl_multi_setopt) use(curl_multi_add_handle) use(curl_multi_remove_handle)                \
     use(curl_multi_perform) use(curl_multi_poll) use(curl_multi_wakeup) use(curl_multi_info_read)                       \
-    use(curl_slist_append) use(curl_slist_free_all) use(curl_global_init) use(curl_version)
+    use(curl_slist_append) use(curl_slist_free_all) use(curl_global_init)
 #define DECLARE(name) static __typeof__(&name) name##_;
 EACH(DECLARE)
 #undef curl_easy_setopt
@@ -64,7 +64,6 @@ EACH(DECLARE)
 #define curl_slist_append curl_slist_append_
 #define curl_slist_free_all curl_slist_free_all_
 #define curl_global_init curl_global_init_
-#define curl_version curl_version_
 #endif
 
 /* A body that nobody reads stops here. It is one part of a large transfer's budget, not all of it. */
@@ -87,7 +86,8 @@ struct slot {
     char *method, *url;
     const uint8_t *body;
     size_t body_size, body_sent;
-    int kind, trusted, paused, resume, told;
+    /* `over`: the driver has let go of `easy` and written the outcome, and touches this slot no more. */
+    int kind, trusted, paused, resume, told, over;
     struct store header, answer;
     struct f3_http_state state;
 };
@@ -133,10 +133,15 @@ static size_t on_header(char *byte, size_t one, size_t count, void *given) {
     struct slot *own = given;
     size_t size = one * count;
     TAKE();
+    /* Trailers come here too, after the body. Nobody asked for one, and whoever reads the head now must find it whole. */
+    if (own->state.phase != F3_HTTP_OPEN) {
+        GIVE();
+        return size;
+    }
     /* An interim answer such as 100 begins like the last one, which then replaces it. */
     if (size >= 5 && memcmp(byte, "HTTP/", 5) == 0) own->header.size = own->header.from = 0;
     int bad = keep(&own->header, byte, size, HEADER);
-    if (!bad && size <= 2 && own->state.phase == F3_HTTP_OPEN) {
+    if (!bad && size <= 2) {
         long status = 0;
         curl_easy_getinfo(own->easy, CURLINFO_RESPONSE_CODE, &status);
         if (status >= 200) {
@@ -264,7 +269,7 @@ static void begin(struct slot *own) {
     if (own->easy) curl_easy_cleanup(own->easy);
     own->easy = NULL;
     own->state.phase = F3_HTTP_SHUT;
-    own->told = 1;
+    own->told = own->over = 1;
 }
 
 /* By the driver, without `turn`: libcurl may call back. */
@@ -297,7 +302,6 @@ int32_t f3_http_start(const uint8_t *trust, size_t trust_size) {
 #undef curl_slist_append
 #undef curl_slist_free_all
 #undef curl_global_init
-#undef curl_version
 #define FIND(name)                                                                                                      \
     name##_ = (__typeof__(name##_))dlsym(library, #name);                                                              \
     if (!name##_) return -2;
@@ -331,7 +335,6 @@ int32_t f3_http_start(const uint8_t *trust, size_t trust_size) {
 #define curl_multi_info_read curl_multi_info_read_
 #define curl_slist_append curl_slist_append_
 #define curl_slist_free_all curl_slist_free_all_
-#define curl_version curl_version_
 #endif
 
 /* `header` has one line for each, "name: value", divided by line feeds. Gives the id, or less than 0 without room. */
@@ -432,7 +435,7 @@ int32_t f3_http_poll(int32_t millis, int32_t *ready, size_t ready_size) {
         } else {
             own->state.code = (int32_t)code;
             own->state.phase = phase_of(code);
-            own->told = 1;
+            own->told = own->over = 1;
         }
         GIVE();
     }
@@ -510,7 +513,8 @@ void f3_http_close(int32_t id) {
         GIVE();
         return;
     }
-    if (own->life == RUNNING && own->easy) {
+    /* `easy` belongs to the driver, which may have let go of it and be about to write how the request ended. */
+    if (own->life == RUNNING && !own->over) {
         own->life = ENDING;
         curl_multi_wakeup(multi);
         while (own->life != ENDED) WAIT();
@@ -522,12 +526,4 @@ void f3_http_close(int32_t id) {
     drop(&own->answer);
     memset(own, 0, sizeof *own);
     GIVE();
-}
-
-int32_t f3_http_version(uint8_t *out, size_t size) {
-    const char *text = curl_version();
-    size_t length = strlen(text);
-    if (length > size) length = size;
-    memcpy(out, text, length);
-    return (int32_t)length;
 }

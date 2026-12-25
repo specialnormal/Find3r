@@ -47,6 +47,11 @@ fn talk(port: u16) needs { Http, std.sys.Clock } fails { HttpError } {
     assert ask_http(HttpRequest { method: "GET", url: "$base/long" }, "", 3000000, PATIENCE)?.body.len() == 3000000
     assert (try ask_http(HttpRequest { method: "GET", url: "$base/large" }, "", 1000, PATIENCE)) is .Err(HttpError.Large)
     assert (try ask_http(HttpRequest { method: "GET", url: "$base/half" }, "", 1000, PATIENCE)) is .Err(HttpError.Lost { .. })
+    let id = Http.open(HttpRequest { method: "GET", url: "$base/trailer" }, "")?
+    defer Http.close(id)
+    std.sys.Clock.sleep(std.time.millis(200))
+    let head = Http.head(id, std.sys.Clock.now() + 5000000000, false)?
+    assert head.get("etag") == .Some("\"1\"") && head.get("x-late").is_none() && Http.read(id, 100, 5000, false)?.len() == 3
     assert (try ask_http(HttpRequest { method: "GET", url: "$base/late" }, "", 1000, HttpWait { head: 300, idle: 300 })) is .Err(HttpError.Late)
     assert (try ask_http(HttpRequest { method: "GET", url: "http://127.0.0.1:1/" }, "", 1000, PATIENCE)) is .Err(HttpError.Shut { .. })
 }
@@ -67,6 +72,7 @@ test "requests go out as they were signed, once each, and answers come back whol
             "HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\nConnection: close\r\n\r\n$long",
             "HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\nConnection: close\r\n\r\n$long",
             "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nhalf",
+            "HTTP/1.1 200 OK\r\nETag: \"1\"\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n0\r\nX-Late: 1\r\n\r\n",
             "~",
         ]
         scope {
@@ -81,7 +87,7 @@ test "requests go out as they were signed, once each, and answers come back whol
         }
         let all = seen.with { mut all => all.clone() }
         let _ = std.sync.Mutex.into_inner(move seen)
-        assert all.len() == 7
+        assert all.len() == 8
         assert all[0].starts_with("GET /a/../b%2Fc HTTP/1.1\r\n") && all[0].contains("range: bytes=0-4\r\n") && all[0].contains("x-empty:\r\n")
         assert !all[0].contains("Accept") && !all[0].contains("Content-Length")
         assert all[1].contains("Content-Length: 0\r\n") && all[1].contains("content-type: text/plain\r\n")

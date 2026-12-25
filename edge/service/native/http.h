@@ -31,6 +31,5 @@ int32_t f3_http_state(int32_t id, int32_t *out, size_t room);
 int32_t f3_http_header(int32_t id, uint8_t *out, size_t size);
 int32_t f3_http_read(int32_t id, uint8_t *out, size_t size);
 void f3_http_close(int32_t id);
-int32_t f3_http_version(uint8_t *out, size_t size);
 
 #endif

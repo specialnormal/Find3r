@@ -412,6 +412,7 @@ layer S3.Memory: S3 needs { Memory, std.sys.Clock } {
         defer Memory.leave()
         let out = Memory.page("${Memory.server(on)}/${input.bucket}/", input)
         end_call("list_object")?
+        if Memory.has_flaw("stray") { for one in Memory.page("${Memory.server(on)}/${input.bucket}/", ListInput { bucket: input.bucket.clone(), delimiter: false }).object { if !one.key.starts_with(input.prefix) { out.object.push(one.clone()) } } }
         out
     }
     fn head_object(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault } {

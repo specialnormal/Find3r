@@ -132,14 +132,16 @@ export interface Stage extends Pick<Service, "ask"> {
   readonly tell: (tag: string, payload?: unknown, until?: (value: Loose) => boolean) => Promise<Said>
 }
 
+const inside = (text: string) => JSON.stringify(text).slice(1, -1)
 const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g
 /** Without what differs between two runs of one program: ids it makes, times of now, ports and folders. */
 export const Plain = (value: unknown, folder: ReadonlyArray<readonly [string, string]>): unknown => {
   const seen = new Map<string, string>()
   const now = Date.now()
   const text = folder
-    // As JSON writes them, for the paths of Windows.
-    .reduce((all, [from, to]) => all.replaceAll(JSON.stringify(from).slice(1, -1), to), JSON.stringify(value))
+    // As JSON writes them, for the paths of Windows, and as it writes a text that is JSON itself.
+    .flatMap(([from, to]) => [[inside(inside(from)), to] as const, [inside(from), to] as const])
+    .reduce((all, [from, to]) => all.replaceAll(from, to), JSON.stringify(value))
     .replace(/find3r-[0-9a-f]{16}/g, "find3r-gift")
     .replace(uuid, (id) => {
       if (id === NAS || id === TWO || id.startsWith("00000000-")) return id
