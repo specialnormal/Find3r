@@ -45,3 +45,11 @@ test "the folder and the last name of a path" {
     for one in path { assert folder_of(one.0) == one.1 && base_name(one.0) == one.2 }
     assert slash_path("C:\\a\\b") == "C:/a/b" && slash_path("/a\\b") == "/a\\b"
 }
+
+test "a path is made simple without leaving its root" {
+    assert resolve_path("/a//b/./c/../d/") == "/a/b/d"
+    assert resolve_path("/../..") == "/"
+    assert resolve_path("C:\\a\\..\\..\\") == "C:\\"
+    assert resolve_path("C:\\a/b\\") == "C:\\a\\b"
+    assert resolve_path("\\\\s\\share\\..\\..\\a") == "\\\\s\\share\\a"
+}

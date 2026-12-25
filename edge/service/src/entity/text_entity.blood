@@ -25,3 +25,13 @@ pub fn wide_len(text: str) -> u64 {
     }
     count
 }
+
+/// All of them with `between` in between.
+pub fn join_text(part: [str], between: str) -> str {
+    let out = ""
+    for i in 0..part.len() {
+        if i > 0 { out.push(between) }
+        out.push(part[i])
+    }
+    out
+}

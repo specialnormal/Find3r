@@ -101,3 +101,23 @@ pub fn folder_of(path: str) -> str {
     // A share is a root too.
     if is_windows_path(path) && !is_windows_rooted(base) { path.clone() } else { base }
 }
+
+/// An absolute path without `.`, `..`, doubled or trailing separators.
+pub fn resolve_path(path: str) -> str {
+    let windows = is_windows_path(path)
+    let all = if windows { path.replace("/", "\\") } else { path.clone() }
+    let mark = separator_of(path)
+    let share = windows && all.starts_with("\\\\")
+    let part: Vec<str> = []
+    for one in all.split(mark) {
+        if one.is_empty() || one == "." { continue }
+        if one == ".." {
+            // The drive, or the server and its share, stay.
+            if part.len() > (if share { 2u64 } else if windows { 1u64 } else { 0u64 }) { part.truncate(part.len() - 1) }
+            continue
+        }
+        part.push(one.clone())
+    }
+    let below = join_text(part, mark)
+    if share { "\\\\$below" } else if windows { if part.len() == 1 { "$below\\" } else { below } } else { "/$below" }
+}
