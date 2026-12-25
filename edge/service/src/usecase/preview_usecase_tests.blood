@@ -12,7 +12,7 @@ fn size_at(path: str) -> i64 needs { OsNative } { try { look(path)?.size.to_i64(
 fn text_at(path: str) -> str needs { OsNative } { try { std.text.from_utf8_lossy(read_file(path, 1000000)?) } catch { OsError { .. } => "?" } }
 fn write_at(path: str, text: str) needs { OsNative, Crypto } fails { DiskError } {
     let version: Option<DiskVersion> = .None
-    let _ = save_file(DiskSaveInput { directory: folder_of(path), name: base_name("/$path"), size: text.len(), replace: version }, std.bytes.of_str(text))?
+    let _ = save_file(DiskSaveInput { directory: folder_of(path), name: path[folder_of(path).len() + 1..].clone(), size: text.len(), replace: version }, std.bytes.of_str(text))?
 }
 /// Names below `root` in one of its folders, with what is in them.
 fn left_in(root: str, folder: str) -> Vec<str> needs { OsNative } {

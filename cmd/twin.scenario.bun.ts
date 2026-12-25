@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { EncodeKey } from "@/shared/dto/key.dto"
 
 import type { Shop } from "./shop.bun"
+import { IsWindows } from "./stage.bun"
 import { Credential, NAS, SettingOf, TWO, type Stage } from "./twin.bun"
 
 /** What a window does, asked of either service. Everything that comes back is compared. */
@@ -285,7 +286,7 @@ export const ScenarioAll: ReadonlyArray<Scenario> = [
       const home = join(stage.directory, "home")
       await fs.mkdir(join(home, "in/deep"), { recursive: true })
       await fs.mkdir(join(home, "out"))
-      const text = { "in/1.txt": "one", "in/deep/ทดสอบ.md": "two", "in/deep/none": "", "in/.DS_Store": "x", "c.txt": "mine", "in/odd\\name.html": "<p>" }
+      const text = { "in/1.txt": "one", "in/deep/ทดสอบ.md": "two", "in/deep/none": "", "in/.DS_Store": "x", "c.txt": "mine", ...(IsWindows ? {} : { "in/odd\\name.html": "<p>" }) }
       for (const [name, own] of Object.entries(text)) await fs.writeFile(join(home, name), own)
       await fs.writeFile(join(home, "big.bin"), new Uint8Array(40_000_000).fill(3))
       await fs.symlink(join(home, "c.txt"), join(home, "in/link"))
