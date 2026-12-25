@@ -52,6 +52,12 @@ test "a signal that came before the wait is not missed" {
         let now = Signal.now("x")
         Signal.after("x", now, 1000000, false)
         Signal.end("x")
-        assert Signal.now("x") == 0 && now > 0
+        // Between the look and the wait the name was used and forgotten, as by a turn that is taken and left.
+        let fresh = Signal.now("y")
+        Signal.bump("y")
+        Signal.end("y")
+        let begun = std.sys.Clock.now()
+        Signal.after("y", fresh, 5000000000, false)
+        assert std.sys.Clock.now() - begun < 1000000000 && now > 0
     }
 }

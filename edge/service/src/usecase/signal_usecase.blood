@@ -6,7 +6,8 @@ const SIGNAL_SLOT: u64 = 512
 const SIGNAL_GLANCE: u64 = 250000000
 const NEVER: u64 = 4000000000000000000
 
-/// Counters that say "something changed". Steps that a reader misses become one.
+/// Counters that say "something changed". Steps that a reader misses become one. A name that is not counted has the number
+/// of the last forgetting, not 0: somebody who read the count before a `bump` and an `end` would otherwise wait forever.
 pub shareable service Signal {
     fn now(name: str) -> u64;
     fn bump(name: str);
@@ -18,18 +19,19 @@ pub shareable service Signal {
     /// Wakes everybody for a look at their call.
     fn ring();
 }
-struct SignalState { count: std.BTreeMap<str, u64>, serial: u64, waiting: Vec<str>, free: Vec<u64> }
+struct SignalState { count: std.BTreeMap<str, u64>, serial: u64, ended: u64, waiting: Vec<str>, free: Vec<u64> }
 fn make_signal() -> SignalState {
     let free: Vec<u64> = []
     let waiting: Vec<str> = []
     for i in 0..SIGNAL_SLOT { free.push(i); waiting.push("") }
-    SignalState { count: std.BTreeMap.new(), serial: 0, waiting, free }
+    SignalState { count: std.BTreeMap.new(), serial: 0, ended: 0, waiting, free }
 }
 fn make_signal_bell() -> Vec<std.sync.Semaphore> {
     let all: Vec<std.sync.Semaphore> = []
     for _ in 0..SIGNAL_SLOT { all.push(std.sync.Semaphore.new(0)) }
     all
 }
+fn counted(held: SignalState, name: str) -> u64 { held.count.get_cloned(name) ?? held.ended }
 fn waiting_for(held: SignalState, name: str) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..held.waiting.len() { if held.waiting[i] == name { out.push(i) } }
@@ -39,7 +41,7 @@ fn waiting_for(held: SignalState, name: str) -> Vec<u64> {
 pub layer Signal.Live: Signal needs { std.sys.Clock } {
     let state: std.sync.Mutex<SignalState> = std.sync.Mutex.new(make_signal())
     let bell: Vec<std.sync.Semaphore> = make_signal_bell()
-    fn now(name: str) -> u64 { state.with { held => held.count.get_cloned(name) ?? 0 } }
+    fn now(name: str) -> u64 { state.with { held => counted(held, name) } }
     fn bump(name: str) {
         let who = state.with { mut held =>
             held.serial += 1
@@ -58,7 +60,7 @@ pub layer Signal.Live: Signal needs { std.sys.Clock } {
             one
         }
         while true {
-            if (state.with { held => held.count.get_cloned(name) ?? 0 }) != seen { break }
+            if (state.with { held => counted(held, name) }) != seen { break }
             if !patient && std.tasks.scope_cancelled() { break }
             let now = std.sys.Clock.now()
             if now >= until { break }
@@ -73,7 +75,10 @@ pub layer Signal.Live: Signal needs { std.sys.Clock } {
     }
     fn end(name: str) {
         let who = state.with { mut held =>
-            let _ = held.count.remove(name)
+            if held.count.remove(name).is_some() {
+                held.serial += 1
+                held.ended = held.serial
+            }
             waiting_for(held, name)
         }
         for one in who { bell[one].release(1) }
