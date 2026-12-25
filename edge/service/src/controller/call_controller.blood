@@ -1,36 +1,110 @@
 /// The requests that are open: who may be told to stop, and whose turn it is.
 namespace service
 
-struct OpenCall { number: u64, call: Call, lane: str, stopped: bool }
+/// So many requests are worked on at once. Each needs two threads, and one that waits for a third must get it.
+const CALL_MOST: u64 = 64
+
+struct OpenCall { number: u64, call: Call, lane: str, begun: bool, stopped: bool, acked: u64 }
 
 pub shareable service Calls {
     /// Takes a request in, in the order of arrival. Its number names it from here on, for a client may use an id twice.
-    fn begin(call: Call, lane: str) -> u64;
+    fn take(call: Call, lane: str) -> u64;
+    /// The next request to begin with. None when there is none or too many are worked on.
+    fn next() -> Option<u64>;
     fn call(number: u64) -> Option<Call>;
-    /// The client took it back.
-    fn stop(number: u64);
+    /// The client took it back. Returns how many of them nobody had begun with: nobody will.
+    fn stop(id: str) -> u64;
+    fn stop_all();
+    fn is_stopped(number: u64) -> bool;
+    /// Whether `stop_all` was called, after which the program ends.
+    fn is_over() -> bool;
+    /// The client has taken a chunk of this request.
+    fn ack(id: str);
+    /// So many chunks were taken so far.
+    fn acked(id: str) -> u64;
     /// Whether no earlier request of the same lane is open.
     fn is_first(number: u64) -> bool;
-    /// Lets go of the request. True when it was stopped, and from here on it cannot be any more.
-    fn end(number: u64) -> bool;
+    /// Lets go of the request.
+    fn end(number: u64);
+    /// Says that the task that began with this request has nothing left to do.
+    fn retire(number: u64);
+    /// Those that retired since the last time.
+    fn retired() -> Vec<u64>;
 }
-struct CallState { open: Vec<OpenCall>, serial: u64 }
-fn make_calls() -> CallState { CallState { open: [], serial: 0 } }
+struct CallState { open: Vec<OpenCall>, serial: u64, working: u64, retired: Vec<u64>, over: bool }
+fn make_calls() -> CallState { CallState { open: [], serial: 0, working: 0, retired: [], over: false } }
 fn call_at(held: CallState, number: u64) -> Option<u64> {
     for i in 0..held.open.len() { if held.open[i].number == number { return .Some(i) } }
     .None
 }
-pub layer Calls.Live: Calls {
+fn drop_unbegun(mut held: CallState, id: Option<str>) -> u64 {
+    let kept: Vec<OpenCall> = []
+    let count = 0u64
+    let all = std.mem.take(mut held.open)
+    for one in all {
+        let hit = if id is .Some(own) { one.call.id == own } else { true }
+        if hit && !one.begun { count += 1 } else { kept.push(OpenCall { stopped: one.stopped || hit, ..one.clone() }) }
+    }
+    held.open = kept
+    count
+}
+
+pub layer Calls.Live: Calls needs { Signal } {
     let state: std.sync.Mutex<CallState> = std.sync.Mutex.new(make_calls())
-    fn begin(call: Call, lane: str) -> u64 {
+    fn take(call: Call, lane: str) -> u64 {
         state.with { mut held =>
             held.serial += 1
-            held.open.push(OpenCall { number: held.serial, call: call.clone(), lane: lane.clone(), stopped: false })
+            held.open.push(OpenCall { number: held.serial, call: call.clone(), lane: lane.clone(), begun: false, stopped: false, acked: 0 })
             held.serial
         }
     }
+    fn next() -> Option<u64> {
+        state.with { mut held =>
+            if held.working >= CALL_MOST { return .None }
+            for i in 0..held.open.len() {
+                if !held.open[i].begun {
+                    held.open[i].begun = true
+                    held.working += 1
+                    return .Some(held.open[i].number)
+                }
+            }
+            Option.None
+        }
+    }
     fn call(number: u64) -> Option<Call> { state.with { held => if call_at(held, number) is .Some(i) { Option.Some(held.open[i].call.clone()) } else { Option.None } } }
-    fn stop(number: u64) { state.with { mut held => if call_at(held, number) is .Some(i) { held.open[i].stopped = true } } }
+    fn stop(id: str) -> u64 {
+        let (count, all) = state.with { mut held =>
+            let count = drop_unbegun(mut held, .Some(id.clone()))
+            let all: Vec<u64> = []
+            for one in held.open { if one.stopped { all.push(one.number) } }
+            (count, all)
+        }
+        for one in all { Signal.bump("call $one") }
+        count
+    }
+    fn stop_all() {
+        let all: Vec<u64> = state.with { mut held =>
+            let _ = drop_unbegun(mut held, .None)
+            held.over = true
+            let all: Vec<u64> = []
+            for one in held.open { all.push(one.number) }
+            all
+        }
+        for one in all { Signal.bump("call $one") }
+        Signal.bump("over")
+    }
+    fn is_over() -> bool { state.with { held => held.over } }
+    fn ack(id: str) {
+        state.with { mut held => for i in 0..held.open.len() { if held.open[i].call.id == id { held.open[i].acked += 1 } } }
+        Signal.bump("ack $id")
+    }
+    fn acked(id: str) -> u64 {
+        state.with { held =>
+            for one in held.open { if one.call.id == id { return one.acked } }
+            0
+        }
+    }
+    fn is_stopped(number: u64) -> bool { state.with { held => if call_at(held, number) is .Some(i) { held.open[i].stopped } else { true } } }
     fn is_first(number: u64) -> bool {
         state.with { held =>
             let .Some(own) = call_at(held, number) else { return true }
@@ -38,14 +112,15 @@ pub layer Calls.Live: Calls {
             true
         }
     }
-    fn end(number: u64) -> bool {
+    fn end(number: u64) {
         state.with { mut held =>
-            let .Some(i) = call_at(held, number) else { return true }
-            let stopped = held.open[i].stopped
-            let _ = held.open.remove(i) ?? return stopped
-            stopped
+            let .Some(i) = call_at(held, number) else { return }
+            held.working -= 1
+            let _ = held.open.remove(i) ?? return
         }
     }
+    fn retire(number: u64) { state.with { mut held => held.retired.push(number) } }
+    fn retired() -> Vec<u64> { state.with { mut held => std.mem.take(mut held.retired) } }
 }
 
 /// Where frames come from and go to.

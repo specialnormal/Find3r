@@ -42,9 +42,12 @@ fn data_directory() -> str needs { std.sys.Env, OsNative } fails { Refusal } {
 }
 
 /// Ends the program when its orderly end takes too long.
-fn watch_stop() needs { Signal, std.sys.Clock, std.sys.Process } {
-    let seen = Signal.now("stopping")
-    while Signal.now("stopping") == seen { if std.tasks.scope_cancelled() { return }; Signal.after("stopping", seen, NEVER, false) }
+fn watch_stop() needs { Signal, Calls, std.sys.Clock, std.sys.Process } {
+    while !std.tasks.scope_cancelled() {
+        let seen = Signal.now("over")
+        if Calls.is_over() { break }
+        Signal.after("over", seen, NEVER, false)
+    }
     if pause(STOP_NANO) { std.sys.Process.exit(CODE_STOP) }
 }
 /// Serves the window until it closes our input.
@@ -82,7 +85,7 @@ fn serve_online() needs { Finder, Http } {
 }
 
 bundle Machine = {
-    std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative, Crypto, Text, Signal, Turn,
+    std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative, Crypto, Text, Signal, Turn, Calls,
 }
 /// Every later step builds on the one before it, so nothing reads the directory unlocked or serves without a key.
 fn start() needs { Machine } fails { Refusal, FileError, StoreError, CryptoError } {
@@ -94,7 +97,7 @@ fn start() needs { Machine } fails { Refusal, FileError, StoreError, CryptoError
             provide { Vault.Held(unlocked.key.clone()), Http.Live, S3.Live, Cache.Disk(directory.clone()), Copies.Sealed, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART) } {
                 provide { Listings.Live(LISTING_CACHE), Registry.Live, Lane.Live, Orders.Live, Gifts.Live(directory.clone(), GIFT_RESERVE), Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT) } {
                     Registry.load()?
-                    provide { Status.Held(unlocked.source.clone(), env_text(ENV_ZONE) ?? "Local"), Calls.Live, Wire.Stdio } { serve_online() }
+                    provide { Status.Held(unlocked.source.clone(), env_text(ENV_ZONE) ?? "Local"), Wire.Stdio } { serve_online() }
                 }
             }
         }
@@ -125,6 +128,6 @@ pub fn main() -> u8 {
         // The window may go in the middle of a frame.
         std.sys.Process.ignore_sigpipe()
         if CryptoNative.start() != 0i32 { std.sys.Stdio.eprintln("find3r-service: the cryptography does not start"); return 1u8 }
-        provide { Signal.Live, Turn.Live } { run() }
+        provide { Signal.Live, Turn.Live, Calls.Live } { run() }
     }
 }

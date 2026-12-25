@@ -22,13 +22,20 @@ pub fn lane_of(call: Call) -> str {
     }
 }
 
+/// Waits until the client has taken so many chunks. False when nobody wants more.
+fn await_ack(id: str, count: u64) -> bool needs { Calls, Signal } {
+    while !std.tasks.scope_cancelled() {
+        let seen = Signal.now("ack $id")
+        if Calls.acked(id) >= count { return true }
+        Signal.after("ack $id", seen, NEVER, false)
+    }
+    false
+}
 /// Sends one chunk of a stream and waits until it was taken. False when nobody wants more.
-fn send_chunk(id: str, value: [str]) -> bool needs { Wire, Signal } {
-    let name = "ack $id"
-    let seen = Signal.now(name)
+fn send_chunk(id: str, value: [str]) -> bool needs { Calls, Wire, Signal } {
+    let count = Calls.acked(id) + 1
     Wire.send(chunk_frame(id, value))
-    while Signal.now(name) == seen && !std.tasks.scope_cancelled() { Signal.after(name, seen, NEVER, false) }
-    !std.tasks.scope_cancelled()
+    await_ack(id, count)
 }
 
 fn want_revision(at: std.json.Cursor) -> u64 fails { Broken } {
@@ -118,18 +125,14 @@ fn answer_freeze(at: std.json.Cursor) -> str needs { Finder } fails { Refusal, B
 fn answer_plan(id: str, at: std.json.Cursor) -> str needs { Finder } fails { Refusal, Broken } {
     let job_id = want_uuid(at, "jobId")?
     let request = read_job_request(want(at, "request")?, false)?
-    let name = "ack $id"
-    let seen = Signal.now(name)
-    let sent = false
+    let sent = 0u64
     let plan = plan_job(job_id, request, { count, size =>
-        let now = Signal.now(name)
-        if !sent || now != seen {
-            seen = now
-            sent = true
+        if Calls.acked(id) == sent {
+            sent += 1
             Wire.send(chunk_frame(id, [counting_json(count, size)]))
         }
     })?
-    if sent { while Signal.now(name) == seen && !std.tasks.scope_cancelled() { Signal.after(name, seen, NEVER, false) } }
+    let _ = await_ack(id, sent)
     let _ = send_chunk(id, [ready_json(plan)])
     "null"
 }
@@ -209,9 +212,9 @@ fn settle_call(call: Call) -> str needs { Finder } {
         },
     }
 }
-/// Answers one request, whatever happens to it.
-fn run_call(number: u64) needs { Finder } {
-    let .Some(call) = Calls.call(number) else { return }
+/// Waits until every earlier request of its lane is answered, and then answers this one.
+fn work_call(number: u64) -> str needs { Finder } {
+    let .Some(call) = Calls.call(number) else { return "" }
     let lane = lane_of(call)
     if !lane.is_empty() {
         while !std.tasks.scope_cancelled() {
@@ -220,62 +223,87 @@ fn run_call(number: u64) needs { Finder } {
             Signal.after("lane $lane", seen, NEVER, false)
         }
     }
-    let last = if std.tasks.scope_cancelled() { interrupt_frame(call.id) } else { settle_call(call) }
-    let stopped = Calls.end(number)
-    if !lane.is_empty() { Signal.bump("lane $lane"); Signal.end("lane $lane") }
-    Signal.end("ack ${call.id}")
-    Wire.send(if stopped { interrupt_frame(call.id) } else { last })
+    if std.tasks.scope_cancelled() { interrupt_frame(call.id) } else { settle_call(call) }
 }
 fn wake_all() needs { Signal, Http } {
     Signal.ring()
     Http.ring()
 }
-
-/// So many requests may be open, finished ones included, before the finished ones are put away.
-const CALL_REST: u64 = 64
-/// A request that somebody works on.
-linear struct CallWork { number: u64, id: str, task: std.tasks.Task<(), std.tasks.NoError> }
-/// Stops the requests with this id, or puts away those that are done when there is none.
-fn sift_work(move open: Vec<CallWork>, id: Option<str>) -> Vec<CallWork> needs { Calls, std.tasks.Tasks } {
-    let rest: Vec<CallWork> = []
-    while !open.is_empty() {
-        let CallWork { number, id: own, task } = open.pop() ?? break
-        if id is .Some(gone) {
-            if own == gone {
-                Calls.stop(number)
-                std.tasks.Task.cancel(move task)
-            } else { rest.push(CallWork { number, id: own, task: move task }) }
-        } else if Calls.call(number).is_none() { std.tasks.Task.join_ok(move task) } else { rest.push(CallWork { number, id: own, task: move task }) }
+/// Answers one request, whatever happens to it. To cancel a task cancels its whole scope, so each request has its own.
+fn run_call(number: u64) needs { Finder, Http } {
+    let .Some(call) = Calls.call(number) else { return }
+    let signal = "call $number"
+    let ended: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let last = scope {
+        let work = fork {
+            let out = work_call(number)
+            ended.store(true, std.sync.Ordering.Release)
+            Signal.bump(signal)
+            out
+        }
+        while true {
+            let seen = Signal.now(signal)
+            if ended.load(std.sync.Ordering.Acquire) || Calls.is_stopped(number) { break }
+            Signal.after(signal, seen, NEVER, true)
+        }
+        if ended.load(std.sync.Ordering.Acquire) { std.tasks.Task.join_ok(move work) } else {
+            std.tasks.Task.cancel(move work)
+            wake_all()
+            ""
+        }
     }
-    std.Vec.drain_with(move open) { move one => let CallWork { number: _, id: _, task } = move one; std.tasks.Task.join_ok(move task) }
+    let _ = std.sync.Atomic.into_inner(move ended)
+    Calls.end(number)
+    let lane = lane_of(call)
+    if !lane.is_empty() { Signal.bump("lane $lane"); Signal.end("lane $lane") }
+    Signal.end(signal)
+    Signal.end("ack ${call.id}")
+    // An answer that crosses its interrupt still goes out: the client then knows what it has to undo.
+    Wire.send(if last.is_empty() { interrupt_frame(call.id) } else { last })
+}
+/// Answers this request, and then those that had to wait.
+fn run_calls(first: u64) needs { Finder, Http } {
+    run_call(first)
+    while Calls.next() is .Some(number) { run_call(number) }
+    Calls.retire(first)
+}
+
+linear struct CallTask { first: u64, task: std.tasks.Task<(), std.tasks.NoError> }
+/// So many tasks may lie about before those that are done are put away.
+const CALL_REST: u64 = 128
+fn put_away(move all: Vec<CallTask>) -> Vec<CallTask> needs { Calls, std.tasks.Tasks } {
+    let rest: Vec<CallTask> = []
+    let done: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    for one in Calls.retired() { let _ = done.insert(one, true) }
+    while !all.is_empty() {
+        let CallTask { first, task } = all.pop() ?? break
+        if done.contains(first) { std.tasks.Task.join_ok(move task) } else { rest.push(CallTask { first, task: move task }) }
+    }
+    end_tasks(move all)
     rest
 }
+fn end_tasks(move all: Vec<CallTask>) needs { std.tasks.Tasks } { std.Vec.drain_with(move all) { move one => let CallTask { first: _, task } = move one; std.tasks.Task.join_ok(move task) } }
 
 /// Answers requests until the client has gone, and then waits for those that it left behind.
 pub fn serve_calls() needs { Finder, Http } {
     let held = LineHold.new()
     scope {
-        let open: Vec<CallWork> = []
+        let all: Vec<CallTask> = []
         while Wire.read(mut held.byte) {
             for line in held.take() {
                 match read_frame(line) {
                     .Request { call } => {
-                        let number = Calls.begin(call, lane_of(call))
-                        open.push(CallWork { number, id: call.id.clone(), task: fork { run_call(number) } })
+                        let _ = Calls.take(call, lane_of(call))
+                        if Calls.next() is .Some(first) { all.push(CallTask { first, task: fork { run_calls(first) } }) }
                     },
-                    .Ack { id } => Signal.bump("ack $id"),
-                    .Interrupt { id } => { open = sift_work(move open, .Some(id.clone())); wake_all() },
+                    .Ack { id } => Calls.ack(id),
+                    .Interrupt { id } => { for _ in 0..Calls.stop(id) { Wire.send(interrupt_frame(id)) } },
                     .Rest => {},
                 }
             }
-            if open.len() > CALL_REST { open = sift_work(move open, .None) }
+            if all.len() > CALL_REST { all = put_away(move all) }
         }
-        Signal.bump("stopping")
-        std.Vec.drain_with(move open) { move one =>
-            let CallWork { number, id: _, task } = move one
-            Calls.stop(number)
-            std.tasks.Task.cancel(move task)
-        }
-        wake_all()
+        Calls.stop_all()
+        end_tasks(move all)
     }
 }
