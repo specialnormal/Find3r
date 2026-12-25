@@ -1,0 +1,255 @@
+/// The XML of S3: `server/adapter/xml.adapter.ts`. A document comes from outside, so nothing in it can end the program,
+/// and no message quotes it.
+namespace service
+
+@derive(Eq, Show)
+pub struct XmlFault { pub detail: str }
+fn xml_fault(detail: str) -> XmlFault { XmlFault { detail: detail.clone() } }
+
+pub struct XmlNode {
+    /// Without a prefix.
+    pub name: str,
+    /// The text of the element itself, with its spaces.
+    pub text: str = "",
+    pub child: Vec<XmlNode> = [],
+}
+
+/// S3 nests five deep at most.
+const XML_DEPTH: u64 = 64
+
+fn is_space(byte: u8) -> bool { byte == ' ' || byte == '\n' || byte == '\r' || byte == '\t' }
+fn is_name_end(byte: u8) -> bool { is_space(byte) || byte == '>' || byte == '/' || byte == '=' || byte == '<' }
+fn find_after(text: str, what: str, from: u64) -> u64 fails { XmlFault } {
+    try { text.find_from(what, from)? } catch { NotFound { .. } => fail xml_fault("malformed XML") }
+}
+
+fn push_entity(mut out: str, name: str) fails { XmlFault } {
+    if name == "amp" { out.push("&") } else if name == "lt" { out.push("<") } else if name == "gt" { out.push(">") }
+    else if name == "quot" { out.push("\"") } else if name == "apos" { out.push("'") }
+    else {
+        if name.len() < 2 || name.byte(0) != '#' || name.len() > 10 { fail xml_fault("malformed XML") }
+        let hex = name.byte(1) == 'x'
+        let code = 0u64
+        let i = if hex { 2u64 } else { 1u64 }
+        if i == name.len() { fail xml_fault("malformed XML") }
+        while i < name.len() {
+            let byte = name.byte(i)
+            if hex { if !is_hex(byte, false) { fail xml_fault("malformed XML") } } else if !is_digit(byte) { fail xml_fault("malformed XML") }
+            code = code * (if hex { 16u64 } else { 10u64 }) + hex_of(byte).to_u64()
+            i += 1
+        }
+        if code == 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) { fail xml_fault("malformed XML") }
+        out.push_scalar(code.to_u32())
+    }
+}
+fn plain_text(text: str) -> str fails { XmlFault } {
+    if !text.contains("&") { return text.clone() }
+    let out = ""
+    let from = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) != '&' { i += 1; continue }
+        out.push(text[from..i])
+        let end = find_after(text, ";", i)?
+        push_entity(mut out, text[i + 1..end].clone())?
+        i = end + 1
+        from = i
+    }
+    out.push(text[from..])
+    out
+}
+
+/// Where the tag that starts at `from` ends. A `>` within quotes does not end it.
+fn tag_end(text: str, from: u64) -> u64 fails { XmlFault } {
+    let quote = 0u8
+    for i in from..text.len() {
+        let byte = text.byte(i)
+        if quote != 0u8 { if byte == quote { quote = 0u8 } }
+        else if byte == '"' || byte == '\'' { quote = byte }
+        else if byte == '>' { return i }
+    }
+    fail xml_fault("malformed XML")
+}
+fn whole_name(text: str, from: u64) -> str fails { XmlFault } {
+    let end = from
+    while end < text.len() && !is_name_end(text.byte(end)) { end += 1 }
+    if end == from { fail xml_fault("malformed XML") }
+    text[from..end].clone()
+}
+fn local_name(name: str) -> str {
+    let i = name.len()
+    while i > 0 && name.byte(i - 1) != ':' { i -= 1 }
+    name[i..].clone()
+}
+
+/// Puts the innermost open element into the one around it.
+fn close_node(mut open: Vec<XmlNode>) fails { XmlFault } {
+    let done = try { open.pop()? } catch { NotFound { .. } => fail xml_fault("malformed XML") }
+    if open.is_empty() { fail xml_fault("malformed XML") }
+    let last = open.len() - 1
+    open[last].child.push(done)
+}
+fn add_text(mut open: Vec<XmlNode>, text: str) fails { XmlFault } {
+    let last = open.len() - 1
+    if last == 0 {
+        if !text.trim().is_empty() { fail xml_fault("malformed XML") }
+        return
+    }
+    open[last].text.push(text)
+}
+
+/// Reads a whole answer. S3 may send spaces first to keep a slow one alive.
+pub fn read_xml(text: str) -> XmlNode fails { XmlFault } {
+    let open: Vec<XmlNode> = [XmlNode { name: "" }]
+    let name: Vec<str> = [""]
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) != '<' {
+            let end = text.find_from("<", i) ?? text.len()
+            add_text(mut open, plain_text(text[i..end].clone())?)?
+            i = end
+            continue
+        }
+        let rest = text[i..].starts_with("<!--")
+        if rest { i = find_after(text, "-->", i + 4)? + 3; continue }
+        if text[i..].starts_with("<![CDATA[") {
+            let end = find_after(text, "]]>", i + 9)?
+            add_text(mut open, text[i + 9..end].clone())?
+            i = end + 3
+            continue
+        }
+        if text[i..].starts_with("<?") { i = find_after(text, "?>", i + 2)? + 2; continue }
+        if text[i..].starts_with("<!") { fail xml_fault("malformed XML") }
+        let end = tag_end(text, i)?
+        if text.byte(i + 1) == '/' {
+            let closing = whole_name(text, i + 2)?
+            if name[name.len() - 1] != closing { fail xml_fault("malformed XML") }
+            name.truncate(name.len() - 1)
+            close_node(mut open)?
+        } else {
+            let opening = whole_name(text, i + 1)?
+            if open.len() > XML_DEPTH || (open.len() == 1 && !open[0].child.is_empty()) { fail xml_fault("malformed XML") }
+            open.push(XmlNode { name: local_name(opening) })
+            if text.byte(end - 1) == '/' { close_node(mut open)? } else { name.push(opening) }
+        }
+        i = end + 1
+    }
+    if open.len() != 1 { fail xml_fault("malformed XML") }
+    let top = try { open.pop()? } catch { NotFound { .. } => fail xml_fault("malformed XML") }
+    let XmlNode { child, .. } = move top
+    if child.is_empty() { fail xml_fault("empty document") }
+    try { child.pop()? } catch { NotFound { .. } => fail xml_fault("empty document") }
+}
+
+/// The text of a child. One without text counts as absent.
+pub fn XmlNode.field(it: XmlNode, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for one in it.child { if one.name == name && !one.text.is_empty() { found = .Some(one.text.clone()) } }
+    found
+}
+fn need(it: XmlNode, name: str) -> str fails { XmlFault } {
+    let .Some(found) = it.field(name) else { fail xml_fault("unreadable ${it.name}") }
+    found
+}
+fn count_of(text: str) -> Option<u64> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() || trimmed.len() > 16 { return .None }
+    for i in 0..trimmed.len() { if !is_digit(trimmed.byte(i)) { return .None } }
+    .Some(std.text.parse_u64(trimmed) ?? 0)
+}
+fn need_count(it: XmlNode, name: str) -> u64 fails { XmlFault } {
+    let .Some(found) = count_of(need(it, name)?) else { fail xml_fault("unreadable ${it.name}") }
+    found
+}
+/// Milliseconds of a time such as `2026-01-02T03:04:05.678Z`.
+pub fn iso_epoch(text: str) -> Option<i64> {
+    try { .Some(std.i64.div_floor(std.time.parse_rfc3339(text)?.ns, 1000000i64)) } catch { std.Malformed { .. } => .None }
+}
+fn need_epoch(it: XmlNode, name: str) -> i64 fails { XmlFault } {
+    let .Some(found) = iso_epoch(need(it, name)?) else { fail xml_fault("unreadable ${it.name}") }
+    found
+}
+fn expect_root(root: XmlNode, name: str) fails { XmlFault } {
+    if root.name != name { fail xml_fault("expected $name") }
+}
+
+/// HEAD always quotes an ETag. Quoting it everywhere keeps the two comparable.
+pub fn quote_etag(etag: str) -> str { if etag.ends_with("\"") { etag.clone() } else { "\"$etag\"" } }
+
+fn listed_key(wire: str, encoded: bool) -> str fails { XmlFault } {
+    // Without the echo the provider ignored `encoding-type`, and a `%` in a key is just a letter.
+    let key = if encoded { canonical_key(wire) } else { encode_key(wire) }
+    if !is_key(key) { fail xml_fault("unreadable key") }
+    key
+}
+
+pub fn object_page(root: XmlNode) -> ObjectPage fails { XmlFault } {
+    expect_root(root, "ListBucketResult")?
+    let encoded = root.field("EncodingType") == Option.Some("url")
+    let more = root.field("IsTruncated") ?? ""
+    let cursor = root.field("NextContinuationToken")
+    if more != "true" && more != "false" { fail xml_fault("a listing without a clear IsTruncated") }
+    if more == "true" && cursor.is_none() { fail xml_fault("a truncated listing without a cursor") }
+    let object: Vec<ObjectEntry> = []
+    let folder: Vec<str> = []
+    for one in root.child {
+        if one.name == "Contents" {
+            object.push(ObjectEntry {
+                key: listed_key(need(one, "Key")?, encoded)?,
+                size: need_count(one, "Size")?,
+                etag: quote_etag(need(one, "ETag")?),
+                modified: need_epoch(one, "LastModified")?,
+                storage_class: one.field("StorageClass"),
+            })
+        }
+        if one.name == "CommonPrefixes" { folder.push(listed_key(need(one, "Prefix")?, encoded)?) }
+    }
+    ObjectPage { object, folder, cursor: if more == "true" { cursor } else { .None } }
+}
+
+pub fn bucket_list(root: XmlNode) -> Vec<Bucket> fails { XmlFault } {
+    expect_root(root, "ListAllMyBucketsResult")?
+    let all: Vec<Bucket> = []
+    for list in root.child {
+        if list.name != "Buckets" { continue }
+        for one in list.child {
+            if one.name != "Bucket" { continue }
+            let name = need(one, "Name")?
+            if !is_bucket(name) { fail xml_fault("unreadable Bucket") }
+            let created: Option<i64> = if one.field("CreationDate").is_some() { .Some(need_epoch(one, "CreationDate")?) } else { .None }
+            all.push(Bucket { name, created })
+        }
+    }
+    all
+}
+
+/// One page of parts, and what asks for the next one.
+pub struct PartPage { pub part: Vec<Part>, pub next: Option<u64> }
+pub fn part_page(root: XmlNode) -> PartPage fails { XmlFault } {
+    expect_root(root, "ListPartsResult")?
+    let more = root.field("IsTruncated") == Option.Some("true")
+    let next: Option<u64> = if root.field("NextPartNumberMarker").is_some() { .Some(need_count(root, "NextPartNumberMarker")?) } else { .None }
+    if more && next.is_none() { fail xml_fault("a truncated part list without a marker") }
+    let part: Vec<Part> = []
+    for one in root.child {
+        if one.name != "Part" { continue }
+        part.push(Part { number: need_count(one, "PartNumber")?, etag: quote_etag(need(one, "ETag")?), size: need_count(one, "Size")? })
+    }
+    PartPage { part, next: if more { next } else { .None } }
+}
+
+/// One value that a success must have. A 200 alone does not prove that a copy worked.
+pub fn success_text(root: XmlNode, name: str, field: str) -> str fails { XmlFault } {
+    expect_root(root, name)?
+    let text = (root.field(field) ?? "").trim()
+    if text.is_empty() { fail xml_fault("$name without $field") }
+    text
+}
+
+fn xml_text(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;") }
+pub fn complete_document(part: [Part]) -> str {
+    let out = "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+    for one in part { out.push("<Part><PartNumber>${one.number}</PartNumber><ETag>${xml_text(one.etag)}</ETag></Part>") }
+    out.push("</CompleteMultipartUpload>")
+    out
+}

@@ -222,3 +222,17 @@ pub fn ask_http(request: HttpRequest, body: [u8], most: u64, wait: HttpWait) -> 
     }
     HttpAnswer { head, body: all }
 }
+
+/// Waits so many nanoseconds. False when the call was given up meanwhile.
+pub fn pause(nano: u64) -> bool needs { std.sys.Clock } {
+    let never = std.sync.Semaphore.new(0)
+    let until = std.sys.Clock.now() + nano
+    while true {
+        if std.tasks.scope_cancelled() { return false }
+        let now = std.sys.Clock.now()
+        if now >= until { return true }
+        let left = until - now
+        let _ = never.acquire_timeout(1, std.time.nanos(if left < HTTP_GLANCE { left } else { HTTP_GLANCE }))
+    }
+    true
+}

@@ -1,0 +1,95 @@
+namespace service
+
+fn example() -> Credential { Credential { access_key: "AKIAIOSFODNN7EXAMPLE", secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" } }
+const EMPTY_SUM: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+/// `query` and `header` are "name=value" and "name:value", empty for none.
+fn example_header(method: str, path: str, query: str, header: str, payload: str, credential: Credential) -> Vec<(str, str)> needs { Crypto } fails { CryptoError } {
+    let pair: Vec<(str, str)> = []
+    if !query.is_empty() {
+        for one in query.split("&") { let at = one.find("=") ?? 0; pair.push((one[0..at].clone(), one[at + 1..].clone())) }
+    }
+    let line: Vec<(str, str)> = []
+    if !header.is_empty() {
+        for one in header.split("\n") { let at = one.find(":") ?? 0; line.push((one[0..at].clone(), one[at + 1..].clone())) }
+    }
+    sign(SignInput {
+        method: method.clone(), host: "examplebucket.s3.amazonaws.com", path: path.clone(), query: pair, header: line,
+        payload: payload.clone(), area: "us-east-1", epoch: 1369353600000i64,
+    }, credential)?
+}
+fn header_named(all: Vec<(str, str)>, name: str) -> str {
+    for one in all { if one.0 == name { return one.1.clone() } }
+    "none"
+}
+fn signature(all: Vec<(str, str)>) -> str {
+    let whole = header_named(all, "authorization")
+    let at = whole.find("Signature=") ?? 0
+    whole[at + 10..].clone()
+}
+
+test "the four published S3 examples are signed as Amazon does" {
+    provide { std.sys.Host, CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0i32
+        let ranged = example_header("GET", "/test.txt", "", "range:bytes=0-9", EMPTY_SUM, example())?
+        assert header_named(ranged, "authorization") == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        let sum = std.enc.hex_str(Crypto.sha256(std.bytes.of_str("Welcome to Amazon S3."))?)
+        let put = example_header("PUT", "/${encode_key("test$$file.text")}", "", "date:Fri, 24 May 2013 00:00:00 GMT\nx-amz-storage-class:REDUCED_REDUNDANCY", sum, example())?
+        assert signature(put) == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+        assert signature(example_header("GET", "/", "lifecycle=", "", EMPTY_SUM, example())?) == "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+        assert signature(example_header("GET", "/", "prefix=J&max-keys=2", "", EMPTY_SUM, example())?) == "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+    }
+}
+
+test "odd keys, tokens and spaces are signed exactly as they travel" {
+    provide { std.sys.Host, CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0i32
+        let expected: [(str, str); 4] = [
+            ("a%2Bb%20c.txt", "982da61a83b4e247fb57ff2bed7395c29f704d1d4f860d77fa72dbd2ec749c87"),
+            ("%E0%B8%81/%C3%A9", "ea9f3816cea9d2b65a72aa27f79f20cb06f3e663ce2a736ef92e6fb7d3258602"),
+            ("a//b/", "2831b1fbf638182ceba73b83eb15bae8f7c8293effd6c0f43928f8d275cbcb54"),
+            ("%FF", "69a7f8cb29a0b893de3056ff626c0bfdae61a94192673db7d8f27244e7eb395d"),
+        ]
+        for one in expected {
+            assert signature(example_header("GET", "/${one.0}", "prefix=${query_wire(one.0)}", "", UNSIGNED_PAYLOAD, example())?) == one.1
+        }
+        let token = example_header("PUT", "/a", "", "content-type: text/plain;   charset=utf-8 ", UNSIGNED_PAYLOAD, Credential { session_token: .Some("token"), ..example() })?
+        assert header_named(token, "x-amz-security-token") == "token" && header_named(token, "x-amz-date") == "20130524T000000Z"
+        assert header_named(token, "authorization").contains("SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token,")
+        let wide = example_header("PUT", "/a", "", "x-amz-meta-title:two  spaces ", UNSIGNED_PAYLOAD, example())?
+        assert header_named(wide, "x-amz-meta-title") == "two  spaces "
+        assert signature(wide) == signature(example_header("PUT", "/a", "", "x-amz-meta-title:two spaces", UNSIGNED_PAYLOAD, example())?)
+        assert query_text("a/ก") == "a%2F%E0%B8%81"
+    }
+}
+
+test "metadata is read as each provider answers it" {
+    let thai = "=?utf-8?Q?=E0=B8=AA=E0=B8=A7=E0=B8=B1=E0=B8=AA=E0=B8=94=E0=B8=B5?= =?utf-8?Q?_=E0=B8=8A=E0=B8=B2=E0=B8=A7=E0=B9=82=E0=B8=A5=E0=B8=81?="
+    for form in [WordForm.Text, WordForm.Latin] {
+        assert metadata_text(thai, form) == "สวัสดี ชาวโลก"
+        assert metadata_text("=?utf-8?Q?caf=C3=A9?=", form) == "café"
+    }
+    assert metadata_text(thai, WordForm.Plain) == thai
+    assert metadata_text("=?utf-8?Q?=C3=83=C2=A9?=", WordForm.Text) == "Ã©"
+    assert metadata_text("=?utf-8?Q?=C3=83=C2=A9?=", WordForm.Latin) == "é"
+    let amazon = "=?UTF-8?B?w6DCuMKqw6DCuMKnw6DCuMKxw6DCuMKqw6DCuMKUw6DCuMK1?= =?UTF-8?B?IMOgwrjCisOgwrjCssOgwrjCp8OgwrnCgsOgwrjCpcOgwrjCgQ==?="
+    assert metadata_text(amazon, WordForm.Latin) == "สวัสดี ชาวโลก"
+    assert metadata_text("=?UTF-8?B?4Liq4Lin4Lix4Liq4LiU4Li1?=", WordForm.Latin) == "สวัสดี"
+    assert metadata_text("=?utf-8?q?caf=c3?= \t =?UTF-8?B?qQ==?=", WordForm.Latin) == "café"
+    assert metadata_text("a =?utf-8?Q?=E0=B8=81?= b", WordForm.Latin) == "a ก b"
+    assert metadata_text("=?utf-8?Q?=E0=B8=81?= x =?utf-8?Q?=E0=B8=82?=", WordForm.Latin) == "ก x ข"
+    assert metadata_text("=?utf-8*th?Q?=E0=B8=81?=", WordForm.Latin) == "ก"
+    for same in ["plain", "ก", "=?utf-8?Q?=E0=B8?=", "=?utf-8?Q?=E0=B8=81?= =?utf-8?Q?=E0?=", "=?utf-8?Q?plain?=", "x=?utf-8?Q?=E0=B8=81?=", "=?utf-8?B?4LiB?", "=?utf-8?Q?=E0=B8=81=0A?=", "=?"] {
+        assert metadata_text(same, WordForm.Latin) == same
+    }
+}
+
+test "a failure means what the provider said, and else what its status says" {
+    let of = [("NoSuchBucket", 404u64, "no-such-bucket"), ("RequestTimeTooSkewed", 403u64, "clock-skew"), ("SignatureDoesNotMatch", 403u64, "invalid-credential"), ("InternalError", 200u64, "internal"), ("SlowDown", 200u64, "throttled"), ("ConditionalRequestConflict", 409u64, "precondition-failed"), ("constructor", 403u64, "access-denied"), ("", 301u64, "wrong-region"), ("", 404u64, "no-such-key"), ("", 405u64, "not-implemented"), ("", 408u64, "timeout"), ("", 412u64, "precondition-failed"), ("", 413u64, "too-large"), ("", 416u64, "invalid-range"), ("", 429u64, "throttled"), ("", 500u64, "internal"), ("", 503u64, "throttled"), ("", 504u64, "internal")]
+    for one in of { assert provider_reason(Fault { status: one.1, code: one.0.clone(), missing: "no-such-key" }) == one.2 }
+    assert provider_reason(Fault { status: 504, missing: "", write: true }) == "timeout" && provider_reason(Fault { status: 502, missing: "", write: true }) == "timeout"
+    let guarded = [("NotImplemented", 501u64, "condition-unsupported"), ("InvalidArgument", 400u64, "condition-unsupported"), ("InvalidPart", 400u64, "invalid-part"), ("PreconditionFailed", 412u64, "precondition-failed")]
+    for one in guarded { assert provider_reason(Fault { status: one.1, code: one.0.clone(), missing: "", conditional: true }) == one.2 }
+    let said = [("Forbidden: Invalid signature", "invalid-credential"), ("Forbidden: No such key: GKff", "invalid-credential"), ("Forbidden: Operation is not allowed for this key.", "access-denied"), ("Denied for prefix Forbidden: No such key: x", "access-denied")]
+    for one in said { assert provider_reason(Fault { status: 403, code: "AccessDenied", message: one.0.clone(), missing: "" }) == one.1 }
+}
