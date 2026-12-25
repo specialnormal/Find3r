@@ -1,0 +1,20 @@
+/// A clock whose time of day stands still until a test moves it, in the zone of Bangkok. What is waited for is real.
+namespace service
+
+shareable service Shift {
+    fn epoch() -> i64;
+    fn set(epoch: i64);
+    fn add(milli: i64);
+}
+layer Shift.Held: Shift {
+    let at: std.sync.Mutex<i64> = std.sync.Mutex.new(1000000i64)
+    fn epoch() -> i64 { at.with { held => held } }
+    fn set(epoch: i64) { at.with { mut held => held = epoch } }
+    fn add(milli: i64) { at.with { mut held => held += milli } }
+}
+layer ClockShifted: std.sys.Clock needs { Shift, std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: Shift.epoch() * 1000000i64 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 25200i64 }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}

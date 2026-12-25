@@ -13,6 +13,9 @@ struct MemoryState {
     serial: u64 = 0,
     reading: std.BTreeMap<i32, Vec<u8>> = std.BTreeMap.new(),
     page: u64 = 1000,
+    /// Calls that wait until `go`, and how many come before each.
+    held: Vec<(str, u64)> = [],
+    waiting: u64 = 0,
 }
 shareable service Memory {
     fn put(remote: str, bucket: str, key: str, text: str);
@@ -24,14 +27,24 @@ shareable service Memory {
     fn asked() -> Vec<str>;
     fn forget();
     fn set_page(size: u64);
+    /// Sets when every object of this key was changed last.
+    fn age(key: str, epoch: i64);
+    /// One call of this name waits until `go`, after `skip` others.
+    fn hold(name: str, skip: u64);
+    fn go();
+    /// How many calls wait right now.
+    fn waiting() -> u64;
+    /// For the layer of `S3`: whether this call has to wait, and whether it still has to.
+    fn stop(name: str) -> bool;
+    fn is_stopped() -> bool;
+    fn left();
     /// For the layer of `S3`.
     fn begin(name: str, note: str) -> Option<S3Fault>;
     fn finish(name: str) -> Option<S3Fault>;
     fn find(place: str) -> Option<MemoryObject>;
     fn store(place: str, key: str, byte: Vec<u8>, header: ObjectHeader) -> str;
     fn drop(place: str);
-    fn all(start: str) -> Vec<(str, ObjectEntry)>;
-    fn page_size() -> u64;
+    fn page(start: str, input: ListInput) -> ObjectPage;
     fn open(byte: Vec<u8>) -> i32;
     fn take(id: i32, most: u64) -> Vec<u8>;
     fn new_upload(place: str, address: UploadAddress, header: ObjectHeader) -> UploadAddress;
@@ -73,6 +86,34 @@ layer Memory.Held: Memory {
     fn asked() -> Vec<str> { state.with { held => held.asked.clone() } }
     fn forget() { state.with { mut held => held.asked = [] } }
     fn set_page(size: u64) { state.with { mut held => held.page = size } }
+    fn age(key: str, epoch: i64) {
+        state.with { mut held =>
+            for one in held.object.entries_cloned() {
+                if one.1.head.entry.key == key {
+                    let next = one.1.clone()
+                    next.head.entry.modified = epoch
+                    let _ = held.object.insert(one.0.clone(), next)
+                }
+            }
+        }
+    }
+    fn hold(name: str, skip: u64) { state.with { mut held => held.held.push((name.clone(), skip)) } }
+    fn go() { state.with { mut held => held.held = []; held.waiting = 0 } }
+    fn waiting() -> u64 { state.with { held => held.waiting } }
+    fn stop(name: str) -> bool {
+        state.with { mut held =>
+            let found = false
+            let rest: Vec<(str, u64)> = []
+            for one in held.held {
+                if one.0 != name { rest.push(one.clone()) } else if one.1 == 0 { found = true } else { rest.push((one.0.clone(), one.1 - 1)) }
+            }
+            held.held = rest
+            if found { held.waiting += 1 }
+            found
+        }
+    }
+    fn is_stopped() -> bool { state.with { held => held.waiting > 0 } }
+    fn left() { state.with { mut held => if held.waiting > 0 { held.waiting -= 1 } } }
     fn begin(name: str, note: str) -> Option<S3Fault> {
         state.with { mut held =>
             held.asked.push("$name $note")
@@ -83,14 +124,7 @@ layer Memory.Held: Memory {
     fn find(place: str) -> Option<MemoryObject> { state.with { held => held.object.get_cloned(place) } }
     fn store(place: str, key: str, byte: Vec<u8>, header: ObjectHeader) -> str { memory_store(state, place, key, byte.clone(), header) }
     fn drop(place: str) { state.with { mut held => let _ = held.object.remove(place) } }
-    fn all(start: str) -> Vec<(str, ObjectEntry)> {
-        state.with { held =>
-            let out: Vec<(str, ObjectEntry)> = []
-            for one in held.object.entries_cloned() { if one.0.starts_with(start) { out.push((one.0.clone(), one.1.head.entry.clone())) } }
-            out
-        }
-    }
-    fn page_size() -> u64 { state.with { held => held.page } }
+    fn page(start: str, input: ListInput) -> ObjectPage { state.with { held => memory_page(held, start, input) } }
     fn open(byte: Vec<u8>) -> i32 {
         state.with { mut held =>
             held.serial += 1
@@ -132,6 +166,28 @@ layer Memory.Held: Memory {
     fn upload_header(id: str) -> ObjectHeader { state.with { held => if held.upload.get_view(id) is .Some(one) { one.header.clone() } else { ObjectHeader {} } } }
     fn end_upload(id: str) { state.with { mut held => let _ = held.upload.remove(id) } }
 }
+struct Enough {}
+fn memory_page(held: MemoryState, start: str, input: ListInput) -> ObjectPage {
+    let out = ObjectPage { object: [], folder: [], cursor: .None }
+    let room = if input.limit < held.page { input.limit } else { held.page }
+    let last = ""
+    let after = input.cursor ?? ""
+    // What follows a folder comes after every key in it.
+    let from: std.Bound<str> = if after.is_empty() { .Included("$start${input.prefix}") } else if input.delimiter && after.ends_with("/") { .Included("$start${after[0..after.len() - 1]}0") } else { .Excluded("$start$after") }
+    try {
+        std.BTreeMap.for_each_range(held.object, from, .Unbounded) { place, one =>
+            if !place.starts_with("$start${input.prefix}") { fail Enough {} }
+            let key = one.head.entry.key.clone()
+            let rest = key[input.prefix.len()..].clone()
+            let slash = rest.find("/") ?? rest.len()
+            let folder = if input.delimiter && slash < rest.len() { "${input.prefix}${rest[0..slash + 1]}" } else { "" }
+            if !folder.is_empty() && last == folder { return }
+            if out.object.len() + out.folder.len() == room { out.cursor = .Some(last.clone()); fail Enough {} }
+            if folder.is_empty() { out.object.push(one.head.entry.clone()); last = key } else { out.folder.push(folder.clone()); last = folder }
+        }
+    } catch { Enough {} => {} }
+    out
+}
 fn memory_store(state: std.sync.Mutex<MemoryState>, place: str, key: str, byte: Vec<u8>, header: ObjectHeader) -> str {
     state.with { mut held =>
         held.serial += 1
@@ -150,7 +206,18 @@ fn memory_store(state: std.sync.Mutex<MemoryState>, place: str, key: str, byte: 
 
 fn memory_fault(reason: str) -> S3Fault { S3Fault { reason: reason.clone(), detail: "$reason.", status: .Some(500) } }
 fn lost_answer() -> S3Fault { S3Fault { reason: "timeout", detail: "No answer." } }
-fn begin_call(name: str, note: str) needs { Memory } fails { S3Fault } { if Memory.begin(name, note) is .Some(fault) { fail fault } }
+fn begin_call(name: str, note: str) needs { Memory, std.sys.Clock } fails { S3Fault } {
+    if Memory.stop(name) {
+        while Memory.is_stopped() {
+            if std.tasks.scope_cancelled() {
+                Memory.left()
+                fail S3Fault { reason: "quit", detail: "" }
+            }
+            std.sys.Clock.sleep(std.time.nanos(1000000))
+        }
+    }
+    if Memory.begin(name, note) is .Some(fault) { fail fault }
+}
 fn end_call(name: str) needs { Memory } fails { S3Fault } { if Memory.finish(name) is .Some(fault) { fail fault } }
 fn place_in(on: Connection, bucket: str, key: str) -> str { "${on.remote_id}/$bucket/$key" }
 fn needed(on: Connection, bucket: str, key: str) -> MemoryObject needs { Memory } fails { S3Fault } {
@@ -159,7 +226,7 @@ fn needed(on: Connection, bucket: str, key: str) -> MemoryObject needs { Memory 
 }
 fn condition_failed() -> S3Fault { S3Fault { reason: "precondition-failed", detail: "The condition failed.", status: .Some(412) } }
 
-layer S3.Memory: S3 needs { Memory } {
+layer S3.Memory: S3 needs { Memory, std.sys.Clock } {
     fn list_bucket(on: Connection) -> Vec<Bucket> fails { S3Fault } {
         begin_call("list_bucket", on.remote_id)?
         [Bucket { name: "b", created: .Some(MEMORY_EPOCH) }, Bucket { name: "a", created: .None }]
@@ -167,27 +234,7 @@ layer S3.Memory: S3 needs { Memory } {
     fn head_bucket(on: Connection, bucket: str) -> str fails { S3Fault } { "us-east-1" }
     fn list_object(on: Connection, input: ListInput) -> ObjectPage fails { S3Fault } {
         begin_call("list_object", "${input.bucket} ${input.prefix}")?
-        let out = ObjectPage { object: [], folder: [], cursor: .None }
-        let start = "${on.remote_id}/${input.bucket}/"
-        let room = if input.limit < Memory.page_size() { input.limit } else { Memory.page_size() }
-        let last = ""
-        for one in Memory.all("$start${input.prefix}") {
-            let key = one.1.key.clone()
-            if input.cursor is .Some(after) { if compare_key(key, after) != std.Ordering.Greater || (after.ends_with("/") && input.delimiter && key.starts_with(after)) { continue } }
-            let rest = key[input.prefix.len()..].clone()
-            let slash = rest.find("/") ?? rest.len()
-            if input.delimiter && slash < rest.len() {
-                let folder = "${input.prefix}${rest[0..slash + 1]}"
-                if last == folder { continue }
-                if out.object.len() + out.folder.len() == room { out.cursor = .Some(last); break }
-                out.folder.push(folder.clone())
-                last = folder
-            } else {
-                if out.object.len() + out.folder.len() == room { out.cursor = .Some(last); break }
-                out.object.push(one.1.clone())
-                last = key
-            }
-        }
+        let out = Memory.page("${on.remote_id}/${input.bucket}/", input)
         end_call("list_object")?
         out
     }

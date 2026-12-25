@@ -9,7 +9,7 @@ fn note_told(told: std.sync.Mutex<Vec<str>>, one: Sending) -> Option<Refusal> {
 }
 
 test "a write goes only where the caller expects it to, and says when it was sent" {
-    provide { Memory.Held, S3.Memory, Guards.Held } {
+    provide { std.sys.Host, Memory.Held, S3.Memory, Guards.Held } {
         let on = on_memory("r")
         let told: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
         let note = WriteInput { bucket: "b", key: "x", header: ObjectHeader { content_type: .Some("text/plain") } }
@@ -30,7 +30,7 @@ test "a write goes only where the caller expects it to, and says when it was sen
 }
 
 test "a condition that the provider refuses is left out from then on, and a failed one is proof" {
-    provide { Memory.Held, S3.Memory, Guards.Held } {
+    provide { std.sys.Host, Memory.Held, S3.Memory, Guards.Held } {
         let on = on_memory("r")
         let note = WriteInput { bucket: "b", key: "x" }
         Memory.trip("put_object", memory_fault("condition-unsupported"))
@@ -53,7 +53,7 @@ test "a condition that the provider refuses is left out from then on, and a fail
 }
 
 test "copies, parts and reads hold to the version of their source" {
-    provide { Memory.Held, S3.Memory, Guards.Held } {
+    provide { std.sys.Host, Memory.Held, S3.Memory, Guards.Held } {
         let on = on_memory("r")
         Memory.put("r", "b", "x", "hello")
         let version = seen_version("r", "b", "x")

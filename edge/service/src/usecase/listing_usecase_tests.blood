@@ -1,0 +1,815 @@
+/// The same cases as `server/usecase/listing.usecase.test.ts` and `listing-copy.usecase.test.ts`.
+namespace service
+
+/// What the watchers were told, in order.
+shareable service Told {
+    fn note(id: str, one: Listing) -> bool;
+    fn next(id: str) -> Option<Listing>;
+    /// The watchers of this listing leave with the next word.
+    fn stop(id: str);
+    fn ended(id: str, tag: str);
+    fn tag(id: str) -> str;
+}
+struct ToldState { all: Vec<Listing>, stopped: Vec<str>, ended: std.BTreeMap<str, str> }
+fn make_told() -> ToldState { ToldState { all: [], stopped: [], ended: std.BTreeMap.new() } }
+layer Told.Held: Told {
+    let state: std.sync.Mutex<ToldState> = std.sync.Mutex.new(make_told())
+    fn note(id: str, one: Listing) -> bool {
+        state.with { mut held =>
+            held.all.push(one.clone())
+            !held.stopped.contains(id)
+        }
+    }
+    fn next(id: str) -> Option<Listing> {
+        state.with { mut held =>
+            for i in 0..held.all.len() {
+                if held.all[i].listing_id == id {
+                    let one = held.all[i].clone()
+                    let _ = held.all.remove(i) ?? return Option.None
+                    return Option.Some(one)
+                }
+            }
+            Option.None
+        }
+    }
+    fn stop(id: str) { state.with { mut held => held.stopped.push(id.clone()) } }
+    fn ended(id: str, tag: str) { state.with { mut held => let _ = held.ended.insert(id.clone(), tag.clone()) } }
+    fn tag(id: str) -> str { state.with { held => held.ended.get_cloned(id) ?? "" } }
+}
+fn shadow(id: str) needs { Listings, Signal, Told, std.sys.Clock, std.tasks.Tasks } {
+    let tag = try { watch_listing(id, { one => Told.note(id, one) })?; "left" } catch { error => error.tag.clone() }
+    Told.ended(id, tag)
+}
+fn poke() needs { Signal } { for i in 1..40 { Signal.bump("room $i") } }
+/// Ends the watchers of a listing.
+fn leave_alone(id: str) needs { Told, Signal, std.sys.Clock } {
+    Told.stop(id)
+    for _ in 0..4000 {
+        poke()
+        if !Told.tag(id).is_empty() { return }
+        let _ = pause(1000000)
+    }
+    assert false
+}
+fn end_shadow(move task: std.tasks.Task<(), std.tasks.NoError>, id: str) needs { Told, Signal, std.sys.Clock, std.tasks.Tasks } {
+    leave_alone(id)
+    std.tasks.Task.join_ok(move task)
+}
+/// The next word that passes, skipping the ones before it.
+fn told(id: str, fits: Listing -> bool) -> Listing needs { Told, std.sys.Clock } {
+    for _ in 0..20000 {
+        while true {
+            let .Some(one) = Told.next(id) else { break }
+            if fits(one) { return one }
+        }
+        let _ = pause(1000000)
+    }
+    assert false
+    Listing { listing_id: "", revision: 0, target: folder_at(""), arrangement: by_name(), phase: "", row_count: 0, loaded_count: 0, complete: false, sorted: false, group: [], failure: .None, seen: 0i64 }
+}
+fn told_phase(id: str, phase: str) -> Listing needs { Told, std.sys.Clock } { told(id, { one => one.phase == phase }) }
+fn wait_for(fits: () -> bool) needs { std.sys.Clock } {
+    for _ in 0..20000 { if fits() { return }; let _ = pause(1000000) }
+    assert false
+}
+
+fn at_prefix(prefix: str) -> Location { Location { remote_id: NAS_ID, bucket: "photo", prefix: prefix.clone() } }
+fn folder_at(prefix: str) -> ListingTarget { ListingTarget { location: at_prefix(prefix), start: .None } }
+fn search_at(start: str) -> ListingTarget { ListingTarget { location: at_prefix(""), start: .Some(start.clone()) } }
+fn by_name() -> Arrangement { Arrangement { field: SORT_NAME, order: ORDER_UP, filter: "", group: GROUP_NONE } }
+fn put_key(all: [str]) needs { Memory } { for one in all { Memory.put(NAS_ID, "photo", one, "") } }
+fn put_many(count: u64, prefix: str) needs { Memory } { for i in 0..count { Memory.put(NAS_ID, "photo", "${prefix}f$i", "") } }
+fn page_call() -> u64 needs { Memory } {
+    let n = 0u64
+    for one in Memory.asked() { if one.starts_with("list_object ") { n += 1 } }
+    n
+}
+fn name_in(it: Listing, offset: u64, limit: u64) -> Vec<str> needs { Listings } fails { Refusal } {
+    let out: Vec<str> = []
+    for one in Listings.window(it.listing_id, it.revision, offset, limit)? { out.push(one.name.clone()) }
+    out
+}
+fn open_folder(prefix: str) -> Listing needs { Listings } fails { Refusal } { Listings.open(folder_at(prefix), by_name())? }
+fn tag_of<T>(it: Result<T, Refusal>) -> str { match it { .Ok(_) => "ok", .Err(error) => error.tag.clone() } }
+fn label_in(it: Listing) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in it.group { out.push("${one.label} ${one.count}") }
+    out
+}
+fn save_nas(endpoint: str) needs { Store, Vault, Crypto } fails { Refusal } {
+    let _ = save_remote(RemoteSetting { id: NAS_ID, name: "NAS", provider: "minio", endpoint: endpoint.clone(), area: "us-east-1", addressing: "path" }, .Some(example()))?
+}
+fn nas_owner() -> CacheOwner needs { Store, Vault } fails { Refusal } { owner_of(connect_remote(NAS_ID)?) }
+
+layer HallBase = { std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live, Shift.Held }
+layer HallMemory = { Signal.Live, Turn.Live, Memory.Held, S3.Memory, Drawer.Held, Copies.Memory, Told.Held }
+
+test "a small folder opens complete and in Finder order" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["trip/", "trip/b10.txt", "trip/b2.txt", "trip/Z/x", "trip/a/x", "trip/../x", "other"])
+                let opened = open_folder("trip/")?
+                assert opened.phase == PHASE_COMPLETE && opened.complete && opened.sorted && opened.row_count == 5 && opened.loaded_count == 5
+                assert name_in(opened, 0, 500)? == ["..", "a", "Z", "b2.txt", "b10.txt"]
+                // Selecting a marker in a search would select the whole folder.
+                put_key(["trip/q/", "tribe"])
+                let found = Listings.open(search_at("tri"), by_name())?
+                assert found.row_count == 6 && Listings.locate(found.listing_id, found.revision, Seek.Key { key: "trip/q/" })?.is_none()
+            }
+        }
+    } }
+}
+
+test "the first page comes at once and the rest only while somebody watches" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_many(3500, "")
+                let opened = open_folder("")?
+                assert opened.phase == PHASE_IDLE && !opened.complete && !opened.sorted && opened.loaded_count == 1000
+                assert name_in(opened, 0, 3)? == ["f0", "f1", "f10"] && page_call() == 1
+                Memory.hold("list_object", 0)
+                scope {
+                    let _ = pause(1)
+                    let first = fork { shadow(opened.listing_id) }
+                    defer end_shadow(move first, opened.listing_id)
+                    assert told(opened.listing_id, { one => true }).phase == PHASE_LOADING
+                    wait_for({ => Memory.waiting() == 1 })
+                    leave_alone(opened.listing_id)
+                }
+                Memory.go()
+                assert page_call() == 1
+                let again = open_folder("")?
+                assert again.phase == PHASE_IDLE && again.loaded_count == 1000 && again.listing_id != opened.listing_id
+                scope {
+                    let second = fork { shadow(again.listing_id) }
+                    defer end_shadow(move second, again.listing_id)
+                    let done = told_phase(again.listing_id, PHASE_COMPLETE)
+                    assert done.complete && done.sorted && done.row_count == 3500 && done.revision == again.revision + 1
+                    // The page that was given up is the only one asked for twice.
+                    assert page_call() == 4 && name_in(done, 0, 3)? == ["f0", "f1", "f2"]
+                    assert tag_of(try name_in(again, 0, 1)) == "RevisionStale"
+                    leave_alone(again.listing_id)
+                }
+            }
+        }
+    } }
+}
+
+test "a very large folder pauses, and goes on to its limit only when asked" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                for i in 0..6 { put_many(50000, "$i-") }
+                let kind = by_name()
+                kind.group = SORT_KIND.clone()
+                let opened = Listings.open(folder_at(""), kind)?
+                assert !opened.sorted && opened.group.is_empty()
+                scope {
+                    let own = fork { shadow(opened.listing_id) }
+                    defer end_shadow(move own, opened.listing_id)
+                    let paused = told_phase(opened.listing_id, PHASE_PAUSED)
+                    assert paused.loaded_count == LISTING_PAUSE && paused.sorted && !paused.complete && label_in(paused) == ["Documents 100000"]
+                    let other = Listings.open(folder_at(""), kind)?
+                    assert other.phase == PHASE_PAUSED && other.sorted
+                    assert Listings.more(opened.listing_id)?.phase == PHASE_LOADING
+                    // The groups go in a revision of their own before the first new row can come.
+                    let cleared = told(opened.listing_id, { one => one.revision > paused.revision })
+                    assert !cleared.sorted && cleared.group.is_empty()
+                    let full = told_phase(opened.listing_id, PHASE_FULL)
+                    assert full.loaded_count == LISTING_MOST && !full.complete && full.sorted && label_in(full) == ["Documents 250000"]
+                    assert Listings.more(opened.listing_id)?.phase == PHASE_FULL && page_call() == 250
+                    leave_alone(opened.listing_id)
+                }
+            }
+        }
+    } }
+}
+
+test "rows are arranged by filter and group, and by the provider until loading rests" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["z/x", "b.txt", "a.jpg", "c.jpg", "d.txt", "e.zip"])
+                let kind = by_name()
+                kind.group = SORT_KIND.clone()
+                let opened = Listings.open(folder_at(""), kind)?
+                assert label_in(opened) == ["Folders 1", "Images 2", "Documents 2", "Archives 1"]
+                assert name_in(opened, 0, 500)? == ["z", "a.jpg", "c.jpg", "b.txt", "d.txt", "e.zip"]
+                let chosen = freeze_listing(opened.listing_id, opened.revision, .Some((2, 4)))?
+                assert Listings.expand(Selection.Manifest { id: chosen.manifest_id.clone(), except: [] })? == ["c.jpg", "b.txt"]
+                let down = kind.clone()
+                down.field = SORT_KIND.clone()
+                down.order = ORDER_DOWN.clone()
+                assert label_in(Listings.arrange(opened.listing_id, down)?) == ["Folders 1", "Archives 1", "Documents 2", "Images 2"]
+                kind.filter = "jpg"
+                assert label_in(Listings.arrange(opened.listing_id, kind)?) == ["Images 2"]
+                kind.filter = "nothing"
+                let none = Listings.arrange(opened.listing_id, kind)?
+                assert none.row_count == 0 && none.sorted && none.group.is_empty()
+                put_many(2500, "more/")
+                let some = by_name()
+                some.group = SORT_NAME.clone()
+                some.filter = "F1"
+                let idle = Listings.open(folder_at("more/"), some)?
+                assert idle.phase == PHASE_IDLE && !idle.sorted && idle.group.is_empty() && name_in(idle, 0, 3)? == ["f1", "f10", "f100"]
+                some.filter = "F249"
+                let few = Listings.arrange(idle.listing_id, some)?
+                assert !few.sorted && few.row_count == 0 + name_in(few, 0, 500)?.len()
+                scope {
+                    let own = fork { shadow(idle.listing_id) }
+                    defer end_shadow(move own, idle.listing_id)
+                    let done = told_phase(idle.listing_id, PHASE_COMPLETE)
+                    assert label_in(done) == ["F 11"] && name_in(done, 0, 2)? == ["f249", "f2490"]
+                    leave_alone(idle.listing_id)
+                }
+            }
+        }
+    } }
+}
+
+test "days get new names at midnight, and a new revision only when a row moves" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                let night = 1779295830000i64
+                Shift.set(night - 86400000i64 * 2)
+                put_key(["c"])
+                Shift.set(night)
+                assert zone_at(night) == 25200i64
+                let days = by_name()
+                days.group = SORT_MODIFIED.clone()
+                Memory.age("c", night - 86400000i64 * 2 - 40000000i64)
+                put_key(["a", "b", "d"])
+                Memory.age("a", night - 40000000i64)
+                Memory.age("b", night - 86400000i64 - 40000000i64)
+                Memory.age("d", night - 30000000i64)
+                let opened = Listings.open(folder_at(""), days)?
+                assert label_in(opened) == ["Today 2", "Yesterday 1", "Previous 7 Days 1"] && name_in(opened, 0, 9)? == ["a", "d", "b", "c"]
+                scope {
+                    let own = fork { shadow(opened.listing_id) }
+                    defer end_shadow(move own, opened.listing_id)
+                    let _ = told_phase(opened.listing_id, PHASE_COMPLETE)
+                    Shift.add(560000i64)
+                    poke()
+                    assert label_in(Listings.snapshot(opened.listing_id)?)[0] == "Today 2"
+                    Shift.add(20000i64)
+                    poke()
+                    let next = told(opened.listing_id, { one => one.group.len() == 2 })
+                    // Two days share a group now, which moves no row here.
+                    assert label_in(next) == ["Yesterday 2", "Previous 7 Days 2"] && next.revision == opened.revision
+                    leave_alone(opened.listing_id)
+                }
+                Memory.age("b", night - 86400000i64 * 2 - 40000000i64)
+                Memory.age("c", night - 86400000i64 - 40000000i64)
+                let fresh = Listings.refresh(opened.listing_id)?
+                assert name_in(fresh, 0, 9)? == ["a", "d", "b", "c"]
+                Shift.add(86400000i64 * 5)
+                let later = Listings.arrange(opened.listing_id, days)?
+                assert label_in(later) == ["Previous 7 Days 3", "Previous 30 Days 1"] && later.revision == fresh.revision + 1
+            }
+        }
+    } }
+}
+
+test "rows are found by key and by the start of a name, for one revision" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["b", "a", "Card", "car"])
+                let opened = open_folder("")?
+                let id = opened.listing_id.clone()
+                assert Listings.locate(id, opened.revision, Seek.Key { key: "b" })? == .Some(1)
+                assert Listings.locate(id, opened.revision, Seek.Key { key: "gone" })?.is_none()
+                assert Listings.locate(id, opened.revision, Seek.Name { name: "CARD" })? == .Some(3)
+                let late = try Listings.locate(id, opened.revision + 1, Seek.Name { name: "x" })
+                assert late is .Err(error) && error.tag == "RevisionStale" && error.number == .Some(opened.revision)
+                let key: Vec<str> = ["car", "gone", "b", "car", "a"]
+                let all = Listings.check(id, opened.revision, key)?
+                assert all.offset == [.Some(2), .None, .Some(1), .Some(2), .Some(0)] && all.finished
+                let some = by_name()
+                some.filter = "car"
+                let few = Listings.arrange(id, some)?
+                assert Listings.check(id, few.revision, key)?.offset == [.Some(0), .None, .None, .Some(0), .None]
+                assert tag_of(try Listings.check(id, opened.revision, key)) == "RevisionStale"
+                // The same wish again moves nothing.
+                assert Listings.arrange(id, some)?.revision == few.revision
+                Listings.close(id)
+                Listings.close(id)
+                assert tag_of(try Listings.check(id, few.revision, key)) == "ListingExpired" && tag_of(try Listings.more(id)) == "ListingExpired"
+                assert tag_of(try Listings.refresh(id)) == "ListingExpired" && tag_of(try Listings.arrange(id, some)) == "ListingExpired" && tag_of(try watch_listing(id, { one => true })) == "ListingExpired"
+            }
+        }
+    } }
+}
+
+test "a row that is not there is told from one that is not there yet" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_many(3000, "")
+                let opened = open_folder("")?
+                let id = opened.listing_id.clone()
+                let key: Vec<str> = ["f0", "f2999", "new"]
+                let early = Listings.check(id, opened.revision, key)?
+                assert !early.finished && early.offset == [.Some(0), .None, .None]
+                scope {
+                    let own = fork { shadow(id) }
+                    defer end_shadow(move own, id)
+                    let done = told_phase(id, PHASE_COMPLETE)
+                    let all = Listings.check(id, done.revision, key)?
+                    assert all.finished && all.offset == [.Some(0), .Some(2999), .None]
+                    // Our own change is known before it is read, and until then the old rows answer.
+                    put_key(["new"])
+                    Memory.hold("list_object", 0)
+                    Listings.invalidate(at_prefix(""))
+                    let old = Listings.check(id, done.revision, key)?
+                    assert !old.finished && old.offset == [.Some(0), .Some(2999), .None]
+                    wait_for({ => Memory.waiting() == 1 })
+                    Memory.go()
+                    let next = told(id, { one => one.complete && one.row_count == 3001 })
+                    let now = Listings.check(id, next.revision, key)?
+                    assert now.finished && now.offset == [.Some(0), .Some(2999), .Some(3000)]
+                    // A page that failed proves nothing about the rows it had.
+                    Memory.trip("list_object", memory_fault("access-denied"))
+                    assert tag_of(try Listings.refresh(id)) == "ProviderError"
+                    let failed = told_phase(id, PHASE_FAILED)
+                    assert !Listings.check(id, failed.revision, key)?.finished
+                    // Whoever was told to wait hears that it is over, even if the rows are the same.
+                    assert Listings.refresh(id)?.revision == failed.revision
+                    let calm = told_phase(id, PHASE_COMPLETE)
+                    assert calm.revision == failed.revision + 1
+                    leave_alone(id)
+                }
+            }
+        }
+    } }
+}
+
+test "a reload keeps the revision for the same rows and takes a new one for any difference" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_many(2500, "")
+                let opened = open_folder("")?
+                let id = opened.listing_id.clone()
+                scope {
+                    let own = fork { shadow(id) }
+                    defer end_shadow(move own, id)
+                    let first = told_phase(id, PHASE_COMPLETE)
+                    let _ = Listings.refresh(id)?
+                    assert told_phase(id, PHASE_COMPLETE).revision == first.revision && page_call() == 6
+                    Memory.put(NAS_ID, "photo", "f7", "other")
+                    // The old rows stay until the long reload is done.
+                    Memory.hold("list_object", 1)
+                    Listings.invalidate(at_prefix(""))
+                    wait_for({ => Memory.waiting() == 1 })
+                    let half = Listings.snapshot(id)?
+                    assert half.phase == PHASE_LOADING && half.row_count == 2500 && half.revision == first.revision && half.sorted
+                    Memory.go()
+                    assert told(id, { one => one.revision == first.revision + 1 }).phase == PHASE_COMPLETE
+                    // Half a reload is dropped with the last watcher, and done again on return.
+                    put_key(["a-new"])
+                    Memory.hold("list_object", 1)
+                    Listings.invalidate(at_prefix(""))
+                    wait_for({ => Memory.waiting() == 1 })
+                    leave_alone(id)
+                }
+                Memory.go()
+                let back = open_folder("")?
+                assert back.row_count == 2500
+                scope {
+                    let own = fork { shadow(back.listing_id) }
+                    defer end_shadow(move own, back.listing_id)
+                    let done = told(back.listing_id, { one => one.row_count == 2501 })
+                    assert done.phase == PHASE_COMPLETE && name_in(done, 0, 1)? == ["a-new"]
+                    leave_alone(back.listing_id)
+                }
+            }
+        }
+    } }
+}
+
+test "our own change reloads what is watched at once, and the rest when it is opened" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["trip/a", "work/a"])
+                let trip = open_folder("trip/")?
+                let top = open_folder("")?
+                let found = Listings.open(search_at("trip/"), by_name())?
+                let work = open_folder("work/")?
+                scope {
+                    let own = fork { shadow(trip.listing_id) }
+                    defer end_shadow(move own, trip.listing_id)
+                    let _ = told_phase(trip.listing_id, PHASE_COMPLETE)
+                    let before = page_call()
+                    Listings.invalidate(Location { bucket: "other", ..at_prefix("trip/") })
+                    Listings.invalidate(at_prefix("work/x/"))
+                    let _ = pause(20000000)
+                    assert page_call() == before
+                    put_key(["trip/b", "work/b", "zoo/a"])
+                    Listings.invalidate(at_prefix("trip/"))
+                    let next = told(trip.listing_id, { one => one.row_count == 2 })
+                    assert next.phase == PHASE_COMPLETE && next.sorted
+                    assert name_in(open_folder("")?, 0, 9)? == ["trip", "work", "zoo"]
+                    assert name_in(Listings.open(search_at("trip/"), by_name())?, 0, 9)? == ["a", "b"]
+                    leave_alone(trip.listing_id)
+                }
+                let _ = (top, found, work)
+            }
+        }
+    } }
+}
+
+test "rows are read again after thirty seconds, and views end after a quarter of an hour" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["a"])
+                let old = open_folder("")?
+                put_key(["b"])
+                Shift.add(LISTING_FRESH)
+                let young = open_folder("")?
+                assert young.row_count == 1 && page_call() == 1
+                Shift.add(1i64)
+                let due = open_folder("")?
+                assert due.row_count == 1
+                scope {
+                    let own = fork { shadow(due.listing_id) }
+                    defer end_shadow(move own, due.listing_id)
+                    let next = told(due.listing_id, { one => one.row_count == 2 })
+                    assert next.revision == due.revision + 1
+                    put_key(["c"])
+                    assert Listings.refresh(young.listing_id)?.row_count == 3
+                    Shift.add(960000i64)
+                    let _ = open_folder("")?
+                    assert tag_of(try name_in(old, 0, 1)) == "ListingExpired"
+                    assert Listings.snapshot(due.listing_id)?.row_count == 3
+                    leave_alone(due.listing_id)
+                }
+            }
+        }
+    } }
+}
+
+test "a failed page is told, the rows stay, and a refresh recovers" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_many(2500, "")
+                Memory.trip("list_object", memory_fault("unreachable"))
+                assert tag_of(try open_folder("")) == "ProviderError"
+                let opened = open_folder("")?
+                let id = opened.listing_id.clone()
+                Memory.trip("list_object", memory_fault("unreachable"))
+                scope {
+                    let own = fork { shadow(id) }
+                    defer end_shadow(move own, id)
+                    let failed = told_phase(id, PHASE_FAILED)
+                    assert failed.loaded_count == 1000 && failed.sorted && failed.failure is .Some(why) && why.says("unreachable")
+                    let _ = Listings.refresh(id)?
+                    let done = told_phase(id, PHASE_COMPLETE)
+                    assert done.loaded_count == 2500 && done.failure.is_none()
+                    // Rows of two servers must never mix under one listing.
+                    save_nas("https://two.test")?
+                    Listings.invalidate(at_prefix(""))
+                    let moved = told_phase(id, PHASE_FAILED)
+                    assert moved.failure is .Some(why) && why.detail.contains("another server")
+                    remove_remote(NAS_ID)?
+                    Listings.invalidate(at_prefix(""))
+                    let _ = told(id, { one => if one.failure is .Some(why) { why.detail == "The remote was removed." } else { false } })
+                    assert tag_of(try open_folder("")) == "RemoteNotFound"
+                    leave_alone(id)
+                }
+            }
+        }
+    } }
+}
+
+test "the oldest listing that nobody watches makes room, and never a watched one" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(5000) } {
+                for name in ["a/", "b/", "c/", "d/"] { put_many(1700, name) }
+                let a = open_folder("a/")?
+                scope {
+                    let on_a = fork { shadow(a.listing_id) }
+                    defer end_shadow(move on_a, a.listing_id)
+                    let _ = told_phase(a.listing_id, PHASE_COMPLETE)
+                    let b = open_folder("b/")?
+                    scope {
+                        let on_b = fork { shadow(b.listing_id) }
+                        defer end_shadow(move on_b, b.listing_id)
+                        let _ = told_phase(b.listing_id, PHASE_COMPLETE)
+                        leave_alone(b.listing_id)
+                    }
+                    Shift.add(1i64)
+                    let c = open_folder("c/")?
+                    scope {
+                        let on_c = fork { shadow(c.listing_id) }
+                        defer end_shadow(move on_c, c.listing_id)
+                        assert told_phase(c.listing_id, PHASE_COMPLETE).row_count == 1700
+                        assert tag_of(try Listings.window(b.listing_id, 1, 0, 1)) == "ListingExpired"
+                        let d = open_folder("d/")?
+                        scope {
+                            let on_d = fork { shadow(d.listing_id) }
+                            defer end_shadow(move on_d, d.listing_id)
+                            let crowded = told_phase(d.listing_id, PHASE_CROWDED)
+                            assert crowded.loaded_count == 1000 && crowded.sorted
+                            // A reload that does not fit beside its old rows takes their place, or the same rows would keep their revision.
+                            let before = Listings.snapshot(a.listing_id)?.revision
+                            let _ = Listings.refresh(a.listing_id)?
+                            assert told(a.listing_id, { one => one.revision > before && one.complete }).row_count == 1700
+                            leave_alone(a.listing_id)
+                            // Room appears as soon as a listing is no longer watched.
+                            assert told_phase(d.listing_id, PHASE_COMPLETE).row_count == 1700
+                            leave_alone(d.listing_id)
+                        }
+                        leave_alone(c.listing_id)
+                    }
+                }
+            }
+        }
+    } }
+}
+
+test "a selection is what was shown, whatever is loaded or changed later" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                Memory.put(NAS_ID, "photo", "d/x", "")
+                Memory.put(NAS_ID, "photo", "a.tmp", "123")
+                Memory.put(NAS_ID, "photo", "b.txt", "1234")
+                let opened = open_folder("")?
+                let id = opened.listing_id.clone()
+                let all = freeze_listing(id, opened.revision, .None)?
+                assert all.start == 0 && all.end == 3 && all.folder_count == 1 && all.size == 7 && !all.more_exist
+                for one in [(1u64, 2u64, 1u64, 2u64), (2u64, 9u64, 2u64, 3u64), (5u64, 9u64, 3u64, 3u64), (2u64, 1u64, 2u64, 2u64)] {
+                    let less = freeze_listing(id, opened.revision, .Some((one.0, one.1)))?
+                    assert less.start == one.2 && less.end == one.3
+                }
+                let tmp = by_name()
+                tmp.filter = ".tmp"
+                let few = Listings.arrange(id, tmp)?
+                let shown = freeze_listing(id, few.revision, .None)?
+                assert tag_of(try freeze_listing(id, opened.revision, .None)) == "RevisionStale"
+                Listings.close(id)
+                assert Listings.expand(Selection.Manifest { id: all.manifest_id.clone(), except: ["d/"] })? == ["a.tmp", "b.txt"]
+                assert Listings.expand(Selection.Pick { key: ["q"] })? == ["q"]
+                Listings.release(all.manifest_id)
+                assert tag_of(try Listings.expand(Selection.Manifest { id: all.manifest_id.clone(), except: [] })) == "ManifestExpired"
+                Shift.add(840000i64)
+                assert Listings.expand(Selection.Manifest { id: shown.manifest_id.clone(), except: [] })? == ["a.tmp"]
+                Shift.add(840000i64)
+                assert Listings.expand(Selection.Manifest { id: shown.manifest_id.clone(), except: [] })?.len() == 1
+                Shift.add(900001i64)
+                assert tag_of(try Listings.expand(Selection.Manifest { id: shown.manifest_id.clone(), except: [] })) == "ManifestExpired"
+                put_many(1500, "x/")
+                let part = open_folder("x/")?
+                assert freeze_listing(part.listing_id, part.revision, .None)?.more_exist
+            }
+        }
+    } }
+}
+
+test "a folder shows what it held last time, and is read again once it is watched" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["a/b10", "a/b2", "a/Z/x"])
+                let _ = open_folder("a/")?
+                assert Drawer.listing_count() == 1
+            }
+            Memory.forget()
+            Shift.add(5i64)
+            provide { Listings.Live(LISTING_CACHE) } {
+                let before = now_epoch() - 5i64
+                let copy = open_folder("a/")?
+                assert copy.phase == PHASE_IDLE && !copy.complete && copy.sorted && copy.row_count == 3 && copy.seen == before && page_call() == 0
+                assert name_in(copy, 0, 9)? == ["Z", "b2", "b10"]
+                let id = copy.listing_id.clone()
+                let gone = Listings.check(id, copy.revision, ["a/b2"])?
+                assert !gone.finished && gone.offset == [.None]
+                scope {
+                    // Nobody watches, so the freeze itself has the rows read.
+                    Memory.hold("list_object", 0)
+                    let frozen = fork { try freeze_listing(id, copy.revision, .None) }
+                    wait_for({ => Memory.waiting() == 1 })
+                    // Another look shows the copy meanwhile.
+                    assert (try open_folder("a/")) is .Ok(other) && other.seen == before
+                    Memory.go()
+                    let all = std.tasks.Task.join_ok(move frozen)?
+                    assert all.end == 3 && all.folder_count == 1
+                }
+                let now = Listings.snapshot(id)?
+                assert now.seen == 0i64 && now.revision == copy.revision && now.complete
+                put_key(["a/c"])
+                Shift.add(30001i64)
+                let _ = open_folder("a/")?
+                scope {
+                    let own = fork { shadow(id) }
+                    defer end_shadow(move own, id)
+                    let next = told(id, { one => one.row_count == 4 })
+                    assert next.revision == copy.revision + 1 && next.phase == PHASE_COMPLETE
+                    leave_alone(id)
+                }
+            }
+        }
+    } }
+}
+
+test "a copy stays offline and says why, and a waiting selection ends with its listing" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["a/b10", "a/b2", "a/Z/x"])
+                let _ = open_folder("a/")?
+                assert Drawer.listing_count() == 1
+            }
+            Memory.forget()
+            Shift.add(5i64)
+            provide { Listings.Live(LISTING_CACHE) } {
+                Memory.hold("list_object", 0)
+                let copy = open_folder("a/")?
+                let closed = open_folder("a/")?
+                scope {
+                    let frozen = fork { tag_of(try freeze_listing(closed.listing_id, closed.revision, .None)) }
+                    wait_for({ => Memory.waiting() == 1 })
+                    Listings.close(closed.listing_id)
+                    assert std.tasks.Task.join_ok(move frozen) == "ListingExpired"
+                }
+                Memory.go()
+                Memory.trip("list_object", memory_fault("unreachable"))
+                assert tag_of(try freeze_listing(copy.listing_id, copy.revision, .None)) == "ProviderError"
+                let failed = Listings.snapshot(copy.listing_id)?
+                assert failed.phase == PHASE_FAILED && failed.seen > 0i64 && failed.row_count == 3 && name_in(failed, 0, 1)? == ["Z"]
+                assert Listings.refresh(copy.listing_id)?.seen == 0i64
+                Memory.put(NAS_ID, "photo", "a/b2", "another")
+                let more = open_folder("a/")?
+                Listings.invalidate(at_prefix("a/"))
+                assert tag_of(try freeze_listing(more.listing_id, more.revision + 1, .None)) == "RevisionStale"
+            }
+        }
+    } }
+}
+
+test "no copy from before our own change is shown, in the folder or above it" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["a/b"])
+                let _ = open_folder("a/")?
+                Listings.invalidate(at_prefix("a/deep/er/"))
+                // Neither a search nor a part of a folder is kept.
+                put_many(1500, "big/")
+                let _ = open_folder("big/")?
+                let _ = Listings.open(search_at("a/b"), by_name())?
+            }
+            Memory.forget()
+            Shift.add(5i64)
+            provide { Listings.Live(LISTING_CACHE) } {
+                assert Drawer.listing_count() == 0
+                assert open_folder("a/")?.seen == 0i64 && Drawer.listing_count() == 1
+                let owner = nas_owner()?
+                Listings.begin(owner, "photo", "a/deep/new")
+                assert Drawer.listing_count() == 0
+                // What is read meanwhile may be from before the request as well.
+                let one = open_folder("a/")?
+                let _ = Listings.refresh(one.listing_id)?
+                assert Drawer.listing_count() == 0
+                Listings.end(owner, "photo", "a/deep/new")
+                let _ = Listings.refresh(one.listing_id)?
+                assert Drawer.listing_count() == 1
+                Listings.invalidate(at_prefix("a/other/er/"))
+                assert Drawer.listing_count() == 0
+            }
+        }
+    } }
+}
+
+test "a copy that we changed while it was unpacked is not taken" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["a/b10", "a/b2", "a/Z/x"])
+                let _ = open_folder("a/")?
+                assert Drawer.listing_count() == 1
+            }
+            Memory.forget()
+            Shift.add(5i64)
+            provide { Listings.Live(LISTING_CACHE) } {
+                Drawer.hold()
+                let owner = nas_owner()?
+                scope {
+                    let opening = fork { try open_folder("a/") }
+                    wait_for({ => Drawer.arrived() })
+                    Listings.begin(owner, "photo", "a/b2")
+                    Listings.end(owner, "photo", "a/b2")
+                    Drawer.go()
+                    let late = std.tasks.Task.join_ok(move opening)?
+                    assert late.seen == 0i64 && late.row_count == 3
+                }
+            }
+        }
+    } }
+}
+
+test "nothing that another credential saw is shown or proves anything" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["a/b10", "a/b2", "a/Z/x"])
+                let _ = open_folder("a/")?
+                assert Drawer.listing_count() == 1
+            }
+            Memory.forget()
+            Shift.add(5i64)
+            provide { Listings.Live(LISTING_CACHE) } {
+                let old = open_folder("a/")?
+                assert old.seen > 0i64
+                save_nas("https://one.test")?
+                let now = open_folder("a/")?
+                assert now.seen == 0i64
+                assert tag_of(try Listings.check(old.listing_id, old.revision, ["a/b2"])) == "ListingExpired"
+                // Nobody opened anything since, and the reload finds out.
+                save_nas("https://one.test")?
+                assert tag_of(try Listings.refresh(now.listing_id)) == "ProviderError"
+                assert tag_of(try Listings.check(now.listing_id, now.revision, ["a/b2"])) == "ListingExpired"
+            }
+        }
+    } }
+}

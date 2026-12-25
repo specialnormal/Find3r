@@ -1,0 +1,1015 @@
+/// Opened folders and searches: `server/usecase/listing.usecase.ts`. Every view of one location shares its rows.
+///
+/// Locks: one for each room, which holds a location with its rows and views, and one for the hall, which knows what is
+/// where. Whoever holds a room may take the hall, never the other way round, except for a room that is free, which nobody
+/// waits for. Nobody holds two rooms. Nothing asks a provider while it holds a lock: one load step of a location at a time
+/// goes by the turn `load <serial>`.
+namespace service
+
+/// Locations held at once. The one that nobody has looked at for the longest makes room for the next.
+const HALL_ROOM: u64 = 1024
+/// Folders whose changes are remembered one by one.
+const HALL_CHANGE: u64 = 10000
+/// How often to look whether another day began. A longer sleep would end late on a computer that slept too.
+const HALL_TICK: i64 = 60000
+
+/// One reading of a location, from its first page on. Rows are only ever added at the end.
+struct Load {
+    entry: Vec<RowEntry>,
+    /// When the first page arrived.
+    epoch: i64,
+    /// Our own changes, up to the moment when the first page or the copy was asked for.
+    turn: u64,
+    /// Keys that the provider sent, hidden markers included. The limits count these.
+    read: u64,
+    cursor: Option<str>,
+    /// Row numbers by natural name, made once per finished load.
+    by_name: Vec<u64>,
+    /// These are the rows of a copy, from this moment. 0 for none.
+    seen: i64,
+}
+struct ListingView {
+    id: str,
+    arrangement: Arrangement,
+    /// Every row as it was loaded, without `order`.
+    whole: bool,
+    order: Vec<u64>,
+    group: Vec<ListingGroup>,
+    until: i64,
+    sorted: bool,
+    revision: u64,
+    /// Somebody was told that a row may still come, and waits for a new revision to ask again.
+    doubted: bool,
+}
+struct ListingRoom {
+    /// 0 while the room is free.
+    serial: u64,
+    target: ListingTarget,
+    /// The remote as it was when this was opened. Another credential may not see the same rows.
+    owner: CacheOwner,
+    load: Load,
+    /// A reload in progress. The old rows stay visible until it is done.
+    next: Option<Load>,
+    loaded: bool,
+    limit: u64,
+    watching: u64,
+    failure: Option<Refusal>,
+    crowded: bool,
+    /// Counts our own changes to this location.
+    change: u64,
+    /// Our own change is not in `load` yet, so `open` must not answer from it.
+    stale: bool,
+    /// It should be read again from the first page.
+    dirty: bool,
+    /// The first page of a reload is on its way.
+    reading: bool,
+    view: Vec<ListingView>,
+}
+
+/// What the hall knows of a room.
+struct RoomFact { serial: u64, name: str, weight: u64, watching: u64, used: i64, crowded: bool, remote_id: str, scope: str, bucket: str, prefix: str, search: bool }
+struct ViewFact { room: u64, serial: u64, watching: u64, used: i64 }
+/// What we did to one folder.
+struct FolderChange {
+    /// Requests of ours whose answer is still out.
+    pending: u64,
+    /// When one of them last began or ended.
+    turn: u64,
+    /// The scope whose copy is known to be gone, empty for none. `mark` counts the copies that were kept, so that no late
+    /// drop hides one.
+    gone: str,
+    mark: u64,
+}
+struct HeldManifest { key: Vec<str>, used: i64 }
+struct Hall {
+    room: Vec<RoomFact>,
+    view: std.BTreeMap<str, ViewFact>,
+    serial: u64,
+    changed: std.BTreeMap<str, FolderChange>,
+    /// Counts what is noted in `changed`.
+    turn: u64,
+    /// The latest turn that was forgotten. It stands for every folder that is not in `changed`.
+    floor: u64,
+    /// Whose copies there may be. Those of an earlier credential were wiped with it.
+    known: std.BTreeMap<str, CacheOwner>,
+    manifest: std.BTreeMap<str, HeldManifest>,
+}
+
+fn empty_load() -> Load { Load { entry: [], epoch: 0i64, turn: 0, read: 0, cursor: .None, by_name: [], seen: 0i64 } }
+fn no_target() -> ListingTarget { ListingTarget { location: Location { remote_id: "", bucket: "", prefix: "" }, start: .None } }
+fn no_owner() -> CacheOwner { CacheOwner { remote_id: "", endpoint: "", scope: "" } }
+fn empty_room() -> ListingRoom {
+    ListingRoom {
+        serial: 0, target: no_target(), owner: no_owner(), load: empty_load(), next: .None, loaded: false, limit: LISTING_PAUSE, watching: 0, failure: .None, crowded: false, change: 0,
+        stale: false, dirty: false, reading: false, view: [],
+    }
+}
+fn free_fact() -> RoomFact { RoomFact { serial: 0, name: "", weight: 0, watching: 0, used: 0i64, crowded: false, remote_id: "", scope: "", bucket: "", prefix: "", search: false } }
+fn make_rooms() -> Vec<std.sync.Mutex<ListingRoom>> {
+    let all: Vec<std.sync.Mutex<ListingRoom>> = []
+    for _ in 0..HALL_ROOM { all.push(std.sync.Mutex.new(empty_room())) }
+    all
+}
+fn make_hall() -> Hall {
+    let room: Vec<RoomFact> = []
+    for _ in 0..HALL_ROOM { room.push(free_fact()) }
+    Hall { room, view: std.BTreeMap.new(), serial: 0, changed: std.BTreeMap.new(), turn: 0, floor: 0, known: std.BTreeMap.new(), manifest: std.BTreeMap.new() }
+}
+
+fn ListingRoom.latest(it: ListingRoom) -> (u64, i64, bool) {
+    if it.next is .Some(load) { (load.read, load.seen, load.cursor.is_none()) } else { (it.load.read, it.load.seen, it.load.cursor.is_none()) }
+}
+fn ListingRoom.is_complete(it: ListingRoom) -> bool { it.loaded && it.load.seen == 0i64 && it.load.cursor.is_none() }
+fn ListingRoom.phase(it: ListingRoom) -> str {
+    let (read, seen, ended) = it.latest()
+    let going = if it.watching > 0 { PHASE_LOADING.clone() } else { PHASE_IDLE.clone() }
+    if it.failure.is_some() { return PHASE_FAILED.clone() }
+    if seen > 0i64 { return going }
+    if it.loaded && ended { return PHASE_COMPLETE.clone() }
+    if read >= LISTING_MOST { return PHASE_FULL.clone() }
+    if read >= it.limit { return PHASE_PAUSED.clone() }
+    if it.crowded { PHASE_CROWDED.clone() } else { going }
+}
+/// The one rule for when rows follow their arrangement: whenever no page is on its way. While pages arrive, and while
+/// nobody watches a listing that has more, rows keep the order of the provider and there are no groups. A copy is whole
+/// from the start.
+fn ListingRoom.is_sorted(it: ListingRoom, load: Load) -> bool {
+    load.seen > 0i64 || (it.loaded && load.cursor.is_none()) || load.read >= LISTING_MOST || load.read >= it.limit || it.crowded || it.failure.is_some()
+}
+/// Whether a row that is not there is gone. Rows are also on their way while a reload is due or waits for its start.
+fn ListingRoom.is_finished(it: ListingRoom) -> bool {
+    let phase = it.phase()
+    !it.dirty && !it.stale && !it.reading && (phase == PHASE_COMPLETE || phase == PHASE_PAUSED || phase == PHASE_FULL)
+}
+fn ListingRoom.weight(it: ListingRoom) -> u64 { 1 + it.load.entry.len() + (if it.next is .Some(load) { load.entry.len() } else { 0 }) }
+fn ListingRoom.at(it: ListingRoom, id: str) -> Option<u64> {
+    for i in 0..it.view.len() { if it.view[i].id == id { return .Some(i) } }
+    .None
+}
+fn ListingRoom.row_count(it: ListingRoom, view: u64) -> u64 { if it.view[view].whole { it.load.entry.len() } else { it.view[view].order.len() } }
+/// The number of the row at an offset, which has to be below the count.
+fn ListingRoom.row_at(it: ListingRoom, view: u64, offset: u64) -> u64 { if it.view[view].whole { offset } else { it.view[view].order[offset] } }
+
+fn ListingRoom.snapshot(it: ListingRoom, view: u64) -> Listing {
+    Listing {
+        listing_id: it.view[view].id.clone(), revision: it.view[view].revision, target: it.target.clone(), arrangement: it.view[view].arrangement.clone(), phase: it.phase(),
+        row_count: it.row_count(view), loaded_count: it.load.entry.len(), complete: it.is_complete(), sorted: it.view[view].sorted, group: it.view[view].group.clone(),
+        failure: it.failure.clone(), seen: it.load.seen,
+    }
+}
+
+fn page_rows(target: ListingTarget, page: ObjectPage) -> Vec<RowEntry> needs { Text } {
+    let out: Vec<RowEntry> = []
+    if target.start.is_none() { for key in page.folder { out.push(row_entry(key, true, 0, 0i64, "")) } }
+    // A marker is the folder itself. Offered as an object in a search, choosing it would mean the whole folder.
+    for one in page.object { if !one.key.ends_with("/") { out.push(row_entry(one.key, false, one.size, one.modified, one.etag)) } }
+    out
+}
+
+/// The order and the groups of a view over all rows of a load.
+fn order_view(mut load: Load, mut view: ListingView, sorted: bool, now: i64, renew: bool) needs { Text, std.sys.Clock } {
+    let whole = false
+    let next = Grouped { order: [], group: [], until: GROUP_FOREVER }
+    if sorted {
+        if load.by_name.len() != load.entry.len() { load.by_name = name_order(load.entry) }
+        next = grouped(arranged(load.entry, load.by_name, view.arrangement), load.entry, view.arrangement, now, { at => zone_at(at) })
+    } else if view.arrangement.filter.is_empty() { whole = true } else { next.order = filtered(load.entry, 0, view.arrangement.filter) }
+    let same = !renew && !whole && !view.whole && view.order == next.order
+    view.whole = whole
+    view.order = next.order.clone()
+    view.group = next.group.clone()
+    view.until = next.until
+    view.sorted = sorted
+    if !same {
+        view.revision += 1
+        view.doubted = false
+    }
+}
+fn filtered(entry: [RowEntry], from: u64, filter: str) -> Vec<u64> needs { Text } {
+    let text = search_text(filter)
+    let out: Vec<u64> = []
+    for i in from..entry.len() { if search_text(entry[i].name).contains(text) { out.push(i) } }
+    out
+}
+/// Puts a view in its arrangement, or back in the order of the provider, and gives it a new revision. Without `renew` it
+/// gets one only if a row moved, so that a selection outlives new labels.
+fn ListingRoom.arrange(mut it: ListingRoom, view: u64, renew: bool) needs { Text, std.sys.Clock } {
+    let sorted = it.is_sorted(it.load)
+    order_view(mut it.load, mut it.view[view], sorted, now_epoch(), renew)
+}
+/// Sorts what is not sorted yet and should be, or the other way round. Every other view keeps its revision.
+fn ListingRoom.align(mut it: ListingRoom) needs { Text, std.sys.Clock } {
+    let wish = it.is_sorted(it.load)
+    for i in 0..it.view.len() { if it.view[i].sorted != wish { it.arrange(i, true) } }
+}
+
+fn has_same_row(left: Load, right: Load) -> bool {
+    if left.entry.len() != right.entry.len() { return false }
+    for i in 0..left.entry.len() {
+        // The ETag counts as well, because a selection stands for the objects as they were seen.
+        if left.entry[i].key != right.entry[i].key || left.entry[i].folder != right.entry[i].folder || left.entry[i].size != right.entry[i].size || left.entry[i].epoch != right.entry[i].epoch || left.entry[i].etag != right.entry[i].etag { return false }
+    }
+    true
+}
+/// Ends a load. The rows and the orders of every view change in one step, so nobody ever reads new rows at old offsets.
+/// When it found the same rows nothing changes but their age, so that no window loads or checks them again.
+fn ListingRoom.settle(mut it: ListingRoom) needs { Text, std.sys.Clock } {
+    let taken: Option<Load> = std.mem.replace(mut it.next, Option.None)
+    match move taken {
+        .None => it.align(),
+        .Some(load) => {
+            if has_same_row(it.load, load) {
+                if it.load.by_name.len() == it.load.entry.len() { load.by_name = std.mem.take(mut it.load.by_name) }
+                it.load = load
+                for i in 0..it.view.len() { if it.view[i].doubted { it.view[i].revision += 1; it.view[i].doubted = false } }
+                it.align()
+            } else {
+                it.load = load
+                for i in 0..it.view.len() { it.arrange(i, true) }
+            }
+        },
+    }
+}
+/// Adds a page to the newest load. Rows already shown keep their offsets.
+fn ListingRoom.append(mut it: ListingRoom, page: ObjectPage) needs { Text } {
+    let row = page_rows(it.target, page)
+    let read = page.object.len() + page.folder.len()
+    let reload = it.next.is_some()
+    let load = if it.next is .Some(found) { found.clone() } else { empty_load() }
+    if reload {
+        load.entry.append_move(move row)
+        load.read += read
+        load.cursor = page.cursor.clone()
+        it.next = .Some(load)
+        return
+    }
+    let from = it.load.entry.len()
+    it.load.entry.append_move(move row)
+    it.load.read += read
+    it.load.cursor = page.cursor.clone()
+    for i in 0..it.view.len() {
+        if it.view[i].whole || it.view[i].sorted { continue }
+        let more = filtered(it.load.entry, from, it.view[i].arrangement.filter)
+        it.view[i].order.append_copy(more)
+    }
+}
+
+fn folder_name(remote_id: str, bucket: str, prefix: str) -> str { "$remote_id\n$bucket\n$prefix" }
+/// Whether what was asked for at that moment holds all that we did to the folder.
+fn Hall.is_current(it: Hall, at: Location, turn: u64) -> bool {
+    if it.changed.get_cloned(folder_name(at.remote_id, at.bucket, at.prefix)) is .Some(change) { change.pending == 0 && change.turn <= turn } else { it.floor <= turn }
+}
+
+/// What every operation works with.
+struct Listed { hall: std.sync.Mutex<Hall>, room: Vec<std.sync.Mutex<ListingRoom>>, cache: u64 }
+
+/// What another look may show. A copy from before a request of ours is not.
+fn is_shown(all: Listed, room: ListingRoom, stale: bool) -> bool {
+    if !room.loaded || stale { return false }
+    if room.load.seen == 0i64 { return true }
+    all.hall.with { held => held.is_current(room.target.location, room.load.turn) }
+}
+/// Tells the hall about a room that is held right now.
+fn tell_hall(all: Listed, i: u64, room: ListingRoom) needs { std.sys.Clock } {
+    let now = now_epoch()
+    all.hall.with { mut held =>
+        held.room[i].weight = room.weight()
+        held.room[i].watching = room.watching
+        held.room[i].crowded = room.crowded
+        held.room[i].used = now
+    }
+}
+fn wake_room(serial: u64) needs { Signal } {
+    Signal.bump("wake $serial")
+    Signal.bump("room $serial")
+}
+
+/// Ends a location for everybody who has it open.
+fn expire_room(all: Listed, i: u64, serial: u64, idle: bool) needs { Signal } {
+    let done = all.room[i].with { mut room =>
+        if room.serial != serial || (idle && room.watching > 0) { false } else {
+            all.hall.with { mut held =>
+                for one in room.view { let _ = held.view.remove(one.id) }
+                held.room[i] = free_fact()
+            }
+            room = empty_room()
+            true
+        }
+    }
+    if done {
+        Signal.end("wake $serial")
+        Signal.end("room $serial")
+    }
+}
+fn idle_room(held: Hall, keep: u64) -> Option<(u64, u64)> {
+    let best: Option<(u64, u64)> = .None
+    let used = 0i64
+    for i in 0..held.room.len() {
+        let one = held.room[i]
+        if one.serial == 0 || one.serial == keep || one.watching > 0 { continue }
+        if best.is_none() || one.used < used { best = .Some((i, one.serial)); used = one.used }
+    }
+    best
+}
+/// Makes room for `count` rows by dropping unwatched locations, oldest first. False when only watched ones remain.
+fn admit(all: Listed, count: u64, keep: u64) -> bool needs { Signal } {
+    while true {
+        let (total, idle) = all.hall.with { held =>
+            let sum = count
+            for one in held.room { sum += one.weight }
+            (sum, idle_room(held, keep))
+        }
+        if total <= all.cache { return true }
+        let .Some(found) = idle else { return false }
+        expire_room(all, found.0, found.1, true)
+    }
+    false
+}
+
+/// The room of a location. A new one is empty.
+fn claim_room(all: Listed, target: ListingTarget, owner: CacheOwner) -> (u64, u64) needs { Signal, std.sys.Clock } {
+    let kind = if target.start.is_some() { "Search" } else { "Folder" }
+    let name = "$kind\n${owner.remote_id}\n${owner.endpoint}\n${owner.scope}\n${target.location.bucket}\n${target.prefix()}"
+    let now = now_epoch()
+    while true {
+        let found: Option<(u64, u64)> = all.hall.with { mut held =>
+            let place: Option<u64> = .None
+            let own: Option<(u64, u64)> = .None
+            for i in 0..held.room.len() {
+                if held.room[i].serial == 0 { if place.is_none() { place = .Some(i) } } else if held.room[i].name == name { own = .Some((i, held.room[i].serial)); held.room[i].used = now }
+            }
+            if own.is_none() && place.is_some() {
+                let i = place ?? 0
+                held.serial += 1
+                let serial = held.serial
+                held.room[i] = RoomFact {
+                    serial, name: name.clone(), weight: 1, watching: 0, used: now, crowded: false, remote_id: owner.remote_id.clone(), scope: owner.scope.clone(), bucket: target.location.bucket.clone(),
+                    prefix: target.prefix(), search: target.start.is_some(),
+                }
+                all.room[i].with { mut room => room = ListingRoom { serial, target: target.clone(), owner: owner.clone(), ..empty_room() } }
+                own = .Some((i, serial))
+            }
+            own
+        }
+        if found is .Some(one) { return one }
+        if (all.hall.with { held => idle_room(held, 0) }) is .Some(idle) { expire_room(all, idle.0, idle.1, true) } else { std.sys.Clock.sleep(std.time.nanos(50000000)) }
+    }
+    (0, 0)
+}
+
+/// Asks the provider for one page of a room's location.
+fn fetch_page(all: Listed, target: ListingTarget, owner: CacheOwner, cursor: Option<str>) -> ObjectPage needs { S3, Store, Vault, Signal } fails { Refusal } {
+    let on = connect_remote(owner.remote_id)?
+    if on.endpoint != owner.endpoint { fail refuse_provider("unreachable", "The remote now points to another server. Open the location again.", .None) }
+    if on.scope != owner.scope {
+        end_former(all, owner.remote_id, on.scope)
+        fail refuse_provider("unreachable", "The remote has another credential now. Open the location again.", .None)
+    }
+    page_object(on, target.location.bucket, target.prefix(), target.start.is_none(), cursor)?
+}
+/// What another credential saw is not for this one.
+fn end_former(all: Listed, remote_id: str, scope: str) needs { Signal } {
+    let old: Vec<(u64, u64)> = all.hall.with { held =>
+        let out: Vec<(u64, u64)> = []
+        for i in 0..held.room.len() { if held.room[i].serial > 0 && held.room[i].remote_id == remote_id && held.room[i].scope != scope { out.push((i, held.room[i].serial)) } }
+        out
+    }
+    for one in old { expire_room(all, one.0, one.1, false) }
+}
+fn page_failure(it: Refusal) -> Refusal {
+    if it.is("ProviderError") { return it.clone() }
+    refuse_provider("unreachable", if it.is("RemoteNotFound") { "The remote was removed." } else { it.detail.clone() }, .None)
+}
+
+/// Keeps a copy of a folder for the next start, once it is read as far as anybody gets without asking for more.
+fn keep_room(all: Listed, room: ListingRoom) needs { Copies } {
+    if room.target.start.is_some() || room.stale || room.load.seen > 0i64 || room.limit != LISTING_PAUSE || !(room.is_complete() || room.load.read >= room.limit) { return }
+    let at = room.target.location
+    let current = all.hall.with { mut held =>
+        let ok = held.is_current(at, room.load.turn)
+        let name = folder_name(at.remote_id, at.bucket, at.prefix)
+        if ok { if held.changed.get_cloned(name) is .Some(change) { let _ = held.changed.insert(name, FolderChange { gone: "", mark: change.mark + 1, ..change }) } }
+        ok
+    }
+    if !current { return }
+    let row: Vec<CopyRow> = []
+    for one in room.load.entry { row.push(CopyRow { key: one.key.clone(), folder: one.folder, size: one.size, epoch: one.epoch, etag: one.etag.clone() }) }
+    Copies.keep_listing(room.owner, at.bucket, at.prefix, ListingCopy { seen: room.load.epoch, read: room.load.read, row })
+}
+
+/// Shows the copy of an earlier look, if there is one. The provider is asked as soon as somebody watches.
+fn recall_room(all: Listed, i: u64, serial: u64, target: ListingTarget, owner: CacheOwner) -> bool needs { Copies, Text, Signal, std.sys.Clock } {
+    if target.start.is_some() { return false }
+    let at = target.location
+    let (turn, may) = all.hall.with { held =>
+        let gone = if held.changed.get_cloned(folder_name(at.remote_id, at.bucket, at.prefix)) is .Some(change) { !change.gone.is_empty() && change.gone == owner.scope } else { false }
+        (held.turn, !gone && held.is_current(at, held.turn))
+    }
+    if !may { return false }
+    let .Some(copy) = Copies.listing(owner, at.bucket, at.prefix) else { return false }
+    if !admit(all, copy.row.len(), serial) { return false }
+    let load = Load { turn, read: copy.read, epoch: copy.seen, seen: copy.seen, ..empty_load() }
+    for one in copy.row { load.entry.push(row_entry(one.key, one.folder, one.size, one.epoch, one.etag)) }
+    all.room[i].with { mut room =>
+        if room.serial != serial { false } else {
+            room.load = load
+            room.loaded = true
+            room.dirty = true
+            tell_hall(all, i, room)
+            true
+        }
+    }
+}
+
+/// Reads again from the first page. On failure the old rows stay. Holds the turn of the room.
+fn restart_room(all: Listed, i: u64, serial: u64) needs { S3, Store, Vault, Copies, Text, Signal, std.sys.Clock } fails { Refusal } {
+    let turn = all.hall.with { held => held.turn }
+    let asked: Option<(ListingTarget, CacheOwner, u64)> = all.room[i].with { mut room =>
+        if room.serial != serial { Option.None } else {
+            room.dirty = false
+            room.reading = true
+            Option.Some((room.target.clone(), room.owner.clone(), room.change))
+        }
+    }
+    let .Some((target, owner, change)) = asked else { fail refuse_provider("unreachable", "The listing was dropped. Open the location again.", .None) }
+    let page = try { fetch_page(all, target, owner, .None)? } catch {
+        error => {
+            all.room[i].with { mut room =>
+                if room.serial == serial {
+                    room.reading = false
+                    // Whoever comes next still has to read it.
+                    if error.is("Quit") { room.dirty = true } else {
+                        room.next = .None
+                        room.failure = .Some(page_failure(error))
+                        room.align()
+                    }
+                    tell_hall(all, i, room)
+                }
+            }
+            wake_room(serial)
+            fail error
+        }
+    }
+    let _ = admit(all, page.object.len() + page.folder.len(), serial)
+    let now = now_epoch()
+    all.room[i].with { mut room =>
+        if room.serial == serial {
+            let shown = room.load.entry.len()
+            room.reading = false
+            room.loaded = true
+            room.failure = .None
+            room.crowded = false
+            room.stale = room.change != change
+            room.dirty = room.stale
+            room.next = .Some(Load { turn, epoch: now, ..empty_load() })
+            room.append(page)
+            // A copy that nobody may be shown any more does not stay until the end of a long reload.
+            let long = page.cursor.is_some() && room.watching > 0 && shown > page.object.len() + page.folder.len() && is_shown(all, room, false)
+            if !long {
+                room.settle()
+                keep_room(all, room)
+            }
+            tell_hall(all, i, room)
+        }
+    }
+    wake_room(serial)
+}
+
+@derive(Copy, Eq)
+enum Advance { Rest, Page, Again }
+/// One page, or one reload. False when there is nothing to do. Holds the turn of the room.
+fn advance_room(all: Listed, i: u64, serial: u64) -> bool needs { S3, Store, Vault, Copies, Text, Signal, std.sys.Clock } {
+    let step = all.room[i].with { mut room =>
+        // Nothing is ever added to a copy. It is read again from the start, for which it is due.
+        if room.serial != serial { Advance.Rest } else if room.watching > 0 && room.latest().1 == 0i64 && room.phase() == PHASE_LOADING {
+            // Pages are appended, so rows go back to the order of the provider until the load ends.
+            if room.next.is_none() {
+                let sorted = false
+                for one in room.view { if one.sorted { sorted = true } }
+                room.align()
+                if sorted { Signal.bump("room $serial") }
+            }
+            Advance.Page
+        } else if room.dirty { Advance.Again } else { Advance.Rest }
+    }
+    if step == Advance.Rest { return false }
+    if step == Advance.Again {
+        try { restart_room(all, i, serial)? } catch { Refusal { .. } => {} }
+        return true
+    }
+    if !admit(all, LISTING_PAGE, serial) {
+        all.room[i].with { mut room =>
+            if room.serial == serial {
+                // The old rows make room for the ones that replace them.
+                if room.next.is_some() { room.settle(); keep_room(all, room) } else { room.crowded = true; room.align() }
+                tell_hall(all, i, room)
+            }
+        }
+        wake_room(serial)
+        return true
+    }
+    let asked: Option<(ListingTarget, CacheOwner, Option<str>)> = all.room[i].with { room =>
+        if room.serial != serial { Option.None } else {
+            let cursor = if room.next is .Some(load) { load.cursor.clone() } else { room.load.cursor.clone() }
+            Option.Some((room.target.clone(), room.owner.clone(), cursor))
+        }
+    }
+    let .Some((target, owner, cursor)) = asked else { return false }
+    match try fetch_page(all, target, owner, cursor) {
+        .Ok(page) => {
+            all.room[i].with { mut room =>
+                if room.serial == serial {
+                    room.append(page)
+                    if room.phase() != PHASE_LOADING { room.settle(); keep_room(all, room) }
+                    tell_hall(all, i, room)
+                }
+            }
+        },
+        .Err(error) => {
+            if error.is("Quit") { return false }
+            all.room[i].with { mut room =>
+                if room.serial == serial {
+                    room.next = .None
+                    room.failure = .Some(page_failure(error))
+                    room.align()
+                    tell_hall(all, i, room)
+                }
+            }
+        },
+    }
+    wake_room(serial)
+    true
+}
+
+/// The rows of a location, as they are held, from their copy or from the provider.
+fn find_source(all: Listed, target: ListingTarget) -> (u64, u64) needs { S3, Store, Vault, Copies, Text, Signal, Turn, std.sys.Clock } fails { Refusal } {
+    while true {
+        let on = connect_remote(target.location.remote_id)?
+        let owner = owner_of(on)
+        let now = now_epoch()
+        let old: Vec<str> = all.hall.with { mut held =>
+            let _ = held.known.insert(owner.remote_id.clone(), owner.clone())
+            let out: Vec<str> = []
+            held.view.for_each { id, one => if one.watching == 0 && now - one.used > JOB_PLAN_MILLIS { out.push(id.clone()) } }
+            out
+        }
+        end_former(all, owner.remote_id, owner.scope)
+        for id in old { drop_view(all, id) }
+        let (i, serial) = claim_room(all, target, owner)
+        // A copy is there to be shown at once, and not after the reload that holds the turn meanwhile.
+        let copied = all.room[i].with { room => room.serial == serial && room.load.seen > 0i64 && is_shown(all, room, room.stale) }
+        let read: Option<Refusal> = .None
+        if !copied {
+            if !Turn.take("load $serial", false) { fail refuse_quit() }
+            defer Turn.leave("load $serial")
+            let (shown, loaded) = all.room[i].with { room => (room.serial != serial || is_shown(all, room, room.stale), room.loaded || room.stale) }
+            if !shown && (loaded || !recall_room(all, i, serial, target, owner)) {
+                read = try { restart_room(all, i, serial)?; Option.None } catch { error => Option.Some(error) }
+            }
+        }
+        if read is .Some(error) { if error.is("Quit") { fail error.clone() } }
+        // The credential may have changed while this waited. What the old one saw, or was refused, is not for whoever asks
+        // now. And what was waited for may have been evicted since.
+        let after = connect_remote(target.location.remote_id)?
+        if after.scope != on.scope || after.endpoint != on.endpoint { continue }
+        if read is .Some(error) { fail error.clone() }
+        if all.room[i].with({ room => room.serial == serial && (room.load.seen == 0i64 || is_shown(all, room, room.stale)) }) { return (i, serial) }
+    }
+    fail refuse_quit()
+}
+
+fn drop_view(all: Listed, id: str) needs { Signal } {
+    let .Some(found) = (all.hall.with { mut held => let one = held.view.get_cloned(id); let _ = held.view.remove(id); one }) else { return }
+    all.room[found.room].with { mut room => if room.serial == found.serial { if room.at(id) is .Some(i) { let _ = room.view.remove(i) ?? return } } }
+    Signal.bump("room ${found.serial}")
+}
+
+fn expired(id: str) -> Refusal { refuse_named("ListingExpired", id) }
+/// The place of a view, which counts as used now.
+fn find_view(all: Listed, id: str) -> (u64, u64) needs { std.sys.Clock } fails { Refusal } {
+    let now = now_epoch()
+    let found: Option<(u64, u64)> = all.hall.with { mut held =>
+        if held.view.get_cloned(id) is .Some(one) {
+            held.room[one.room].used = now
+            let _ = held.view.insert(id.clone(), ViewFact { used: now, ..one })
+            Option.Some((one.room, one.serial))
+        } else { Option.None }
+    }
+    let .Some(place) = found else { fail expired(id) }
+    place
+}
+fn snapshot_of(all: Listed, id: str) -> Listing needs { std.sys.Clock } fails { Refusal } {
+    let (i, serial) = find_view(all, id)?
+    all.room[i].with { room => room.snapshot(view_at(room, serial, id)?) }
+}
+/// The number of a view in a room that is held.
+fn view_at(room: ListingRoom, serial: u64, id: str) -> u64 fails { Refusal } {
+    if room.serial != serial { fail expired(id) }
+    let .Some(view) = room.at(id) else { fail expired(id) }
+    view
+}
+/// The only way to read rows. The revision is compared and the rows are read while the room is held.
+fn exact_at(room: ListingRoom, serial: u64, id: str, revision: u64) -> u64 fails { Refusal } {
+    let view = view_at(room, serial, id)?
+    if room.view[view].revision != revision { fail Refusal { tag: "RevisionStale", detail: id.clone(), number: .Some(room.view[view].revision) } }
+    view
+}
+
+/// Notes that a request of ours begins or ends in a folder, or that something was changed there. It counts for all folders
+/// above as well, which may appear or go with it.
+@derive(Copy, Eq)
+enum Noting { Begin, End, Done }
+fn note_change(all: Listed, remote_id: str, bucket: str, prefix: str, noting: Noting) needs { Copies } {
+    let above: Vec<str> = [""]
+    for i in 0..prefix.len() { if prefix.byte(i) == '/' && i + 1 < prefix.len() { above.push(prefix[0..i + 1].clone()) } }
+    if !prefix.is_empty() { above.push(prefix.clone()) }
+    let due: Vec<(str, CacheOwner, u64)> = all.hall.with { mut held => note_folders(mut held, remote_id, bucket, above, noting) }
+    for one in due {
+        Copies.drop_listing(one.1, bucket, one.0)
+        let name = folder_name(remote_id, bucket, one.0)
+        all.hall.with { mut held =>
+            if held.changed.get_cloned(name) is .Some(change) { if change.mark == one.2 { let _ = held.changed.insert(name, FolderChange { gone: one.1.scope.clone(), ..change }) } }
+        }
+    }
+}
+fn note_folders(mut held: Hall, remote_id: str, bucket: str, above: [str], noting: Noting) -> Vec<(str, CacheOwner, u64)> {
+    held.turn += 1
+    let turn = held.turn
+    let owner = held.known.get_cloned(remote_id)
+    let out: Vec<(str, CacheOwner, u64)> = []
+    for prefix in above {
+        let name = folder_name(remote_id, bucket, prefix)
+        let change = held.changed.get_cloned(name) ?? FolderChange { pending: 0, turn, gone: "", mark: 0 }
+        if noting == Noting.Begin { change.pending += 1 }
+        if noting == Noting.End && change.pending > 0 { change.pending -= 1 }
+        change.turn = turn
+        // A job may change a folder many thousand times, and only the first one finds a copy.
+        if owner is .Some(own) { if change.gone.is_empty() || change.gone != own.scope { out.push((prefix.clone(), own.clone(), change.mark)) } }
+        let _ = held.changed.insert(name, change)
+    }
+    while held.changed.len() > HALL_CHANGE { if !forget_change(mut held) { break } }
+    out
+}
+fn forget_change(mut held: Hall) -> bool {
+    let oldest = ""
+    let turn = 0u64
+    held.changed.for_each { name, one => if one.pending == 0 && (oldest.is_empty() || one.turn < turn) { oldest = name.clone(); turn = one.turn } }
+    if oldest.is_empty() { return false }
+    if turn > held.floor { held.floor = turn }
+    let _ = held.changed.remove(oldest)
+    true
+}
+
+/// Which rows were frozen.
+pub struct Frozen { pub manifest_id: str, pub start: u64, pub end: u64, pub folder_count: u64, pub size: u64, pub more_exist: bool }
+pub struct Checked { pub offset: Vec<Option<u64>>, pub finished: bool }
+pub enum Seek { Key { key: str }, Name { name: str } }
+
+fn located(room: ListingRoom, view: u64, seek: Seek) -> Option<u64> needs { Text } {
+    let start = if seek is .Name { name } { search_text(name) } else { "" }
+    for offset in 0..room.row_count(view) {
+        let hit = match seek {
+            .Key { key } => room.load.entry[room.row_at(view, offset)].key == key,
+            .Name { .. } => search_text(room.load.entry[room.row_at(view, offset)].name).starts_with(start),
+        }
+        if hit { return .Some(offset) }
+    }
+    .None
+}
+fn checked_rows(mut room: ListingRoom, view: u64, key: [str]) -> Checked {
+    let finished = room.is_finished()
+    let copy = room.load.seen > 0i64
+    if !finished && !copy { room.view[view].doubted = true }
+    let wanted: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let out: Vec<Option<u64>> = []
+    // A row of a copy may be another object by now, so none counts as found.
+    if !copy {
+        for one in key { let _ = wanted.insert(one.clone(), HALL_ROOM * LISTING_MOST) }
+        let left = wanted.len()
+        for offset in 0..room.row_count(view) {
+            if left == 0 { break }
+            let own = room.load.entry[room.row_at(view, offset)].key
+            if (wanted.get_cloned(own) ?? 0) == HALL_ROOM * LISTING_MOST { let _ = wanted.insert(own.clone(), offset); left -= 1 }
+        }
+    }
+    for one in key {
+        let offset = wanted.get_cloned(one) ?? HALL_ROOM * LISTING_MOST
+        out.push(if offset == HALL_ROOM * LISTING_MOST { Option.None } else { Option.Some(offset) })
+    }
+    Checked { offset: out, finished }
+}
+fn frozen_rows(room: ListingRoom, view: u64, range: Option<(u64, u64)>, manifest_id: str) -> (Frozen, Vec<str>) {
+    let count = room.row_count(view)
+    let start = 0u64
+    let end = count
+    if range is .Some(asked) {
+        start = if asked.0 < count { asked.0 } else { count }
+        end = if asked.1 < count { asked.1 } else { count }
+        if end < start { end = start }
+    }
+    let out = Frozen { manifest_id: manifest_id.clone(), start, end, folder_count: 0, size: 0, more_exist: !room.is_complete() }
+    let key: Vec<str> = []
+    for offset in start..end {
+        let one = room.load.entry[room.row_at(view, offset)]
+        key.push(one.key.clone())
+        out.size += one.size
+        if one.folder { out.folder_count += 1 }
+    }
+    (out, key)
+}
+
+pub shareable service Listings {
+    fn open(target: ListingTarget, arrangement: Arrangement) -> Listing fails { Refusal };
+    fn snapshot(id: str) -> Listing fails { Refusal };
+    /// From here on until `leave` somebody watches, and pages may be asked for.
+    fn enter(id: str) -> u64 fails { Refusal };
+    fn leave(id: str, serial: u64);
+    /// Loads what there is to load, until the call is given up.
+    fn load(id: str);
+    /// Names the days of a view anew when another one has begun, and tells how long that stays right, in milliseconds.
+    fn redate(id: str) -> i64;
+    fn window(id: str, revision: u64, offset: u64, limit: u64) -> Vec<RowEntry> fails { Refusal };
+    fn arrange(id: str, arrangement: Arrangement) -> Listing fails { Refusal };
+    fn locate(id: str, revision: u64, seek: Seek) -> Option<u64> fails { Refusal };
+    fn check(id: str, revision: u64, key: Vec<str>) -> Checked fails { Refusal };
+    fn more(id: str) -> Listing fails { Refusal };
+    fn refresh(id: str) -> Listing fails { Refusal };
+    fn close(id: str);
+    /// Whether these are the rows of a copy, and why they cannot be read again.
+    fn copied(id: str, revision: u64) -> bool fails { Refusal };
+    fn freeze(id: str, revision: u64, range: Option<(u64, u64)>, manifest_id: str) -> Frozen fails { Refusal };
+    fn release(manifest_id: str);
+    /// The chosen keys. Those of folders end in `/`; the caller lists them at the provider.
+    fn expand(selection: Selection) -> Vec<str> fails { Refusal };
+    /// A request of ours that may put this object in place or delete it begins. No copy from before that is shown again,
+    /// even when Find3r ends first, and none is made of what is read before `end`.
+    fn begin(owner: CacheOwner, bucket: str, key: str);
+    fn end(owner: CacheOwner, bucket: str, key: str);
+    /// Marks a location and those above it stale after our own change. Watched listings reload at once.
+    fn invalidate(at: Location);
+}
+fn make_listed(cache: u64) -> Listed { Listed { hall: std.sync.Mutex.new(make_hall()), room: make_rooms(), cache } }
+
+fn end_listed(move all: Listed) {
+    let Listed { hall, room, cache: _ } = move all
+    let _ = std.sync.Mutex.into_inner(move hall)
+    std.Vec.drain_with(move room) { move one => let _ = std.sync.Mutex.into_inner(move one) }
+}
+
+/// Holds at most `cache` rows across every listing.
+pub layer Listings.Live(cache: u64): Listings needs { S3, Store, Vault, Copies, Text, Crypto, Signal, Turn, std.sys.Clock } {
+    let all: Listed = make_listed(cache)
+    defer end_listed(move all)
+    fn open(target: ListingTarget, arrangement: Arrangement) -> Listing fails { Refusal } {
+        let id = uuid()?
+        while true {
+            let asked = now_epoch()
+            let (i, serial) = find_source(all, target)?
+            let shown: Option<Listing> = all.room[i].with { mut room =>
+                // From the last look at this to the view nothing can come in between.
+                if room.serial != serial || (room.load.seen > 0i64 && !is_shown(all, room, room.stale)) { Option.None } else {
+                    if asked - room.load.epoch > LISTING_FRESH { room.dirty = true }
+                    room.view.push(ListingView { id: id.clone(), arrangement: arrangement.clone(), whole: true, order: [], group: [], until: GROUP_FOREVER, sorted: false, revision: 0, doubted: false })
+                    let view = room.view.len() - 1
+                    room.arrange(view, true)
+                    all.hall.with { mut held => let _ = held.view.insert(id.clone(), ViewFact { room: i, serial, watching: 0, used: asked }) }
+                    tell_hall(all, i, room)
+                    Option.Some(room.snapshot(view))
+                }
+            }
+            if shown is .Some(listing) {
+                Signal.bump("wake $serial")
+                return listing.clone()
+            }
+        }
+        fail refuse_quit()
+    }
+    fn snapshot(id: str) -> Listing fails { Refusal } { snapshot_of(all, id)? }
+    fn enter(id: str) -> u64 fails { Refusal } {
+        let (i, serial) = find_view(all, id)?
+        let ok = all.room[i].with { mut room =>
+            if room.serial != serial || room.at(id).is_none() { false } else {
+                room.watching += 1
+                all.hall.with { mut held => if held.view.get_cloned(id) is .Some(one) { let _ = held.view.insert(id.clone(), ViewFact { watching: one.watching + 1, ..one }) } }
+                tell_hall(all, i, room)
+                true
+            }
+        }
+        if !ok { fail expired(id) }
+        wake_room(serial)
+        serial
+    }
+    fn leave(id: str, serial: u64) {
+        let now = now_epoch()
+        let found: Option<u64> = all.hall.with { mut held =>
+            if held.view.get_cloned(id) is .Some(one) { let _ = held.view.insert(id.clone(), ViewFact { watching: one.watching - 1, used: now, ..one }) }
+            let place: Option<u64> = .None
+            for i in 0..held.room.len() { if held.room[i].serial == serial { place = .Some(i) } }
+            place
+        }
+        let .Some(i) = found else { return }
+        all.room[i].with { mut room =>
+            if room.serial == serial && room.watching > 0 {
+                room.watching -= 1
+                // Half a reload is worth nothing later. The rows before it are still there.
+                if room.watching == 0 && room.next.is_some() { room.next = .None; room.dirty = true }
+                tell_hall(all, i, room)
+            }
+        }
+        wake_room(serial)
+        // Listings that stopped for lack of room try again.
+        let crowded: Vec<(u64, u64)> = all.hall.with { held =>
+            let out: Vec<(u64, u64)> = []
+            for one in 0..held.room.len() { if held.room[one].crowded { out.push((one, held.room[one].serial)) } }
+            out
+        }
+        for one in crowded {
+            all.room[one.0].with { mut room => if room.serial == one.1 { room.crowded = false; tell_hall(all, one.0, room) } }
+            wake_room(one.1)
+        }
+    }
+    fn load(id: str) {
+        let (i, serial) = try { find_view(all, id)? } catch { Refusal { .. } => return }
+        while !std.tasks.scope_cancelled() {
+            let seen = Signal.now("wake $serial")
+            if !Turn.take("load $serial", false) { return }
+            let went = advance_room(all, i, serial)
+            Turn.leave("load $serial")
+            if !all.room[i].with({ room => room.serial == serial }) { return }
+            if !went { Signal.after("wake $serial", seen, NEVER, false) }
+        }
+    }
+    fn redate(id: str) -> i64 {
+        let now = now_epoch()
+        let (i, serial) = try { find_view(all, id)? } catch { Refusal { .. } => return HALL_TICK }
+        let (until, due) = all.room[i].with { mut room =>
+            let .Some(view) = room.at(id) else { return (now + HALL_TICK, false) }
+            let due = now >= room.view[view].until
+            if due { room.arrange(view, false) }
+            (room.view[view].until, due)
+        }
+        if due { Signal.bump("room $serial") }
+        let rest = until - now
+        if rest < 1i64 { 1i64 } else if rest < HALL_TICK { rest } else { HALL_TICK }
+    }
+    fn window(id: str, revision: u64, offset: u64, limit: u64) -> Vec<RowEntry> fails { Refusal } {
+        let (i, serial) = find_view(all, id)?
+        all.room[i].with { room =>
+            let view = exact_at(room, serial, id, revision)?
+            let count = room.row_count(view)
+            let end = if offset + limit < count { offset + limit } else { count }
+            let out: Vec<RowEntry> = []
+            for one in offset..end { out.push(room.load.entry[room.row_at(view, one)].clone()) }
+            out
+        }
+    }
+    fn arrange(id: str, arrangement: Arrangement) -> Listing fails { Refusal } {
+        let now = now_epoch()
+        let (i, serial) = find_view(all, id)?
+        let out = all.room[i].with { mut room =>
+            let view = view_at(room, serial, id)?
+            if room.view[view].arrangement == arrangement { if now >= room.view[view].until { room.arrange(view, false) } } else {
+                room.view[view].arrangement = arrangement.clone()
+                room.arrange(view, true)
+            }
+            room.snapshot(view)
+        }
+        Signal.bump("room $serial")
+        out
+    }
+    fn locate(id: str, revision: u64, seek: Seek) -> Option<u64> fails { Refusal } {
+        let (i, serial) = find_view(all, id)?
+        all.room[i].with { room => located(room, exact_at(room, serial, id, revision)?, seek) }
+    }
+    fn check(id: str, revision: u64, key: Vec<str>) -> Checked fails { Refusal } {
+        let (i, serial) = find_view(all, id)?
+        all.room[i].with { mut room => checked_rows(mut room, exact_at(room, serial, id, revision)?, key) }
+    }
+    fn more(id: str) -> Listing fails { Refusal } {
+        let (i, serial) = find_view(all, id)?
+        let out = all.room[i].with { mut room =>
+            let view = view_at(room, serial, id)?
+            if room.phase() == PHASE_PAUSED { room.limit = LISTING_MOST }
+            room.snapshot(view)
+        }
+        wake_room(serial)
+        out
+    }
+    fn refresh(id: str) -> Listing fails { Refusal } {
+        let (i, serial) = find_view(all, id)?
+        if !Turn.take("load $serial", false) { fail refuse_quit() }
+        defer Turn.leave("load $serial")
+        restart_room(all, i, serial)?
+        snapshot_of(all, id)?
+    }
+    fn close(id: str) { drop_view(all, id) }
+    fn copied(id: str, revision: u64) -> bool fails { Refusal } {
+        let (i, serial) = find_view(all, id)?
+        let (copy, why) = all.room[i].with { room =>
+            let _ = exact_at(room, serial, id, revision)?
+            (room.load.seen > 0i64, room.failure.clone())
+        }
+        if copy { if why is .Some(error) { fail error.clone() } }
+        copy
+    }
+    fn freeze(id: str, revision: u64, range: Option<(u64, u64)>, manifest_id: str) -> Frozen fails { Refusal } {
+        let (i, serial) = find_view(all, id)?
+        let (out, key) = all.room[i].with { room => frozen_rows(room, exact_at(room, serial, id, revision)?, range, manifest_id) }
+        let now = now_epoch()
+        all.hall.with { mut held =>
+            for old in held.manifest.keys_cloned() { if (held.manifest.get_cloned(old) ?? HeldManifest { key: [], used: now }).used + JOB_PLAN_MILLIS < now { let _ = held.manifest.remove(old) } }
+            let _ = held.manifest.insert(manifest_id.clone(), HeldManifest { key: key.clone(), used: now })
+        }
+        out
+    }
+    fn release(manifest_id: str) { all.hall.with { mut held => let _ = held.manifest.remove(manifest_id) } }
+    fn expand(selection: Selection) -> Vec<str> fails { Refusal } {
+        let .Manifest { id, except } = selection else { let .Pick { key } = selection else { return [] }; return key.clone() }
+        let now = now_epoch()
+        let found: Option<Vec<str>> = all.hall.with { mut held =>
+            let one = held.manifest.get_cloned(id) ?? HeldManifest { key: [], used: 0i64 }
+            if now - one.used > JOB_PLAN_MILLIS { Option.None } else {
+                let key = one.key.clone()
+                let _ = held.manifest.insert(id.clone(), HeldManifest { key: one.key, used: now })
+                Option.Some(key)
+            }
+        }
+        let .Some(key) = found else { fail refuse_named("ManifestExpired", id) }
+        let out: Vec<str> = []
+        let left: std.BTreeMap<str, bool> = std.BTreeMap.new()
+        for one in except { let _ = left.insert(one.clone(), true) }
+        for one in key { if !left.contains(one) { out.push(one.clone()) } }
+        out
+    }
+    fn begin(owner: CacheOwner, bucket: str, key: str) {
+        all.hall.with { mut held => if !held.known.contains(owner.remote_id) { let _ = held.known.insert(owner.remote_id.clone(), owner.clone()) } }
+        note_change(all, owner.remote_id, bucket, parent_prefix(key), Noting.Begin)
+    }
+    fn end(owner: CacheOwner, bucket: str, key: str) { note_change(all, owner.remote_id, bucket, parent_prefix(key), Noting.End) }
+    fn invalidate(at: Location) {
+        // A listing may be open under another spelling of the folder. Reading one again for nothing does no harm.
+        let prefix = normal_key(at.prefix)
+        let hit: Vec<(u64, u64)> = all.hall.with { held =>
+            let out: Vec<(u64, u64)> = []
+            for i in 0..held.room.len() {
+                let one = held.room[i]
+                if one.serial == 0 || one.remote_id != at.remote_id || one.bucket != at.bucket { continue }
+                let own = normal_key(one.prefix)
+                if prefix.starts_with(own) || (one.search && own.starts_with(prefix)) { out.push((i, one.serial)) }
+            }
+            out
+        }
+        for one in hit {
+            all.room[one.0].with { mut room =>
+                if room.serial == one.1 {
+                    room.change += 1
+                    room.stale = true
+                    room.dirty = true
+                }
+            }
+            Signal.bump("wake ${one.1}")
+        }
+        // A reload in the middle of our change may have kept what it saw.
+        note_change(all, at.remote_id, at.bucket, at.prefix, Noting.Done)
+    }
+}
+
+/// State now and after each change, for as long as `tell` says that somebody listens. Pages are loaded meanwhile.
+pub fn watch_listing(id: str, tell: Listing -> bool) needs { Listings, Signal, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let serial = Listings.enter(id)?
+    defer Listings.leave(id, serial)
+    scope {
+        let loader = fork { Listings.load(id) }
+        defer std.tasks.Task.cancel(move loader)
+        while !std.tasks.scope_cancelled() {
+            let seen = Signal.now("room $serial")
+            let rest = Listings.redate(id)
+            let now = Listings.snapshot(id)?
+            if !tell(now) { return }
+            while Signal.now("room $serial") == seen && !std.tasks.scope_cancelled() {
+                Signal.after("room $serial", seen, rest.to_u64() * 1000000, false)
+                rest = Listings.redate(id)
+            }
+        }
+    }
+}
+/// Waits until the rows are no copy any more, and freezes them.
+pub fn freeze_listing(id: str, revision: u64, range: Option<(u64, u64)>) -> Frozen needs { Listings, Signal, Crypto, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let manifest_id = uuid()?
+    if Listings.copied(id, revision)? {
+        // This counts as a watcher, or nobody might read them again.
+        let serial = Listings.enter(id)?
+        defer Listings.leave(id, serial)
+        scope {
+            let loader = fork { Listings.load(id) }
+            defer std.tasks.Task.cancel(move loader)
+            while true {
+                let seen = Signal.now("room $serial")
+                if !Listings.copied(id, revision)? { break }
+                if std.tasks.scope_cancelled() { fail refuse_quit() }
+                Signal.after("room $serial", seen, NEVER, false)
+            }
+        }
+    }
+    Listings.freeze(id, revision, range, manifest_id)?
+}
