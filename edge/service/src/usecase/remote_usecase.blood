@@ -1,0 +1,205 @@
+/// What the user does with remotes: `server/usecase/remote.usecase.ts`.
+namespace service
+
+const REMOTE_READY: str = "ready"
+const REMOTE_BROKEN: str = "broken"
+const PLAIN_HTTP: str = "plain-http"
+/// Makes each check and the write it allows one step.
+const REMOTE_TURN: str = "remote"
+
+/// Plain HTTP to a host other than this computer exposes object bytes to the network.
+fn is_exposed(endpoint: str) -> bool {
+    let .Some(address) = read_address(endpoint) else { return false }
+    !address.secure && !is_loopback(address.name)
+}
+pub fn remote_json(it: RemoteRecord) -> str {
+    let out = Obj {}
+    match it {
+        .Ready { setting, has_secret } => {
+            out.text("state", REMOTE_READY)
+            out.text("id", setting.id)
+            out.raw("setting", setting_json(setting))
+            out.flag("hasSecret", has_secret)
+            out.raw("warning", if is_exposed(setting.endpoint) { text_list_json([PLAIN_HTTP.clone()]) } else { "[]" })
+        },
+        .Broken { remote_id, detail } => {
+            out.text("state", REMOTE_BROKEN)
+            out.text("id", remote_id)
+            out.text("detail", detail)
+        },
+    }
+    out.done()
+}
+
+pub struct Catalog { pub bucket: Vec<Bucket>, pub pinned: bool }
+pub fn catalog_json(it: Catalog) -> str needs { std.sys.Clock } {
+    let all: Vec<str> = []
+    for one in it.bucket {
+        let own = Obj {}
+        own.text("name", one.name)
+        own.raw("created", if one.created is .Some(epoch) { moment_json(epoch) } else { "null" })
+        all.push(own.done())
+    }
+    let out = Obj {}
+    out.raw("bucket", array_json(all))
+    out.flag("pinned", it.pinned)
+    out.done()
+}
+
+/// Two parts of a credential travel in headers, and white space from a paste makes any part wrong.
+fn is_sendable(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 0x21 || text.byte(i) > 0x7e { return false } }
+    !text.is_empty()
+}
+fn is_usable(it: Credential) -> bool {
+    is_sendable(it.access_key) && is_sendable(it.secret_key) && (if it.session_token is .Some(token) { is_sendable(token) } else { true })
+}
+fn checked_draft(draft: RemoteDraft) -> RemoteSetting fails { Refusal } {
+    let setting = draft.setting.clone()
+    setting.name = trim_wide(setting.name)
+    if setting.name.is_empty() { fail refuse_remote("name", "Enter a name.") }
+    if setting.endpoint.contains("{") || setting.endpoint.contains("}") { fail refuse_remote("endpoint", "Replace the part in braces with your own value.") }
+    if read_address(setting.endpoint) is .Some(address) { if is_blocked(address) { fail refuse_remote("endpoint-blocked", "Link-local and cloud metadata addresses are not allowed.") } }
+    if draft.credential is .Some(credential) { if !is_usable(credential) { fail refuse_remote("credential", "A credential has only printable ASCII characters and no spaces.") } }
+    setting
+}
+
+fn secret_required() -> Refusal { refuse_remote("secret-required", "Enter the credential for this address.") }
+/// The stored credential, for a draft that brings none and keeps the address.
+fn reuse_remote(setting: RemoteSetting) -> Connection needs { Store, Vault } fails { Refusal } {
+    let .Some(old) = find_remote(setting.id) else { fail secret_required() }
+    match old {
+        .Broken { detail, .. } => fail refuse_remote("broken", detail),
+        .Ready { has_secret, .. } => { if !has_secret { fail secret_required() } },
+    }
+    let found = try { connect_remote(setting.id)? } catch { error => fail if error.is("RemoteNotFound") { secret_required() } else { error } }
+    // Compared with the connection itself, because the remote may have been edited since the look above.
+    if found.server() != setting.server() { fail secret_required() }
+    found
+}
+
+/// Whether the user will see files with this. One named bucket is tried by listing it, and without a name the list of
+/// buckets has to come. A key for certain buckets only is common, so its refusal asks for their names.
+fn reach_remote(on: Connection, pinned: [str]) needs { S3 } fails { Refusal } {
+    if pinned.is_empty() {
+        try { let _ = list_provider_bucket(on)? } catch {
+            error => fail if error.says("access-denied") { refuse_remote("bucket", "This key may not list your buckets. Enter their names.") } else { error }
+        }
+        return
+    }
+    let name = pinned[0].clone()
+    try { browse_bucket(on, name)? } catch {
+        error => {
+            if error.says("no-such-bucket") { fail refuse_remote("bucket", "There is no bucket named “$name”.") }
+            if error.says("access-denied") { fail refuse_remote("bucket", "This key may not list the files in “$name”. Check the name and what the key may do.") }
+            fail error
+        }
+    }
+}
+
+/// What is kept for a remote is kept for this. A remote that cannot be read has none in use.
+fn scope_of(id: str) -> str needs { Store, Vault } { try { connect_remote(id)?.scope.clone() } catch { Refusal { .. } => "" } }
+fn refuse_in_use(id: str) needs { Registry } fails { Refusal } {
+    if Registry.uses(id)? { fail refuse_remote("in-use", "An unfinished job uses this remote. Finish or dismiss it first.") }
+}
+
+/// `tried` is the scope of the stored credential that the provider accepted. Nothing is saved when it is another one by now.
+fn store_remote(draft: RemoteDraft, tried: Option<str>) -> Option<RemoteRecord> needs { Store, Vault, Crypto, Copies, Registry, Turn } fails { Refusal } {
+    let setting = checked_draft(draft)?
+    if !Turn.take(REMOTE_TURN, false) { fail refuse_quit() }
+    defer Turn.leave(REMOTE_TURN)
+    if draft.credential.is_none() {
+        let reused = reuse_remote(setting)?
+        if tried is .Some(scope) { if reused.scope != scope { return .None } }
+    }
+    // A resumed move would otherwise delete from a server that never received the copies.
+    if find_remote(setting.id) is .Some(.Ready { setting: old, .. }) { if old.server() != setting.server() { refuse_in_use(setting.id)? } }
+    let scope = scope_of(setting.id)
+    let saved = save_remote(setting, draft.credential)?
+    // Another credential may not see what the old one saw.
+    if draft.credential.is_some() { Copies.clear(setting.id, scope) }
+    .Some(saved)
+}
+pub fn keep_remote(draft: RemoteDraft) -> RemoteRecord needs { Store, Vault, Crypto, Copies, Registry, Turn } fails { Refusal } {
+    let .Some(saved) = store_remote(draft, .None)? else { fail refuse_quit() }
+    saved
+}
+/// Checks with the provider that this draft can be used, and only then saves it.
+pub fn try_remote(draft: RemoteDraft) -> RemoteRecord needs { S3, Store, Vault, Crypto, Copies, Registry, Turn } fails { Refusal } {
+    let again = false
+    while true {
+        let setting = checked_draft(draft)?
+        let on = if draft.credential is .Some(credential) { connection_of(setting, credential, "") } else { reuse_remote(setting)? }
+        // A new name needs no provider, so it can be given without a network.
+        let known = false
+        if !again && draft.credential.is_none() { if find_remote(setting.id) is .Some(.Ready { setting: old, .. }) { known = old.bucket == setting.bucket } }
+        // Outside the turn, because a slow provider must not hold up another remote.
+        if !known { reach_remote(on, setting.bucket)? }
+        let tried: Option<str> = if known || draft.credential.is_some() { .None } else { .Some(on.scope.clone()) }
+        if store_remote(draft, tried)? is .Some(saved) { return saved.clone() }
+        // Another window replaced the key meanwhile, so the new one is tried.
+        again = true
+    }
+    fail refuse_quit()
+}
+pub fn drop_remote(id: str) needs { Store, Vault, Copies, Registry, Turn } fails { Refusal } {
+    if !Turn.take(REMOTE_TURN, false) { fail refuse_quit() }
+    defer Turn.leave(REMOTE_TURN)
+    refuse_in_use(id)?
+    let scope = scope_of(id)
+    remove_remote(id)?
+    Copies.clear(id, scope)
+}
+
+fn pinned_of(it: Option<RemoteRecord>) -> Vec<str> { if it is .Some(.Ready { setting, .. }) { setting.bucket.clone() } else { [] } }
+fn is_steady(on: Connection, record: Option<RemoteRecord>) -> bool needs { Store, Vault } fails { Refusal } {
+    let now = connect_remote(on.remote_id)?
+    // Pinned buckets may be saved without another scope.
+    now.endpoint == on.endpoint && now.scope == on.scope && record == find_remote(on.remote_id)
+}
+/// What was listed last time. Answers for the setting that the remote has when it answers.
+pub fn recall_bucket(id: str) -> Option<Catalog> needs { Store, Vault, Copies } fails { Refusal } {
+    while true {
+        let on = connect_remote(id)?
+        let record = find_remote(id)
+        // Pinned ones are known without the provider, and an older copy is not what the user asked to see.
+        let copy: Option<Vec<Bucket>> = if pinned_of(record).is_empty() { Copies.bucket(owner_of(on)) } else { Option.None }
+        if !is_steady(on, record)? { continue }
+        if copy is .Some(bucket) { return .Some(Catalog { bucket: bucket.clone(), pinned: false }) }
+        return .None
+    }
+    .None
+}
+pub fn list_catalog(id: str) -> Catalog needs { S3, Store, Vault, Copies } fails { Refusal } {
+    while true {
+        let on = connect_remote(id)?
+        let record = find_remote(id)
+        let pinned = pinned_of(record)
+        let found: Result<Catalog, Refusal> = if pinned.is_empty() { try provider_catalog(on) } else {
+            let bucket: Vec<Bucket> = []
+            for name in pinned { bucket.push(Bucket { name: name.clone(), created: .None }) }
+            Result.Ok(Catalog { bucket, pinned: true })
+        }
+        // Another window may have saved it meanwhile.
+        if is_steady(on, record)? { return found? }
+    }
+    fail refuse_quit()
+}
+fn provider_catalog(on: Connection) -> Catalog needs { S3, Copies } fails { Refusal } {
+    let bucket = list_provider_bucket(on)?
+    // Garage answers in another order each time. Bucket names are ASCII, so this is their natural order.
+    bucket.sort_by { left, right => left.name.cmp(right.name) }
+    Copies.keep_bucket(owner_of(on), bucket)
+    Catalog { bucket, pinned: false }
+}
+
+/// Wipes what is kept for remotes that are gone, since a crash may have come between the end of one and that of its copies.
+pub fn sweep_copies() needs { Store, Vault, Text, Copies } {
+    let all = try { list_remote()? } catch { Refusal { .. } => return }
+    let id: Vec<str> = []
+    for one in all { id.push(one.id()) }
+    Copies.retain(id)
+}
+
+/// The bytes that the cache holds. None when there is none.
+pub fn clear_cache() -> Option<i64> needs { Copies } { if Copies.renew() { Copies.size() } else { .None } }

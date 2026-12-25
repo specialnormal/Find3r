@@ -35,3 +35,20 @@ pub fn join_text(part: [str], between: str) -> str {
     }
     out
 }
+
+fn is_blank_code(code: u32) -> bool {
+    (code >= 9 && code <= 13) || code == 0x20 || code == 0xa0 || code == 0x1680 || (code >= 0x2000 && code <= 0x200a) || code == 0x2028 || code == 0x2029 || code == 0x202f || code == 0x205f
+        || code == 0x3000 || code == 0xfeff
+}
+/// Without the white space at both ends, as the contract sees it.
+pub fn trim_wide(text: str) -> str {
+    let all: Vec<u32> = []
+    for one in text.chars() { let code: u32 = one; all.push(code) }
+    let from = 0u64
+    let end = all.len()
+    while from < end && is_blank_code(all[from]) { from += 1 }
+    while end > from && is_blank_code(all[end - 1]) { end -= 1 }
+    let out = ""
+    for i in from..end { out.push_scalar(all[i]) }
+    out
+}
