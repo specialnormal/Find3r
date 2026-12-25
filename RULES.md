@@ -733,7 +733,7 @@ The main line is the measure. [`edge.bun.ts`](cmd/edge.bun.ts) `check` takes wha
 
 `blood test` runs the suites of the layers and the questions of [`corpus.ts`](cmd/corpus.ts), which the code of the main line
 answered. `corpus.test.ts` fails when that code would answer otherwise today: write them again and make Blood follow.
-`LARGE_HELPER=<service> bash deploy/large.sh` tries files of many gigabytes against real servers.
+`LARGE_SERVICE=<service> bash deploy/large.sh` tries files of many gigabytes against real servers.
 
 `edge.yml` builds all three systems and publishes one prerelease, or none. The Linux package is built on the oldest Ubuntu
 there is, because it runs only where the C library is as new as where it was built.

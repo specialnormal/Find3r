@@ -306,6 +306,7 @@ pub fn serve_calls() needs { Finder, Http } {
                     },
                     .Ack { id } => Calls.ack(id),
                     .Interrupt { id } => { for _ in 0..Calls.stop(id) { Wire.send(interrupt_frame(id)) } },
+                    .Ping => Wire.send(PONG_FRAME),
                     .Rest => {},
                 }
             }

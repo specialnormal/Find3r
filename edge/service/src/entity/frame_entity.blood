@@ -4,6 +4,7 @@ namespace service
 
 @derive(Eq, Show)
 pub struct Call {
+    /// As JSON, because an answer names it as it came: the window counts in texts and the client of Effect in numbers.
     pub id: str,
     pub tag: str,
     /// As JSON.
@@ -15,8 +16,19 @@ pub enum Frame {
     /// The client has taken a chunk and wants the next one.
     Ack { id: str },
     Interrupt { id: str },
+    /// Asks whether anybody is there.
+    Ping,
     /// Whatever this version does not know.
     Rest,
+}
+
+fn want_id(at: std.json.Cursor, name: str) -> str fails { Broken, std.json.Bad, std.Malformed } {
+    let .Some(found) = may(at, name) else { fail broken("$name is missing") }
+    let raw = std.text.from_utf8_slice(found.raw()?)?.trim()
+    if raw.is_empty() { fail broken("$name is empty") }
+    if raw.byte(0) == '"' { return q(want_text(at, name)?) }
+    for one in raw.chars() { if one < '0' || one > '9' { fail broken("$name is no id") } }
+    raw
 }
 
 pub fn read_frame(line: [u8]) -> Frame {
@@ -25,10 +37,11 @@ pub fn read_frame(line: [u8]) -> Frame {
         match want_text(at, "_tag")? {
             "Request" => {
                 let payload = if may(at, "payload") is .Some(found) { std.text.from_utf8_slice(found.raw()?)? } else { "null" }
-                Frame.Request { call: Call { id: want_text(at, "id")?, tag: want_text(at, "tag")?, payload } }
+                Frame.Request { call: Call { id: want_id(at, "id")?, tag: want_text(at, "tag")?, payload } }
             },
-            "Ack" => Frame.Ack { id: want_text(at, "requestId")? },
-            "Interrupt" => Frame.Interrupt { id: want_text(at, "requestId")? },
+            "Ack" => Frame.Ack { id: want_id(at, "requestId")? },
+            "Interrupt" => Frame.Interrupt { id: want_id(at, "requestId")? },
+            "Ping" => Frame.Ping,
             _ => Frame.Rest,
         }
     } catch {
@@ -40,11 +53,11 @@ pub fn read_frame(line: [u8]) -> Frame {
 
 /// Every value is JSON already.
 pub fn success_frame(id: str, value: str) -> str {
-    "{\"_tag\":\"Exit\",\"requestId\":${q(id)},\"exit\":{\"_tag\":\"Success\",\"value\":$value}}\n"
+    "{\"_tag\":\"Exit\",\"requestId\":$id,\"exit\":{\"_tag\":\"Success\",\"value\":$value}}\n"
 }
-pub fn chunk_frame(id: str, value: [str]) -> str { "{\"_tag\":\"Chunk\",\"requestId\":${q(id)},\"values\":${array_json(value)}}\n" }
+pub fn chunk_frame(id: str, value: [str]) -> str { "{\"_tag\":\"Chunk\",\"requestId\":$id,\"values\":${array_json(value)}}\n" }
 fn cause_frame(id: str, cause: str) -> str {
-    "{\"_tag\":\"Exit\",\"requestId\":${q(id)},\"exit\":{\"_tag\":\"Failure\",\"cause\":[$cause]}}\n"
+    "{\"_tag\":\"Exit\",\"requestId\":$id,\"exit\":{\"_tag\":\"Failure\",\"cause\":[$cause]}}\n"
 }
 /// A failure that the contract names.
 pub fn failure_frame(id: str, error: Refusal) -> str { cause_frame(id, "{\"_tag\":\"Fail\",\"error\":${refusal_json(error)}}") }
@@ -52,6 +65,8 @@ pub fn failure_frame(id: str, error: Refusal) -> str { cause_frame(id, "{\"_tag\
 pub fn defect_frame(id: str, why: str) -> str { cause_frame(id, "{\"_tag\":\"Die\",\"defect\":${q(why)}}") }
 /// The client took the request back.
 pub fn interrupt_frame(id: str) -> str { cause_frame(id, "{\"_tag\":\"Interrupt\",\"fiberId\":0}") }
+
+pub const PONG_FRAME: str = "{\"_tag\":\"Pong\"}\n"
 
 /// Bytes that come in pieces, taken line by line.
 pub struct LineHold {

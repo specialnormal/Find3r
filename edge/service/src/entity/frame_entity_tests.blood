@@ -1,11 +1,16 @@
 namespace service
 
 test "a frame says who asks for what" {
-    assert read_frame("{\"_tag\":\"Request\",\"id\":\"9\",\"tag\":\"AppStatus\",\"payload\":null,\"headers\":[]}") == Frame.Request { call: Call { id: "9", tag: "AppStatus" } }
-    assert read_frame("{\"_tag\":\"Request\",\"id\":\"9\",\"tag\":\"A\",\"payload\":{\"a\":[1, 2]}}") == Frame.Request { call: Call { id: "9", tag: "A", payload: "{\"a\":[1, 2]}" } }
-    assert read_frame("{\"_tag\":\"Ack\",\"requestId\":\"1\"}") == Frame.Ack { id: "1" }
-    assert read_frame("{\"_tag\":\"Interrupt\",\"requestId\":\"1\"}") == Frame.Interrupt { id: "1" }
-    for one in ["", "no frame", "[]", "{}", "{\"_tag\":\"Pong\"}", "{\"_tag\":\"Request\",\"id\":1,\"tag\":\"A\"}", "{\"_tag\":\"Ack\"}"] { assert read_frame(one) == Frame.Rest }
+    assert read_frame("{\"_tag\":\"Request\",\"id\":\"9\",\"tag\":\"AppStatus\",\"payload\":null,\"headers\":[]}") == Frame.Request { call: Call { id: "\"9\"", tag: "AppStatus" } }
+    assert read_frame("{\"_tag\":\"Request\",\"id\":\"9\",\"tag\":\"A\",\"payload\":{\"a\":[1, 2]}}") == Frame.Request { call: Call { id: "\"9\"", tag: "A", payload: "{\"a\":[1, 2]}" } }
+    assert read_frame("{\"_tag\":\"Ack\",\"requestId\":\"1\"}") == Frame.Ack { id: "\"1\"" }
+    assert read_frame("{\"_tag\":\"Interrupt\",\"requestId\":\"1\"}") == Frame.Interrupt { id: "\"1\"" }
+    // The client of Effect counts in numbers, and wants them back as numbers.
+    assert read_frame("{\"_tag\":\"Request\",\"id\":0,\"tag\":\"A\"}") == Frame.Request { call: Call { id: "0", tag: "A" } }
+    assert read_frame("{\"_tag\":\"Ack\",\"requestId\": 12 }") == Frame.Ack { id: "12" }
+    assert success_frame("0", "null") == "{\"_tag\":\"Exit\",\"requestId\":0,\"exit\":{\"_tag\":\"Success\",\"value\":null}}\n"
+    assert read_frame("{\"_tag\":\"Ping\"}") == Frame.Ping
+    for one in ["", "no frame", "[]", "{}", "{\"_tag\":\"Pong\"}", "{\"_tag\":\"Request\",\"id\":-1,\"tag\":\"A\"}", "{\"_tag\":\"Ack\"}"] { assert read_frame(one) == Frame.Rest }
 }
 
 test "lines are taken whole and the rest is kept" {
