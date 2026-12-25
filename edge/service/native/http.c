@@ -276,7 +276,7 @@ static void release(struct slot *own) {
 }
 
 /* Once, before the driver. `trust` names a file of more certificates, or is empty. */
-int32_t f3_http_start(const char *trust) {
+int32_t f3_http_start(const uint8_t *trust, size_t trust_size) {
 #ifdef __linux__
     void *library = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
     if (!library) library = dlopen("libcurl-gnutls.so.4", RTLD_NOW | RTLD_LOCAL);
@@ -312,8 +312,8 @@ int32_t f3_http_start(const char *trust) {
     if (!multi) return -1;
     curl_multi_setopt(multi, CURLMOPT_PIPELINING, (long)CURLPIPE_NOTHING);
 #endif
-    if (trust && *trust) {
-        extra = text_of((const uint8_t *)trust, strlen(trust));
+    if (trust_size > 0) {
+        extra = text_of(trust, trust_size);
         if (!extra) return -1;
     }
     return 0;
@@ -454,12 +454,16 @@ static struct slot *slot_of(int32_t id) {
     return id >= 0 && id < F3_HTTP_SLOT && slot[id].life != FREE ? &slot[id] : NULL;
 }
 
-int32_t f3_http_state(int32_t id, struct f3_http_state *out) {
+/* Fills `out` with the phase, the status, libcurl's code, and the bytes of the body that wait to be read. */
+int32_t f3_http_state(int32_t id, int32_t *out, size_t room) {
+    if (room < 4) return -1;
     TAKE();
     struct slot *own = slot_of(id);
     if (own) {
-        *out = own->state;
-        out->held = (int32_t)(own->answer.size - own->answer.from);
+        out[0] = own->state.phase;
+        out[1] = own->state.status;
+        out[2] = own->state.code;
+        out[3] = (int32_t)(own->answer.size - own->answer.from);
     }
     GIVE();
     return own ? 0 : -1;

@@ -1,0 +1,224 @@
+/// HTTP over `native/http.c`. One task drives every request, and whoever waits for an answer costs no thread. Nothing
+/// is decided here: no retry, no redirect, no reading of what arrives.
+namespace service
+
+pub shareable extern service HttpNative {
+    fn start(trust: [u8]) -> i32 = "f3_http_start";
+    fn send(method: [u8], url: [u8], header: [u8], body: [u8], kind: i32) -> i32 = "f3_http_send";
+    fn poll(millis: i32, mut ready: [i32]) -> i32 = "f3_http_poll";
+    fn wake() = "f3_http_wake";
+    fn state(id: i32, mut out: [i32]) -> i32 = "f3_http_state";
+    fn header(id: i32, mut out: [u8]) -> i32 = "f3_http_header";
+    fn read(id: i32, mut out: [u8]) -> i32 = "f3_http_read";
+    fn close(id: i32) = "f3_http_close";
+}
+
+/// Requests at once, as `F3_HTTP_SLOT` has it.
+const HTTP_SLOT: u64 = 256
+/// How long a wait lasts before it looks whether its call was given up. Whoever gives one up also rings every bell.
+const HTTP_GLANCE: u64 = 250000000
+
+@derive(Copy, Eq, Show)
+pub enum HttpError {
+    /// It never reached the server.
+    Shut { code: i32 },
+    /// It ended before the whole answer was here, and the server may have carried it out.
+    Lost { code: i32 },
+    /// The time was over. The server may have carried it out.
+    Late,
+    /// The call it belongs to was given up. The server may have carried it out.
+    Quit,
+    /// More arrived than was allowed.
+    Large,
+    /// Every place is taken.
+    Full,
+}
+
+pub struct HttpHead {
+    pub status: u64,
+    /// Names in lower case, in the order of the answer.
+    pub header: Vec<(str, str)>,
+}
+pub fn HttpHead.get(it: HttpHead, name: str) -> Option<str> {
+    for one in it.header { if one.0 == name { return .Some(one.1.clone()) } }
+    .None
+}
+
+pub struct HttpRequest {
+    pub method: str,
+    pub url: str,
+    /// One line for each, "name: value", with a line feed between. A name is in lower case.
+    pub header: str = "",
+    /// It may change something, so it is sent once at most, whatever happens to its connection.
+    pub changes: bool = false,
+    /// It has a body, which may be empty. Its length is then said.
+    pub has_body: bool = false,
+}
+
+pub shareable service Http {
+    /// Drives every request until `stop`. One task does nothing else.
+    fn drive();
+    /// After it no request may be open.
+    fn stop();
+    /// Begins a request. `body` must stay where it is until `close`.
+    fn open(request: HttpRequest, body: [u8]) -> i32 fails { HttpError };
+    /// The status and the headers. `until` is a time of the clock. With `patient` it goes on when its call is given up.
+    fn head(id: i32, until: u64, patient: bool) -> HttpHead fails { HttpError };
+    /// What has arrived of the body, up to `most` bytes, once there is some. Empty at the end. Fails with `Late` when
+    /// nothing comes for `idle` milliseconds.
+    fn read(id: i32, most: u64, idle: u64, patient: bool) -> Vec<u8> fails { HttpError };
+    /// Ends the request wherever it is.
+    fn close(id: i32);
+    /// Makes every wait look again whether it was given up.
+    fn ring();
+}
+
+@derive(Copy)
+struct HttpState { phase: i32, status: i32, code: i32, held: i32 }
+
+fn http_state(id: i32) -> HttpState needs { HttpNative } {
+    let out = std.Vec.filled(4, 0i32)
+    if HttpNative.state(id, mut out.slice_mut(0, 4)) != 0i32 { return HttpState { phase: 4i32, status: 0i32, code: -1i32, held: 0i32 } }
+    HttpState { phase: out[0], status: out[1], code: out[2], held: out[3] }
+}
+
+/// The last status line and what follows it. A header that is no UTF-8 is read as Latin-1, as browsers do.
+pub fn parse_head(text: [u8], status: u64) -> HttpHead {
+    let header: Vec<(str, str)> = []
+    let from = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text[i] == '\n' {
+            let end = if i > from && text[i - 1] == '\r' { i - 1 } else { i }
+            let line = text[from..end]
+            let colon = 0u64
+            while colon < line.len() && line[colon] != ':' { colon += 1 }
+            if colon > 0 && colon < line.len() && from > 0 {
+                let name = std.text.ascii_lower_str(header_text(line[0..colon]))
+                header.push((name.trim(), header_text(line[colon + 1..]).trim()))
+            }
+            from = i + 1
+        }
+        i += 1
+    }
+    HttpHead { status, header }
+}
+fn header_text(byte: [u8]) -> str {
+    try { std.text.from_utf8_slice(byte)? } catch {
+        std.Malformed { .. } => {
+            let out = ""
+            for one in byte { out.push_scalar(one.to_u32()) }
+            out
+        }
+    }
+}
+
+fn http_header(id: i32, status: i32) -> HttpHead needs { HttpNative } {
+    let none = std.Vec.filled(1, 0u8)
+    let size = HttpNative.header(id, mut none.slice_mut(0, 0))
+    let room = if size > 0i32 { size.to_u64() } else { 0 }
+    let out = std.Vec.filled(room, 0u8)
+    let _ = HttpNative.header(id, mut out.slice_mut(0, room))
+    parse_head(out.view_of(), status.to_u64())
+}
+
+fn make_bells() -> Vec<std.sync.Semaphore> {
+    let all: Vec<std.sync.Semaphore> = []
+    for _ in 0..HTTP_SLOT { all.push(std.sync.Semaphore.new(0)) }
+    all
+}
+
+/// Waits until something happens to this request, its time is over, or its call was given up.
+fn wait_bell(bell: std.sync.Semaphore, until: u64, patient: bool) needs { std.sys.Clock } fails { HttpError } {
+    if !patient && std.tasks.scope_cancelled() { fail HttpError.Quit }
+    let now = std.sys.Clock.now()
+    if now >= until { fail HttpError.Late }
+    let left = until - now
+    let _ = bell.acquire_timeout(1, std.time.nanos(if left < HTTP_GLANCE { left } else { HTTP_GLANCE }))
+}
+
+/// `HttpNative.start` must have run.
+pub layer Http.Live: Http needs { HttpNative, std.sys.Clock } {
+    let bell: Vec<std.sync.Semaphore> = make_bells()
+    let free: std.sync.Semaphore = std.sync.Semaphore.new(HTTP_SLOT)
+    let stopped: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn drive() {
+        let ready = std.Vec.filled(HTTP_SLOT, 0i32)
+        while !stopped.load(std.sync.Ordering.Acquire) {
+            let count = HttpNative.poll(1000i32, mut ready.slice_mut(0, HTTP_SLOT))
+            for i in 0..count.to_u64() { bell[ready[i].to_u64()].release(1) }
+        }
+    }
+    fn stop() {
+        stopped.store(true, std.sync.Ordering.Release)
+        HttpNative.wake()
+    }
+    fn open(request: HttpRequest, body: [u8]) -> i32 fails { HttpError } {
+        // More at once than there are places would be a mistake of ours, so this wait has an end.
+        if !free.acquire_timeout(1, std.time.seconds(60)) { fail HttpError.Full }
+        let kind = (if request.changes { 1i32 } else { 0i32 }) + (if request.has_body { 2i32 } else { 0i32 })
+        let id = HttpNative.send(request.method, request.url, request.header, body, kind)
+        if id < 0i32 {
+            free.release(1)
+            fail HttpError.Shut { code: 0i32 }
+        }
+        id
+    }
+    fn head(id: i32, until: u64, patient: bool) -> HttpHead fails { HttpError } {
+        while true {
+            let state = http_state(id)
+            if state.phase == 4i32 { fail HttpError.Shut { code: state.code } }
+            if state.phase == 3i32 && state.status == 0i32 { fail HttpError.Lost { code: state.code } }
+            if state.phase != 0i32 { return http_header(id, state.status) }
+            wait_bell(bell[id.to_u64()], until, patient)?
+        }
+        fail HttpError.Late
+    }
+    fn read(id: i32, most: u64, idle: u64, patient: bool) -> Vec<u8> fails { HttpError } {
+        let until = std.sys.Clock.now() + idle * 1000000
+        while true {
+            let state = http_state(id)
+            if state.held > 0i32 {
+                let room = if state.held.to_u64() < most { state.held.to_u64() } else { most }
+                let out = std.Vec.filled(room, 0u8)
+                let size = HttpNative.read(id, mut out.slice_mut(0, room))
+                out.truncate(if size > 0i32 { size.to_u64() } else { 0 })
+                return out
+            }
+            if state.phase == 2i32 { return [] }
+            if state.phase >= 3i32 { fail HttpError.Lost { code: state.code } }
+            wait_bell(bell[id.to_u64()], until, patient)?
+        }
+        []
+    }
+    fn close(id: i32) {
+        HttpNative.close(id)
+        free.release(1)
+    }
+    fn ring() {
+        for i in 0..bell.len() { bell[i].release(1) }
+    }
+}
+
+/// One whole answer, of at most `most` bytes.
+pub struct HttpAnswer { pub head: HttpHead, pub body: Vec<u8> }
+
+/// How long to wait for the head, for the next part of the body, and whether to go on when the call is given up.
+@derive(Copy)
+pub struct HttpWait { pub head: u64, pub idle: u64, pub patient: bool = false }
+
+/// Sends a request and takes its whole answer.
+pub fn ask_http(request: HttpRequest, body: [u8], most: u64, wait: HttpWait) -> HttpAnswer needs { Http, std.sys.Clock } fails { HttpError } {
+    let id = Http.open(request, body)?
+    defer Http.close(id)
+    let head = Http.head(id, std.sys.Clock.now() + wait.head * 1000000, wait.patient)?
+    let all: Vec<u8> = []
+    while true {
+        let part = Http.read(id, 65536, wait.idle, wait.patient)?
+        if part.is_empty() { break }
+        if all.len() + part.len() > most { fail HttpError.Large }
+        all.append_copy(part)
+    }
+    HttpAnswer { head, body: all }
+}

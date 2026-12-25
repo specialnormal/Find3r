@@ -20,15 +20,14 @@ struct f3_http_state {
     int32_t phase;
     int32_t status;
     int32_t code;       /* of curl, for the log */
-    int32_t held;       /* bytes of the body that wait to be read */
 };
 
-int32_t f3_http_start(const char *trust);
+int32_t f3_http_start(const uint8_t *trust, size_t trust_size);
 int32_t f3_http_send(const uint8_t *method, size_t method_size, const uint8_t *url, size_t url_size,
                      const uint8_t *header, size_t header_size, const uint8_t *body, size_t body_size, int32_t kind);
 int32_t f3_http_poll(int32_t millis, int32_t *ready, size_t ready_size);
 void f3_http_wake(void);
-int32_t f3_http_state(int32_t id, struct f3_http_state *out);
+int32_t f3_http_state(int32_t id, int32_t *out, size_t room);
 int32_t f3_http_header(int32_t id, uint8_t *out, size_t size);
 int32_t f3_http_read(int32_t id, uint8_t *out, size_t size);
 void f3_http_close(int32_t id);
