@@ -608,3 +608,49 @@ int32_t os_foreign(const char *path) {
 void os_nap(uint32_t millis) {
     Sleep(millis);
 }
+
+/* The time zones of Windows have names of their own. Its ICU, there since Windows 10 1903, knows those of `TZ`. */
+typedef struct {
+    void *(*open)(const wchar_t *, int32_t, const char *, int, int *);
+    void (*set)(void *, double, int *);
+    int32_t (*get)(const void *, int, int *);
+} Icu;
+enum { ICU_GREGORIAN = 1, ICU_ZONE = 15, ICU_SUMMER = 16 };
+static Icu icu;
+static INIT_ONCE icu_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK find_icu(PINIT_ONCE once, void *given, void **out) {
+    (void)once, (void)given, (void)out;
+    HMODULE library = LoadLibraryExW(L"icu.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!library) return TRUE;
+    icu.set = (void (*)(void *, double, int *))(void *)GetProcAddress(library, "ucal_setMillis");
+    icu.get = (int32_t (*)(const void *, int, int *))(void *)GetProcAddress(library, "ucal_get");
+    if (icu.set && icu.get)
+        icu.open = (void *(*)(const wchar_t *, int32_t, const char *, int, int *))(void *)GetProcAddress(library, "ucal_open");
+    return TRUE;
+}
+int32_t os_zone(const char *name, int64_t milli) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    /* One calendar is kept, because a program asks for one zone only. */
+    static void *calendar;
+    static char held[64];
+    int code = 0;
+    if (strlen(name) >= sizeof held) return F3_ZONE_NONE;
+    InitOnceExecuteOnce(&icu_once, find_icu, NULL, NULL);
+    if (!icu.open) return F3_ZONE_NONE;
+    AcquireSRWLockExclusive(&lock);
+    if (!calendar || strcmp(held, name) != 0) {
+        wchar_t zone[64];
+        int size = MultiByteToWideChar(CP_UTF8, 0, name, -1, zone, 64);
+        void *next = size > 0 ? icu.open(name[0] ? zone : NULL, name[0] ? size - 1 : 0, "en", ICU_GREGORIAN, &code) : NULL;
+        if (!next || code > 0) {
+            ReleaseSRWLockExclusive(&lock);
+            return F3_ZONE_NONE;
+        }
+        calendar = next;
+        strcpy(held, name);
+    }
+    icu.set(calendar, (double)milli, &code);
+    int32_t ahead = icu.get(calendar, ICU_ZONE, &code) + icu.get(calendar, ICU_SUMMER, &code);
+    ReleaseSRWLockExclusive(&lock);
+    return code > 0 ? F3_ZONE_NONE : ahead / 1000;
+}

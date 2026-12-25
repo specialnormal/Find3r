@@ -60,6 +60,7 @@ ONE(int64_t, read_private, AND(uint8_t *out, size_t room), os_read_private(path.
 ONE(int32_t, take_mark, AND(int64_t *id, size_t room), os_take_mark(path.at, id, room))
 ONE(int32_t, restore_mark, AND(const int64_t *id, size_t room), os_restore_mark(path.at, id, room))
 ONE(int32_t, foreign, , os_foreign(path.at))
+ONE(int32_t, zone, AND(int64_t milli), os_zone(path.at, milli))
 TWO(rename)
 TWO(link)
 

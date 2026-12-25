@@ -256,3 +256,7 @@ int32_t os_foreign(const char *path) {
 void os_nap(uint32_t millis) {
     usleep((useconds_t)millis * 1000);
 }
+int32_t os_zone(const char *name, int64_t milli) {
+    (void)name, (void)milli;
+    return F3_ZONE_NONE;
+}

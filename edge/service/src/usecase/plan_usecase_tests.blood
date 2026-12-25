@@ -221,7 +221,8 @@ fn act_awkward(root: str) needs { Program } fails { Refusal } {
     assert there.notice.contains(NOTICE_FITTED) && there.notice.contains(NOTICE_COLLISION)
     assert item_line(there.draft) == "a/10%3A00%3A00.log > |a/10_00_00.log, a/10_00_00.log > |a/10_00_00 (2).log, a/CON > |a/_CON, a/Fine.txt > |a/Fine.txt, a/fine.txt > |a/fine (2).txt, a/nul/ > |a/_nul, a/x. > |a/x_ (2), a/x./1%7C2 > |a/x_/1_2"
     assert !plan_download(link, pick(["a/Fine.txt"]), root, true, { size => })?.notice.contains(NOTICE_FITTED)
-    // Where the disk can hold them they stay as they are.
+    // Where the disk can hold them they stay as they are. That of Windows cannot.
+    if on_windows() { return }
     let here = plan_download(link, pick(["a/10%3A00%3A00.log", "a/CON", "a/x."]), root, false, { size => })?
     assert here.notice.is_empty() && item_line(here.draft) == "a/10%3A00%3A00.log > |10:00:00.log, a/CON > |CON, a/x. > |x."
 }

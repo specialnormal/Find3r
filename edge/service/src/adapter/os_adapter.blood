@@ -28,6 +28,7 @@ pub shareable extern service OsNative {
     fn take_mark(path: [u8], mut id: [i64]) -> i32 = "f3_os_take_mark";
     fn restore_mark(path: [u8], id: [i64]) -> i32 = "f3_os_restore_mark";
     fn foreign(path: [u8]) -> i32 = "f3_os_foreign";
+    fn zone(name: [u8], milli: i64) -> i32 = "f3_os_zone";
     fn nap(millis: u32) = "f3_os_nap";
 }
 

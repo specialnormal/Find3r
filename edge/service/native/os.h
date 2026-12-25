@@ -63,4 +63,8 @@ int32_t os_restore_mark(const char *path, const int64_t *id, size_t room);
 /* Tells Windows that a file came from elsewhere, so that it asks before it runs it. */
 int32_t os_foreign(const char *path);
 void os_nap(uint32_t millis);
+/* Seconds that a zone such as `Asia/Bangkok` is ahead of UTC at a moment, or F3_ZONE_NONE where the system does not know
+ * it. An empty name is the zone of this computer. POSIX itself obeys `TZ`, so only Windows answers. */
+#define F3_ZONE_NONE INT32_MIN
+int32_t os_zone(const char *name, int64_t milli);
 #endif
