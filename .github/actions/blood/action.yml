@@ -3,7 +3,7 @@ description: Installs the Blood compiler that workspace.blood names, and the C c
 runs:
   using: composite
   steps:
-    # Blood needs Clang 16 or newer, which Ubuntu 22.04 does not have.
+    # Blood needs Clang 16 or newer, which Ubuntu 22.04 does not have. Of curl only the headers are used.
     - if: runner.os == 'Linux'
       shell: bash
       run: |
@@ -15,6 +15,7 @@ runs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang-18 lld-18 llvm-18
         fi
+        sudo apt-get install -y -qq --no-install-recommends libcurl4-openssl-dev
         echo /usr/lib/llvm-18/bin >>"$GITHUB_PATH"
     - if: runner.os != 'Windows'
       shell: bash

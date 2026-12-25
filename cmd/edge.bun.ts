@@ -30,6 +30,8 @@ import { Environment } from "./stage.bun"
 const root = resolve(import.meta.dirname, "..")
 const Place = {
   SERVICE: join(root, "edge/service"),
+  /** See `native/cc_windows.c`, which it is built from. */
+  COMPILER: join(root, ".build/edge/find3r-cc.exe"),
   BUILT: join(root, ".build/edge", process.platform === "win32" ? "find3r-service.exe" : "find3r-service"),
   QUESTION: join(root, "app/desktop/frame/app-status.in.ndjson")
 } as const
@@ -42,6 +44,18 @@ const service = Effect.gen(function* () {
   yield* file.makeDirectory(join(root, ".build/edge"), { recursive: true })
   yield* RunInherit("bun", "--no-env-file", join(root, "cmd/native.bun.ts"))
   yield* RunInherit("bash", join(root, "deploy/native.sh"))
+  if (process.platform === "win32") {
+    yield* RunIn(
+      Place.SERVICE,
+      "clang",
+      "-O2",
+      "-Wno-deprecated-declarations",
+      "-o",
+      Place.COMPILER,
+      "native/cc_windows.c"
+    )
+    process.env["BLOOD_CC"] = Place.COMPILER
+  }
   yield* RunIn(Place.SERVICE, "blood", "build", "-o", Place.BUILT, "--release")
   const { size } = yield* file.stat(Place.BUILT)
   yield* Console.log(`${Place.BUILT} ${(Number(size) / 1_000_000).toFixed(1)} MB`)

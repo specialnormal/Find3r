@@ -693,6 +693,8 @@ Below the adapters, in [`edge/service/native`](edge/service/native):
   side only could fall on one file. The tests compare the sum over every letter.
 - **Files** go through `os_posix.c` and `os_windows.c`. A failure has the name that Node gives it. On Windows the zone
   that `TZ` names comes from the system's ICU.
+- **The C runtime of Windows** is linked in, as in the window. Blood would link it as a DLL that not every Windows has, and
+  refuses the flags to change that, so it calls clang through [`cc_windows.c`](edge/service/native/cc_windows.c).
 
 What a job promises holds here as well: the intent is on disk before a request leaves, a request that was sent is not taken
 back, and an answer that never came is `Unanswered` and keeps its object reserved for an hour. A request that is cancelled
@@ -736,7 +738,12 @@ answered. `corpus.test.ts` fails when that code would answer otherwise today: wr
 `LARGE_SERVICE=<service> bash deploy/large.sh` tries files of many gigabytes against real servers.
 
 `edge.yml` builds all three systems and publishes one prerelease, or none. The Linux package is built on the oldest Ubuntu
-there is, because it runs only where the C library is as new as where it was built.
+there is, because it runs only where the C library is as new as where it was built. It is opened on a newer one: the Vulkan
+of 22.04 that draws without a graphics card sends pictures of a wrong depth, which the X server refuses.
+
+Under X11, GPUI 0.2.2 starts to draw when it reads that its window is on the screen. It often reads that together with an
+answer it waits for and then does not look again until the next event, so the window stayed black until the mouse moved.
+`native::wake` sends the window an `Expose` over a connection of its own.
 
 ### What was turned down
 

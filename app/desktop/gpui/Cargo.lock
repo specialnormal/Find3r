@@ -1744,6 +1744,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "x11rb",
 ]
 
 [[package]]

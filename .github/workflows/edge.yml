@@ -100,7 +100,7 @@ jobs:
         run: |
           sudo apt-get install -y -qq --no-install-recommends cmake pkg-config libwayland-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libzstd-dev \
-            libssl-dev mesa-vulkan-drivers xvfb x11-utils xdotool imagemagick fonts-noto-core
+            libssl-dev
       - name: Rust
         run: |
           rustup toolchain install "$RUST" --profile minimal --component clippy --no-self-update
@@ -120,8 +120,6 @@ jobs:
       - run: cargo test --locked --manifest-path app/desktop/gpui/Cargo.toml
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
-      - name: Open the unpacked app
-        run: bash deploy/edge-look.sh
       # On `edge` only: pull requests read that copy and cannot fill the quota.
       - if: github.ref == 'refs/heads/edge' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -131,13 +129,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cache/find3r-gpui-target
           key: ${{ steps.cargo.outputs.cache-primary-key }}
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: edge-linux-picture
-          path: .eval/linux
-          include-hidden-files: true
-          overwrite: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: edge-linux
@@ -145,6 +136,37 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
+          overwrite: true
+
+  # On a newer Ubuntu than it was built on, as most people have it. The Vulkan of 22.04 that draws without a graphics card
+  # shows no window with a transparent part.
+  look:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: edge-linux
+          path: .build/release
+      - name: Libraries of a desktop
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-0 libx11-xcb1 libfontconfig1 libasound2t64 \
+            mesa-vulkan-drivers xvfb x11-utils xdotool imagemagick fonts-noto-core desktop-file-utils
+      - run: |
+          mkdir -p .build/edge
+          tar -C .build/edge -xzf .build/release/find3r-edge-*.tar.gz
+          bash deploy/edge-look.sh
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: edge-linux-picture
+          path: .eval/linux
+          include-hidden-files: true
           overwrite: true
 
   windows:
@@ -208,7 +230,7 @@ jobs:
           overwrite: true
 
   release:
-    needs: [test, mac, linux, windows]
+    needs: [test, mac, linux, look, windows]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/edge'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

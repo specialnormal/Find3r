@@ -46,7 +46,7 @@ test "a remote is saved, listed and removed, and its copies go with its credenti
             assert recall_bucket(NAS_ID)?.is_none()
             let all = list_catalog(NAS_ID)?
             assert bucket_name(all) == ["a", "b"] && !all.pinned
-            assert catalog_json(all) == "{\"bucket\":[{\"name\":\"a\",\"created\":null},{\"name\":\"b\",\"created\":{\"epoch\":1750000000000,\"label\":\"15 Jun 2025, 22:06\"}}],\"pinned\":false}"
+            assert catalog_json(all) == "{\"bucket\":[{\"name\":\"a\",\"created\":null},{\"name\":\"b\",\"created\":{\"epoch\":1750000000000,\"label\":\"${moment_label(1750000000000, zone_at(1750000000000), on_mac())}\"}}],\"pinned\":false}"
             let _ = keep_remote(draft_with("bucket"))?
             assert recall_bucket(NAS_ID)?.is_none()
             let before = list_call()
