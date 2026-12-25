@@ -102,6 +102,8 @@ pub shareable service Registry {
     fn view(id: str) -> Option<JobView> fails { Refusal };
     /// Started jobs, newest first.
     fn started() -> Vec<JobView> fails { Refusal };
+    /// Plans that nobody confirmed in time.
+    fn expired(now: i64) -> Vec<str> fails { Refusal };
     /// Writes a complete journal, then shows the job. A failed one leaves nothing.
     fn create(id: str, entry: [JournalEntry]) fails { Refusal };
     /// Makes lines durable and only then applies them, so memory never runs ahead of the disk. Only that a request got no
@@ -377,6 +379,12 @@ pub layer Registry.Live: Registry needs { Signal, Turn, File, Text, std.sys.Cloc
             }
         }
         out.sort_by { a, b => if a.created != b.created { b.created.cmp(a.created) } else { b.serial.cmp(a.serial) } }
+        out
+    }
+    fn expired(now: i64) -> Vec<str> fails { Refusal } {
+        load_registry(state)?
+        let out: Vec<str> = []
+        state.with { held => for i in 0..held.record.len() { if held.record[i].fold.is_expired(now) { out.push(held.record[i].fold.job_id.clone()) } } }
         out
     }
     fn create(id: str, entry: [JournalEntry]) fails { Refusal } {

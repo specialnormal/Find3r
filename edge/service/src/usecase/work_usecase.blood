@@ -46,7 +46,9 @@ enum Shipment {
 }
 
 /// The servers of one run. A remote that cannot be used fails each item that needs it.
+@derive(Eq)
 struct Linked { remote_id: str, on: Option<Connection>, error: Refusal }
+@derive(Eq)
 pub struct Binding { link: Vec<Linked>, pub moved: bool }
 
 struct RunState {
@@ -63,7 +65,7 @@ struct RunState {
     ended: Option<Refusal>,
 }
 struct Run { id: str, kind: str, link: Vec<Linked>, state: std.sync.Mutex<RunState> }
-fn make_run(id: str, move link: Vec<Linked>) -> Run needs { Registry, Text } fails { Refusal } {
+fn make_run(id: str, link: Vec<Linked>) -> Run needs { Registry, Text } fails { Refusal } {
     let kind = if Registry.fact(id)? is .Some(fact) { fact.kind.clone() } else { KIND_COPY.clone() }
     let claimed: std.BTreeMap<str, bool> = std.BTreeMap.new()
     let from = 0u64
@@ -73,7 +75,7 @@ fn make_run(id: str, move link: Vec<Linked>) -> Run needs { Registry, Text } fai
         for one in some { if one.target is .Some(spot) { let _ = claimed.insert(free_claim(spot), true) } }
         from += some.len()
     }
-    Run { id: id.clone(), kind, link: move link, state: std.sync.Mutex.new(RunState { claimed, agreed: std.BTreeMap.new(), dirty: std.BTreeMap.new(), refreshed: 0i64, outage: 0, queue: [], ended: .None }) }
+    Run { id: id.clone(), kind, link: link.clone(), state: std.sync.Mutex.new(RunState { claimed, agreed: std.BTreeMap.new(), dirty: std.BTreeMap.new(), refreshed: 0i64, outage: 0, queue: [], ended: .None }) }
 }
 fn end_run(move run: Run) {
     let Run { id: _, kind: _, link: _, state } = move run
@@ -823,9 +825,9 @@ needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn,
     summary_of(run)?
 }
 /// Works until the job is settled. One that is given up stays as it is, for `abort_job` or the next start.
-pub fn run_job(id: str, move binding: Binding)
+pub fn run_job(id: str, binding: Binding)
 needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
-    let run = make_run(id, move binding.link)?
+    let run = make_run(id, binding.link)?
     defer end_run(move run)
     let result = try work_whole(run)
     Registry.note(id, JobNote.Idle)
@@ -851,7 +853,7 @@ pub fn abort_job(id: str) -> Option<str> needs { Registry, Store, Vault, S3, Tex
     if open.is_empty() { return .None }
     let binding = try { bind_job(id)? } catch { error => return .Some(error.detail) }
     if binding.moved { return .Some("The remote leads to another server than when this job was planned.") }
-    let run = try { make_run(id, move binding.link)? } catch { error => return .Some(error.detail) }
+    let run = try { make_run(id, binding.link)? } catch { error => return .Some(error.detail) }
     defer end_run(move run)
     let left: Option<str> = .None
     for item in open {

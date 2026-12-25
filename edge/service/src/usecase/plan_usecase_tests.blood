@@ -1,0 +1,7 @@
+/// The same cases as `server/usecase/plan.usecase.test.ts`.
+namespace service
+
+test "the longest shared start of keys is found" {
+    assert common_prefix([]) == "" && common_prefix(["a/b/1", "a/b/2"]) == "a/b/" && common_prefix(["%E0%B8%81", "%E0%B8%82"]) == "%E0%B8"
+    assert common_prefix(["ก/x", "ข/x"]) == "" && rest_of("a/b/", "a/b/c/d") == "c/d" && rest_of("a", "a") == ""
+}

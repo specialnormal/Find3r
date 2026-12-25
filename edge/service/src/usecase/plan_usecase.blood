@@ -1,0 +1,619 @@
+/// Turns a request into a frozen manifest: `server/usecase/plan.usecase.ts`. Nothing here changes an object or a file.
+namespace service
+
+/// Up to this many keys are asked for one by one. More are found by paging, which costs fewer requests.
+const PLAN_HEAD: u64 = 100
+/// Items between two progress reports.
+const PLAN_STEP: u64 = 1000
+/// Rounds of renaming files whose names this disk cannot tell apart.
+const PLAN_ALTERNATE: u64 = 100
+
+pub struct JobConflict { pub item: u64, pub name: str, pub source_size: u64, pub target_size: u64, pub target_modified: i64 }
+/// The frozen manifest in numbers. Everything the confirmation shows comes from here.
+pub struct JobPlan {
+    pub job_id: str, pub kind: str, pub count: u64, pub size: u64, pub label: str, pub root_count: u64, pub root: Vec<str>,
+    pub conflict_count: u64, pub conflict: Vec<JobConflict>, pub notice: Vec<str>, pub expires: i64,
+}
+pub fn job_plan_json(it: JobPlan) -> str needs { std.sys.Clock } {
+    let conflict: Vec<str> = []
+    for one in it.conflict {
+        let row = Obj {}
+        row.count("item", one.item)
+        row.text("name", one.name)
+        row.count("sourceSize", one.source_size)
+        row.count("targetSize", one.target_size)
+        row.raw("targetModified", moment_json(one.target_modified))
+        conflict.push(row.done())
+    }
+    let out = Obj {}
+    out.text("jobId", it.job_id)
+    out.text("kind", it.kind)
+    out.count("count", it.count)
+    out.count("size", it.size)
+    out.text("label", it.label)
+    out.count("rootCount", it.root_count)
+    out.raw("root", text_list_json(it.root))
+    out.count("conflictCount", it.conflict_count)
+    out.raw("conflict", array_json(conflict))
+    out.raw("notice", text_list_json(it.notice))
+    out.raw("expires", moment_json(it.expires))
+    out.done()
+}
+pub fn counting_json(count: u64, size: u64) -> str {
+    let out = Obj {}
+    out.tag("Counting")
+    out.count("count", count)
+    out.count("size", size)
+    out.done()
+}
+pub fn ready_json(it: JobPlan) -> str needs { std.sys.Clock } {
+    let out = Obj {}
+    out.tag("Ready")
+    out.raw("plan", job_plan_json(it))
+    out.done()
+}
+
+/// Something the user chose, with everything in it. The key ends in `/` for a folder.
+struct PlanRoot { key: str, entry: Vec<ObjectEntry> }
+struct Manifest {
+    kind: str,
+    /// The names of what the user chose, without what is not there.
+    root: Vec<str>,
+    target: Option<str>,
+    notice: Vec<str>,
+    /// Without numbers yet.
+    draft: Vec<ItemEntry>,
+}
+fn add_notice(mut all: Vec<str>, one: str) { if !all.contains(one) { all.push(one.clone()) } }
+
+fn is_marker(it: ObjectEntry) -> bool { it.size == 0 && it.key.ends_with("/") }
+fn label_of(name: Vec<str>) -> str { if name.len() == 1 { name[0].clone() } else { "${name.len()} items" } }
+fn root_names(root: Vec<PlanRoot>) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in root { out.push(display_name(one.key)) }
+    out
+}
+/// The part after the last slash, with the slash of a folder.
+fn own_part(key: str) -> str { key[parent_prefix(key).len()..].clone() }
+
+/// What two texts share at their start, in whole letters.
+fn shared_start(left: str, right: str) -> str {
+    let size = 0u64
+    while size < left.len() && size < right.len() && left.byte(size) == right.byte(size) { size += 1 }
+    while size > 0 && size < left.len() && left.byte(size) >= 128u8 && left.byte(size) < 192u8 { size -= 1 }
+    left[0..size].clone()
+}
+/// Half of an escaped byte is not a key.
+fn whole_escape(text: str) -> str {
+    let size = text.len()
+    if size > 0 && text.byte(size - 1) == '%' { return text[0..size - 1].clone() }
+    if size > 1 && text.byte(size - 2) == '%' && (is_digit(text.byte(size - 1)) || (text.byte(size - 1) >= 'A' && text.byte(size - 1) <= 'F')) { return text[0..size - 2].clone() }
+    text.clone()
+}
+/// The longest start that all texts share.
+pub fn common_prefix(all: [str]) -> str {
+    if all.is_empty() { return "" }
+    let common = all[0].clone()
+    for one in all { if !one.starts_with(common) { common = shared_start(common, one) } }
+    whole_escape(common)
+}
+
+/// What stands after a folder in the key of something in it. Two spellings differ in length, but not in slashes.
+fn rest_of(start: str, key: str) -> str {
+    if !start.ends_with("/") { return "" }
+    let slash = 0u64
+    for i in 0..start.len() { if start.byte(i) == '/' { slash += 1 } }
+    for i in 0..key.len() {
+        if key.byte(i) == '/' {
+            slash -= 1
+            if slash == 0 { return key[i + 1..].clone() }
+        }
+    }
+    ""
+}
+
+fn identity_on(on: Connection, key: str) -> str needs { Text } { key_identity(on.endpoint, on.provider, key) }
+fn steady_page(on: Connection, bucket: str, prefix: str, delimiter: bool, cursor: Option<str>) -> ObjectPage needs { S3, std.sys.Clock } fails { Refusal } {
+    steady({ => try page_object(on, bucket, prefix, delimiter, cursor) })?
+}
+/// The current versions of these keys, by `identity_on`. Absent ones are left out.
+fn look_up(on: Connection, bucket: str, key: [str]) -> std.BTreeMap<str, ObjectEntry> needs { S3, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let found: std.BTreeMap<str, ObjectEntry> = std.BTreeMap.new()
+    if key.is_empty() { return found }
+    if key.len() <= PLAN_HEAD {
+        let all: Vec<Result<Option<ObjectHead>, Refusal>> = std.tasks.par_map_dynamic(key, 1, { one => try steady({ => try head_object(on, bucket, one) }) })
+        for i in 0..all.len() {
+            match all[i] {
+                .Ok(head) => if head is .Some(one) { let _ = found.insert(identity_on(on, key[i]), one.entry.clone()) },
+                .Err(error) => fail error.clone(),
+            }
+        }
+        return found
+    }
+    let wanted: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let parent: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for one in key {
+        let _ = wanted.insert(identity_on(on, one), true)
+        let _ = parent.insert(identity_on(on, parent_prefix(one)), true)
+    }
+    let together = parent.len() == 1
+    let common = common_prefix(wanted.keys_cloned())
+    // Within a name, the start of one spelling need not be the start of another.
+    let prefix = if together { parent.keys_cloned()[0].clone() } else if is_cloudflare(on.endpoint, on.provider) { common[0..last_slash(common)].clone() } else { common }
+    let cursor: Option<str> = .None
+    while true {
+        let page = steady_page(on, bucket, prefix, together, cursor)?
+        for one in page.object {
+            let name = identity_on(on, one.key)
+            if wanted.contains(name) { let _ = found.insert(name, one.clone()) }
+        }
+        if page.cursor.is_none() || found.len() >= wanted.len() { break }
+        cursor = page.cursor.clone()
+    }
+    found
+}
+
+/// The chosen keys, each object once: at the place of the first spelling, in the last one.
+fn chosen_keys(on: Connection, all: [str]) -> Vec<str> needs { Text } {
+    let at: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let out: Vec<str> = []
+    for one in all {
+        let name = identity_on(on, one)
+        if at.get_cloned(name) is .Some(i) { out[i] = one.clone() } else {
+            let _ = at.insert(name, out.len())
+            out.push(one.clone())
+        }
+    }
+    out
+}
+fn is_covered(folder: std.BTreeMap<str, bool>, name: str) -> bool {
+    let parent = parent_prefix(name)
+    while !parent.is_empty() {
+        if folder.contains(parent) { return true }
+        parent = parent_prefix(parent)
+    }
+    false
+}
+/// Every object of a folder.
+fn gather_folder(on: Connection, bucket: str, key: str, mut notice: Vec<str>, picked: bool, note: u64 -> ()) -> Vec<ObjectEntry> needs { S3, std.sys.Clock } fails { Refusal } {
+    let out: Vec<ObjectEntry> = []
+    let seen = 0u64
+    let cursor: Option<str> = .None
+    while true {
+        let page = steady_page(on, bucket, key, false, cursor)?
+        for one in page.object {
+            seen += 1
+            if is_addressable(one.key) { out.push(one.clone()) } else { add_notice(mut notice, NOTICE_UNADDRESSABLE) }
+            note(one.size)
+        }
+        if page.cursor.is_none() { break }
+        cursor = page.cursor.clone()
+    }
+    if seen == 0 && picked { fail refuse_named("ObjectNotFound", key) }
+    out
+}
+/// Reads the chosen items from the provider. A listing is never asked, because it may be cut short or stale.
+fn gather_root(on: Connection, source: JobSource, mut notice: Vec<str>, note: u64 -> ()) -> Vec<PlanRoot> needs { S3, Listings, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let picked = source.selection is .Pick { .. }
+    let chosen = chosen_keys(on, Listings.expand(source.selection)?)
+    let folder: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for one in chosen { if one.ends_with("/") { let _ = folder.insert(identity_on(on, one), true) } }
+    let usable: Vec<str> = []
+    let single: Vec<str> = []
+    for one in chosen {
+        if !is_addressable(one) {
+            if picked { fail refuse_named("ObjectUnaddressable", one) }
+            add_notice(mut notice, NOTICE_UNADDRESSABLE)
+        } else if !is_covered(folder, identity_on(on, one)) {
+            usable.push(one.clone())
+            if !one.ends_with("/") { single.push(one.clone()) }
+        }
+    }
+    let version = look_up(on, source.bucket, single)?
+    let root: Vec<PlanRoot> = []
+    for key in usable {
+        if key.ends_with("/") {
+            let entry = gather_folder(on, source.bucket, key, mut notice, picked, { size => note(size) })?
+            if !entry.is_empty() { root.push(PlanRoot { key: key.clone(), entry }) }
+            continue
+        }
+        // Select All may cover an object that has gone since. The confirmation shows the count without it.
+        if version.get_cloned(identity_on(on, key)) is .Some(found) {
+            note(found.size)
+            root.push(PlanRoot { key: key.clone(), entry: [found.clone()] })
+        } else if picked { fail refuse_named("ObjectNotFound", key) }
+    }
+    if root.is_empty() { fail refuse_job("empty", "There is nothing to do.") }
+    root
+}
+
+fn sure_key(text: str) -> str fails { Refusal } {
+    if !is_key(text) { fail refuse_job("key-too-long", "The new name of ${display_name(text)} would be too long.") }
+    text.clone()
+}
+/// What the user has to agree to replace. Two folders of one name become one, so an existing marker is no conflict.
+fn occupied(found: Option<ObjectEntry>, marker: bool) -> Option<Version> {
+    if found is .Some(one) { if !(marker && one.size == 0) { return .Some(one.version()) } }
+    .None
+}
+/// Says why, because two spellings of one name look the same on the screen.
+fn refuse_twice(key: str, other: Option<str>) -> Refusal {
+    let why = ""
+    if other is .Some(one) { if one != key { why = " Their names differ only in how an accent is stored, which this provider takes for one name. Rename one of them first." } }
+    refuse_job("duplicate-target", "Two items would become ${display_key(key)}.$why")
+}
+
+/// Whether both ends reach one bucket, so that equal keys would be one object.
+fn is_same_place(from: Connection, source: str, to: Connection, target: str, root: Vec<PlanRoot>) -> bool needs { S3, Text, std.sys.Clock } fails { Refusal } {
+    let sample: Option<ObjectEntry> = .None
+    for one in root {
+        for i in 0..one.entry.len() {
+            if i == 2 { break }
+            let better = if sample is .Some(now) { is_marker(now) && !is_marker(one.entry[i]) } else { true }
+            if better { sample = .Some(one.entry[i].clone()) }
+        }
+    }
+    let .Some(entry) = sample else { return false }
+    if locate_object(from, source, entry.key) == locate_object(to, target, entry.key) { return true }
+    if from.remote_id == to.remote_id { return false }
+    // Two names of one server show the same object at the same key.
+    if steady({ => try head_object(to, target, entry.key) })? is .Some(twin) { is_version(entry.version(), twin.entry.version()) } else { false }
+}
+
+fn spot_at(remote_id: str, bucket: str, key: str) -> Option<Spot> { .Some(Spot.Remote { at: ObjectRef { remote_id: remote_id.clone(), bucket: bucket.clone(), key: key.clone() } }) }
+
+/// Destinations that are looked up together: all single objects, then each folder by itself.
+struct KeyGroup { slot: Vec<str>, key: Vec<Vec<str>> }
+fn KeyGroup.add(mut it: KeyGroup, slot: str, key: str) {
+    // One after another they belong to the same slot, except for single objects.
+    let at = it.slot.len()
+    if at > 0 && it.slot[at - 1] == slot { at -= 1 } else { for i in 0..it.slot.len() { if it.slot[i] == slot { at = i; break } } }
+    if at == it.slot.len() { it.slot.push(slot.clone()); it.key.push([]) }
+    it.key[at].push(key.clone())
+}
+fn look_group(on: Connection, bucket: str, group: KeyGroup) -> std.BTreeMap<str, ObjectEntry> needs { S3, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let out: std.BTreeMap<str, ObjectEntry> = std.BTreeMap.new()
+    for one in group.key { for pair in look_up(on, bucket, one)?.entries_cloned() { let _ = out.insert(pair.0.clone(), pair.1.clone()) } }
+    out
+}
+
+struct Moving { root: Vec<PlanRoot>, draft: Vec<ItemEntry> }
+/// How the chosen things are named at the destination: in a folder under their own names, or anew.
+enum Naming { Into { prefix: str }, As { key: str } }
+fn new_name(naming: Naming, key: str) -> str { match naming { .Into { prefix } => "$prefix${own_part(key)}", .As { key: next } => next.clone() } }
+/// Copy, move and rename.
+fn relocate(link: Vec<Connection>, source: JobSource, target_id: str, target: str, naming: Naming, moves: bool, mut notice: Vec<str>, note: u64 -> ()) -> Moving
+needs { S3, Guards, Listings, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let from = planned_on(link, source.remote_id)?
+    let to = planned_on(link, target_id)?
+    let root = gather_root(from, source, mut notice, { size => note(size) })?
+    // What makes a destination one object is `identity_on(to, ..)`. When both ends are one place, it is the same for the
+    // source.
+    let same = is_same_place(from, source.bucket, to, target, root)?
+    let inside = source.remote_id == target_id
+    if !inside { add_notice(mut notice, NOTICE_METADATA) }
+    // A copy inside one remote carries a condition for its source only. Its destination is just looked at.
+    if inside || is_create_unproven(to, target) || (moves && is_delete_unproven(from, source.bucket)) { add_notice(mut notice, NOTICE_RACE) }
+
+    let own: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for one in root { for entry in one.entry { let _ = own.insert(identity_on(to, entry.key), true) } }
+    let taken: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let group = KeyGroup { slot: [], key: [] }
+    let draft: Vec<ItemEntry> = []
+    for one in root {
+        let next = new_name(naming, one.key)
+        let before = identity_on(to, one.key)
+        let after = identity_on(to, next)
+        let folder = one.key.ends_with("/")
+        if same && folder && after != before && after.starts_with(before) { fail refuse_job("self-nesting", "${display_name(one.key)} cannot go into itself.") }
+        for entry in one.entry {
+            let key = sure_key("$next${rest_of(one.key, entry.key)}")?
+            let name = identity_on(to, key)
+            if same && name == identity_on(to, entry.key) { fail refuse_job("same-object", "${display_name(one.key)} is already there.") }
+            let other = taken.get_cloned(name)
+            if other.is_some() || (same && own.contains(name)) { fail refuse_twice(key, other) }
+            let _ = taken.insert(name, key.clone())
+            group.add(if folder { one.key } else { "" }, key)
+            draft.push(ItemEntry {
+                item: 0, source: spot_at(source.remote_id, source.bucket, entry.key), target: spot_at(target_id, target, key), size: entry.size,
+                etag: .Some(entry.etag.clone()), modified: entry.modified, marker: is_marker(entry), existing: .None,
+            })
+        }
+    }
+
+    let existing = look_group(to, target, group)?
+    // Replace has no condition a provider could check.
+    if !existing.is_empty() { add_notice(mut notice, NOTICE_RACE) }
+    for i in 0..draft.len() {
+        let .Some(at) = object_of(draft[i], STEP_TRANSFER) else { continue }
+        let .Some(found) = existing.get_cloned(identity_on(to, at.key)) else { continue }
+        let .Some(was) = object_of(draft[i], STEP_DELETE) else { continue }
+        if !inside && !draft[i].marker && normal_key(at.key) == normal_key(was.key) && is_version(draft[i].version(), found.version()) {
+            fail refuse_job("same-object", "${display_key(at.key)} looks like the same object on both remotes.")
+        }
+        draft[i].existing = occupied(.Some(found), draft[i].marker)
+    }
+    Moving { root, draft }
+}
+
+/// The servers of one plan, looked up once before its first request. Everything planned was read through these very
+/// connections, and their addresses are what the plan is bound to.
+fn planned_on(link: Vec<Connection>, remote_id: str) -> Connection fails { Refusal } {
+    for one in link { if one.remote_id == remote_id { return one.clone() } }
+    fail refuse_named("RemoteNotFound", remote_id)
+}
+fn readable_place(bucket: str, prefix: str) -> str { "$bucket/${display_key(prefix)}" }
+
+fn plan_delete(link: Vec<Connection>, source: JobSource, note: u64 -> ()) -> Manifest needs { S3, Guards, Listings, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let on = planned_on(link, source.remote_id)?
+    let notice: Vec<str> = []
+    let root = gather_root(on, source, mut notice, { size => note(size) })?
+    add_notice(mut notice, NOTICE_VERSION)
+    if is_delete_unproven(on, source.bucket) { add_notice(mut notice, NOTICE_RACE) }
+    let draft: Vec<ItemEntry> = []
+    for one in root {
+        for entry in one.entry {
+            draft.push(ItemEntry {
+                item: 0, source: spot_at(source.remote_id, source.bucket, entry.key), target: .None, size: entry.size, etag: .Some(entry.etag.clone()), modified: entry.modified,
+                marker: is_marker(entry), existing: .None,
+            })
+        }
+    }
+    Manifest { kind: KIND_DELETE.clone(), root: root_names(root), target: .None, notice, draft }
+}
+fn plan_place(link: Vec<Connection>, source: JobSource, target: Location, moves: bool, note: u64 -> ()) -> Manifest needs { S3, Guards, Listings, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    if !is_addressable(target.prefix) { fail refuse_named("ObjectUnaddressable", target.prefix) }
+    let notice: Vec<str> = []
+    let moving = relocate(link, source, target.remote_id, target.bucket, Naming.Into { prefix: target.prefix.clone() }, moves, mut notice, { size => note(size) })?
+    Manifest {
+        kind: if moves { KIND_MOVE.clone() } else { KIND_COPY.clone() }, root: root_names(moving.root), target: .Some(readable_place(target.bucket, target.prefix)), notice, draft: moving.draft.clone(),
+    }
+}
+fn plan_rename(link: Vec<Connection>, at: ObjectRef, name: str, note: u64 -> ()) -> Manifest needs { S3, Guards, Listings, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let next = "${parent_prefix(at.key)}${encode_key(name)}${if at.key.ends_with("/") { "/" } else { "" }}"
+    let source = JobSource { remote_id: at.remote_id.clone(), bucket: at.bucket.clone(), selection: Selection.Pick { key: [at.key.clone()] } }
+    let notice: Vec<str> = []
+    let moving = relocate(link, source, at.remote_id, at.bucket, Naming.As { key: next }, true, mut notice, { size => note(size) })?
+    Manifest { kind: KIND_RENAME.clone(), root: [display_name(at.key)], target: .Some(name.clone()), notice, draft: moving.draft.clone() }
+}
+
+fn plan_disk_refusal(it: DiskError) -> Refusal { if it.reason == DiskReason.Unsafe { refuse_job("unsafe-path", it.detail) } else { refuse_state("read", it.detail) } }
+/// A file or folder that the user chose, and what is in it.
+fn walk_whole(path: str, note: u64 -> ()) -> Vec<DiskFile> needs { OsNative } fails { Refusal } {
+    let out: Vec<DiskFile> = []
+    let walk = try { walk_disk(path)? } catch { error => fail plan_disk_refusal(error) }
+    while true {
+        if std.tasks.scope_cancelled() { fail refuse_quit() }
+        let .Some(one) = (try { next_file(mut walk)? } catch { error => fail plan_disk_refusal(error) }) else { break }
+        note(one.size)
+        out.push(one)
+    }
+    out
+}
+fn plan_upload(link: Vec<Connection>, chosen: Vec<str>, target: Location, note: u64 -> ()) -> Manifest needs { S3, Guards, OsNative, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    if !is_addressable(target.prefix) { fail refuse_named("ObjectUnaddressable", target.prefix) }
+    let on = planned_on(link, target.remote_id)?
+    let taken: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let group = KeyGroup { slot: [], key: [] }
+    let draft: Vec<ItemEntry> = []
+    let root: Vec<str> = []
+    let path: Vec<str> = []
+    for one in chosen { if !path.contains(one) { path.push(one.clone()) } }
+    for one in path {
+        let file = walk_whole(one, { size => note(size) })?
+        if file.is_empty() { continue }
+        // A drive has no name of its own, and what is on it lands in the target itself.
+        root.push(if file[0].name.is_empty() { file[0].path.clone() } else { file[0].name.clone() })
+        // A folder with something in it exists through its content. Only an empty one needs a marker.
+        let filled: std.BTreeMap<str, bool> = std.BTreeMap.new()
+        for found in file { let _ = filled.insert(without_end(found.name[0..last_slash(found.name)].clone()), true) }
+        for found in file {
+            if found.folder && filled.contains(found.name) { continue }
+            let key = sure_key("${target.prefix}${encode_key(found.name)}${if found.folder { "/" } else { "" }}")?
+            let name = identity_on(on, key)
+            let other = taken.get_cloned(name)
+            if other.is_some() { fail refuse_twice(key, other) }
+            let _ = taken.insert(name, key.clone())
+            group.add(if file[0].folder { one } else { "" }, key)
+            draft.push(ItemEntry {
+                item: 0, source: .Some(Spot.Disk { directory: base_path(found.path, found.name), name: found.name.clone() }), target: spot_at(target.remote_id, target.bucket, key),
+                size: if found.folder { 0 } else { found.size }, etag: .None, modified: found.epoch, marker: found.folder, existing: .None,
+            })
+        }
+    }
+    if draft.is_empty() { fail refuse_job("empty", "There is nothing to upload.") }
+    let notice: Vec<str> = []
+    if is_create_unproven(on, target.bucket) { add_notice(mut notice, NOTICE_RACE) }
+    let existing = look_group(on, target.bucket, group)?
+    if !existing.is_empty() { add_notice(mut notice, NOTICE_RACE) }
+    for i in 0..draft.len() {
+        if object_of(draft[i], STEP_TRANSFER) is .Some(at) { draft[i].existing = occupied(existing.get_cloned(identity_on(on, at.key)), draft[i].marker) }
+    }
+    Manifest { kind: KIND_UPLOAD_PATH.clone(), root, target: .Some(readable_place(target.bucket, target.prefix)), notice, draft }
+}
+
+struct DiskName { name: str, marker: bool }
+/// Names below the chosen folder that this disk keeps apart. `renamed` when one had to change.
+fn settle_name(entry: Vec<DiskName>, windows: bool, mut renamed: bool) -> Vec<str> needs { Text } fails { Refusal } {
+    let name: Vec<str> = []
+    let folder: Vec<str> = []
+    let is_folder: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for one in entry {
+        name.push(one.name.clone())
+        if one.marker && !is_folder.contains(one.name) { let _ = is_folder.insert(one.name.clone(), true); folder.push(one.name.clone()) }
+        for i in 0..one.name.len() {
+            let end = one.name.len() - 1 - i
+            if end > 0 && one.name.byte(end) == '/' {
+                let above = one.name[0..end].clone()
+                if !is_folder.contains(above) { let _ = is_folder.insert(above.clone(), true); folder.push(above) }
+            }
+        }
+    }
+    for serial in 2..PLAN_ALTERNATE {
+        let file: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+        let all = folder.clone()
+        for i in 0..name.len() {
+            if entry[i].marker { continue }
+            let same = file.get_cloned(name[i]) ?? []
+            same.push(i)
+            let _ = file.insert(name[i].clone(), same)
+            all.push(name[i].clone())
+        }
+        let changed = false
+        for group in collide_name(all, windows) {
+            let member: Vec<str> = []
+            let index: Vec<u64> = []
+            let within = false
+            for one in group {
+                if member.contains(one) { continue }
+                member.push(one.clone())
+                if is_folder.contains(one) { within = true }
+                for i in file.get_cloned(one) ?? [] { index.push(i) }
+            }
+            index.sort_by { a, b => a.cmp(b) }
+            // Folders that differ only in case become one folder, which loses nothing. Files may not share a name.
+            for i in (if within { 0u64 } else { 1u64 })..index.len() {
+                name[index[i]] = alternate_name(entry[index[i]].name, serial, false)
+                changed = true
+            }
+        }
+        if !changed { return name }
+        renamed = true
+    }
+    fail refuse_job("unsafe-path", "Too many items would get the same name on this disk.")
+}
+fn plan_download(link: Vec<Connection>, source: JobSource, directory: str, windows: bool, note: u64 -> ()) -> Manifest needs { S3, Listings, OsNative, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let on = planned_on(link, source.remote_id)?
+    let notice: Vec<str> = []
+    let root = gather_root(on, source, mut notice, { size => note(size) })?
+    let draft: Vec<ItemEntry> = []
+    let fitted: Vec<DiskName> = []
+    for one in root {
+        for entry in one.entry {
+            let name = display_key(without_end("${own_part(one.key)}${rest_of(one.key, entry.key)}"))
+            // Before names are told apart, since two may become one. What fits nowhere is refused, or it would get a name.
+            if name.contains("\0") { fail refuse_unsafe(entry.key) }
+            for part in name.split("/") { if part == "" || part == "." || part == ".." { fail refuse_unsafe(entry.key) } }
+            let fit = fit_name(name, windows)
+            if fit != name { add_notice(mut notice, NOTICE_FITTED) }
+            fitted.push(DiskName { name: fit, marker: is_marker(entry) })
+            draft.push(ItemEntry {
+                item: 0, source: spot_at(source.remote_id, source.bucket, entry.key), target: .None, size: entry.size, etag: .Some(entry.etag.clone()), modified: entry.modified,
+                marker: is_marker(entry), existing: .None,
+            })
+        }
+    }
+    let renamed = false
+    let name = settle_name(fitted, windows, mut renamed)?
+    if renamed { add_notice(mut notice, NOTICE_COLLISION) }
+    let existing: std.BTreeMap<str, DiskFile> = std.BTreeMap.new()
+    for one in (try { exist_file(directory, name)? } catch { error => fail plan_disk_refusal(error) }) { let _ = existing.insert(one.name.clone(), one.clone()) }
+    for i in 0..draft.len() {
+        draft[i].target = .Some(Spot.Disk { directory: directory.clone(), name: name[i].clone() })
+        if existing.get_cloned(name[i]) is .Some(file) {
+            if !(draft[i].marker && file.folder) { draft[i].existing = .Some(Version { etag: .None, size: file.size, modified: file.epoch }) }
+        }
+    }
+    Manifest { kind: KIND_DOWNLOAD_PATH.clone(), root: root_names(root), target: .Some(directory.clone()), notice, draft }
+}
+fn refuse_unsafe(key: str) -> Refusal { refuse_job("unsafe-path", "${display_key(key)} cannot be a file on this disk.") }
+
+fn make_manifest(link: Vec<Connection>, request: JobRequest, note: u64 -> ()) -> Manifest needs { S3, Guards, Listings, OsNative, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    match request {
+        .Copy { source, target } => plan_place(link, source, target, false, { size => note(size) })?,
+        .Move { source, target } => plan_place(link, source, target, true, { size => note(size) })?,
+        .Rename { source, name } => plan_rename(link, source, name, { size => note(size) })?,
+        .Delete { source } => plan_delete(link, source, { size => note(size) })?,
+        .UploadPath { path, target } => plan_upload(link, path, target, { size => note(size) })?,
+        .DownloadPath { source, directory } => plan_download(link, source, directory, on_windows(), { size => note(size) })?,
+        _ => fail refuse_named("Die", "This request makes no plan."),
+    }
+}
+
+/// What the record says of a plan.
+fn read_plan(id: str, header: JobHeader) -> JobPlan needs { Registry } fails { Refusal } {
+    let out = JobPlan {
+        job_id: id.clone(), kind: header.kind.clone(), count: 0, size: 0, label: header.label.clone(), root_count: 0, root: header.root.clone(), conflict_count: 0, conflict: [],
+        notice: header.notice.clone(), expires: header.epoch + JOB_PLAN_MILLIS,
+    }
+    if Registry.view(id)? is .Some(view) { out.count = view.count; out.size = view.size }
+    out.root_count = header.root_count ?? out.count
+    let from = 0u64
+    while true {
+        let some = Registry.entries(id, from, 1000)
+        if some.is_empty() { break }
+        for one in some {
+            let .Some(existing) = one.existing else { continue }
+            out.conflict_count += 1
+            if out.conflict_count > JOB_SAMPLE { continue }
+            if one.target is .Some(spot) {
+                out.conflict.push(JobConflict { item: one.item, name: spot.show(), source_size: one.size, target_size: existing.size, target_modified: existing.modified })
+            }
+        }
+        from += some.len()
+    }
+    out
+}
+
+/// Forgets plans nobody confirmed in time.
+fn sweep_plan() needs { Registry, Turn, std.sys.Clock } fails { Refusal } {
+    try { Registry.forget()? } catch { Refusal { .. } => {} }
+    for id in Registry.expired(now_epoch())? {
+        if !Turn.take("job $id", false) { fail refuse_quit() }
+        defer Turn.leave("job $id")
+        if Registry.expired(now_epoch())?.contains(id) { try { Registry.drop(id)? } catch { Refusal { .. } => {} } }
+    }
+}
+
+fn freeze_manifest(id: str, request: JobRequest, link: Vec<Connection>, made: Manifest) -> JobPlan needs { Registry, Text, std.sys.Clock } fails { Refusal } {
+    // What is written, and what is deleted: a late write must not be lost either, nor a late delete hit a new file.
+    let deletes = made.kind == KIND_DELETE || is_moving(made.kind)
+    let wanted: Vec<ObjectRef> = []
+    for one in made.draft {
+        if object_of(one, STEP_TRANSFER) is .Some(at) { wanted.push(at.clone()) }
+        if deletes { if object_of(one, STEP_DELETE) is .Some(at) { wanted.push(at.clone()) } }
+    }
+    if Registry.reserved(wanted, "")? is .Some(busy) { fail refuse_job("reserved", busy) }
+    let address: Vec<RemoteAddress> = []
+    for one in link { address.push(RemoteAddress { remote_id: one.remote_id.clone(), provider: .Some(one.provider.clone()), server: one.server() }) }
+    let root = made.root.clone()
+    root.truncate(if root.len() < JOB_ROOT { root.len() } else { JOB_ROOT })
+    let header = JobHeader {
+        job_id: id.clone(), kind: made.kind.clone(), request: request.clone(), label: label_of(made.root), root_count: .Some(made.root.len()), root, target: made.target.clone(),
+        notice: made.notice.clone(), address: .Some(address), epoch: now_epoch(),
+    }
+    let line = [JournalEntry.Header { header: header.clone() }].to_vec()
+    let size = 0u64
+    let item = 0u64
+    for one in made.draft { if !one.marker { line.push(JournalEntry.Item { entry: ItemEntry { item, ..one.clone() } }); item += 1; size += one.size } }
+    // A folder's marker comes after everything in it, and inner folders before outer ones.
+    for i in 0..made.draft.len() {
+        let one = made.draft[made.draft.len() - 1 - i].clone()
+        if one.marker { line.push(JournalEntry.Item { entry: ItemEntry { item, ..one } }); item += 1 }
+    }
+    line.push(JournalEntry.Sealed { count: item, size })
+    if std.tasks.scope_cancelled() { fail refuse_quit() }
+    Registry.create(id, line)?
+    read_plan(id, header)?
+}
+
+/// `tell` hears of the items and bytes found so far.
+pub fn plan_job(id: str, request: JobRequest, tell: (u64, u64) -> ()) -> JobPlan
+needs { Registry, Store, Vault, S3, Guards, Listings, Turn, OsNative, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    // Before taking this id: a sweep waits for other ids, and two of them must not wait for each other.
+    sweep_plan()?
+    if !Turn.take("job $id", false) { fail refuse_quit() }
+    defer Turn.leave("job $id")
+    if Registry.fact(id)? is .Some(fact) { if fact.header is .Some(header) { if header.request == request { return read_plan(id, header)? } } }
+    if Registry.has(id)? { fail refuse_job("id-reused", "This id already belongs to another job.") }
+    let link: Vec<Connection> = []
+    for one in request.remote() { link.push(connect_remote(one)?) }
+    let count = 0u64
+    let size = 0u64
+    let made = make_manifest(link, request, { more =>
+        count += 1
+        size += more
+        if count % PLAN_STEP == 0 { tell(count, size) }
+    })?
+    freeze_manifest(id, request, link, made)?
+}

@@ -79,6 +79,10 @@ pub fn empty_fold(job_id: str) -> JobFold {
 }
 pub fn is_active(state: str) -> bool { state == STATE_QUEUED || state == STATE_RUNNING || state == STATE_WAITING }
 pub fn is_moving(kind: str) -> bool { kind == KIND_MOVE || kind == KIND_RENAME }
+/// Whether this is a plan that nobody confirmed in time.
+pub fn JobFold.is_expired(it: JobFold, now: i64) -> bool {
+    if it.header is .Some(header) { it.state == STATE_PLANNED && now >= header.epoch + JOB_PLAN_MILLIS } else { false }
+}
 pub fn JobFold.kind(it: JobFold) -> str { if it.header is .Some(one) { one.kind.clone() } else { KIND_COPY.clone() } }
 
 /// The name under which changes of one object take turns and are reserved. A bucket goes by its name alone, since two

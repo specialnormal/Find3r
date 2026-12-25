@@ -1,15 +1,29 @@
-/// The same cases as `server/usecase/work.usecase.test.ts`.
+/// The same cases as `server/usecase/work.usecase.test.ts` and `job.usecase.test.ts`.
 namespace service
+
+const TWO_ID: str = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22"
+layer WorkShop = { Lane.Live, Orders.Live, Guards.Held }
 
 test "work compiles" {
     provide { std.sys.Host, HallBase } { provide { ClockShifted } {
         assert CryptoNative.start() == 0i32
         let root = stage()?
         defer unstage(root)
-        provide { HallMemory, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART), Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+        provide { HallMemory, WorkShop, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART), Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
             provide { Listings.Live(LISTING_CACHE), Registry.Live } {
-                assert abort_job(JOB_ID).is_none()
-                run_job(JOB_ID, bind_job(JOB_ID)?)?
+                scope {
+                    let driver = fork { drive_jobs() }
+                    defer std.tasks.Task.cancel(move driver)
+                    put_key(["a.txt"])
+                    let plan = plan_job(JOB_ID, JobRequest.Copy { source: JobSource { remote_id: NAS_ID, bucket: "photo", selection: Selection.Pick { key: ["a.txt"] } }, target: at_prefix("to/") }, { count, size => })?
+                    assert plan.count == 1
+                    let _ = start_job(JOB_ID, 1, CONFLICT_ASK)?
+                    watch_job(JOB_ID, { view => true })?
+                    let view = view_for(JOB_ID)?
+                    assert view.state == STATE_SUCCEEDED && view.tally.done == 1
+                    assert Memory.keys(NAS_ID, "photo") == ["a.txt", "to/a.txt"]
+                }
             }
         }
     } }
