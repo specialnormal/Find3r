@@ -57,6 +57,8 @@ export interface S3MemorySetting {
   readonly shortBody: boolean
   /** Answers a range with the whole object. */
   readonly rangeIgnored: boolean
+  /** Lists the whole bucket, whatever prefix was asked for. */
+  readonly prefixIgnored: boolean
   /** `getObject` honours If-Match. */
   readonly readIfMatch: boolean
   /** As RFC 9110 13.1.1 wants it: a weak ETag matches nothing in If-Match, not even itself. */
@@ -177,6 +179,7 @@ const strict: S3MemorySetting = {
   errorInSuccess: [],
   shortBody: false,
   rangeIgnored: false,
+  prefixIgnored: false,
   readIfMatch: true,
   strongMatch: false,
   copyLimit: TransferLimit.COPY_SINGLE,
@@ -386,7 +389,8 @@ const make = Effect.sync(() => {
       request("listObject", connection, prefix, (server, _, fail) => {
         const found = server.bucket.get(bucket)
         if (!found) return fail(ProviderReason.NO_SUCH_BUCKET)
-        const [start, after] = [identityOf(server, prefix), identityOf(server, cursor ?? "")]
+        const start = server.setting.prefixIgnored ? "" : identityOf(server, prefix)
+        const after = identityOf(server, cursor ?? "")
         const maximum = Math.min(limit, server.setting.pageSize)
         const sorted = sortKey(found)
         const object: ObjectHead[] = []

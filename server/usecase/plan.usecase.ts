@@ -1,16 +1,16 @@
 import { Clock, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 
-import { JobReason, StateReason } from "@/shared/config/error.config"
+import { JobReason, ProviderReason, StateReason } from "@/shared/config/error.config"
 import { JobKind, JobLimit, JobNotice, JobState } from "@/shared/config/job.config"
 import { GuardState } from "@/shared/config/remote.config"
 import {
   JobRejected,
   ObjectNotFound,
   ObjectUnaddressable,
+  ProviderError,
   StateError,
   RemoteNotFound,
   type ManifestExpired,
-  type ProviderError,
   type RemoteInvalid
 } from "@/shared/dto/error.dto"
 import { PlanEvent, type JobConflict, type JobId, type JobPlan, type JobSource } from "@/shared/dto/job.dto"
@@ -212,8 +212,14 @@ export const MakePlanner = Effect.gen(function* () {
         // Select All may cover an object that has gone since. The confirmation shows the count without it.
         else continue
       } else {
+        const own = identity(key)
         let seen = 0
         yield* Stream.runForEach(object.enumerate(connection, { bucket, prefix: KeyPrefix.make(key) }), (one) => {
+          // A folder that is deleted or moved must never take along what lies elsewhere.
+          if (!one.key.startsWith(key) && !identity(one.key).startsWith(own)) {
+            const detail = `The provider listed ${DisplayKey(one.key)} inside ${DisplayKey(key)}.`
+            return Effect.fail(new ProviderError({ reason: ProviderReason.PROTOCOL, detail, status: null }))
+          }
           seen++
           if (IsAddressable(one.key)) entry.push(one)
           else notice.add(JobNotice.UNADDRESSABLE)
