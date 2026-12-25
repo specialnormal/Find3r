@@ -1,0 +1,130 @@
+/// One object or folder by itself: `server/usecase/object.usecase.ts`.
+namespace service
+
+/// What Get Info shows, read fresh from the provider.
+pub enum ObjectDetail {
+    /// `marker` says whether the folder has an object of its own, and does not only exist through its content.
+    Folder { at: ObjectRef, marker: bool },
+    Object { at: ObjectRef, head: ObjectHead, race: bool },
+}
+pub fn object_detail_json(it: ObjectDetail) -> str needs { std.sys.Clock } {
+    let out = Obj {}
+    match it {
+        .Folder { at, marker } => {
+            out.tag("Folder")
+            out.raw("ref", ref_json(at))
+            out.text("name", display_name(at.key))
+            out.flag("marker", marker)
+        },
+        .Object { at, head, race } => {
+            out.tag("Object")
+            out.raw("ref", ref_json(at))
+            out.text("name", display_name(at.key))
+            out.count("size", head.entry.size)
+            out.raw("modified", moment_json(head.entry.modified))
+            out.text("etag", head.entry.etag)
+            out.text("contentType", head.header.content_type ?? "application/octet-stream")
+            out.maybe("storageClass", head.entry.storage_class)
+            let metadata = Obj {}
+            for one in head.header.metadata { metadata.text(one.0, one.1) }
+            out.raw("metadata", metadata.done())
+            out.flag("race", race)
+        },
+    }
+    out.done()
+}
+pub fn stat_object(at: ObjectRef) -> ObjectDetail needs { Store, Vault, S3, Guards, Text } fails { Refusal } {
+    if !is_addressable(at.key) { fail refuse_named("ObjectUnaddressable", at.key) }
+    let on = connect_remote(at.remote_id)?
+    if at.key.ends_with("/") {
+        // A folder's own marker sorts before everything in it.
+        let page = page_object(on, at.bucket, at.key, true, .None)?
+        if page.object.is_empty() && page.folder.is_empty() { fail refuse_named("ObjectNotFound", at.key) }
+        return ObjectDetail.Folder { at: at.clone(), marker: !page.object.is_empty() && identity_on(on, page.object[0].key) == identity_on(on, at.key) }
+    }
+    let .Some(head) = head_object(on, at.bucket, at.key)? else { fail refuse_named("ObjectNotFound", at.key) }
+    ObjectDetail.Object { at: at.clone(), head, race: is_any_unproven(on, at.bucket) }
+}
+
+pub struct Created { pub key: str, pub name: str }
+pub fn created_json(it: Created) -> str {
+    let out = Obj {}
+    out.text("key", it.key)
+    out.text("name", it.name)
+    out.done()
+}
+/// The record of one new folder. It is dismissed from the start, because it is no job of the user.
+fn folder_line(id: str, at: ObjectRef) -> Vec<JournalEntry> needs { std.sys.Clock } {
+    let epoch = now_epoch()
+    let item = ItemEntry { item: 0, source: .None, target: spot_at(at.remote_id, at.bucket, at.key), size: 0, etag: .None, modified: epoch, marker: true, existing: .None }
+    [
+        JournalEntry.Header { header: JobHeader {
+            job_id: id.clone(), kind: KIND_COPY, request: JobRequest.Folder { target: at.clone() }, label: display_name(at.key), root_count: .None, root: [], target: .None, notice: [],
+            address: .None, epoch,
+        } },
+        JournalEntry.Item { entry: item },
+        JournalEntry.Sealed { count: 1, size: 0 },
+        JournalEntry.Started { conflict: CONFLICT_ASK, epoch },
+        JournalEntry.State { state: STATE_RUNNING, detail: .None, epoch },
+        JournalEntry.Dismissed,
+    ]
+}
+fn refuse_reserved(at: ObjectRef) needs { Registry } fails { Refusal } { if Registry.reserved([at.clone()], "")? is .Some(busy) { fail refuse_job("reserved", busy) } }
+fn is_taken(on: Connection, at: ObjectRef) needs { Registry, S3 } fails { Refusal } {
+    refuse_reserved(at)?
+    let file = at.key[0..at.key.len() - 1].clone()
+    if head_object(on, at.bucket, file)?.is_some() { fail refuse_named("ObjectConflict", file) }
+    // A folder may exist through its content alone.
+    let page = page_object(on, at.bucket, at.key, true, .None)?
+    if !page.object.is_empty() || !page.folder.is_empty() { fail refuse_named("ObjectConflict", at.key) }
+}
+/// What is told around the request that makes the marker. Only a request that was sent can have made it: a failed look
+/// before it proves nothing. No copy of a listing is made meanwhile.
+fn tell_marker(id: str, on: Connection, at: ObjectRef, mut held: Recording, told: Sending) -> Option<Refusal> needs { Registry, Listings, std.sys.Clock } {
+    let .Some(own) = Registry.item(id, 0) else { return .Some(refuse_state("read", "The record of the folder is empty.")) }
+    match told {
+        .Before => record_before(id, own, mut held),
+        .After { fault } => record_after(id, own, held, fault),
+    }
+}
+fn send_marker(id: str, on: Connection, at: ObjectRef, mut held: Recording) needs { Registry, Listings, S3, Guards, std.sys.Clock } fails { Refusal } {
+    let input = WriteInput { bucket: at.bucket.clone(), key: at.key.clone(), header: ObjectHeader {}, expect: .None }
+    try { let _ = write_object(on, input, [], { told => tell_marker(id, on, at, mut held, told) })? } catch { error => fail if error.is("ObjectChanged") { refuse_named("ObjectConflict", at.key) } else { error } }
+}
+fn write_marker(on: Connection, at: ObjectRef) needs { Registry, Listings, S3, Guards, Crypto, std.sys.Clock } fails { Refusal } {
+    let id = uuid()?
+    Registry.create(id, folder_line(id, at))?
+    // It goes at once, unless a request without an answer still reserves the name.
+    defer drop_record(id)
+    let owner = owner_of(on)
+    Listings.begin(owner, at.bucket, at.key)
+    defer Listings.end(owner, at.bucket, at.key)
+    let held = Recording { step: STEP_TRANSFER }
+    try { steady({ => try send_marker(id, on, at, mut held) })? } catch { error => {
+        // After a lost answer the marker is ours, and an empty one is the same whoever wrote it.
+        let attempted = if Registry.item(id, 0) is .Some(own) { own.attempted } else { false }
+        if !attempted { fail error }
+        let .Some(found) = steady({ => try head_object(on, at.bucket, at.key) })? else { fail error }
+        if found.entry.size > 0 { fail error }
+    } }
+}
+fn drop_record(id: str) needs { Registry } { try { Registry.drop(id)? } catch { Refusal { .. } => {} } }
+
+/// A new folder is an empty object whose key ends in `/`.
+pub fn create_folder(location: Location, name: str) -> Created needs { Registry, Listings, Store, Vault, S3, Guards, Crypto, Turn, Text, std.sys.Clock } fails { Refusal } {
+    let key = "${location.prefix}${encode_key(name)}/"
+    if !is_key(key) { fail refuse_job("key-too-long", "The name is too long.") }
+    if !is_addressable(key) { fail refuse_named("ObjectUnaddressable", key) }
+    let on = connect_remote(location.remote_id)?
+    let at = ObjectRef { remote_id: location.remote_id.clone(), bucket: location.bucket.clone(), key: key.clone() }
+    // Refused at once here, since the request without an answer may hold the turn for minutes.
+    refuse_reserved(at)?
+    let turn = turn_names([at.clone()])
+    if !take_object(turn) { fail refuse_quit() }
+    defer leave_object(turn)
+    is_taken(on, at)?
+    write_marker(on, at)?
+    // It is there, also when the client has gone meanwhile.
+    Listings.invalidate(location)
+    Created { key, name: name.clone() }
+}
