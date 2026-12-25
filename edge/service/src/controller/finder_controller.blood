@@ -1,0 +1,281 @@
+/// Every call that a window makes, and the usecase that answers it: `server/controller/rpc/finder.controller.ts`.
+///
+/// `UploadStart` and its like belong to browsers, and no window asks for a `RemoteProbe`, so neither exists here.
+namespace service
+
+pub bundle Finder = {
+    std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, OsNative, Crypto, Text, Signal, Turn, S3, Copies, Guards, File, Store, Vault, Budget, Cutting, Listings, Registry, Lane, Orders,
+    Gifts, Previews, Status, Calls, Wire,
+}
+
+fn id_in(at: std.json.Cursor, name: str) -> str { try { want_text(at, name)? } catch { Broken { .. } => "" } }
+/// Requests of one lane begin one after another in the order in which they came. Everything else runs side by side.
+pub fn lane_of(call: Call) -> str {
+    let at = std.json.Cursor.new(call.payload)
+    match call.tag {
+        // The last one counts.
+        "DeskSave" | "DeskRecall" => "desk",
+        "ListingArrange" => "arrange ${id_in(at, "listingId")}",
+        "JobStart" | "JobResolve" | "JobCancel" | "JobResume" | "JobDismiss" => "job ${id_in(at, "jobId")}",
+        "RemoteSave" | "RemoteRemove" => "remote",
+        _ => "",
+    }
+}
+
+/// Sends one chunk of a stream and waits until it was taken. False when nobody wants more.
+fn send_chunk(id: str, value: [str]) -> bool needs { Wire, Signal } {
+    let name = "ack $id"
+    let seen = Signal.now(name)
+    Wire.send(chunk_frame(id, value))
+    while Signal.now(name) == seen && !std.tasks.scope_cancelled() { Signal.after(name, seen, NEVER, false) }
+    !std.tasks.scope_cancelled()
+}
+
+fn want_revision(at: std.json.Cursor) -> u64 fails { Broken } {
+    let revision = want_count(at, "revision")?
+    if revision == 0 { fail broken("revision is no revision") }
+    revision
+}
+fn want_range(at: std.json.Cursor) -> Option<(u64, u64)> fails { Broken } {
+    let range = want(at, "range")?
+    if is_null(range) { return .None }
+    .Some((want_count(range, "start")?, want_count(range, "end")?))
+}
+fn read_seek(at: std.json.Cursor) -> Seek fails { Broken } {
+    let tag = want_text(at, "_tag")?
+    if tag == "Key" { return Seek.Key { key: want_key(at, "key")? } }
+    if tag != "Name" { fail broken("seek is unknown") }
+    let name = want_text(at, "name")?
+    if name.is_empty() { fail broken("name is empty") }
+    Seek.Name { name }
+}
+fn offset_json(offset: Option<u64>) -> str { if offset is .Some(own) { "$own" } else { "null" } }
+/// The start of every answer about the rows of one revision.
+fn row_answer(id: str, revision: u64) -> Obj {
+    let out = Obj {}
+    out.text("listingId", id)
+    out.count("revision", revision)
+    out
+}
+
+fn answer_window(at: std.json.Cursor) -> str needs { Finder } fails { Refusal, Broken } {
+    let id = want_uuid(at, "listingId")?
+    let revision = want_revision(at)?
+    let offset = want_count(at, "offset")?
+    let limit = want_count(at, "limit")?
+    if limit == 0 || limit > LISTING_WINDOW { fail broken("limit is out of range") }
+    let row: Vec<str> = []
+    for one in Listings.window(id, revision, offset, limit)? { row.push(row_json(one)) }
+    let out = row_answer(id, revision)
+    out.count("offset", offset)
+    out.raw("row", array_json(row))
+    out.done()
+}
+fn answer_locate(at: std.json.Cursor) -> str needs { Finder } fails { Refusal, Broken } {
+    let id = want_uuid(at, "listingId")?
+    let revision = want_revision(at)?
+    let seek = read_seek(want(at, "seek")?)?
+    let out = row_answer(id, revision)
+    out.raw("offset", offset_json(Listings.locate(id, revision, seek)?))
+    out.done()
+}
+fn answer_check(at: std.json.Cursor) -> str needs { Finder } fails { Refusal, Broken } {
+    let id = want_uuid(at, "listingId")?
+    let revision = want_revision(at)?
+    let key = want_texts(at, "key", LISTING_SELECTION)?
+    if key.is_empty() { fail broken("key is empty") }
+    for one in key { if !is_key(one) { fail broken("key holds what is no key") } }
+    let found = Listings.check(id, revision, key)?
+    let offset: Vec<str> = []
+    for one in found.offset { offset.push(offset_json(one)) }
+    let out = row_answer(id, revision)
+    out.raw("offset", array_json(offset))
+    out.flag("finished", found.finished)
+    out.done()
+}
+fn answer_freeze(at: std.json.Cursor) -> str needs { Finder } fails { Refusal, Broken } {
+    let id = want_uuid(at, "listingId")?
+    let revision = want_revision(at)?
+    let found = freeze_listing(id, revision, want_range(at)?)?
+    if std.tasks.scope_cancelled() {
+        // Nobody else could release them.
+        Listings.release(found.manifest_id)
+        fail refuse_quit()
+    }
+    let out = Obj {}
+    out.text("manifestId", found.manifest_id)
+    out.text("listingId", id)
+    out.count("revision", revision)
+    out.count("start", found.start)
+    out.count("end", found.end)
+    out.count("count", found.end - found.start)
+    out.count("folderCount", found.folder_count)
+    out.count("size", found.size)
+    out.flag("moreExist", found.more_exist)
+    out.done()
+}
+/// A client that is slow to take the counting is only told the newest.
+fn answer_plan(id: str, at: std.json.Cursor) -> str needs { Finder } fails { Refusal, Broken } {
+    let job_id = want_uuid(at, "jobId")?
+    let request = read_job_request(want(at, "request")?, false)?
+    let name = "ack $id"
+    let seen = Signal.now(name)
+    let sent = false
+    let plan = plan_job(job_id, request, { count, size =>
+        let now = Signal.now(name)
+        if !sent || now != seen {
+            seen = now
+            sent = true
+            Wire.send(chunk_frame(id, [counting_json(count, size)]))
+        }
+    })?
+    if sent { while Signal.now(name) == seen && !std.tasks.scope_cancelled() { Signal.after(name, seen, NEVER, false) } }
+    let _ = send_chunk(id, [ready_json(plan)])
+    "null"
+}
+fn job_list_json(all: [JobView]) -> str needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    for one in all { out.push(job_view_json(one)) }
+    array_json(out)
+}
+fn read_resolution(at: std.json.Cursor) -> Resolution fails { Broken } {
+    Resolution { question_id: want_uuid(at, "questionId")?, choice: want_known(at, "choice", CONFLICT_CHOICE)?, every: want_flag(at, "everyItem")? }
+}
+
+/// The value of the answer as JSON. The chunks of a stream go out before it.
+fn answer_call(call: Call) -> str needs { Finder } fails { Refusal, Broken } {
+    let at = std.json.Cursor.new(call.payload)
+    match call.tag {
+        "AppStatus" => status_json(Status.get()),
+        "UpdateRecall" | "UpdateCheck" | "UpdateChoose" => UPDATE_OFF.clone(),
+        "CacheStat" => cache_json(Copies.size()),
+        "CacheClear" => cache_json(clear_cache()),
+        "DeskRecall" => desk_json(recall_desk()),
+        "DeskSave" => {
+            let .Some(desk) = desk_sent(at) else { fail broken("The desk breaks the contract.") }
+            save_desk(desk)?
+            "null"
+        },
+        "RemoteList" => {
+            let all: Vec<str> = []
+            for one in list_remote()? { all.push(remote_json(one)) }
+            array_json(all)
+        },
+        "RemoteSave" => remote_json(keep_remote(read_draft(at)?)?),
+        "RemoteConnect" => remote_json(try_remote(read_draft(at)?)?),
+        "RemoteRemove" => { drop_remote(want_uuid(at, "remoteId")?)?; "null" },
+        "BucketRecall" => if recall_bucket(want_uuid(at, "remoteId")?)? is .Some(found) { catalog_json(found) } else { "null" },
+        "BucketList" => catalog_json(list_catalog(want_uuid(at, "remoteId")?)?),
+        "ListingOpen" => listing_json(Listings.open(read_target(want(at, "target")?)?, read_arrangement(want(at, "arrangement")?)?)?),
+        "ListingWatch" => { watch_listing(want_uuid(at, "listingId")?, { now => send_chunk(call.id, [listing_json(now)]) })?; "null" },
+        "ListingWindow" => answer_window(at)?,
+        "ListingArrange" => listing_json(Listings.arrange(want_uuid(at, "listingId")?, read_arrangement(want(at, "arrangement")?)?)?),
+        "ListingLocate" => answer_locate(at)?,
+        "ListingCheck" => answer_check(at)?,
+        "ListingMore" => listing_json(Listings.more(want_uuid(at, "listingId")?)?),
+        "ListingRefresh" => listing_json(Listings.refresh(want_uuid(at, "listingId")?)?),
+        "ListingClose" => { Listings.close(want_uuid(at, "listingId")?); "null" },
+        "SelectionFreeze" => answer_freeze(at)?,
+        "SelectionRelease" => { Listings.release(want_uuid(at, "manifestId")?); "null" },
+        "ObjectStat" => object_detail_json(stat_object(read_ref(at)?)?),
+        "PreviewDescribe" => preview_json(describe_object(read_ref(at)?)?),
+        "PreviewFetch" => preview_file_json(fetch_preview(read_preview_request(at)?)?),
+        "FolderCreate" => {
+            let name = want_text(at, "name")?
+            if !is_entry_name(name) { fail broken("name is no name of a folder") }
+            created_json(create_folder(read_location(want(at, "location")?)?, name)?)
+        },
+        "JobPlan" | "PathPlan" => answer_plan(call.id, at)?,
+        "JobStart" => job_view_json(start_job(want_uuid(at, "jobId")?, want_count(at, "count")?, want_known(at, "conflict", CONFLICT_POLICY)?)?),
+        "JobList" => job_list_json(Registry.started()?),
+        "JobFeed" => { feed_job({ all => send_chunk(call.id, [job_list_json(all)]) })?; "null" },
+        "JobWatch" => { watch_job(want_uuid(at, "jobId")?, { now => send_chunk(call.id, [job_view_json(now)]) })?; "null" },
+        "JobResolve" => job_view_json(resolve_job(want_uuid(at, "jobId")?, read_resolution(want(at, "resolution")?)?)?),
+        "JobCancel" => job_view_json(cancel_job(want_uuid(at, "jobId")?)?),
+        "JobResume" => job_view_json(resume_job(want_uuid(at, "jobId")?)?),
+        "JobDismiss" => { dismiss_job(want_uuid(at, "jobId")?)?; "null" },
+        "JobReport" => job_report_json(report_job(want_uuid(at, "jobId")?, want_count(at, "offset")?)?),
+        _ => fail broken("Unknown request tag: ${call.tag}"),
+    }
+}
+/// The last frame of a request.
+fn settle_call(call: Call) -> str needs { Finder } {
+    try { success_frame(call.id, answer_call(call)?) } catch {
+        Broken { why } => defect_frame(call.id, why),
+        Refusal { tag, reason, detail, number, question } => match tag {
+            "Quit" => interrupt_frame(call.id),
+            "Die" => defect_frame(call.id, detail),
+            _ => failure_frame(call.id, Refusal { tag, reason, detail, number, question }),
+        },
+    }
+}
+/// Answers one request, whatever happens to it.
+fn run_call(number: u64) needs { Finder } {
+    let .Some(call) = Calls.call(number) else { return }
+    let lane = lane_of(call)
+    if !lane.is_empty() {
+        while !std.tasks.scope_cancelled() {
+            let seen = Signal.now("lane $lane")
+            if Calls.is_first(number) { break }
+            Signal.after("lane $lane", seen, NEVER, false)
+        }
+    }
+    let last = if std.tasks.scope_cancelled() { interrupt_frame(call.id) } else { settle_call(call) }
+    let stopped = Calls.end(number)
+    if !lane.is_empty() { Signal.bump("lane $lane"); Signal.end("lane $lane") }
+    Signal.end("ack ${call.id}")
+    Wire.send(if stopped { interrupt_frame(call.id) } else { last })
+}
+fn wake_all() needs { Signal, Http } {
+    Signal.ring()
+    Http.ring()
+}
+
+/// So many requests may be open, finished ones included, before the finished ones are put away.
+const CALL_REST: u64 = 64
+/// A request that somebody works on.
+linear struct CallWork { number: u64, id: str, task: std.tasks.Task<(), std.tasks.NoError> }
+/// Stops the requests with this id, or puts away those that are done when there is none.
+fn sift_work(move open: Vec<CallWork>, id: Option<str>) -> Vec<CallWork> needs { Calls, std.tasks.Tasks } {
+    let rest: Vec<CallWork> = []
+    while !open.is_empty() {
+        let CallWork { number, id: own, task } = open.pop() ?? break
+        if id is .Some(gone) {
+            if own == gone {
+                Calls.stop(number)
+                std.tasks.Task.cancel(move task)
+            } else { rest.push(CallWork { number, id: own, task: move task }) }
+        } else if Calls.call(number).is_none() { std.tasks.Task.join_ok(move task) } else { rest.push(CallWork { number, id: own, task: move task }) }
+    }
+    std.Vec.drain_with(move open) { move one => let CallWork { number: _, id: _, task } = move one; std.tasks.Task.join_ok(move task) }
+    rest
+}
+
+/// Answers requests until the client has gone, and then waits for those that it left behind.
+pub fn serve_calls() needs { Finder, Http } {
+    let held = LineHold.new()
+    scope {
+        let open: Vec<CallWork> = []
+        while Wire.read(mut held.byte) {
+            for line in held.take() {
+                match read_frame(line) {
+                    .Request { call } => {
+                        let number = Calls.begin(call, lane_of(call))
+                        open.push(CallWork { number, id: call.id.clone(), task: fork { run_call(number) } })
+                    },
+                    .Ack { id } => Signal.bump("ack $id"),
+                    .Interrupt { id } => { open = sift_work(move open, .Some(id.clone())); wake_all() },
+                    .Rest => {},
+                }
+            }
+            if open.len() > CALL_REST { open = sift_work(move open, .None) }
+        }
+        Signal.bump("stopping")
+        std.Vec.drain_with(move open) { move one =>
+            let CallWork { number, id: _, task } = move one
+            Calls.stop(number)
+            std.tasks.Task.cancel(move task)
+        }
+        wake_all()
+    }
+}

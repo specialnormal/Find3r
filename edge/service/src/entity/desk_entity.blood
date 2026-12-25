@@ -136,9 +136,8 @@ fn place_of(at: std.json.Cursor) -> Option<Place> {
 }
 
 /// The desk a client sent. `None` when any part of it breaks the contract.
-pub fn desk_sent(line: [u8]) -> Option<Desk> {
+pub fn desk_sent(payload: std.json.Cursor) -> Option<Desk> {
     try {
-        let payload = std.json.Cursor.new(line).field("payload")?
         let look = payload.field("look")?
         let item_info = look.field("itemInfo")?.as_bool()?
         let detail = look.field("detail")?.as_bool()?

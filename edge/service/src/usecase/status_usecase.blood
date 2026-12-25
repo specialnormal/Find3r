@@ -1,0 +1,25 @@
+/// What the window may know of this program: `server/usecase/status.usecase.ts` and `update.usecase.ts`.
+namespace service
+
+pub struct AppStatus { pub key_source: str, pub time_zone: str }
+/// On a person's own computer the key always lies beside the data, and nobody there could do anything about it. So there
+/// is no warning.
+pub fn status_json(it: AppStatus) -> str {
+    let out = Obj {}
+    out.text("version", APP_VERSION)
+    out.text("host", "desktop")
+    out.text("keySource", it.key_source)
+    out.raw("warning", "[]")
+    out.text("timeZone", it.time_zone)
+    out.done()
+}
+pub shareable service Status { fn get() -> AppStatus; }
+pub layer Status.Held(move key_source: str, move time_zone: str): Status {
+    fn get() -> AppStatus { AppStatus { key_source: key_source.clone(), time_zone: time_zone.clone() } }
+}
+
+/// The newest release is one of the main line, so Edge never looks for one and offers none.
+pub const UPDATE_OFF: str = "{\"enabled\":false,\"automatic\":null,\"state\":null,\"latest\":null,\"checked\":null}"
+
+/// None when there is no cache.
+pub fn cache_json(size: Option<i64>) -> str { "{\"size\":${if size is .Some(byte) { "$byte" } else { "null" }}}" }

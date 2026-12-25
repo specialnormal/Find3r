@@ -91,7 +91,7 @@ pub fn may_text(at: std.json.Cursor, name: str) -> Option<str> fails { Broken } 
 }
 pub fn want_uuid(at: std.json.Cursor, name: str) -> str fails { Broken } {
     let text = want_text(at, name)?
-    if !is_uuid(text) { fail broken("$name is not a UUID") }
+    if !is_uuid(text) { fail broken("Expected a UUID\n  at [\"$name\"]") }
     text
 }
 

@@ -1,0 +1,83 @@
+/// The frames of the contract: one JSON document per line, as Effect RPC writes them. `app/desktop/frame` holds the
+/// golden ones.
+namespace service
+
+@derive(Eq, Show)
+pub struct Call {
+    pub id: str,
+    pub tag: str,
+    /// As JSON.
+    pub payload: str = "null",
+}
+@derive(Eq, Show)
+pub enum Frame {
+    Request { call: Call },
+    /// The client has taken a chunk and wants the next one.
+    Ack { id: str },
+    Interrupt { id: str },
+    /// Whatever this version does not know.
+    Rest,
+}
+
+pub fn read_frame(line: [u8]) -> Frame {
+    try {
+        let at = std.json.Cursor.new(line)
+        match want_text(at, "_tag")? {
+            "Request" => {
+                let payload = if may(at, "payload") is .Some(found) { std.text.from_utf8_slice(found.raw()?)? } else { "null" }
+                Frame.Request { call: Call { id: want_text(at, "id")?, tag: want_text(at, "tag")?, payload } }
+            },
+            "Ack" => Frame.Ack { id: want_text(at, "requestId")? },
+            "Interrupt" => Frame.Interrupt { id: want_text(at, "requestId")? },
+            _ => Frame.Rest,
+        }
+    } catch {
+        std.json.Bad { .. } => Frame.Rest,
+        std.Malformed { .. } => Frame.Rest,
+        Broken { .. } => Frame.Rest,
+    }
+}
+
+/// Every value is JSON already.
+pub fn success_frame(id: str, value: str) -> str {
+    "{\"_tag\":\"Exit\",\"requestId\":${q(id)},\"exit\":{\"_tag\":\"Success\",\"value\":$value}}\n"
+}
+pub fn chunk_frame(id: str, value: [str]) -> str { "{\"_tag\":\"Chunk\",\"requestId\":${q(id)},\"values\":${array_json(value)}}\n" }
+fn cause_frame(id: str, cause: str) -> str {
+    "{\"_tag\":\"Exit\",\"requestId\":${q(id)},\"exit\":{\"_tag\":\"Failure\",\"cause\":[$cause]}}\n"
+}
+/// A failure that the contract names.
+pub fn failure_frame(id: str, error: Refusal) -> str { cause_frame(id, "{\"_tag\":\"Fail\",\"error\":${refusal_json(error)}}") }
+/// A mistake of a program, for its log.
+pub fn defect_frame(id: str, why: str) -> str { cause_frame(id, "{\"_tag\":\"Die\",\"defect\":${q(why)}}") }
+/// The client took the request back.
+pub fn interrupt_frame(id: str) -> str { cause_frame(id, "{\"_tag\":\"Interrupt\",\"fiberId\":0}") }
+
+/// Bytes that come in pieces, taken line by line.
+pub struct LineHold {
+    pub byte: std.bytes.Bytes,
+    /// So many bytes from the front hold no line break.
+    seen: u64,
+}
+pub fn LineHold.new() -> LineHold { LineHold { byte: std.bytes.Bytes.new(), seen: 0 } }
+/// Takes every whole line, without its line break.
+pub fn LineHold.take(mut it: LineHold) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let from = 0u64
+    let i = it.seen
+    let size = it.byte.len()
+    while i < size {
+        if it.byte.view_of()[i] == 10u8 {
+            out.push(it.byte.view_of()[from..i].to_vec())
+            from = i + 1
+        }
+        i += 1
+    }
+    if from > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(it.byte.view_of()[from..size])
+        it.byte = rest
+    }
+    it.seen = size - from
+    out
+}
