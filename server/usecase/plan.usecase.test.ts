@@ -3,7 +3,7 @@ import { DateTime, Deferred, Effect, Layer, Redacted, Stream } from "effect"
 import { Digest, SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
-import { JobReason } from "@/shared/config/error.config"
+import { JobReason, ProviderReason } from "@/shared/config/error.config"
 import { HostName } from "@/shared/config/host.config"
 import { JobKind, JobLimit, JobNotice, JobState } from "@/shared/config/job.config"
 import { GroupField, ListingLimit, SortField, SortOrder } from "@/shared/config/listing.config"
@@ -227,6 +227,23 @@ check(
     yield* TestClock.adjust(60_000)
     yield* seed(two, ["a/1"])
     expect(yield* plan(move(pick("a/1"), "a/", two))).toMatchObject({ conflictCount: 1 })
+  })
+)
+
+check(
+  "refuses a folder whose listing names something outside it",
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed(one, ["a/1", "b/2"])
+    yield* memory.configure(endpoint[one] ?? "", { prefixIgnored: true })
+    for (const request of [remove(pick("a/")), move(pick("a/"), "to/"), copy(pick("a/"), "to/")]) {
+      expect(yield* Effect.flip(plan(request))).toMatchObject({
+        _tag: "ProviderError",
+        reason: ProviderReason.PROTOCOL
+      })
+    }
+    expect(store.size).toBe(0)
+    expect(yield* memory.key(endpoint[one] ?? "", bucket)).toEqual(["a/1", "b/2"])
   })
 )
 

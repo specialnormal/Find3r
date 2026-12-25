@@ -103,6 +103,9 @@ between the two must leave the source. The [journal](server/entity/job.entity.ts
 changing request is sent, so an unknown outcome can be checked instead of guessed. Jobs live in the application's scope and
 outlast their client. After a restart they wait for the user.
 
+A folder's manifest holds only keys that lie in it. A provider that lists anything else is refused, because deleting or
+moving on its word would destroy what the user never chose.
+
 A frozen selection nobody uses for `JobLimit.PLAN_MILLIS` is let go
 ([`manifest.usecase.ts`](server/usecase/manifest.usecase.ts)). One whose caller left before the answer is released at
 once, because nobody else knows its name. One whose answer was lost with the connection cannot be told from one that a
