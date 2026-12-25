@@ -60,6 +60,8 @@ fn act_case(one: Case, part: u64) -> u64 needs { Program } fails { Refusal } {
         "cut" => act_cut(one, part)?,
         "quarrel" => act_quarrel(one)?,
         "info" | "folder info" | "no older copy" | "new folder" | "taken name" | "lost folder" | "folder left" => { act_object(one)?; 1 },
+        "whole folder" | "rename" | "every page" | "own source" | "two names" | "missing" | "everything" | "what is left" | "names" | "conflicts" | "notices" | "same id" | "given up"
+            | "local" | "collision" | "awkward" => { act_plan(one)?; 1 },
         _ => { act_job(one, part)?; 1 },
     }
 }
