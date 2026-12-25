@@ -23,6 +23,8 @@ pub const OVERRIDE: &str = "FIND3R_SERVICE";
 /// Where the package puts the helper, seen from the folder of the window's program.
 const BUNDLED: &str = if cfg!(windows) {
     "find3r-service.exe"
+} else if cfg!(target_os = "linux") {
+    "find3r-service"
 } else {
     "../Resources/find3r-service"
 };

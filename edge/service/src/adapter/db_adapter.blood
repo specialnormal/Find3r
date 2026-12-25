@@ -1,0 +1,147 @@
+/// SQLite, over `native/db.c`. What may be asked is in the adapters that use it.
+namespace service
+
+pub shareable extern service DbNative {
+    fn open(path: [u8], mode: i32, mut out: [u64]) -> i32 = "f3_db_open";
+    fn close(db: u64) -> i32 = "f3_db_close";
+    fn wait(db: u64, millis: i32) -> i32 = "f3_db_wait";
+    fn run(db: u64, text: [u8]) -> i32 = "f3_db_run";
+    fn change(db: u64) -> i64 = "f3_db_change";
+    fn ask_open(db: u64, text: [u8], mut out: [u64]) -> i32 = "f3_ask_open";
+    fn ask_close(ask: u64) = "f3_ask_close";
+    fn ask_text(ask: u64, at: i32, text: [u8]) -> i32 = "f3_ask_text";
+    fn ask_blob(ask: u64, at: i32, byte: [u8]) -> i32 = "f3_ask_blob";
+    fn ask_number(ask: u64, at: i32, number: i64) -> i32 = "f3_ask_number";
+    fn ask_step(ask: u64) -> i32 = "f3_ask_step";
+    fn row_kind(ask: u64, at: i32) -> i32 = "f3_row_kind";
+    fn row_number(ask: u64, at: i32) -> i64 = "f3_row_number";
+    fn row_byte(ask: u64, at: i32, mut out: [u8]) -> i64 = "f3_row_byte";
+}
+
+const ROW: i32 = 100
+const DONE: i32 = 101
+
+/// SQLite's own code, with the part that says more in the upper bits.
+@derive(Copy, Eq, Show)
+pub struct DbError { pub code: i32 }
+
+const DB_NAME: [str; 27] = [
+    "OK", "ERROR", "INTERNAL", "PERM", "ABORT", "BUSY", "LOCKED", "NOMEM", "READONLY", "INTERRUPT", "IOERR", "CORRUPT",
+    "NOTFOUND", "FULL", "CANTOPEN", "PROTOCOL", "EMPTY", "SCHEMA", "TOOBIG", "CONSTRAINT", "MISMATCH", "MISUSE", "NOLFS",
+    "AUTH", "FORMAT", "RANGE", "NOTADB",
+]
+
+pub fn DbError.name(it: DbError) -> str {
+    let kind = (it.code & 0xffi32).to_u64()
+    let name = if kind < 27 { DB_NAME[kind].clone() } else { "ERROR_$kind" }
+    "SQLITE_$name"
+}
+pub fn DbError.is_busy(it: DbError) -> bool {
+    let kind = it.code & 0xffi32
+    kind == 5i32 || kind == 6i32
+}
+/// Whether what is there cannot be a database of ours.
+pub fn DbError.is_damage(it: DbError) -> bool {
+    let kind = it.code & 0xffi32
+    kind == 11i32 || kind == 26i32 || kind == 17i32
+}
+/// A full disk or a write that failed says nothing about what is there.
+pub fn DbError.is_whole(it: DbError) -> bool {
+    let kind = it.code & 0xffi32
+    kind == 13i32 || kind == 10i32 || kind == 8i32 || kind == 5i32 || kind == 7i32 || kind == 19i32 || kind == 18i32
+}
+
+pub enum Cell {
+    Text { text: str },
+    Byte { byte: Vec<u8> },
+    Number { number: i64 },
+    Nothing,
+}
+pub fn text_cell(text: str) -> Cell { Cell.Text { text: text.clone() } }
+pub fn byte_cell(byte: [u8]) -> Cell { Cell.Byte { byte: byte.to_vec() } }
+pub fn Cell.text_or(it: Cell, other: str) -> str { if it is Cell.Text { text } { text.clone() } else { other.clone() } }
+pub fn Cell.number_or(it: Cell, other: i64) -> i64 { if it is Cell.Number { number } { number } else { other } }
+pub fn Cell.byte_or_none(it: Cell) -> Option<Vec<u8>> { if it is Cell.Byte { byte } { .Some(byte.clone()) } else { .None } }
+
+pub fn sure_db(code: i32) fails { DbError } {
+    if code != 0i32 { fail DbError { code } }
+}
+
+/// `mode`: 0 for reading alone, 1 for a file that must exist, 2 to make it. The one who opens it closes it.
+pub fn open_db(path: str, mode: i32) -> u64 needs { DbNative } fails { DbError } {
+    let out = std.Vec.filled(1, 0u64)
+    sure_db(DbNative.open(path, mode, mut out.items.slice_mut(0, 1)))?
+    out[0]
+}
+pub fn close_db(db: u64) needs { DbNative } {
+    let _ = DbNative.close(db)
+}
+/// Statements without parameters and without an answer.
+pub fn run_db(db: u64, text: str) needs { DbNative } fails { DbError } {
+    sure_db(DbNative.run(db, text))?
+}
+
+fn bind(ask: u64, with: [Cell]) needs { DbNative } fails { DbError } {
+    for i in 0..with.len() {
+        let at = (i + 1).to_i32()
+        match with[i] {
+            Cell.Text { text } => sure_db(DbNative.ask_text(ask, at, text))?,
+            Cell.Byte { byte } => sure_db(DbNative.ask_blob(ask, at, byte))?,
+            Cell.Number { number } => sure_db(DbNative.ask_number(ask, at, number))?,
+            Cell.Nothing => (),
+        }
+    }
+}
+
+fn read_byte(ask: u64, at: i32) -> Vec<u8> needs { DbNative } {
+    let none = std.Vec.filled(1, 0u8)
+    let size = DbNative.row_byte(ask, at, mut none.items.slice_mut(0, 0)).to_u64()
+    let out = std.Vec.filled(size, 0u8)
+    let _ = DbNative.row_byte(ask, at, mut out.items.slice_mut(0, size))
+    out
+}
+
+fn read_cell(ask: u64, at: i32) -> Cell needs { DbNative } {
+    let kind = DbNative.row_kind(ask, at)
+    if kind == 1i32 { return Cell.Number { number: DbNative.row_number(ask, at) } }
+    // `total` gives a real, and none of ours needs its fraction.
+    if kind == 2i32 { return Cell.Number { number: DbNative.row_number(ask, at) } }
+    if kind == 4i32 { return Cell.Byte { byte: read_byte(ask, at) } }
+    if kind != 3i32 { return Cell.Nothing }
+    let text = std.text.from_utf8(read_byte(ask, at)) ?? "\u{fffd}"
+    Cell.Text { text }
+}
+
+/// Every row that one statement gives, each with its first `wide` columns.
+pub fn ask_db(db: u64, text: str, with: [Cell], wide: u64) -> Vec<Vec<Cell>> needs { DbNative } fails { DbError } {
+    let out = std.Vec.filled(1, 0u64)
+    sure_db(DbNative.ask_open(db, text, mut out.items.slice_mut(0, 1)))?
+    let ask = out[0]
+    defer DbNative.ask_close(ask)
+    bind(ask, with)?
+    let all: Vec<Vec<Cell>> = []
+    while true {
+        let code = DbNative.ask_step(ask)
+        if code == DONE { break }
+        if code != ROW { fail DbError { code } }
+        let row: Vec<Cell> = []
+        for at in 0..wide { row.push(read_cell(ask, at.to_i32())) }
+        all.push(row)
+    }
+    all
+}
+
+/// The identity of a database, asked before any setting could change one of a newer version.
+pub struct DbIdentity { pub application: i64, pub version: i64, pub count: i64 }
+
+pub fn identity_of(db: u64) -> DbIdentity needs { DbNative } fails { DbError } {
+    let row = ask_db(db, "SELECT (SELECT application_id FROM pragma_application_id), (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_schema)", [], 3)?
+    let .Some(first) = row.get_view(0) else { fail DbError { code: 1i32 } }
+    DbIdentity { application: first[0].number_or(-1i64), version: first[1].number_or(-1i64), count: first[2].number_or(-1i64) }
+}
+
+pub fn begin_db(db: u64) needs { DbNative } fails { DbError } { run_db(db, "BEGIN IMMEDIATE")? }
+/// All or nothing: whatever failed before is undone.
+pub fn undo_db(db: u64) needs { DbNative } {
+    let _ = DbNative.run(db, "ROLLBACK")
+}

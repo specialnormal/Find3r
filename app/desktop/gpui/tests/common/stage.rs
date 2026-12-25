@@ -67,7 +67,10 @@ impl Stage {
         });
         let stage = Self::window(program, cx);
         let own = stage.finder.clone();
-        own.update(stage.cx, |finder, _| finder.outside.host = host);
+        own.update(stage.cx, |finder, _| {
+            finder.outside.host = host;
+            finder.outside.framed = Box::new(|_| false);
+        });
         stage
     }
     pub fn window(program: PathBuf, cx: &mut TestAppContext) -> Self {

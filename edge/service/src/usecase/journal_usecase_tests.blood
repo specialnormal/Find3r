@@ -1,0 +1,77 @@
+namespace service
+
+/// What the main line's helper was asked, and what it said: written by `bun cmd/corpus.bun.ts`.
+fn corpus(name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("corpus/$name")?
+    let out: Vec<str> = []
+    let from = 0u64
+    while from < text.len() {
+        let end = text.find_from("\n", from) ?? text.len()
+        out.push(text[from..end].clone())
+        from = end + 1
+    }
+    out
+}
+
+fn sorted_json(all: Vec<str>) -> str {
+    let out = all.clone()
+    out.sort_by { a, b => in_order(a, b) }
+    text_list_json(out)
+}
+fn state_text(it: ItemState) -> str {
+    let removal = if it.removal is .Some(one) { one.outcome.clone() } else { "" }
+    let upload = if it.upload is .Some(one) { one.upload_id.clone() } else { "" }
+    let part = if it.upload.is_some() { "${it.part.len()}" } else { "" }
+    let choice = if it.choice is .Some(one) { one.clone() } else { "" }
+    "${it.transferred()} $removal ${it.attempted} $upload $part $choice"
+}
+fn fact_json(it: JobFold, now: i64) -> str needs { Text } {
+    let out = Obj {}
+    out.text("state", it.state)
+    out.text("phase", it.phase)
+    out.maybe("detail", it.detail)
+    out.flag("damaged", it.damaged)
+    out.flag("dismissed", it.dismissed)
+    out.maybe("blanket", it.blanket)
+    out.raw("tally", "[${it.tally.done},${it.tally.skipped},${it.tally.failed},${it.tally.kept},${it.tally.size}]")
+    out.raw("action", text_list_json(it.action()))
+    let all: Vec<str> = []
+    for one in it.pending() { all.push("${one.item} ${one.at.key}") }
+    out.raw("pending", sorted_json(all))
+    let owed: Vec<str> = []
+    for one in it.owed() {
+        if one is .Unanswered { item, target, epoch } { owed.push("{\"_tag\":\"Unanswered\",\"item\":$item,\"target\":${ref_json(target)},\"epoch\":$epoch}") }
+    }
+    out.raw("owed", sorted_json(owed))
+    let kept: Vec<str> = []
+    for one in it.reserved(now, !is_active(it.state)) { kept.push("${one.at.key} ${one.until}") }
+    out.raw("reserved", sorted_json(kept))
+    let item: Vec<str> = []
+    for i in 0..it.item.len() { item.push(state_text(it.item[i])) }
+    out.raw("item", text_list_json(item))
+    out.done()
+}
+fn asked(at: std.json.Cursor) -> str needs { Text } fails { Broken } {
+    let now = want_int(at, "now")?
+    let line: Vec<JournalLine> = []
+    for one in elements(want(at, "line")?)? { line.push(read_entry(one)?) }
+    let damaged = want_flag(at, "damaged")?
+    if !want_flag(at, "live")? { return fact_json(read_fold(JOB_ID, Journal { line, damaged, modified: 7000i64 }), now) }
+    let fold = empty_fold(JOB_ID)
+    for one in line { fold.apply(one.entry) }
+    fact_json(fold, now)
+}
+test "a journal says what it says to the main line" {
+    provide { std.sys.Host, TextNative, Text.Live } {
+        let count = 0u64
+        for line in corpus("journal.ndjson")? {
+            let at = std.json.Cursor.new(line)
+            let said = asked(at)?
+            let wanted = std.text.from_utf8_slice(want(at, "want")?.raw()?)?
+            if said != wanted { std.sys.Stdio.eprintln("$count\n$said\n$wanted") }
+            assert said == wanted
+            count += 1
+        }
+        assert count == 250
+    }
+}

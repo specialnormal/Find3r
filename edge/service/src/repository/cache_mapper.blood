@@ -1,0 +1,105 @@
+/// Copies as bytes: `server/repository/cache.mapper.ts`. The main line reads and writes the same ones.
+namespace service
+
+/// Rows per line of a folder.
+const COPY_SLICE: u64 = 2048
+
+/// A folder as it was read once, in the order in which the provider gave it.
+pub struct ListingCopy {
+    /// When, in milliseconds.
+    pub seen: i64,
+    /// Keys that were read, which is more than the rows when markers were left out.
+    pub read: u64,
+    pub row: Vec<CopyRow>,
+}
+@derive(Eq, Show)
+pub struct CopyRow { pub key: str, pub folder: bool, pub size: u64, pub epoch: i64, pub etag: str }
+/// The bytes of a preview, and the version of the object that they belong to.
+pub struct PreviewCopy { pub version: str, pub byte: Vec<u8> }
+
+fn list_text(move all: Vec<str>) -> str { "[${join_text(all, ",")}]" }
+
+pub fn write_listing(copy: ListingCopy) -> Vec<u8> {
+    let out = "{\"seen\":${copy.seen},\"read\":${copy.read}}"
+    let from = 0u64
+    while from < copy.row.len() {
+        let end = if from + COPY_SLICE < copy.row.len() { from + COPY_SLICE } else { copy.row.len() }
+        let key: Vec<str> = []
+        let size: Vec<str> = []
+        let epoch: Vec<str> = []
+        let etag: Vec<str> = []
+        for i in from..end {
+            key.push(q(copy.row[i].key))
+            size.push(if copy.row[i].folder { "null" } else { "${copy.row[i].size}" })
+            epoch.push("${copy.row[i].epoch}")
+            etag.push(q(copy.row[i].etag))
+        }
+        out.push("\n{\"key\":${list_text(key)},\"size\":${list_text(size)},\"epoch\":${list_text(epoch)},\"etag\":${list_text(etag)}}")
+        from = end
+    }
+    std.bytes.of_str(out)
+}
+fn read_part(text: str, mut row: Vec<CopyRow>) fails { Broken } {
+    let at = std.json.Cursor.new(text)
+    let key = want_texts(at, "key", COPY_SLICE)?
+    let etag = want_texts(at, "etag", COPY_SLICE)?
+    let size = want_elements(at, "size", COPY_SLICE)?
+    let epoch = want_elements(at, "epoch", COPY_SLICE)?
+    if etag.len() != key.len() || size.len() != key.len() || epoch.len() != key.len() { fail broken("the columns differ") }
+    for i in 0..key.len() {
+        let folder = size[i] == "null"
+        row.push(CopyRow {
+            key: key[i].clone(), folder, size: if folder { 0 } else { as_count(std.json.Cursor.new(size[i]))? }, epoch: as_int(std.json.Cursor.new(epoch[i]))?, etag: etag[i].clone(),
+        })
+    }
+}
+pub fn read_listing(byte: [u8]) -> ListingCopy fails { Broken } {
+    let text = try { std.text.from_utf8_slice(byte)? } catch { _ => fail broken("no text") }
+    let end = text.find("\n") ?? text.len()
+    let head = std.json.Cursor.new(text[0..end])
+    let out = ListingCopy { seen: want_int(head, "seen")?, read: want_count(head, "read")?, row: [] }
+    let from = end + 1
+    while from < text.len() {
+        let next = text.find_from("\n", from) ?? text.len()
+        read_part(text[from..next].clone(), mut out.row)?
+        from = next + 1
+    }
+    out
+}
+
+pub fn write_bucket(all: [Bucket]) -> Vec<u8> {
+    let list: Vec<str> = []
+    for one in all {
+        let row = Obj {}
+        row.text("name", one.name)
+        if one.created is .Some(epoch) { row.int("epoch", epoch) } else { row.raw("epoch", "null") }
+        list.push(row.done())
+    }
+    std.bytes.of_str("{\"bucket\":${array_json(list)}}")
+}
+pub fn read_bucket(byte: [u8]) -> Vec<Bucket> fails { Broken } {
+    let text = try { std.text.from_utf8_slice(byte)? } catch { _ => fail broken("no text") }
+    let out: Vec<Bucket> = []
+    for one in elements(want(std.json.Cursor.new(text), "bucket")?)? {
+        let at = std.json.Cursor.new(one)
+        let found = want(at, "epoch")?
+        let created: Option<i64> = .None
+        if !is_null(found) { created = .Some(as_int(found)?) }
+        out.push(Bucket { name: want_bucket(at, "name")?, created })
+    }
+    out
+}
+
+/// One line for the version, then the bytes as they are.
+pub fn write_preview(copy: PreviewCopy) -> Vec<u8> {
+    let out = std.bytes.of_str("${q(copy.version)}\n")
+    out.append_copy(copy.byte)
+    out
+}
+pub fn read_preview(byte: [u8]) -> PreviewCopy fails { Broken } {
+    let end = 0u64
+    while end < byte.len() && byte[end] != 10u8 { end += 1 }
+    if end == byte.len() { fail broken("the version is missing") }
+    let line = try { std.text.from_utf8_slice(byte[0..end])? } catch { _ => fail broken("no text") }
+    PreviewCopy { version: as_text(std.json.Cursor.new(line))?, byte: byte[end + 1..].to_vec() }
+}

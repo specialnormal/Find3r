@@ -1,0 +1,125 @@
+/// Remotes in `find3r.db`, each sealed as a whole: `server/repository/remote.repository.ts`. The credential in it has a
+/// seal of its own, bound to the remote's id and endpoint, so nothing here can ever send it to another server.
+namespace service
+
+struct RemoteDocument {
+    setting: RemoteSetting,
+    /// Sealed. Null while the remote has no credential.
+    sealed: Option<str>,
+    credential: Option<Credential>,
+    /// Drawn anew whenever the remote leads somewhere else, so that nothing kept for the old one fits it.
+    scope: str,
+}
+enum Loaded { Gone, Damaged { detail: str }, Whole { document: RemoteDocument } }
+
+fn seal_context(setting: RemoteSetting) -> str { "${setting.id}|${setting.endpoint}" }
+/// No id begins like this, so a credential never passes for a document.
+fn document_context(id: str) -> str { "document|$id" }
+
+fn opened(sealed: str, context: str) -> Option<str> needs { Vault } {
+    try { Option.Some(Vault.open(sealed, context)?) } catch { VaultRejected { .. } => .None }
+}
+fn damaged_remote(detail: str) -> Loaded { Loaded.Damaged { detail: detail.clone() } }
+
+/// One document that cannot be read must not hide the others, so a failed read is damage as well.
+fn load_remote(id: str) -> Loaded needs { Store, Vault } {
+    let box = try { Store.read(id)? } catch { StoreError { .. } => return damaged_remote("The document cannot be read.") }
+    let .Some(outer) = box else { return Loaded.Gone }
+    let .Some(text) = opened(outer, document_context(id)) else { return damaged_remote("The document was altered or sealed for another remote.") }
+    let document = try {
+        let at = std.json.Cursor.new(text)
+        if want_int(at, "version")? != 2i64 { fail broken("version") }
+        let sealed: Option<str> = .None
+        let held = want(at, "credential")?
+        if !is_null(held) { sealed = .Some(std.text.from_utf8_slice(held.raw()?)?) }
+        RemoteDocument { setting: read_setting(want(at, "setting")?)?, sealed, credential: .None, scope: want_uuid(at, "scope")? }
+    } catch { _ => return damaged_remote("The document is damaged or was written by a newer version.") }
+    if document.setting.id != id { return damaged_remote("The document belongs to another remote.") }
+    if document.sealed is .Some(sealed) {
+        let wrong = "The credential was altered or sealed for another remote or endpoint."
+        let .Some(plain) = opened(sealed, seal_context(document.setting)) else { return damaged_remote(wrong) }
+        document.credential = try { Option.Some(read_credential(std.json.Cursor.new(plain))?) } catch { Broken { .. } => return damaged_remote(wrong) }
+    }
+    Loaded.Whole { document }
+}
+fn record_of(id: str, it: Loaded) -> Option<RemoteRecord> {
+    match it {
+        .Gone => .None,
+        .Damaged { detail } => .Some(RemoteRecord.Broken { remote_id: id.clone(), detail: detail.clone() }),
+        .Whole { document } => .Some(RemoteRecord.Ready { setting: document.setting.clone(), has_secret: document.credential.is_some() }),
+    }
+}
+
+/// Every one, by name as Finder has it, with broken ones last.
+pub fn list_remote() -> Vec<RemoteRecord> needs { Store, Vault, Text } fails { Refusal } {
+    let all: Vec<(str, RemoteRecord)> = []
+    for id in (try { Store.list()? } catch { error => fail store_refusal(error) }) {
+        if !is_uuid(id) { continue }
+        let .Some(record) = record_of(id, load_remote(id)) else { continue }
+        let rank = match record { .Ready { setting, .. } => "0${natural_key(setting.name)}", .Broken { remote_id, .. } => "1$remote_id" }
+        all.push((rank, record))
+    }
+    all.sort_by { left, right => in_order(left.0, right.0) }
+    let out: Vec<RemoteRecord> = []
+    for one in all { out.push(one.1.clone()) }
+    out
+}
+/// None when there is no such remote.
+pub fn find_remote(id: str) -> Option<RemoteRecord> needs { Store, Vault } { record_of(id, load_remote(id)) }
+
+/// Opens the credential.
+pub fn connect_remote(id: str) -> Connection needs { Store, Vault } fails { Refusal } {
+    match load_remote(id) {
+        .Gone => fail refuse_named("RemoteNotFound", id),
+        .Damaged { detail } => fail refuse_remote("broken", detail),
+        .Whole { document } => {
+            let .Some(credential) = document.credential else { fail refuse_remote("broken", "The remote has no credential.") }
+            connection_of(document.setting, credential, document.scope)
+        },
+    }
+}
+
+pub fn uuid() -> str needs { Crypto } fails { Refusal } {
+    let byte = try { Crypto.random(16)? } catch { error => fail crypto_refusal(error) }
+    byte[6] = byte[6] & 0x0fu8 | 0x40u8
+    byte[8] = byte[8] & 0x3fu8 | 0x80u8
+    let text = hex_text(byte)
+    "${text[0..8]}-${text[8..12]}-${text[12..16]}-${text[16..20]}-${text[20..]}"
+}
+
+/// Stores the remote durably. Without `credential` the sealed one is kept, and the caller must have checked that the
+/// server is the same. It never overwrites a broken document.
+pub fn save_remote(setting: RemoteSetting, credential: Option<Credential>) -> RemoteRecord needs { Store, Vault, Crypto } fails { Refusal } {
+    let old: Option<RemoteDocument> = match load_remote(setting.id) {
+        .Gone => .None,
+        .Damaged { .. } => fail refuse_remote("broken", "A broken document is never overwritten. Remove it first."),
+        .Whole { document } => .Some(document),
+    }
+    let sealed: Option<str> = .None
+    let scope = uuid()?
+    if credential is .Some(given) {
+        sealed = .Some(try { Vault.seal(credential_json(given), seal_context(setting))? } catch { VaultRejected { .. } => fail vault_refusal() })
+    } else if old is .Some(document) {
+        if document.sealed is .Some(kept) {
+            // The seal would no longer open. Sealing it again is what the binding exists to prevent.
+            if seal_context(document.setting) != seal_context(setting) {
+                fail refuse_remote("secret-required", "The endpoint changed. Enter the credential again.")
+            }
+            sealed = .Some(kept.clone())
+            scope = document.scope.clone()
+        }
+    }
+    let out = Obj {}
+    out.count("version", 2)
+    out.raw("setting", setting_json(setting))
+    out.raw("credential", sealed ?? "null")
+    out.text("scope", scope)
+    let box = try { Vault.seal(out.done(), document_context(setting.id))? } catch { VaultRejected { .. } => fail vault_refusal() }
+    try { Store.write(setting.id, box)? } catch { error => fail store_refusal(error) }
+    RemoteRecord.Ready { setting: setting.clone(), has_secret: sealed.is_some() }
+}
+/// Also removes a broken document.
+pub fn remove_remote(id: str) needs { Store, Vault } fails { Refusal } {
+    if load_remote(id) is .Gone { fail refuse_named("RemoteNotFound", id) }
+    try { Store.remove(id)? } catch { error => fail store_refusal(error) }
+}

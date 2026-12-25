@@ -1,0 +1,115 @@
+/// Journals in `job/<id>.ndjson`: `server/repository/job.repository.ts` and `job.mapper.ts`. It keeps lines in order and
+/// never interprets them. The registry lets one writer at a time in.
+namespace service
+
+const JOB_BATCH: u64 = 1000
+
+fn job_file(id: str) -> str { "$DATA_JOB/$id.ndjson" }
+
+/// Lines are plain ASCII, with everything else escaped. A cut can then never split a letter, and any other byte in a
+/// journal proves damage.
+pub fn ascii_json(text: str) -> str {
+    let plain = true
+    for i in 0..text.len() { if text.byte(i) >= 0x7fu8 { plain = false } }
+    if plain { return text.clone() }
+    let out = ""
+    for one in scalars(text) {
+        if one < 0x7fu32 { out.push_scalar(one) } else if one < 0x10000u32 { push_unit(mut out, one) } else {
+            push_unit(mut out, 0xd800u32 + (one - 0x10000u32) / 0x400u32)
+            push_unit(mut out, 0xdc00u32 + (one - 0x10000u32) % 0x400u32)
+        }
+    }
+    out
+}
+fn push_unit(mut out: str, unit: u32) {
+    out.push("\\u")
+    std.text.push_hex_u64(mut out, unit.to_u64(), 4)
+}
+fn lines_text(entry: [JournalEntry], from: u64) -> str {
+    let out = ""
+    for i in 0..entry.len() {
+        out.push(ascii_json(entry_json(entry[i], from + i)))
+        out.push("\n")
+    }
+    out
+}
+
+/// A whole new journal. When it returns it is durable, and when it fails there is none.
+pub fn create_journal(id: str, entry: [JournalEntry]) needs { File } fails { Refusal } {
+    let name = job_file(id)
+    try {
+        File.create(name, "")?
+        errdefer drop_quiet(name)
+        let from = 0u64
+        while from < entry.len() {
+            if std.tasks.scope_cancelled() { fail FileError { reason: FileReason.Write, name: name.clone(), detail: "" } }
+            let end = if from + JOB_BATCH < entry.len() { from + JOB_BATCH } else { entry.len() }
+            File.append(name, lines_text(entry[from..end], from))?
+            from = end
+        }
+    } catch { error => fail if error.detail.is_empty() { refuse_quit() } else { file_refusal(error) } }
+}
+/// If the disk refuses even this, what stays has no Sealed line and so is no plan.
+fn drop_quiet(name: str) needs { File } { try { File.remove(name)? } catch { FileError { .. } => {} } }
+
+/// Adds lines and returns once they are durable. What a failed call left behind is cut away first unless the file is
+/// `clean`, so that it holds exactly the lines before `from`.
+pub fn append_journal(id: str, entry: [JournalEntry], from: u64, clean: bool) needs { File } fails { Refusal } {
+    let name = job_file(id)
+    try {
+        if !clean {
+            let .Some(found) = File.read(name)? else { fail FileError { reason: FileReason.Write, name: name.clone(), detail: "The job's record is missing." } }
+            let end = 0u64
+            for _ in 0..from {
+                let at = found.find_from("\n", end) ?? found.len()
+                if at == found.len() { fail FileError { reason: FileReason.Write, name: name.clone(), detail: "The job's record has lost lines." } }
+                end = at + 1
+            }
+            if end < found.len() { File.write(name, found[0..end].clone())? }
+        }
+        File.append(name, lines_text(entry, from))?
+    } catch { error => fail file_refusal(error) }
+}
+
+pub struct Journal {
+    pub line: Vec<JournalLine>,
+    /// Some line other than a torn last one was unreadable. `line` stops before it, and the job must not go on.
+    pub damaged: bool,
+    /// When the file was last changed.
+    pub modified: i64,
+}
+fn is_ascii_line(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() { if text.byte(i) < 0x20u8 || text.byte(i) > 0x7eu8 { return false } }
+    true
+}
+/// None when there is no journal.
+pub fn read_journal(id: str) -> Option<Journal> needs { File } fails { Refusal } {
+    let name = job_file(id)
+    try {
+        let .Some(text) = File.read(name)? else { return .None }
+        let out = Journal { line: [], damaged: false, modified: File.modified(name)? ?? 0i64 }
+        let from = 0u64
+        while from < text.len() {
+            let end = text.find_from("\n", from) ?? text.len()
+            // The last line was cut short, which is safe.
+            if end == text.len() { break }
+            let line = text[from..end].clone()
+            from = end + 1
+            if !is_ascii_line(line) { out.damaged = true; break }
+            let entry = try { read_entry(line)? } catch { Broken { .. } => { out.damaged = true; break } }
+            out.line.push(entry)
+        }
+        .Some(out)
+    } catch { error => fail file_refusal(error) }
+}
+pub fn list_journal() -> Vec<str> needs { File } fails { Refusal } {
+    let out: Vec<str> = []
+    for name in (try { File.list(DATA_JOB)? } catch { error => fail file_refusal(error) }) {
+        if !name.ends_with(".ndjson") { continue }
+        let id = name[0..name.len() - 7].clone()
+        if is_uuid(id) { out.push(id) }
+    }
+    out
+}
+pub fn remove_journal(id: str) needs { File } fails { Refusal } { try { File.remove(job_file(id))? } catch { error => fail file_refusal(error) } }

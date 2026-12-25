@@ -1,0 +1,655 @@
+/// The S3 REST protocol, one call for each request: `server/adapter/s3.adapter.ts`. It signs, encodes, reads and counts.
+/// It learns the region of a bucket once and signs again once, follows no other redirect, and takes a 200 that carries an
+/// error for a failure. It decides nothing: no HEAD before a write, and no second try of a write that may have worked.
+namespace service
+
+/// One failed request. `detail` holds no credential, signature or signed address.
+@derive(Eq, Show)
+pub struct S3Fault {
+    /// `quit` when the call was given up.
+    pub reason: str,
+    pub detail: str,
+    /// `None` when no answer arrived.
+    pub status: Option<u64> = .None,
+}
+pub const QUIT: str = "quit"
+
+/// Whether a request may be sent again.
+@derive(Copy, Eq)
+enum Repeat {
+    /// It changes nothing.
+    Always,
+    /// Twice is the same as once, but only after a clear refusal.
+    Refused,
+    Never,
+}
+
+const S3_RETRY: u64 = 3
+const S3_BACKOFF: u64 = 200000000
+const S3_READ_MILLIS: u64 = 30000
+/// Copying 5 GB or completing 10,000 parts can take minutes.
+const S3_WRITE_MILLIS: u64 = 900000
+const S3_IDLE_MILLIS: u64 = 60000
+/// How long a change that was given up may still answer. An answer that is known saves a wait of an hour later.
+const S3_PATIENCE_MILLIS: u64 = 2000
+/// A full page of the longest keys needs a third of this.
+const S3_DOCUMENT: u64 = 16777216
+const S3_PART_PAGE: u64 = 1000
+const MILLI: u64 = 1000000
+
+pub struct ListInput {
+    pub bucket: str,
+    pub prefix: str = "",
+    /// Groups the keys below the next slash.
+    pub delimiter: bool = true,
+    pub cursor: Option<str> = .None,
+    pub limit: u64 = 1000,
+}
+pub struct GetInput {
+    pub bucket: str,
+    pub key: str,
+    pub range: Option<ByteRange> = .None,
+    pub if_match: Option<str> = .None,
+}
+/// An object that is being read. Whoever opened it closes it.
+pub struct Body {
+    id: i32,
+    /// Of the whole object, also for a part of it.
+    pub head: ObjectHead,
+    /// Bytes that will come.
+    pub length: u64,
+    left: u64,
+    /// More arrives than was asked for, and only the start of it counts.
+    excess: bool,
+    status: u64,
+}
+pub struct PutInput {
+    pub bucket: str,
+    pub key: str,
+    pub header: ObjectHeader = ObjectHeader {},
+    pub if_none_match: bool = false,
+}
+pub struct CopyInput {
+    pub source_bucket: str,
+    pub source_key: str,
+    pub bucket: str,
+    pub key: str,
+    pub source_if_match: Option<str> = .None,
+    pub if_none_match: bool = false,
+}
+pub struct CopyPartInput {
+    pub source_bucket: str,
+    pub source_key: str,
+    pub target: UploadAddress,
+    pub number: u64,
+    /// Amazon takes a range only from a source above 5 MB.
+    pub range: ByteRange,
+    /// The range is the whole source, and is not sent.
+    pub whole: bool = false,
+    pub source_if_match: Option<str> = .None,
+}
+
+/// Keys go in and come out in the one spelling of the contract.
+pub shareable service S3 {
+    fn list_bucket(on: Connection) -> Vec<Bucket> fails { S3Fault };
+    /// The region that serves the bucket.
+    fn head_bucket(on: Connection, bucket: str) -> str fails { S3Fault };
+    fn list_object(on: Connection, input: ListInput) -> ObjectPage fails { S3Fault };
+    fn head_object(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault };
+    fn open_object(on: Connection, input: GetInput) -> Body fails { S3Fault };
+    /// The next bytes, up to `most`. Empty at the end, which fails unless exactly `length` bytes came.
+    fn read_object(mut body: Body, most: u64) -> Vec<u8> fails { S3Fault };
+    fn close_object(body: Body);
+    /// The ETag of what was written.
+    fn put_object(on: Connection, input: PutInput, byte: [u8]) -> str fails { S3Fault };
+    fn copy_object(on: Connection, input: CopyInput) -> str fails { S3Fault };
+    /// Succeeds for an absent key.
+    fn delete_object(on: Connection, bucket: str, key: str, if_match: Option<str>) fails { S3Fault };
+    fn create_upload(on: Connection, bucket: str, key: str, header: ObjectHeader) -> UploadAddress fails { S3Fault };
+    fn upload_part(on: Connection, upload: UploadAddress, number: u64, byte: [u8]) -> Part fails { S3Fault };
+    fn copy_part(on: Connection, input: CopyPartInput) -> Part fails { S3Fault };
+    /// Every part that the provider holds, in order.
+    fn list_part(on: Connection, upload: UploadAddress) -> Vec<Part> fails { S3Fault };
+    fn complete_upload(on: Connection, upload: UploadAddress, part: [Part], if_none_match: bool) -> str fails { S3Fault };
+    /// Succeeds when the upload is gone already.
+    fn abort_upload(on: Connection, upload: UploadAddress) fails { S3Fault };
+}
+
+struct S3Call {
+    name: str,
+    method: str,
+    repeat: Repeat = .Always,
+    /// What a 404 without a code means.
+    missing: str,
+    bucket: str = "",
+    key: str = "",
+    query: Vec<(str, str)> = [],
+    header: Vec<(str, str)> = [],
+    has_body: bool = false,
+    conditional: bool = false,
+}
+
+/// Nothing from a request or a provider's message gets in here, because either may hold a credential.
+fn s3_fault(call: S3Call, reason: str, note: str, status: Option<u64>) -> S3Fault {
+    S3Fault { reason: reason.clone(), detail: "${call.name} failed: $note", status }
+}
+fn s3_lost(call: S3Call, note: str) -> S3Fault {
+    s3_fault(call, if call.repeat == Repeat.Always { "unreachable" } else { "timeout" }, note, .None)
+}
+fn http_fault(call: S3Call, error: HttpError) -> S3Fault {
+    match error {
+        .Shut { .. } | .Full => s3_fault(call, "unreachable", "could not connect", .None),
+        .Lost { .. } => s3_lost(call, "no answer arrived"),
+        .Late => s3_fault(call, "timeout", "no answer in time", .None),
+        .Large => s3_fault(call, "protocol", "the answer is too long", .None),
+        .Quit => s3_fault(call, QUIT, "given up", .None),
+    }
+}
+
+fn is_region(text: str) -> bool {
+    if text.is_empty() || text.len() > 63 || text.byte(0) == '-' { return false }
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if !is_digit(byte) && byte != '-' && (byte < 'a' || byte > 'z') { return false }
+    }
+    true
+}
+
+/// Whether a part of a host reads like `us-east-1`.
+fn is_region_label(text: str) -> bool {
+    let part = text.split("-")
+    if part.len() < 3 || part[0].len() != 2 { return false }
+    for i in 0..part.len() {
+        if part[i].is_empty() { return false }
+        for k in 0..part[i].len() {
+            let byte = part[i].byte(k)
+            if if i + 1 == part.len() { !is_digit(byte) } else { byte < 'a' || byte > 'z' } { return false }
+        }
+    }
+    true
+}
+/// AWS serves a bucket only from the host of its own region. Every other provider keeps the one that was set.
+fn region_host(host: str, area: str) -> str {
+    if host == "s3.amazonaws.com" { return "s3.$area.amazonaws.com" }
+    if !is_amazon_host(host) { return host.clone() }
+    let part = host.split(".")
+    let tail = if host.ends_with(".cn") { 3u64 } else { 2u64 }
+    if part.len() <= tail + 1 || !is_region_label(part[part.len() - tail - 1]) { return host.clone() }
+    let out: Vec<str> = []
+    for i in 0..part.len() { out.push(if i == part.len() - tail - 1 { area.clone() } else { part[i].clone() }) }
+    join_text(out, ".")
+}
+/// No name can stand in front of an address, so a bucket in the host would never be found.
+fn is_bare_address(name: str) -> bool { name.starts_with("[") || read_v4(name).is_some() }
+
+struct Target { scheme: str, host: str, path: str }
+fn target_of(on: Connection, area: str, call: S3Call) -> Target fails { S3Fault } {
+    let .Some(address) = read_address(on.endpoint) else { fail s3_fault(call, "internal", "unusable address", .None) }
+    let origin = if area == on.area { address.host() } else { region_host(address.host(), area) }
+    let virtual_host = !call.bucket.is_empty() && on.addressing == "virtual-host" && !is_bare_address(address.name)
+    let path = "${trimmed_end(address.path, '/')}/"
+    if !virtual_host && !call.bucket.is_empty() {
+        path.push(call.bucket)
+        if !call.key.is_empty() { path.push("/") }
+    }
+    path.push(call.key)
+    Target { scheme: address.scheme(), host: if virtual_host { "${call.bucket}.$origin" } else { origin }, path }
+}
+
+fn is_header_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if !is_digit(byte) && (byte < 'a' || byte > 'z') && !"!#$$%&'*+.^_`|~-".contains(name[i..name.floor_char_boundary(i + 1)].clone()) { return false }
+        if byte > 0x7eu8 { return false }
+    }
+    true
+}
+fn is_header(name: str, value: str) -> bool {
+    is_header_name(name) && !holds(value, 0, 0u8) && !holds(value, 0, '\r') && !holds(value, 0, '\n')
+}
+
+fn push_header(mut out: Vec<(str, str)>, name: str, value: Option<str>) {
+    if value is .Some(text) { out.push((name.clone(), text.clone())) }
+}
+fn header_lines(header: ObjectHeader) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    push_header(mut out, "content-type", header.content_type)
+    push_header(mut out, "content-encoding", header.content_encoding)
+    push_header(mut out, "content-disposition", header.content_disposition)
+    push_header(mut out, "content-language", header.content_language)
+    push_header(mut out, "cache-control", header.cache_control)
+    for one in header.metadata { out.push(("x-amz-meta-${std.text.ascii_lower_str(one.0)}", one.1.clone())) }
+    out
+}
+
+/// Milliseconds of `Fri, 24 May 2013 00:00:00 GMT`, the one form that HTTP still allows to be sent.
+pub fn http_epoch(text: str) -> Option<i64> {
+    let part = text.trim().split(" ")
+    if part.len() != 6 || part[4].split(":").len() != 3 { return iso_epoch(text) }
+    let month = 0u64
+    let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    for i in 0..12 { if name[i] == part[2] { month = i + 1 } }
+    let time = part[4].split(":")
+    let .Some(day) = count_of(part[1]) else { return .None }
+    let .Some(year) = count_of(part[3]) else { return .None }
+    let .Some(hour) = count_of(time[0]) else { return .None }
+    let .Some(minute) = count_of(time[1]) else { return .None }
+    let .Some(second) = count_of(time[2]) else { return .None }
+    if month == 0 || day == 0 || day > 31 || year > 9999 || hour > 23 || minute > 59 || second > 60 { return .None }
+    let number = number_of(Day { year: year.to_i64(), month, day })
+    .Some((number * 86400i64 + (hour * 3600 + minute * 60 + second).to_i64()) * 1000i64)
+}
+
+/// `None` when the answer lacks a fact that every object has.
+fn head_of(on: Connection, key: str, head: HttpHead, size: Option<u64>) -> Option<ObjectHead> {
+    let .Some(whole) = size else { return .None }
+    let .Some(etag) = head.get("etag") else { return .None }
+    let .Some(modified) = http_epoch(head.get("last-modified") ?? "") else { return .None }
+    let form = word_form(on.endpoint, on.provider)
+    let metadata: Vec<(str, str)> = []
+    for one in head.header {
+        if one.0.starts_with("x-amz-meta-") { metadata.push((one.0[11..].clone(), metadata_text(one.1, form))) }
+    }
+    .Some(ObjectHead {
+        entry: ObjectEntry { key: key.clone(), size: whole, etag: quote_etag(etag), modified, storage_class: head.get("x-amz-storage-class") },
+        header: ObjectHeader {
+            content_type: head.get("content-type"),
+            content_encoding: head.get("content-encoding"),
+            content_disposition: head.get("content-disposition"),
+            content_language: head.get("content-language"),
+            cache_control: head.get("cache-control"),
+            metadata,
+        },
+    })
+}
+
+/// An answer that is still open.
+///
+/// `last` is when a change that was given up has had its time, for the head and the body together. 0 when it was not.
+struct Reply { id: i32, head: HttpHead, last: u64 = 0 }
+fn Reply.is_good(it: Reply) -> bool { it.head.status >= 200 && it.head.status < 300 }
+
+/// Sends once and waits for the head. A change that was given up gets a little more time to tell what it did.
+fn send_once(on: Connection, call: S3Call, body: [u8], area: str, until: u64) -> Reply needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+    let target = target_of(on, area, call)?
+    let signed = try {
+        sign(SignInput { method: call.method.clone(), host: target.host.clone(), path: target.path.clone(), query: call.query.clone(), header: call.header.clone(), area: area.clone(), epoch: now_epoch() }, on.credential)?
+    } catch { CryptoError { .. } => fail s3_fault(call, "internal", "could not sign", .None) }
+    // The region stands in one of them, and the user may have typed anything there.
+    for one in signed { if !is_header(one.0, one.1) { fail s3_fault(call, "internal", "unusable header", .None) } }
+    // Not signed, because proxies rewrite it. It keeps them from handing over a changed object.
+    let line = "accept-encoding: identity"
+    for one in signed { line.push("\n${one.0}: ${one.1}") }
+    let pair: Vec<str> = []
+    for one in call.query { pair.push("${one.0}=${one.1}") }
+    let url = "${target.scheme}//${target.host}${target.path}${if pair.is_empty() { "" } else { "?" }}${join_text(pair, "&")}"
+    let changes = call.repeat != Repeat.Always
+    try {
+        let id = Http.open(HttpRequest { method: call.method.clone(), url, header: line, changes, has_body: call.has_body }, body)?
+        errdefer Http.close(id)
+        let last = 0u64
+        let head = try { Http.head(id, until, false)? } catch {
+            HttpError.Quit => if changes {
+                last = std.sys.Clock.now() + S3_PATIENCE_MILLIS * MILLI
+                Http.head(id, last, true)?
+            } else { fail HttpError.Quit },
+            _ => ?,
+        }
+        Reply { id, head, last }
+    } catch { error => fail http_fault(call, error) }
+}
+
+/// Takes what is left of an answer and closes it.
+fn take_text(call: S3Call, reply: Reply, until: u64) -> str needs { Http, std.sys.Clock } fails { S3Fault } {
+    defer Http.close(reply.id)
+    if call.method == "HEAD" { return "" }
+    let all: Vec<u8> = []
+    let patient = reply.last > 0
+    let last = if patient { reply.last } else { until }
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= last { fail http_fault(call, HttpError.Late) }
+        let part = try { Http.read(reply.id, 65536, (last - now) / MILLI + 1, patient)? } catch {
+            HttpError.Quit => {
+                if call.repeat == Repeat.Always || patient { fail http_fault(call, HttpError.Quit) }
+                patient = true
+                last = std.sys.Clock.now() + S3_PATIENCE_MILLIS * MILLI
+                continue
+            }
+            HttpError.Lost { .. } => fail s3_lost(call, "the answer was cut off"),
+            error => fail http_fault(call, error),
+        }
+        if part.is_empty() { break }
+        if all.len() + part.len() > S3_DOCUMENT { fail s3_fault(call, "protocol", "the answer is too long", .Some(reply.head.status)) }
+        all.append_copy(part)
+    }
+    std.text.from_utf8_lossy(all)
+}
+
+fn is_safe_code(on: Connection, code: str) -> bool {
+    if code.is_empty() || code.len() > 64 { return false }
+    for i in 0..code.len() { if !is_letter(code.byte(i)) && !is_digit(code.byte(i)) && code.byte(i) != '.' { return false } }
+    !code.contains(on.credential.access_key) && !code.contains(on.credential.secret_key) && !code.contains(on.credential.session_token ?? " ")
+}
+fn answer_fault(on: Connection, call: S3Call, status: u64, code: str, message: str) -> S3Fault {
+    let safe = if is_safe_code(on, code) { code.clone() } else { "" }
+    let note = if safe.is_empty() { "HTTP $status" } else { safe.clone() }
+    let reason = provider_reason(Fault { status, code: safe, message: message.clone(), missing: call.missing.clone(), write: call.repeat != Repeat.Always, conditional: call.conditional })
+    s3_fault(call, reason, note, .Some(status))
+}
+
+struct Explained { fault: S3Fault, hint: Option<str> }
+/// Reads an error and closes it. The region may be named in a header or in the body.
+fn explain(on: Connection, call: S3Call, reply: Reply, until: u64) -> Explained needs { Http, std.sys.Clock } {
+    let given_up = reply.last > 0
+    let status = reply.head.status
+    let named = reply.head.get("x-amz-bucket-region")
+    // The patience for a call that was given up ends with the whole answer. Without one, nobody knows what it did.
+    let text = try { take_text(call, reply, until)? } catch { fault => if given_up || std.tasks.scope_cancelled() { return Explained { fault, hint: .None } } else { "" } }
+    let root = read_xml(text) ?? XmlNode { name: "" }
+    let is_error = root.name == "Error"
+    let code = if is_error { (root.field("Code") ?? "").trim() } else { "" }
+    let message = if is_error { (root.field("Message") ?? "").trim() } else { "" }
+    let hint: Option<str> = if named is .Some(found) { .Some(found.clone()) } else if is_error { root.field("Region") } else { .None }
+    Explained { fault: answer_fault(on, call, status, code, message), hint }
+}
+
+/// Asks where a bucket is, for providers whose HEAD fails without saying why.
+fn ask_location(on: Connection, call: S3Call, area: str, until: u64) -> Option<str> needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+    let question = S3Call { name: call.name.clone(), method: "GET", missing: call.missing.clone(), bucket: call.bucket.clone(), query: [("location", "")] }
+    let reply = send_once(on, question, "", area, until)?
+    if reply.head.status != 200 { return explain(on, question, reply, until).hint }
+    let root = read_xml(take_text(question, reply, until)?) ?? XmlNode { name: "" }
+    if root.name != "LocationConstraint" { return .None }
+    let place = root.text.trim()
+    .Some(if place.is_empty() { "us-east-1" } else if place == "EU" { "eu-west-1" } else { place })
+}
+
+fn slot_of(on: Connection, bucket: str) -> str { "${on.remote_id} ${on.endpoint} ${on.area} $bucket" }
+
+fn learned_area(learned: std.sync.Mutex<std.BTreeMap<str, str>>, slot: str) -> Option<str> {
+    learned.with { mut held => held.get_cloned(slot) }
+}
+
+/// One request, and one more when the first taught us the region of the bucket.
+fn exchange(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8], until: u64) -> Reply needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+    let slot = slot_of(on, call.bucket)
+    let area = learned_area(learned, slot) ?? on.area.clone()
+    let first = send_once(on, call, body, area, until)?
+    if first.is_good() { return first }
+    let status = first.head.status
+    let told = explain(on, call, first, until)
+    let mute = call.method == "HEAD" && !call.bucket.is_empty() && (status == 400 || status == 301)
+    if told.fault.reason != "wrong-region" && !mute { fail told.fault }
+    let hint = told.hint.clone()
+    if hint.is_none() && mute { hint = ask_location(on, call, area, until) ?? .None }
+    let next = hint ?? ""
+    if next == area || !is_region(next) { fail told.fault }
+    learned.with { mut held => held.insert(slot.clone(), next.clone()) }
+    let second = send_once(on, call, body, next, until)?
+    if second.is_good() { return second }
+    fail explain(on, call, second, until).fault
+}
+
+fn is_refusal(it: S3Fault) -> bool {
+    let status = it.status ?? 0
+    it.reason == "throttled" || (it.reason == "internal" && (status == 200 || status >= 500))
+}
+/// Waits before another try, or says that there is none.
+fn try_again(call: S3Call, fault: S3Fault, count: u64) -> bool needs { Crypto, std.sys.Clock } {
+    if call.repeat == Repeat.Never || count >= S3_RETRY { return false }
+    if !is_refusal(fault) && (call.repeat != Repeat.Always || (fault.reason != "unreachable" && fault.reason != "timeout")) { return false }
+    // Between 0.8 and 1.2 of the pause, so that many calls do not come back at once.
+    let random = Crypto.random(1) ?? [128u8]
+    let whole = S3_BACKOFF * (1u64 << count)
+    pause(whole * 8 / 10 + whole * 4 / 10 * random[0].to_u64() / 255)
+}
+fn until_of(call: S3Call) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + (if call.repeat == Repeat.Always { S3_READ_MILLIS } else { S3_WRITE_MILLIS }) * MILLI
+}
+
+/// For an answer whose head says it all.
+fn ask_head(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8]) -> HttpHead needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+    let count = 0u64
+    while true {
+        try {
+            let until = until_of(call)
+            let reply = exchange(learned, on, call, body, until)?
+            let head = HttpHead { status: reply.head.status, header: reply.head.header.clone() }
+            let _ = take_text(call, reply, until)?
+            return head
+        } catch { fault => if !try_again(call, fault, count) { fail fault } }
+        count += 1
+    }
+    fail s3_fault(call, "internal", "no try left", .None)
+}
+struct Document { root: XmlNode, status: u64 }
+/// For an answer whose body decides: a 200 may still carry an error.
+fn ask_document(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8]) -> Document needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+    let count = 0u64
+    while true {
+        try {
+            let until = until_of(call)
+            let reply = exchange(learned, on, call, body, until)?
+            let status = reply.head.status
+            let text = take_text(call, reply, until)?
+            let root = try { read_xml(text)? } catch { why => fail unread(call, why, status) }
+            if root.name == "Error" { fail answer_fault(on, call, status, (root.field("Code") ?? "").trim(), (root.field("Message") ?? "").trim()) }
+            return Document { root, status }
+        } catch { fault => if !try_again(call, fault, count) { fail fault } }
+        count += 1
+    }
+    fail s3_fault(call, "internal", "no try left", .None)
+}
+fn unread(call: S3Call, why: XmlFault, status: u64) -> S3Fault { s3_fault(call, "protocol", why.detail, .Some(status)) }
+/// The one value that proves the success.
+fn proven(call: S3Call, found: Document, name: str, field: str) -> str fails { S3Fault } {
+    try { success_text(found.root, name, field)? } catch { why => fail unread(call, why, found.status) }
+}
+
+fn check_key(call: S3Call, key: str) fails { S3Fault } {
+    if !is_addressable(key) { fail s3_fault(call, "protocol", "a key with a . or .. segment cannot be addressed", .None) }
+}
+fn stored_etag(call: S3Call, head: HttpHead) -> str fails { S3Fault } {
+    let etag = head.get("etag") ?? ""
+    if etag.is_empty() { fail s3_fault(call, "protocol", "no ETag in the answer", .Some(head.status)) }
+    quote_etag(etag)
+}
+fn upload_call(name: str, method: str, repeat: Repeat, upload: UploadAddress) -> S3Call {
+    S3Call { name: name.clone(), method: method.clone(), repeat, missing: "no-such-upload", bucket: upload.bucket.clone(), key: upload.key.clone(), query: [("uploadId", query_text(upload.upload_id))] }
+}
+fn source_header(bucket: str, key: str, if_match: Option<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("x-amz-copy-source", "/$bucket/$key")]
+    push_header(mut out, "x-amz-copy-source-if-match", if_match)
+    out
+}
+
+/// The three numbers of `bytes 0-4/9`.
+fn content_range(text: str) -> Option<(u64, u64, u64)> {
+    if !text.starts_with("bytes ") { return .None }
+    let slash = text[6..].clone().split("/")
+    if slash.len() != 2 { return .None }
+    let dash = slash[0].split("-")
+    if dash.len() != 2 { return .None }
+    let .Some(start) = count_of(dash[0]) else { return .None }
+    let .Some(end) = count_of(dash[1]) else { return .None }
+    let .Some(total) = count_of(slash[1]) else { return .None }
+    .Some((start, end, total))
+}
+
+/// Checks that the answer is what was asked for. The caller closes it when this fails.
+fn body_of(on: Connection, call: S3Call, input: GetInput, reply: Reply) -> Body fails { S3Fault } {
+    let status = reply.head.status
+    let declared = count_of(reply.head.get("content-length") ?? "")
+    let sent: Option<(u64, u64, u64)> = if status == 206 { content_range(reply.head.get("content-range") ?? "") } else { .None }
+    let size: Option<u64> = if status == 206 { if sent is .Some(range) { .Some(range.2) } else { .None } } else { declared }
+    let .Some(head) = head_of(on, input.key, reply.head, size) else { fail s3_fault(call, "protocol", "incomplete object headers", .Some(status)) }
+    let whole = head.entry.size
+    if whole == 0 && status != 206 { return Body { id: reply.id, head, length: 0, left: 0, excess: false, status } }
+    let wrong = s3_fault(call, "protocol", "not the requested range", .Some(status))
+    if whole == 0 { fail wrong }
+    let first = if input.range is .Some(range) { range.start } else { 0 }
+    let last = if input.range is .Some(range) { if range.end < whole - 1 { range.end } else { whole - 1 } } else { whole - 1 }
+    let sent_first = if sent is .Some(range) { range.0 } else { 0 }
+    let sent_last = if sent is .Some(range) { range.1 } else { whole - 1 }
+    if last < first { fail wrong }
+    let length = last - first + 1
+    // A provider that ignores the range sends the whole object. Its start is still what was asked for.
+    let excess = status != 206 && first == 0 && last < sent_last
+    let announced = if excess { whole } else { length }
+    if sent_first != first || (sent_last != last && !excess) || (declared is .Some(count) && count != announced) { fail wrong }
+    Body { id: reply.id, head, length, left: length, excess, status }
+}
+
+pub layer S3.Live: S3 needs { Http, Crypto, std.sys.Clock } {
+    /// A changed remote gets a place of its own, so that a stale region is never used.
+    let learned: std.sync.Mutex<std.BTreeMap<str, str>> = std.sync.Mutex.new(std.BTreeMap.new())
+
+    fn list_bucket(on: Connection) -> Vec<Bucket> fails { S3Fault } {
+        let call = S3Call { name: "listBucket", method: "GET", missing: "no-such-bucket" }
+        let found = ask_document(learned, on, call, "")?
+        try { bucket_list(found.root)? } catch { why => fail unread(call, why, found.status) }
+    }
+    fn head_bucket(on: Connection, bucket: str) -> str fails { S3Fault } {
+        let head = ask_head(learned, on, S3Call { name: "headBucket", method: "HEAD", missing: "no-such-bucket", bucket: bucket.clone() }, "")?
+        head.get("x-amz-bucket-region") ?? learned_area(learned, slot_of(on, bucket)) ?? on.area.clone()
+    }
+    fn list_object(on: Connection, input: ListInput) -> ObjectPage fails { S3Fault } {
+        let query: Vec<(str, str)> = [("list-type", "2"), ("encoding-type", "url"), ("max-keys", "${input.limit}"), ("prefix", query_wire(input.prefix))]
+        if input.delimiter { query.push(("delimiter", "%2F")) }
+        if input.cursor is .Some(cursor) { query.push(("continuation-token", query_text(cursor))) }
+        let call = S3Call { name: "listObject", method: "GET", missing: "no-such-bucket", bucket: input.bucket.clone(), query }
+        let found = ask_document(learned, on, call, "")?
+        let page = try { object_page(found.root)? } catch { why => fail unread(call, why, found.status) }
+        if page.cursor.is_some() && page.cursor == input.cursor { fail unread(call, xml_fault("a listing that repeats its cursor"), found.status) }
+        page
+    }
+    fn head_object(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault } {
+        let call = S3Call { name: "headObject", method: "HEAD", missing: "no-such-key", bucket: bucket.clone(), key: key.clone() }
+        check_key(call, key)?
+        let head = ask_head(learned, on, call, "")?
+        let .Some(found) = head_of(on, key, head, count_of(head.get("content-length") ?? "")) else {
+            fail s3_fault(call, "protocol", "incomplete object headers", .Some(head.status))
+        }
+        found
+    }
+    fn open_object(on: Connection, input: GetInput) -> Body fails { S3Fault } {
+        let header: Vec<(str, str)> = []
+        if input.range is .Some(range) { header.push(("range", "bytes=${range.start}-${range.end}")) }
+        push_header(mut header, "if-match", input.if_match)
+        let call = S3Call { name: "getObject", method: "GET", missing: "no-such-key", bucket: input.bucket.clone(), key: input.key.clone(), header }
+        check_key(call, input.key)?
+        let count = 0u64
+        while true {
+            try {
+                let reply = exchange(learned, on, call, "", until_of(call))?
+                errdefer Http.close(reply.id)
+                return body_of(on, call, input, reply)?
+            } catch { fault => if !try_again(call, fault, count) { fail fault } }
+            count += 1
+        }
+        fail s3_fault(call, "internal", "no try left", .None)
+    }
+    fn read_object(mut body: Body, most: u64) -> Vec<u8> fails { S3Fault } {
+        let call = S3Call { name: "getObject", method: "GET", missing: "no-such-key" }
+        if body.left == 0 && (body.excess || body.length == 0) { return [] }
+        let miscount = s3_fault(call, "byte-count", "expected ${body.length} bytes", .Some(body.status))
+        let part = try { Http.read(body.id, most, S3_IDLE_MILLIS, false)? } catch {
+            HttpError.Quit => fail http_fault(call, HttpError.Quit),
+            HttpError.Late => fail s3_fault(call, "timeout", "the body stalled", .Some(body.status)),
+            _ => fail miscount,
+        }
+        if part.is_empty() {
+            if body.left != 0 { fail miscount }
+            return []
+        }
+        if part.len() > body.left {
+            if !body.excess { fail miscount }
+            part.truncate(body.left)
+        }
+        body.left -= part.len()
+        part
+    }
+    fn close_object(body: Body) { Http.close(body.id) }
+
+    fn put_object(on: Connection, input: PutInput, byte: [u8]) -> str fails { S3Fault } {
+        let header = header_lines(input.header)
+        if input.if_none_match { header.push(("if-none-match", "*")) }
+        let call = S3Call { name: "putObject", method: "PUT", repeat: .Never, missing: "no-such-bucket", bucket: input.bucket.clone(), key: input.key.clone(), header, has_body: true, conditional: input.if_none_match }
+        check_key(call, input.key)?
+        stored_etag(call, ask_head(learned, on, call, byte)?)?
+    }
+    fn copy_object(on: Connection, input: CopyInput) -> str fails { S3Fault } {
+        let header = source_header(input.source_bucket, input.source_key, input.source_if_match)
+        if input.if_none_match { header.push(("if-none-match", "*")) }
+        let call = S3Call { name: "copyObject", method: "PUT", repeat: .Never, missing: "no-such-key", bucket: input.bucket.clone(), key: input.key.clone(), header, has_body: true, conditional: input.if_none_match || input.source_if_match.is_some() }
+        check_key(call, input.source_key)?
+        check_key(call, input.key)?
+        quote_etag(proven(call, ask_document(learned, on, call, "")?, "CopyObjectResult", "ETag")?)
+    }
+    fn delete_object(on: Connection, bucket: str, key: str, if_match: Option<str>) fails { S3Fault } {
+        let header: Vec<(str, str)> = []
+        push_header(mut header, "if-match", if_match)
+        let call = S3Call { name: "deleteObject", method: "DELETE", repeat: .Never, missing: "no-such-key", bucket: bucket.clone(), key: key.clone(), header, conditional: if_match.is_some() }
+        check_key(call, key)?
+        try { let _ = ask_head(learned, on, call, "")? } catch { fault => if fault.reason != "no-such-key" { fail fault } }
+    }
+    fn create_upload(on: Connection, bucket: str, key: str, header: ObjectHeader) -> UploadAddress fails { S3Fault } {
+        let call = S3Call { name: "createUpload", method: "POST", repeat: .Never, missing: "no-such-bucket", bucket: bucket.clone(), key: key.clone(), query: [("uploads", "")], header: header_lines(header), has_body: true }
+        check_key(call, key)?
+        let upload_id = proven(call, ask_document(learned, on, call, "")?, "InitiateMultipartUploadResult", "UploadId")?
+        UploadAddress { bucket: bucket.clone(), key: key.clone(), upload_id }
+    }
+    fn upload_part(on: Connection, upload: UploadAddress, number: u64, byte: [u8]) -> Part fails { S3Fault } {
+        let call = upload_call("uploadPart", "PUT", .Refused, upload)
+        call.query.push(("partNumber", "$number"))
+        call.has_body = true
+        check_key(call, upload.key)?
+        Part { number, etag: stored_etag(call, ask_head(learned, on, call, byte)?)?, size: byte.len() }
+    }
+    fn copy_part(on: Connection, input: CopyPartInput) -> Part fails { S3Fault } {
+        let call = upload_call("copyPart", "PUT", .Refused, input.target)
+        call.query.push(("partNumber", "${input.number}"))
+        call.header = source_header(input.source_bucket, input.source_key, input.source_if_match)
+        if !input.whole { call.header.push(("x-amz-copy-source-range", "bytes=${input.range.start}-${input.range.end}")) }
+        call.has_body = true
+        call.conditional = input.source_if_match.is_some()
+        check_key(call, input.source_key)?
+        check_key(call, input.target.key)?
+        let etag = proven(call, ask_document(learned, on, call, "")?, "CopyPartResult", "ETag")?
+        Part { number: input.number, etag: quote_etag(etag), size: input.range.size() }
+    }
+    fn list_part(on: Connection, upload: UploadAddress) -> Vec<Part> fails { S3Fault } {
+        let all: Vec<Part> = []
+        let marker = 0u64
+        while true {
+            let call = upload_call("listPart", "GET", .Always, upload)
+            call.query.push(("max-parts", "$S3_PART_PAGE"))
+            if marker > 0 { call.query.push(("part-number-marker", "$marker")) }
+            check_key(call, upload.key)?
+            let found = ask_document(learned, on, call, "")?
+            let page = try { part_page(found.root)? } catch { why => fail unread(call, why, found.status) }
+            for one in page.part { all.push(one.clone()) }
+            let .Some(next) = page.next else { break }
+            if next <= marker { fail unread(call, xml_fault("a part list that repeats its marker"), found.status) }
+            marker = next
+        }
+        all
+    }
+    fn complete_upload(on: Connection, upload: UploadAddress, part: [Part], if_none_match: bool) -> str fails { S3Fault } {
+        let call = upload_call("completeUpload", "POST", .Never, upload)
+        call.header = [("content-type", "application/xml")]
+        if if_none_match { call.header.push(("if-none-match", "*")) }
+        call.has_body = true
+        call.conditional = if_none_match
+        check_key(call, upload.key)?
+        let text = std.bytes.of_str(complete_document(part))
+        quote_etag(proven(call, ask_document(learned, on, call, text)?, "CompleteMultipartUploadResult", "ETag")?)
+    }
+    fn abort_upload(on: Connection, upload: UploadAddress) fails { S3Fault } {
+        let call = upload_call("abortUpload", "DELETE", .Refused, upload)
+        check_key(call, upload.key)?
+        try { let _ = ask_head(learned, on, call, "")? } catch { fault => if fault.reason != "no-such-upload" { fail fault } }
+    }
+}

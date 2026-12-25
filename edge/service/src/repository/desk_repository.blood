@@ -1,0 +1,10 @@
+/// `desk.json`: where the window was and how it looked. The main line reads and writes the same document.
+namespace service
+
+/// The defaults when nothing was saved or nothing of it can be read.
+pub fn recall_desk() -> Desk needs { File } { desk_saved((try { File.read(DATA_DESK)? } catch { FileError { .. } => .None }) ?? "") }
+/// Replaces the whole document or leaves the old one. What returned survives a power cut.
+pub fn save_desk(desk: Desk) needs { File } fails { Refusal } {
+    let text = std.json.format_pretty(desk_json(desk)) ?? desk_json(desk)
+    try { File.write(DATA_DESK, text)? } catch { error => fail file_refusal(error) }
+}

@@ -1,0 +1,340 @@
+/// What the lines of a journal add up to: `server/usecase/journal.usecase.ts`. Reading a file again and running a job
+/// both go through `JobFold.apply`, so they cannot disagree.
+namespace service
+
+/// The verified or failed end of one step of one item.
+@derive(Eq, Show)
+pub struct StepResult { pub outcome: str, pub version: Option<Version>, pub detail: str }
+@derive(Eq, Show)
+pub struct OpenUpload { pub upload_id: str, pub target: ObjectRef, pub part_size: u64 }
+pub struct ItemState {
+    /// The line of the manifest. Keep Both writes it again with the free name that it found.
+    pub entry: ItemEntry,
+    pub transfer: Option<StepResult>,
+    pub removal: Option<StepResult>,
+    /// A request that would put our copy of this source at this very destination was sent, and its outcome is unknown.
+    /// Only a look can tell.
+    pub attempted: bool,
+    pub upload: Option<OpenUpload>,
+    /// The parts of that upload.
+    pub part: std.BTreeMap<u64, Part>,
+    pub choice: Option<str>,
+}
+pub fn ItemState.outcome(it: ItemState) -> Option<StepResult> { if it.removal is .Some(one) { .Some(one.clone()) } else { it.transfer.clone() } }
+fn ItemState.ended(it: ItemState) -> str {
+    if it.removal is .Some(one) { return one.outcome.clone() }
+    if it.transfer is .Some(one) { one.outcome.clone() } else { "" }
+}
+pub fn ItemState.transferred(it: ItemState) -> str { if it.transfer is .Some(one) { one.outcome.clone() } else { "" } }
+
+/// Running totals, so that a view of a job with a million items costs nothing.
+@derive(Eq, Show)
+pub struct Tally { pub done: u64 = 0, pub skipped: u64 = 0, pub failed: u64 = 0, pub kept: u64 = 0, pub size: u64 = 0 }
+
+/// `lost` when nobody waits for the answer any more, and `noted` when the journal says so.
+pub struct HoldOpen { pub until: i64, pub lost: bool, pub noted: bool }
+/// An object that a request of this job may still change although nobody waits for its answer. Requests for one object
+/// run one at a time, so one is open at most.
+pub struct Hold {
+    pub item: u64,
+    pub at: ObjectRef,
+    pub open: Option<HoldOpen>,
+    /// When the last of the requests before it, which never got an answer, counts as gone. 0 without one.
+    pub late: i64,
+    /// The time of one of them is a guess, since version 0.1.0 wrote none. The name may have been free for others.
+    pub guessed: bool,
+}
+pub struct Pending { pub item: u64, pub at: ObjectRef }
+pub struct Reserved { pub at: ObjectRef, pub until: i64 }
+
+pub struct JobFold {
+    pub job_id: str,
+    pub header: Option<JobHeader>,
+    pub item: Vec<ItemState>,
+    /// The number of the next line.
+    pub seq: u64,
+    pub sealed: Option<ByteCount>,
+    /// The policy, and when.
+    pub conflict: Option<str>,
+    pub started: i64,
+    pub phase: str,
+    /// An answer for every later conflict.
+    pub blanket: Option<str>,
+    pub state: str,
+    pub detail: Option<str>,
+    pub updated: i64,
+    pub damaged: bool,
+    pub modified: i64,
+    pub hold: std.BTreeMap<str, Hold>,
+    pub dismissed: bool,
+    pub tally: Tally,
+}
+pub struct ByteCount { pub count: u64, pub size: u64 }
+pub fn empty_fold(job_id: str) -> JobFold {
+    JobFold {
+        job_id: job_id.clone(), header: .None, item: [], seq: 0, sealed: .None, conflict: .None, started: 0i64, phase: STEP_TRANSFER.clone(),
+        blanket: .None, state: STATE_PLANNED.clone(), detail: .None, updated: 0i64, damaged: false, modified: 0i64, hold: std.BTreeMap.new(),
+        dismissed: false, tally: Tally {},
+    }
+}
+pub fn is_active(state: str) -> bool { state == STATE_QUEUED || state == STATE_RUNNING || state == STATE_WAITING }
+pub fn is_moving(kind: str) -> bool { kind == KIND_MOVE || kind == KIND_RENAME }
+/// Whether this is a plan that nobody confirmed in time.
+pub fn JobFold.is_expired(it: JobFold, now: i64) -> bool {
+    if it.header is .Some(header) { it.state == STATE_PLANNED && now >= header.epoch + JOB_PLAN_MILLIS } else { false }
+}
+pub fn JobFold.kind(it: JobFold) -> str { if it.header is .Some(one) { one.kind.clone() } else { KIND_COPY.clone() } }
+
+/// The name under which changes of one object take turns and are reserved. A bucket goes by its name alone, since two
+/// remotes may be one server, and a key by its normal form, since that may be one object.
+pub fn object_name(bucket: str, key: str) -> str needs { Text } { "$bucket/${normal_key(key)}" }
+fn hold_name(item: u64, at: ObjectRef) -> str needs { Text } { "$item ${object_name(at.bucket, at.key)}" }
+
+/// The requests that somebody still waits for. When the work of the job has ended nobody does, so they were answered: one
+/// without an answer is on record as such.
+pub fn JobFold.pending(it: JobFold) -> Vec<Pending> {
+    let out: Vec<Pending> = []
+    it.hold.for_each { _, one => if one.open is .Some(open) { if !open.lost { out.push(Pending { item: one.item, at: one.at.clone() }) } } }
+    out
+}
+/// The lines that the journal still owes: a request was lost, but the disk refused to say so or the program stopped
+/// first. They go before whatever is written next, or a later Done would look like the answer.
+pub fn JobFold.owed(it: JobFold) -> Vec<JournalEntry> {
+    let out: Vec<JournalEntry> = []
+    it.hold.for_each { _, one =>
+        if one.open is .Some(open) { if open.lost && !open.noted { out.push(JournalEntry.Unanswered { item: one.item, target: one.at.clone(), epoch: open.until - JOB_LATE_MILLIS }) } }
+    }
+    out
+}
+/// Whether this item keeps this object from everyone else, so that nobody but it can have written there.
+pub fn JobFold.holds(it: JobFold, item: u64, at: ObjectRef, now: i64) -> bool needs { Text } {
+    let .Some(found) = it.hold.get_cloned(hold_name(item, at)) else { return false }
+    if found.guessed { return false }
+    if found.late > now { return true }
+    if found.open is .Some(open) { open.lost && open.until > now } else { false }
+}
+/// The objects that this job keeps from everyone else. `ended` when nobody waits for its requests any more, whatever its
+/// record could still be told. While a job works its open request is an ordinary one, and whoever wants the object waits.
+pub fn JobFold.reserved(it: JobFold, now: i64, ended: bool) -> Vec<Reserved> {
+    let out: Vec<Reserved> = []
+    it.hold.for_each { _, one =>
+        let until = one.late
+        if one.open is .Some(open) { if (open.lost || ended) && open.until > until { until = open.until } }
+        if until > now { out.push(Reserved { at: one.at.clone(), until }) }
+    }
+    out
+}
+
+fn JobFold.count(mut it: JobFold, item: u64) {
+    let ended = it.item[item].ended()
+    let size = it.item[item].entry.size
+    if ended == OUTCOME_DONE { it.tally.done += 1 }
+    if ended == OUTCOME_SKIPPED { it.tally.skipped += 1 }
+    if ended == OUTCOME_FAILED { it.tally.failed += 1 }
+    if ended == OUTCOME_KEPT { it.tally.kept += 1 }
+    if ended == OUTCOME_DONE || ended == OUTCOME_KEPT { it.tally.size += size }
+}
+fn JobFold.uncount(mut it: JobFold, item: u64) {
+    let ended = it.item[item].ended()
+    let size = it.item[item].entry.size
+    if ended == OUTCOME_DONE { it.tally.done -= 1 }
+    if ended == OUTCOME_SKIPPED { it.tally.skipped -= 1 }
+    if ended == OUTCOME_FAILED { it.tally.failed -= 1 }
+    if ended == OUTCOME_KEPT { it.tally.kept -= 1 }
+    if ended == OUTCOME_DONE || ended == OUTCOME_KEPT { it.tally.size -= size }
+}
+
+/// Whether two lines of an item are about the same version of the source and the same destination.
+fn is_same_work(left: ItemEntry, right: ItemEntry) -> bool { left.source == right.source && left.target == right.target && is_version(left.version(), right.version()) }
+pub fn object_of(entry: ItemEntry, step: str) -> Option<ObjectRef> {
+    if (if step == STEP_DELETE { entry.source.clone() } else { entry.target.clone() }) is .Some(spot) { spot.object() } else { .None }
+}
+
+/// The open request of this object was answered. `lost` ones are not, unless told so.
+fn JobFold.settle(mut it: JobFold, item: u64, at: Option<ObjectRef>, lost: bool) needs { Text } {
+    let .Some(place) = at else { return }
+    let name = hold_name(item, place)
+    let .Some(found) = it.hold.get_cloned(name) else { return }
+    if found.open is .Some(open) { if open.lost && !lost { return } }
+    if found.late > 0i64 { let _ = it.hold.insert(name, Hold { open: .None, ..found }) } else { let _ = it.hold.remove(name) }
+}
+fn JobFold.leave(mut it: JobFold, item: u64, at: ObjectRef, epoch: i64, noted: bool) needs { Text } {
+    let name = hold_name(item, at)
+    let .Some(found) = it.hold.get_cloned(name) else { return }
+    let until = epoch + JOB_LATE_MILLIS
+    let open: Option<HoldOpen> = if found.open.is_some() { .Some(HoldOpen { until, lost: true, noted }) } else { .None }
+    // Those before it were given up earlier, whatever a line without a time made of them.
+    let late = if noted && found.late > until { until } else { found.late }
+    let _ = it.hold.insert(name, Hold { open, late, ..found })
+}
+/// A request of this job got no answer, and the disk refused to note it.
+pub fn JobFold.lose(mut it: JobFold, item: u64, at: ObjectRef, epoch: i64) needs { Text } { it.leave(item, at, epoch, false) }
+
+fn JobFold.intend(mut it: JobFold, item: u64, step: str, epoch: Option<i64>) needs { Text } {
+    if step == STEP_TRANSFER { it.item[item].attempted = true }
+    let .Some(at) = object_of(it.item[item].entry, step) else { return }
+    let name = hold_name(item, at)
+    let from = epoch ?? (if it.updated > it.modified { it.updated } else { it.modified })
+    // Another one is sent, so the one before it never got its answer.
+    let late = 0i64
+    let guessed = epoch.is_none()
+    if it.hold.get_cloned(name) is .Some(found) {
+        late = found.late
+        guessed = guessed || found.guessed
+        if found.open is .Some(open) { if open.until > late { late = open.until } }
+    }
+    let _ = it.hold.insert(name, Hold { item, at, open: .Some(HoldOpen { until: from + JOB_WRITE_MILLIS + JOB_LATE_MILLIS, lost: false, noted: false }), late, guessed })
+}
+
+fn JobFold.finish(mut it: JobFold, item: u64, step: str, result: StepResult) needs { Text } {
+    it.uncount(item)
+    if step == STEP_DELETE { it.item[item].removal = .Some(result.clone()) } else { it.item[item].transfer = .Some(result.clone()) }
+    it.count(item)
+    // It ended well, so the request that somebody waited for has been answered. One that was lost has not.
+    if result.outcome == OUTCOME_DONE { it.settle(item, object_of(it.item[item].entry, step), false) }
+    // After a failure the provider may still hold a late copy, so the next attempt must look first.
+    if step == STEP_TRANSFER && result.outcome != OUTCOME_FAILED {
+        it.item[item].attempted = false
+        it.drop_upload(item)
+    }
+}
+pub fn JobFold.drop_upload(mut it: JobFold, item: u64) {
+    it.item[item].upload = .None
+    it.item[item].part = std.BTreeMap.new()
+}
+/// Starting again tries once more what did not work. Verified copies and the user's skips stay.
+fn JobFold.retry(mut it: JobFold) {
+    for i in 0..it.item.len() {
+        let transfer = it.item[i].transferred()
+        let removal = if it.item[i].removal is .Some(one) { one.outcome.clone() } else { "" }
+        it.uncount(i)
+        if transfer == OUTCOME_FAILED || transfer == OUTCOME_KEPT { it.item[i].transfer = .None }
+        if removal == OUTCOME_FAILED || removal == OUTCOME_KEPT { it.item[i].removal = .None }
+        it.count(i)
+    }
+}
+
+/// Adds one line.
+pub fn JobFold.apply(mut it: JobFold, line: JournalEntry) needs { Text } {
+    it.seq += 1
+    let most = it.item.len()
+    match line {
+        .Header { header } => {
+            it.updated = header.epoch
+            if header.kind == KIND_DELETE { it.phase = STEP_DELETE.clone() }
+            it.header = .Some(header.clone())
+        },
+        .Item { entry } => {
+            if entry.item < most {
+                // What was sent to one name says nothing about an object under another.
+                if !is_same_work(it.item[entry.item].entry, entry) { it.item[entry.item].attempted = false }
+                it.item[entry.item].entry = entry.clone()
+            } else {
+                it.item.push(ItemState { entry: entry.clone(), transfer: .None, removal: .None, attempted: false, upload: .None, part: std.BTreeMap.new(), choice: .None })
+            }
+        },
+        .Sealed { count, size } => it.sealed = .Some(ByteCount { count, size }),
+        .Started { conflict, epoch } => {
+            it.conflict = .Some(conflict.clone())
+            it.started = epoch
+            it.updated = epoch
+        },
+        .Phase { phase } => it.phase = phase.clone(),
+        .Choice { item, choice, every } => {
+            if item < most { it.item[item].choice = .Some(choice.clone()) }
+            if every { it.blanket = .Some(choice.clone()) }
+        },
+        .Intent { item, step, epoch } => if item < most { it.intend(item, step, epoch) },
+        .Refused { item, target } => if item < most {
+            // A request that was left behind may be refused when the item has another destination by now.
+            let now = object_of(it.item[item].entry, STEP_TRANSFER)
+            if target.is_none() || target == now { it.item[item].attempted = false }
+            it.settle(item, if target.is_some() { target.clone() } else { now }, true)
+        },
+        .Unanswered { item, target, epoch } => it.leave(item, target, epoch, true),
+        .Answered { item, target } => it.settle(item, .Some(target.clone()), true),
+        .Dismissed => it.dismissed = true,
+        .Multipart { item, upload_id, target, part_size } => if item < most {
+            it.drop_upload(item)
+            it.item[item].upload = .Some(OpenUpload { upload_id: upload_id.clone(), target: target.clone(), part_size })
+        },
+        .Part { item, part, .. } => if item < most && it.item[item].upload.is_some() { let _ = it.item[item].part.insert(part.number, part.clone()) },
+        .Done { item, step, outcome, version, detail } => if item < most { it.finish(item, step, StepResult { outcome: outcome.clone(), version: version.clone(), detail: detail.clone() }) },
+        .State { state, detail, epoch } => {
+            it.state = state.clone()
+            it.detail = detail.clone()
+            it.updated = epoch
+            if state == STATE_QUEUED { it.retry() }
+        },
+    }
+}
+
+fn is_settled(outcome: str) -> bool { outcome == OUTCOME_DONE || outcome == OUTCOME_SKIPPED }
+/// Whether a line can come after the ones before it. Its number shows that none is missing, repeated or moved. The rest is
+/// a second look at what they say: without it a job could copy or delete again what someone has put back since.
+fn JobFold.follows(it: JobFold, line: JournalLine) -> bool {
+    if line.seq != it.seq { return false }
+    let .Some(header) = it.header else { return line.entry is .Header { .. } }
+    let most = it.item.len()
+    if it.sealed.is_none() {
+        match line.entry {
+            .Item { entry } => return entry.item == most,
+            .Sealed { count, size } => {
+                let total = 0u64
+                for i in 0..most { total += it.item[i].entry.size }
+                return count == most && size == total
+            },
+            _ => return false,
+        }
+    }
+    if line.entry is .Started { .. } { return it.conflict.is_none() }
+    if it.conflict.is_none() { return false }
+    match line.entry {
+        .State { .. } | .Dismissed => true,
+        .Phase { phase } => {
+            if !is_moving(header.kind) || it.phase != STEP_TRANSFER || phase != STEP_DELETE { return false }
+            for i in 0..most { if !is_settled(it.item[i].transferred()) { return false } }
+            true
+        },
+        .Item { entry } => entry.item < most && it.item[entry.item].entry.size == entry.size,
+        .Intent { item, step, .. } | .Done { item, step, .. } => item < most && step == it.phase,
+        .Choice { item, .. } | .Refused { item, .. } | .Unanswered { item, .. } | .Answered { item, .. } | .Multipart { item, .. } | .Part { item, .. } => item < most,
+        _ => false,
+    }
+}
+
+/// What an earlier run of the program left behind. A job that it was running is interrupted and waits for the user.
+pub fn read_fold(job_id: str, journal: Journal) -> JobFold needs { Text } {
+    let fold = empty_fold(job_id)
+    fold.modified = journal.modified
+    fold.damaged = journal.damaged
+    for line in journal.line {
+        if !fold.follows(line) { fold.damaged = true; break }
+        fold.apply(line.entry)
+    }
+    // Whatever was on its way then has nobody left who waits for it.
+    for name in fold.hold.keys_cloned() {
+        if fold.hold.get_cloned(name) is .Some(found) {
+            if found.open is .Some(open) { let _ = fold.hold.insert(name.clone(), Hold { open: .Some(HoldOpen { until: open.until, lost: true, noted: open.noted }), ..found }) }
+        }
+    }
+    if fold.header.is_none() { fold.damaged = true }
+    if fold.damaged {
+        if fold.state == STATE_PLANNED || is_active(fold.state) { fold.state = STATE_INTERRUPTED.clone() }
+        fold.detail = .Some("The record of this job is damaged, so it cannot continue.")
+    } else if fold.conflict.is_some() && (is_active(fold.state) || fold.state == STATE_PLANNED) {
+        fold.state = STATE_INTERRUPTED.clone()
+        fold.detail = .Some("Find3r stopped while this job was running.")
+    }
+    fold
+}
+
+/// The buttons that a job may offer. The usecase refuses everything else.
+pub fn JobFold.action(it: JobFold) -> Vec<str> {
+    if it.state == STATE_WAITING { return ["resolve", "cancel"] }
+    if is_active(it.state) { return ["cancel"] }
+    if it.state == STATE_SUCCEEDED || it.state == STATE_PLANNED || it.damaged { return ["dismiss"] }
+    // Nobody but a browser can read its file again.
+    if it.kind() == KIND_UPLOAD { return if it.state == STATE_INTERRUPTED { ["reselect", "dismiss"] } else { ["dismiss"] } }
+    ["resume", "dismiss"]
+}

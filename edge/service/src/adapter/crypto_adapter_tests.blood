@@ -1,0 +1,67 @@
+/// The published vectors: FIPS 180-4, RFC 4231, RFC 5869 and the GCM test cases of its authors.
+namespace service
+
+fn hex(byte: [u8]) -> str {
+    let out = ""
+    std.enc.push_hex_in(mut out, byte, byte.len(), std.enc.Case.Lower)
+    out
+}
+fn unhex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(text) ?? 0u64
+    out
+}
+
+test "sums and signatures are those of the standards" {
+    provide { CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        assert hex(Crypto.sha256("abc")?) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert hex(Crypto.sha256("")?) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert hex(Crypto.hmac("Jefe", "what do ya want for nothing?")?) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        assert hex(Crypto.hmac("", "")?) == "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+        let state = Crypto.sum_start()?
+        Crypto.sum_add(mut state, "a")?
+        Crypto.sum_add(mut state, "bc")?
+        assert Crypto.sum_end(mut state)? == Crypto.sha256("abc")?
+    }
+}
+
+test "keys are derived as in RFC 5869" {
+    provide { CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        let key = unhex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+        let made = Crypto.hkdf(key, unhex("000102030405060708090a0b0c"), unhex("f0f1f2f3f4f5f6f7f8f9"), 42)?
+        assert hex(made) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+        let bare = Crypto.hkdf(key, "", "", 42)?
+        assert hex(bare) == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+    }
+}
+
+test "sealed bytes open with the same key and the same words around them" {
+    provide { CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        let key = unhex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+        let nonce = unhex("cafebabefacedbaddecaf888")
+        let with = unhex("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+        let plain = unhex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+        let sealed = Crypto.seal(key, nonce, with, plain)?
+        assert hex(sealed) == "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b"
+        assert Crypto.open_sealed(key, nonce, with, sealed)? == plain
+        assert (try Crypto.open_sealed(key, nonce, "", sealed)).is_err()
+        sealed[3] = sealed[3] ^ 1u8
+        assert (try Crypto.open_sealed(key, nonce, with, sealed)).is_err()
+        assert (try Crypto.open_sealed(key, nonce, with, "short")).is_err()
+        assert (try Crypto.seal("short", nonce, with, plain)).is_err()
+        assert Crypto.open_sealed(key, nonce, "", Crypto.seal(key, nonce, "", "")?)?.is_empty()
+    }
+}
+
+test "random bytes differ" {
+    provide { CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        let one = Crypto.random(32)?
+        assert one.len() == 32
+        assert one != Crypto.random(32)?
+        assert Crypto.random(0)?.is_empty()
+    }
+}

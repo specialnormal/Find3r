@@ -1,0 +1,99 @@
+/// The master key and the record of which key it is: `server/repository/vault.repository.ts` and
+/// `server/adapter/key.bun.adapter.ts`. It applies no rule of its own.
+namespace service
+
+pub const KEY_ENV_FILE: str = "env-file"
+pub const KEY_ENV: str = "env"
+pub const KEY_DATA_FILE: str = "data-file"
+const KEY_SOURCE: [str; 4] = [KEY_ENV_FILE, KEY_ENV, "keychain", KEY_DATA_FILE]
+pub const KEY_BESIDE_DATA: str = "key-beside-data"
+
+/// Which key protects this directory. Written once, at the first start.
+@derive(Eq, Show)
+pub struct VaultRecord {
+    pub source: str,
+    pub fingerprint: str,
+    pub warning: Vec<str> = [],
+}
+/// What the operator named. Neither is the rule on a person's own computer.
+pub struct KeyOption { pub text: Option<str> = .None, pub file: Option<str> = .None }
+
+/// The former record of a version before 0.4, or the mark that the main line left in its place.
+const FORMER_VAULT: str = "vault.json"
+const FORMER_REMOTE: str = "remote"
+
+pub fn find_record() -> Option<VaultRecord> needs { Store } fails { Refusal } {
+    let found = try { Store.record()? } catch { error => fail store_refusal(error) }
+    let .Some(text) = found else { return .None }
+    try {
+        let at = std.json.Cursor.new(text)
+        if want_int(at, "version")? != 1i64 { fail broken("version") }
+        .Some(VaultRecord {
+            source: want_known(at, "source", KEY_SOURCE)?,
+            fingerprint: want_sized(at, "fingerprint", 4096)?,
+            warning: want_texts(at, "warning", 100)?,
+        })
+    } catch { Broken { .. } => fail refuse_state("corrupt", "$DATA_STORE cannot be read.") }
+}
+pub fn save_record(record: VaultRecord) needs { Store } fails { Refusal } {
+    let out = Obj {}
+    out.count("version", 1)
+    out.text("source", record.source)
+    out.text("fingerprint", record.fingerprint)
+    out.raw("warning", text_list_json(record.warning))
+    try { Store.begin(out.done(), [])? } catch { error => fail store_refusal(error) }
+}
+
+/// Whether a version before 0.4 left its files here. Its remotes were never moved into the database.
+pub fn is_former() -> bool needs { File } fails { Refusal } {
+    try {
+        let .Some(text) = File.read(FORMER_VAULT)? else { return false }
+        !text.contains("\"moved\"")
+    } catch { error => fail file_refusal(error) }
+}
+/// Whether any remote exists, in the database or from before it. Broken ones count.
+pub fn has_ciphertext() -> bool needs { File, Store } fails { Refusal } {
+    let stored = try { Store.list()? } catch { error => fail store_refusal(error) }
+    if !stored.is_empty() { return true }
+    for one in (try { File.list(FORMER_REMOTE)? } catch { error => fail file_refusal(error) }) { if one.ends_with(".json") { return true } }
+    false
+}
+/// Stops the older version, which would otherwise start with its own empty list.
+pub fn mark_moved() needs { File } fails { Refusal } {
+    try { File.write(FORMER_VAULT, "{\n  \"version\": 2,\n  \"moved\": \"$DATA_STORE\"\n}")? } catch { error => fail file_refusal(error) }
+}
+
+fn key_of(label: str, text: str) -> Option<Vec<u8>> fails { Refusal } {
+    let key = read_key_text(text)
+    if key.is_none() { fail refuse_state("key-invalid", "$label is not a $KEY_BYTE_COUNT-byte key in base64 or hex.") }
+    key
+}
+/// None when the source holds no key.
+pub fn read_vault_key(option: KeyOption, source: str) -> Option<Vec<u8>> needs { File, OsNative } fails { Refusal } {
+    if source == KEY_ENV {
+        return if option.text is .Some(text) { key_of("FIND3R_MASTER_KEY", text)? } else { .None }
+    }
+    if source == KEY_ENV_FILE {
+        let .Some(path) = option.file.clone() else { return .None }
+        let byte = try { read_file(path, KEY_TEXT_BYTE + 1)? } catch {
+            OsError { code } => {
+                if code == "ENOENT" { return .None }
+                fail refuse_state("key-unavailable", "FIND3R_MASTER_KEY_FILE: $code")
+            },
+        }
+        return key_of("The content of FIND3R_MASTER_KEY_FILE", std.text.from_utf8_lossy(byte))?
+    }
+    if source != KEY_DATA_FILE { fail refuse_state("key-unavailable", "The password store of this system is not used here.") }
+    let found = try { File.read(DATA_MASTER_KEY)? } catch { FileError { detail, .. } => fail refuse_state("key-unavailable", detail) }
+    if found is .Some(text) { key_of(DATA_MASTER_KEY, text)? } else { .None }
+}
+/// 32 random bytes, on disk as 64 hex digits, as `openssl rand -hex 32` prints them. It never replaces a key.
+pub fn create_key() -> Vec<u8> needs { File, Crypto } fails { Refusal } {
+    let key = try { Crypto.random(KEY_BYTE_COUNT)? } catch { error => fail crypto_refusal(error) }
+    try { File.create(DATA_MASTER_KEY, "${hex_text(key)}\n")? } catch {
+        FileError { reason, detail, .. } => fail refuse_state(if reason == FileReason.Exists { "write" } else { "key-unavailable" }, detail),
+    }
+    let back = try { File.read(DATA_MASTER_KEY)? } catch { error => fail file_refusal(error) }
+    if (read_key_text(back ?? "") ?? []) != key { fail refuse_state("write", "$DATA_MASTER_KEY holds another key.") }
+    key
+}

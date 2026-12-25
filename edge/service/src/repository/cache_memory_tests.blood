@@ -1,0 +1,80 @@
+/// The copies in memory: `server/repository/cache.memory.repository.ts`. They are there as soon as they are kept.
+namespace service
+
+shareable service Drawer {
+    fn listing_count() -> u64;
+    /// The next listing that is taken out waits until `go`.
+    fn hold();
+    fn go();
+    /// Whether somebody waits.
+    fn arrived() -> bool;
+    fn take(name: str) -> Option<ListingCopy>;
+    fn put(name: str, copy: ListingCopy);
+    fn drop(name: str);
+    fn bucket(name: str) -> Option<Vec<Bucket>>;
+    fn put_bucket(name: str, all: [Bucket]);
+    fn preview(name: str) -> Option<PreviewCopy>;
+    fn put_preview(name: str, copy: PreviewCopy);
+    fn clear(remote_id: str);
+    fn remote() -> Vec<str>;
+}
+struct DrawerState {
+    listing: std.BTreeMap<str, ListingCopy>,
+    bucket: std.BTreeMap<str, Vec<Bucket>>,
+    preview: std.BTreeMap<str, PreviewCopy>,
+    /// 0 for no, 1 for the next one, 2 while it waits.
+    hold: u64,
+}
+fn make_drawer() -> DrawerState { DrawerState { listing: std.BTreeMap.new(), bucket: std.BTreeMap.new(), preview: std.BTreeMap.new(), hold: 0 } }
+layer Drawer.Held: Drawer needs { std.sys.Clock } {
+    let state: std.sync.Mutex<DrawerState> = std.sync.Mutex.new(make_drawer())
+    fn listing_count() -> u64 { state.with { held => held.listing.len() } }
+    fn hold() { state.with { mut held => held.hold = 1 } }
+    fn go() { state.with { mut held => held.hold = 0 } }
+    fn arrived() -> bool { state.with { held => held.hold == 2 } }
+    fn take(name: str) -> Option<ListingCopy> {
+        let (found, wait) = state.with { mut held =>
+            let wait = held.hold == 1
+            if wait { held.hold = 2 }
+            (held.listing.get_cloned(name), wait)
+        }
+        while wait && (state.with { held => held.hold }) == 2 { std.sys.Clock.sleep(std.time.nanos(1000000)) }
+        found
+    }
+    fn put(name: str, copy: ListingCopy) { state.with { mut held => let _ = held.listing.insert(name.clone(), copy.clone()) } }
+    fn drop(name: str) { state.with { mut held => let _ = held.listing.remove(name) } }
+    fn bucket(name: str) -> Option<Vec<Bucket>> { state.with { held => held.bucket.get_cloned(name) } }
+    fn put_bucket(name: str, all: [Bucket]) { state.with { mut held => let _ = held.bucket.insert(name.clone(), all.to_vec()) } }
+    fn preview(name: str) -> Option<PreviewCopy> { state.with { held => held.preview.get_cloned(name) } }
+    fn put_preview(name: str, copy: PreviewCopy) { state.with { mut held => let _ = held.preview.insert(name.clone(), copy.clone()) } }
+    fn clear(remote_id: str) {
+        state.with { mut held =>
+            for one in held.listing.keys_cloned() { if one.starts_with(remote_id) { let _ = held.listing.remove(one) } }
+            for one in held.bucket.keys_cloned() { if one.starts_with(remote_id) { let _ = held.bucket.remove(one) } }
+            for one in held.preview.keys_cloned() { if one.starts_with(remote_id) { let _ = held.preview.remove(one) } }
+        }
+    }
+    fn remote() -> Vec<str> {
+        state.with { held =>
+            let out: Vec<str> = []
+            for one in held.listing.keys_cloned() { out.push(one[0..one.find("\n") ?? 0].clone()) }
+            out
+        }
+    }
+}
+fn drawer_name(owner: CacheOwner, rest: str) -> str { "${owner.remote_id}\n${owner.scope}\n${owner.endpoint}\n$rest" }
+layer Copies.Memory: Copies needs { Drawer } {
+    fn listing(owner: CacheOwner, bucket: str, prefix: str) -> Option<ListingCopy> { Drawer.take(drawer_name(owner, "$bucket\n$prefix")) }
+    fn keep_listing(owner: CacheOwner, bucket: str, prefix: str, copy: ListingCopy) { Drawer.put(drawer_name(owner, "$bucket\n$prefix"), copy) }
+    fn drop_listing(owner: CacheOwner, bucket: str, prefix: str) { Drawer.drop(drawer_name(owner, "$bucket\n$prefix")) }
+    fn bucket(owner: CacheOwner) -> Option<Vec<Bucket>> { Drawer.bucket(drawer_name(owner, "")) }
+    fn keep_bucket(owner: CacheOwner, all: [Bucket]) { Drawer.put_bucket(drawer_name(owner, ""), all) }
+    fn preview(owner: CacheOwner, bucket: str, key: str, size: u64) -> Option<PreviewCopy> { Drawer.preview(drawer_name(owner, "$bucket\n$key\n$size")) }
+    fn keep_preview(owner: CacheOwner, bucket: str, key: str, size: u64, copy: PreviewCopy) { Drawer.put_preview(drawer_name(owner, "$bucket\n$key\n$size"), copy) }
+    fn clear(remote_id: str, scope: str) { Drawer.clear(remote_id) }
+    fn retain(remote_id: Vec<str>) { for one in Drawer.remote() { if !remote_id.contains(one) { Drawer.clear(one) } } }
+    fn size() -> Option<i64> { .Some(Drawer.listing_count().to_i64()) }
+    fn renew() -> bool { Drawer.clear(""); true }
+    fn drive() {}
+    fn stop() {}
+}

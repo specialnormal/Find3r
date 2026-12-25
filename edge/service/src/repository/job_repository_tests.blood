@@ -1,0 +1,70 @@
+namespace service
+
+const JOB_ID: str = "3b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
+const NAS_ID: str = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
+
+fn every_entry() -> Vec<JournalEntry> {
+    let at = ObjectRef { remote_id: NAS_ID, bucket: "bb", key: "a%20b" }
+    let place = Location { remote_id: NAS_ID, bucket: "bb", prefix: "c/" }
+    let source = JobSource { remote_id: NAS_ID, bucket: "bb", selection: Selection.Pick { key: ["a%20b"] } }
+    let version = Version { etag: .Some("\"e\""), size: 3, modified: 5i64 }
+    [
+        JournalEntry.Header { header: JobHeader {
+            job_id: JOB_ID, kind: KIND_COPY, request: JobRequest.Copy { source, target: place }, label: "ก 😀", root_count: .Some(1), root: ["ก 😀"], target: .Some("bb/c/"), notice: [NOTICE_RACE],
+            address: .Some([RemoteAddress { remote_id: NAS_ID, provider: .Some("minio"), server: Server { endpoint: "http://nas.local:9000", area: "us-east-1", addressing: "path" } }]), epoch: 1i64,
+        } },
+        JournalEntry.Item { entry: ItemEntry {
+            item: 0, source: .Some(Spot.Remote { at: at.clone() }), target: .Some(Spot.Disk { directory: "/tmp", name: "x/ñ" }), size: 3, etag: .Some("\"e\""), modified: 5i64, marker: false, existing: .Some(version.clone()),
+        } },
+        JournalEntry.Sealed { count: 1, size: 3 },
+        JournalEntry.Started { conflict: CONFLICT_ASK, epoch: 2i64 },
+        JournalEntry.Choice { item: 0, choice: CONFLICT_SKIP, every: true },
+        JournalEntry.Intent { item: 0, step: STEP_TRANSFER, epoch: .Some(3i64) },
+        JournalEntry.Intent { item: 0, step: STEP_TRANSFER, epoch: .None },
+        JournalEntry.Refused { item: 0, target: .None },
+        JournalEntry.Refused { item: 0, target: .Some(at.clone()) },
+        JournalEntry.Unanswered { item: 0, target: at.clone(), epoch: 4i64 },
+        JournalEntry.Answered { item: 0, target: at.clone() },
+        JournalEntry.Multipart { item: 0, upload_id: "u", target: at, part_size: 16 },
+        JournalEntry.Part { item: 0, part: Part { number: 1, etag: "\"p\"", size: 3 }, digest: .None },
+        JournalEntry.Done { item: 0, step: STEP_TRANSFER, outcome: OUTCOME_DONE, version: .Some(version), detail: "" },
+        JournalEntry.Phase { phase: STEP_DELETE },
+        JournalEntry.State { state: STATE_FAILED, detail: .Some("No."), epoch: 6i64 },
+        JournalEntry.Dismissed,
+    ]
+}
+
+fn held_lines(damaged: bool) -> u64 needs { File } fails { Refusal } {
+    let .Some(found) = read_journal(JOB_ID)? else { return 0 }
+    if found.damaged == damaged { found.line.len() } else { 0 }
+}
+
+test "every line of a journal comes back as it was, in plain ASCII" {
+    provide { std.sys.Host, OsNative, DbNative, CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { File.Disk(root.clone()) } {
+            let all = every_entry()
+            create_journal(JOB_ID, all)?
+            assert (try create_journal(JOB_ID, all)).is_err()
+            let .Some(found) = read_journal(JOB_ID)? else { assert false; return }
+            assert !found.damaged && found.line.len() == all.len()
+            for i in 0..all.len() { assert found.line[i].seq == i && found.line[i].entry == all[i] }
+            let text = File.read(job_file(JOB_ID))? ?? ""
+            assert text.contains("\"label\":\"\\u0e01 \\ud83d\\ude00\"") && text.starts_with("{\"seq\":0,\"_tag\":\"Header\",\"version\":1,")
+            assert list_journal()? == [JOB_ID]
+            for name in ["a", "job/x"] { assert !is_uuid(name) }
+            // A torn end is cut away, and lines that nobody was told of too.
+            File.append(job_file(JOB_ID), "{\"seq\":17,\"_tag\":\"Dism")?
+            assert held_lines(false)? == 17
+            append_journal(JOB_ID, [JournalEntry.Dismissed], 16, false)?
+            assert held_lines(false)? == 17
+            assert (try append_journal(JOB_ID, [JournalEntry.Dismissed], 30, false)).is_err()
+            File.append(job_file(JOB_ID), "{\"seq\":17}\n")?
+            assert held_lines(true)? == 17
+            remove_journal(JOB_ID)?
+            assert read_journal(JOB_ID)?.is_none() && list_journal()?.is_empty()
+        }
+    }
+}

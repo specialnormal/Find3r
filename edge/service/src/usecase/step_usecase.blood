@@ -1,0 +1,228 @@
+/// The pieces that every step of a job is made of: `server/usecase/step.usecase.ts`.
+///
+/// Two failures exist only here. `StepFailed` ends one step of one item for a reason worth reading, with `outage` when the
+/// provider did not answer properly even after several tries. `DiskError` is one of the user's own disk.
+namespace service
+
+/// Tries after the first one.
+const STEP_RETRY: u64 = 3
+const STEP_PAUSE: u64 = 500000000
+const STEP_FAILED: str = "StepFailed"
+const STEP_DISK: str = "DiskError"
+const OUTAGE: str = "outage"
+const MEBIBYTE: u64 = 1048576
+/// S3 allows no more parts of one object.
+const PART_COUNT: u64 = 10000
+
+/// How bytes are cut.
+pub shareable service Cutting {
+    /// Bytes of a part that passes through this computer.
+    fn part() -> u64;
+    /// Larger objects need a copy in parts.
+    fn copy_single() -> u64;
+    /// Bytes per request of a copy inside one remote. The provider moves them, so nothing is held here.
+    fn copy_part() -> u64;
+}
+pub layer Cutting.Live(part: u64, copy_single: u64, copy_part: u64): Cutting {
+    fn part() -> u64 { part }
+    fn copy_single() -> u64 { copy_single }
+    fn copy_part() -> u64 { copy_part }
+}
+pub const CUT_PART: u64 = 16777216
+pub const CUT_COPY_SINGLE: u64 = 5368709120
+pub const CUT_COPY_PART: u64 = 536870912
+
+fn step_failed(detail: str) -> Refusal { Refusal { tag: STEP_FAILED.clone(), detail: detail.clone() } }
+fn disk_cause(it: DiskError) -> Refusal {
+    let reason = match it.reason { .Changed => "changed", .Exists => "exists", _ => "" }
+    Refusal { tag: STEP_DISK.clone(), reason, detail: it.detail.clone() }
+}
+
+/// Worth another try. For a write it also means that the outcome is unknown: even an internal error may come after the
+/// provider did the work.
+fn is_transient(it: Refusal) -> bool {
+    it.says("timeout") || it.says("unreachable") || it.says("throttled") || it.says("internal") || it.says("byte-count")
+}
+/// Whether the error of a write proves that it did not happen. Everything else leaves a doubt: a transient error may come
+/// after the work was done, and so may a success that cannot be read. A write is `unreachable` only when it never left this
+/// machine, and nobody knows what became of one that was given up.
+fn is_certain(it: Refusal) -> bool {
+    if it.is("Quit") { return false }
+    !it.is("ProviderError") || it.says("unreachable") || !(is_transient(it) || it.says("protocol"))
+}
+
+/// The pause before try number `attempt + 1`. False when the call was given up.
+fn pause_step(attempt: u64) -> bool needs { std.sys.Clock } { pause(STEP_PAUSE * (1u64 << attempt)) }
+
+/// Repeats something that is safe to repeat: a read, one part of an upload, or an abort.
+fn steady<T>(work: () -> Result<T, Refusal>) -> T needs { std.sys.Clock } fails { Refusal } {
+    let attempt = 0u64
+    while true {
+        match work() {
+            .Ok(value) => return value,
+            .Err(error) => {
+                if !is_transient(error) || attempt >= STEP_RETRY { fail error }
+                if !pause_step(attempt) { fail refuse_quit() }
+            },
+        }
+        attempt += 1
+    }
+    fail refuse_quit()
+}
+
+/// What the report of a job says about a failure. What ends the whole job stays as it is.
+fn as_step(it: Refusal) -> Refusal {
+    if it.is(STEP_FAILED) || it.is("Halted") || it.is("Quit") { return it.clone() }
+    match it.tag {
+        "ObjectNotFound" => step_failed("The source no longer exists."),
+        "ObjectChanged" => step_failed("The source changed after you confirmed."),
+        "ObjectConflict" => step_failed("Something else took the destination."),
+        "RemoteNotFound" => Refusal { reason: OUTAGE.clone(), ..step_failed("The remote was removed.") },
+        "DiskError" => step_failed(if it.reason == "changed" { "The file changed after you confirmed." } else { "This computer: ${it.detail}" }),
+        _ => Refusal { reason: if is_transient(it) { OUTAGE.clone() } else { "" }, ..step_failed(it.detail) },
+    }
+}
+fn or_step<T>(move it: Result<T, Refusal>) -> T fails { Refusal } { match move it { .Ok(value) => value, .Err(error) => fail as_step(error) } }
+
+/// The record of the requests that one attempt sends for an item. An Intent is on disk before a request leaves, and is taken
+/// back when the request certainly did nothing. So `attempted` always means that our copy may be there. The Intent also
+/// reserves the object, and what becomes of the request is on record before anybody else gets its turn.
+struct Recording {
+    step: str,
+    /// Whether our copy may have been there before this request.
+    attempted: bool = false,
+    /// The request itself went out, after every check before it.
+    sent: bool = false,
+}
+fn undo_line(item: u64, at: Option<ObjectRef>, step: str, attempted: bool) -> Option<JournalEntry> {
+    // An earlier request may have worked after all, and nothing that happens to this one can disprove it.
+    if !attempted && step == STEP_TRANSFER { return .Some(JournalEntry.Refused { item, target: at.clone() }) }
+    if at is .Some(target) { .Some(JournalEntry.Answered { item, target: target.clone() }) } else { .None }
+}
+/// The line of the outcome. None when nothing has to be said.
+fn outcome_line(item: u64, at: Option<ObjectRef>, step: str, attempted: bool, fault: Refusal) -> Option<JournalEntry> needs { std.sys.Clock } {
+    if is_certain(fault) { return undo_line(item, at, step, attempted) }
+    let .Some(target) = at else { return .None }
+    // The provider never answered. It may still do the work, however late.
+    if fault.says("timeout") || fault.is("Quit") { return .Some(JournalEntry.Unanswered { item, target: target.clone(), epoch: now_epoch() }) }
+    .Some(JournalEntry.Answered { item, target: target.clone() })
+}
+/// Goes right before a request that writes or deletes. Its answer stops the request.
+fn record_before(id: str, own: ItemState, mut held: Recording) -> Option<Refusal> needs { Registry, std.sys.Clock } {
+    let item = own.entry.item
+    let at = object_of(own.entry, held.step)
+    held.attempted = own.attempted
+    // A file on this disk needs one line only.
+    if at.is_none() && own.attempted { held.sent = true; return .None }
+    try { Registry.write(id, [JournalEntry.Intent { item, step: held.step.clone(), epoch: .Some(now_epoch()) }])? } catch { error => return .Some(error) }
+    if std.tasks.scope_cancelled() {
+        // Whoever asked for it has gone meanwhile, for instance while a slow disk took the Intent.
+        if undo_line(item, at, held.step, held.attempted) is .Some(line) { try { Registry.write(id, [line])? } catch { Refusal { .. } => {} } }
+        return .Some(refuse_quit())
+    }
+    held.sent = true
+    .None
+}
+/// Goes right after it. Its answer takes the place of the outcome.
+fn record_after(id: str, own: ItemState, held: Recording, fault: Option<Refusal>) -> Option<Refusal> needs { Registry, std.sys.Clock } {
+    let .Some(error) = fault else { return .None }
+    let item = own.entry.item
+    if outcome_line(item, object_of(own.entry, held.step), held.step, held.attempted, error) is .Some(line) {
+        if error.is("Quit") { Registry.note(id, JobNote.Silent) }
+        try { Registry.write(id, [line])? } catch { failure => if !error.is("Quit") { return .Some(failure) } }
+    }
+    .None
+}
+
+fn has_named(wanted: Option<str>, found: Option<str>) -> bool { wanted.is_none() || wanted == found }
+/// Whether an object has all the metadata it should. What a provider adds by itself does no harm.
+fn carries(wanted: ObjectHeader, found: ObjectHeader) -> bool {
+    if !has_named(wanted.content_type, found.content_type) || !has_named(wanted.content_encoding, found.content_encoding) || !has_named(wanted.content_disposition, found.content_disposition) || !has_named(wanted.content_language, found.content_language) || !has_named(wanted.cache_control, found.cache_control) { return false }
+    let known: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for one in found.metadata { let _ = known.insert(std.text.ascii_lower_str(one.0), one.1.clone()) }
+    for one in wanted.metadata { if known.get_cloned(std.text.ascii_lower_str(one.0)) != Option.Some(one.1.clone()) { return false } }
+    true
+}
+/// Whether two objects have the same metadata. Where no type was chosen, the provider adds its own.
+fn is_same_header(wanted: ObjectHeader, found: ObjectHeader) -> bool {
+    let plain = found.clone()
+    if wanted.content_type.is_none() { plain.content_type = .None }
+    carries(wanted, found) && carries(plain, wanted)
+}
+
+/// Bytes at rest: one version of an object, or a file as it was planned.
+enum Rest {
+    Remote { on: Connection, at: ObjectRef, version: Version },
+    Disk { file: DiskFile },
+}
+
+/// The byte ranges of `size` bytes cut into parts. An empty object has none.
+fn cut_range(size: u64, part: u64) -> Vec<ByteRange> {
+    let out: Vec<ByteRange> = []
+    let start = 0u64
+    while start < size {
+        let end = if start + part < size { start + part } else { size }
+        out.push(ByteRange { start, end: end - 1 })
+        start = end
+    }
+    out
+}
+/// Parts of at least `minimum` bytes, in whole mebibytes, and never more than S3 allows.
+fn part_size(size: u64, minimum: u64) -> u64 {
+    let step = PART_COUNT * MEBIBYTE
+    let least = (size + step - 1) / step * MEBIBYTE
+    if least > minimum { least } else { minimum }
+}
+
+fn wrong_size() -> Refusal { step_failed("The source sent the wrong number of bytes.") }
+fn read_remote(on: Connection, at: ObjectRef, version: Version, range: ByteRange) -> Vec<u8> needs { S3 } fails { Refusal } {
+    let body = open_object(on, ReadInput { bucket: at.bucket.clone(), key: at.key.clone(), range: .Some(range), version: .Some(version.clone()) })?
+    defer S3.close_object(body)
+    let size = range.size()
+    let out: Vec<u8> = []
+    while true {
+        let byte = next_byte(mut body, STEP_CHUNK)?
+        if byte.is_empty() { break }
+        // Checked before copying, so a sender that lies about its length cannot use more memory than it declared.
+        if out.len() + byte.len() > size { fail wrong_size() }
+        out.append_copy(byte)
+    }
+    if out.len() != size { fail wrong_size() }
+    out
+}
+const STEP_CHUNK: u64 = 262144
+fn read_disk(file: DiskFile, start: u64, size: u64) -> Vec<u8> needs { OsNative } fails { Refusal } {
+    try {
+        let opened = open_read(file)?
+        defer close_read(opened)
+        let byte = read_open(opened, start, size)?
+        check_read(opened)?
+        byte
+    } catch { error => fail disk_cause(error) }
+}
+/// Holds one range. The caller already has its bytes in the budget.
+fn read_range(it: Rest, range: ByteRange) -> Vec<u8> needs { S3, OsNative, std.sys.Clock } fails { Refusal } {
+    match it {
+        .Remote { on, at, version } => or_step(try steady({ => try read_remote(on, at, version, range) }))?,
+        .Disk { file } => or_step(try read_disk(file, range.start, range.size()))?,
+    }
+}
+fn digest_byte(byte: [u8]) -> str needs { Crypto } fails { Refusal } {
+    try { hex_text(Crypto.sha256(byte)?) } catch { CryptoError { .. } => fail step_failed("A checksum could not be made.") }
+}
+fn hash_range(it: Rest, range: ByteRange) -> str needs { S3, OsNative, Crypto, Budget, std.sys.Clock } fails { Refusal } {
+    let size = range.size()
+    if !Budget.take(size, false) { fail refuse_quit() }
+    defer Budget.leave(size)
+    digest_byte(read_range(it, range)?)?
+}
+/// Whether two ends hold the same bytes. An ETag cannot answer that across remotes. `known` has digests of the left end
+/// taken while it was copied, by the start of the range.
+fn is_same_byte(left: Rest, right: Rest, size: u64, part: u64, known: std.BTreeMap<u64, str>) -> bool needs { S3, OsNative, Crypto, Budget, std.sys.Clock } fails { Refusal } {
+    for range in cut_range(size, part) {
+        // One at a time: the budget must never be asked for a second one while the first is held.
+        let first = known.get_cloned(range.start) ?? hash_range(left, range)?
+        if first != hash_range(right, range)? { return false }
+    }
+    true
+}

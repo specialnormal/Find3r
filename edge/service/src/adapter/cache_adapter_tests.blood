@@ -1,0 +1,83 @@
+namespace service
+
+fn spot(fill: u8) -> Vec<u8> { std.Vec.filled(32, fill) }
+fn entry(fill: u8, used: i64, remote: str, kind: str) -> CacheRow {
+    CacheRow { place: spot(fill), remote: remote.clone(), kind: kind.clone(), used, sealed: std.Vec.filled(10, fill) }
+}
+fn left(count: u8) -> Vec<bool> needs { Cache } {
+    let out: Vec<bool> = []
+    for fill in 1u8..count + 1u8 { out.push(Cache.read(spot(fill)).is_some()) }
+    out
+}
+
+test "an entry is kept, replaced and dropped, and the oldest makes room" {
+    provide { std.sys.Host, OsNative, DbNative } {
+        let root = stage()?
+        defer unstage(root)
+        provide { Cache.Disk(root.clone()) } {
+            assert Cache.read(spot(1u8)).is_none()
+            Cache.write(entry(1u8, 1i64, "one", "listing"))
+            Cache.write(CacheRow { place: spot(1u8), remote: "one", kind: "listing", used: 2i64, sealed: [0u8, 255u8] })
+            assert Cache.read(spot(1u8)) == .Some([0u8, 255u8])
+            Cache.drop(spot(1u8))
+            Cache.drop(spot(1u8))
+            Cache.touch(spot(1u8), 3i64)
+            assert Cache.read(spot(1u8)).is_none()
+
+            Cache.write(entry(1u8, 1i64, "one", "listing"))
+            Cache.write(entry(2u8, 2i64, "one", "bucket"))
+            Cache.write(entry(3u8, 3i64, "one", "listing"))
+            Cache.write(entry(4u8, 0i64, "one", "preview"))
+            Cache.touch(spot(1u8), 4i64)
+            let both: Vec<str> = ["listing".clone(), "bucket".clone()]
+            assert !Cache.trim(both, 30i64)
+            assert Cache.trim(both, 10i64) && left(4u8) == [true, false, true, true]
+            assert Cache.trim(both, 10i64) && !Cache.trim(both, 10i64)
+            assert left(4u8) == [true, false, false, true]
+            assert Cache.size() == .Some(20i64)
+        }
+        // It is there at the next start.
+        provide { Cache.Disk(root.clone()) } {
+            assert left(4u8) == [true, false, false, true]
+            assert Cache.renew() && Cache.size() == .Some(0i64)
+        }
+    }
+}
+
+test "one remote is forgotten, or all but those that are still there" {
+    provide { std.sys.Host, OsNative, DbNative } {
+        let root = stage()?
+        defer unstage(root)
+        provide { Cache.Disk(root.clone()) } {
+            Cache.write(entry(1u8, 1i64, "one", "listing"))
+            Cache.write(entry(2u8, 1i64, "two", "listing"))
+            Cache.write(entry(3u8, 1i64, "three", "listing"))
+            Cache.clear("one")
+            assert left(3u8) == [false, true, true]
+            Cache.retain(["three".clone(), "four".clone()])
+            assert left(3u8) == [false, false, true]
+            Cache.retain([])
+            assert left(3u8) == [false, false, false]
+        }
+    }
+}
+
+test "a cache that is none is made anew, and one that cannot be made is left out" {
+    provide { std.sys.Host, OsNative, DbNative } {
+        let root = stage()?
+        defer unstage(root)
+        let path = join_path(root, DATA_CACHE)
+        sure_done(OsNative.create_private(path, 0i32))?
+        fill_file(path, "this is a text and no database at all, and longer than the head of one, which has a hundred bytes")?
+        provide { Cache.Disk(root.clone()) } {
+            assert Cache.size() == .Some(0i64)
+            Cache.write(entry(1u8, 1i64, "one", "listing"))
+            assert left(1u8) == [true]
+        }
+        provide { Cache.Disk(join_path(root, "absent")) } {
+            assert Cache.size().is_none() && !Cache.renew()
+            Cache.write(entry(1u8, 1i64, "one", "listing"))
+            assert left(1u8) == [false]
+        }
+    }
+}

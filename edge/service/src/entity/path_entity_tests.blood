@@ -1,0 +1,55 @@
+namespace service
+
+test "an absolute path is written as its own system writes it, and belongs to one host" {
+    let posix = ["/", "/Users/me/Downloads", "/a\\b", "/C:\\a"]
+    let windows = ["C:\\", "c:\\Users\\me\\ดาวน์โหลด", "\\\\nas\\photo", "\\\\nas\\photo\\2026\\a.jpg", "\\\\wsl.localhost\\Ubuntu\\home"]
+    for path in posix { assert is_local_path(path) && is_rooted(path, false) && !is_rooted(path, true) }
+    for path in windows { assert is_local_path(path) && !is_rooted(path, false) && is_rooted(path, true) }
+    let refused = ["", "Downloads", "C:", "C:a.txt", "C:/Users", "\\Users", "\\\\nas", "\\\\nas\\", "\\\\.\\PhysicalDrive0", "\\\\?\\C:\\Users", "\\\\.", "C:\\a.txt:hidden", "\\\\nas\\photo\\a:b", "C:\\a\0b", "/a\0b"]
+    for path in refused { assert !is_local_path(path) }
+    assert !is_local_path("/${"a".repeat(4096)}")
+}
+
+test "a name below a folder joins and comes apart into the same two" {
+    let place = [
+        ("/Users/me", "photo/a.txt", "/Users/me/photo/a.txt"),
+        ("/", "a.txt", "/a.txt"),
+        ("/a", "b\\c", "/a/b\\c"),
+        ("C:\\Users\\me", "photo/a.txt", "C:\\Users\\me\\photo\\a.txt"),
+        ("D:\\", "photo/a.txt", "D:\\photo\\a.txt"),
+        ("\\\\nas\\photo", "2026/a.txt", "\\\\nas\\photo\\2026\\a.txt"),
+    ]
+    for one in place {
+        assert join_path(one.0, one.1) == one.2
+        assert base_path(one.2, one.1) == one.0
+        assert name_below(one.0, one.2) == one.1
+    }
+    assert join_path("/tmp/", "a") == "/tmp/a"
+    assert join_path("C:\\tmp\\", "a") == "C:\\tmp\\a"
+    assert join_path("", "a.txt") == "/a.txt"
+    assert name_below("/", "/") == "" && name_below("D:\\", "D:\\") == ""
+}
+
+test "what lies below a folder is told from what only begins like it" {
+    let below = [("/a/b", "/a"), ("/a", "/a"), ("/a", "/"), ("C:\\a\\b", "C:\\a"), ("C:\\a", "C:\\"), ("\\\\nas\\photo\\a", "\\\\nas\\photo")]
+    for one in below { assert is_below(one.0, one.1) }
+    let beside = [("/ab", "/a"), ("/", "/a"), ("C:\\ab", "C:\\a"), ("D:\\a", "C:\\"), ("\\\\nas\\photo2", "\\\\nas\\photo")]
+    for one in beside { assert !is_below(one.0, one.1) }
+}
+
+test "the folder and the last name of a path" {
+    let path = [
+        ("/a/b", "/a", "b"), ("/a", "/", "a"), ("/", "/", ""),
+        ("C:\\a\\b", "C:\\a", "b"), ("C:\\a", "C:\\", "a"), ("\\\\nas\\photo\\a", "\\\\nas\\photo", "a"), ("\\\\nas\\photo", "\\\\nas\\photo", "photo"),
+    ]
+    for one in path { assert folder_of(one.0) == one.1 && base_name(one.0) == one.2 }
+    assert slash_path("C:\\a\\b") == "C:/a/b" && slash_path("/a\\b") == "/a\\b"
+}
+
+test "a path is made simple without leaving its root" {
+    assert resolve_path("/a//b/./c/../d/") == "/a/b/d"
+    assert resolve_path("/../..") == "/"
+    assert resolve_path("C:\\a\\..\\..\\") == "C:\\"
+    assert resolve_path("C:\\a/b\\") == "C:\\a\\b"
+    assert resolve_path("\\\\s\\share\\..\\..\\a") == "\\\\s\\share\\a"
+}

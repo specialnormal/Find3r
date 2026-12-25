@@ -1,0 +1,22 @@
+namespace service
+
+const SUMMER: i64 = 1786669200000
+const WINTER: i64 = 1767225600000
+
+test "Windows knows the zones that TZ names" {
+    if !on_windows() { return }
+    provide { std.sys.Host, OsNative } {
+        provide { ClockZoned("Asia/Bangkok") } { assert zone_at(SUMMER) == 25200i64 && zone_at(WINTER) == 25200i64 }
+        provide { ClockZoned("Europe/Berlin") } { assert zone_at(SUMMER) == 7200i64 && zone_at(WINTER) == 3600i64 }
+        provide { ClockZoned("America/St_Johns") } { assert zone_at(WINTER) == -12600i64 }
+        // This computer's own.
+        provide { ClockZoned("") } { assert zone_at(SUMMER).abs() <= 50400i64 }
+    }
+}
+test "elsewhere the system's own answer counts" {
+    if on_windows() { return }
+    provide { std.sys.Host, OsNative } {
+        let own = zone_at(SUMMER)
+        provide { ClockZoned("Asia/Bangkok") } { assert zone_at(SUMMER) == own }
+    }
+}

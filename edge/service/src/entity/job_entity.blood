@@ -1,0 +1,480 @@
+/// Jobs, and the lines of their journals: `server/entity/job.entity.ts` and `shared/dto/job.dto.ts`. The main line reads
+/// and writes the same files, so every name here is a part of the stored format.
+namespace service
+
+pub const KIND_COPY: str = "copy"
+pub const KIND_MOVE: str = "move"
+pub const KIND_RENAME: str = "rename"
+pub const KIND_DELETE: str = "delete"
+/// From a browser. Only the main line makes one, and only a browser can continue it.
+pub const KIND_UPLOAD: str = "upload"
+pub const KIND_UPLOAD_PATH: str = "upload-path"
+pub const KIND_DOWNLOAD_PATH: str = "download-path"
+const JOB_KIND: [str; 7] = [KIND_COPY, KIND_MOVE, KIND_RENAME, KIND_DELETE, KIND_UPLOAD, KIND_UPLOAD_PATH, KIND_DOWNLOAD_PATH]
+
+pub const STATE_PLANNED: str = "planned"
+pub const STATE_QUEUED: str = "queued"
+pub const STATE_RUNNING: str = "running"
+pub const STATE_WAITING: str = "waiting"
+pub const STATE_SUCCEEDED: str = "succeeded"
+pub const STATE_FAILED: str = "failed"
+pub const STATE_CANCELED: str = "canceled"
+pub const STATE_INTERRUPTED: str = "interrupted"
+const JOB_STATE: [str; 8] = [STATE_PLANNED, STATE_QUEUED, STATE_RUNNING, STATE_WAITING, STATE_SUCCEEDED, STATE_FAILED, STATE_CANCELED, STATE_INTERRUPTED]
+
+/// The phases of a job are the steps of an item.
+pub const STEP_TRANSFER: str = "transfer"
+pub const STEP_DELETE: str = "delete"
+const JOB_STEP: [str; 2] = [STEP_TRANSFER, STEP_DELETE]
+
+pub const OUTCOME_DONE: str = "done"
+pub const OUTCOME_SKIPPED: str = "skipped"
+pub const OUTCOME_FAILED: str = "failed"
+/// The copy is verified but its source stayed.
+pub const OUTCOME_KEPT: str = "source-kept"
+const JOB_OUTCOME: [str; 4] = [OUTCOME_DONE, OUTCOME_SKIPPED, OUTCOME_FAILED, OUTCOME_KEPT]
+
+pub const CONFLICT_ASK: str = "ask"
+pub const CONFLICT_BOTH: str = "keep-both"
+pub const CONFLICT_REPLACE: str = "replace"
+pub const CONFLICT_SKIP: str = "skip"
+pub const CONFLICT_POLICY: [str; 4] = [CONFLICT_ASK, CONFLICT_BOTH, CONFLICT_REPLACE, CONFLICT_SKIP]
+pub const CONFLICT_CHOICE: [str; 3] = [CONFLICT_BOTH, CONFLICT_REPLACE, CONFLICT_SKIP]
+
+pub const NOTICE_RACE: str = "race"
+pub const NOTICE_METADATA: str = "metadata-loss"
+pub const NOTICE_VERSION: str = "version-kept"
+pub const NOTICE_COLLISION: str = "name-collision"
+pub const NOTICE_FITTED: str = "name-fitted"
+pub const NOTICE_UNADDRESSABLE: str = "unaddressable"
+const JOB_NOTICE: [str; 6] = [NOTICE_RACE, NOTICE_METADATA, NOTICE_VERSION, NOTICE_COLLISION, NOTICE_FITTED, NOTICE_UNADDRESSABLE]
+
+/// Conflicts and report rows given at once.
+pub const JOB_SAMPLE: u64 = 100
+/// Names that a plan tells.
+pub const JOB_ROOT: u64 = 3
+pub const JOB_PROGRESS: u64 = 250000000
+pub const JOB_PLAN_MILLIS: i64 = 900000
+pub const JOB_WIDTH: u64 = 4
+/// The longest wait for the answer to a write, and how long one without an answer keeps its destination reserved.
+pub const JOB_WRITE_MILLIS: i64 = 900000
+pub const JOB_LATE_MILLIS: i64 = 3600000
+
+const SELECTION_MOST: u64 = 1000
+
+@derive(Eq, Show)
+pub struct ObjectRef { pub remote_id: str, pub bucket: str, pub key: str }
+pub fn ref_json(it: ObjectRef) -> str {
+    let out = Obj {}
+    out.text("remoteId", it.remote_id)
+    out.text("bucket", it.bucket)
+    out.text("key", it.key)
+    out.done()
+}
+pub fn want_key(at: std.json.Cursor, name: str) -> str fails { Broken } {
+    let key = want_text(at, name)?
+    if !is_key(key) { fail broken("$name is no key") }
+    key
+}
+pub fn read_ref(at: std.json.Cursor) -> ObjectRef fails { Broken } {
+    ObjectRef { remote_id: want_uuid(at, "remoteId")?, bucket: want_bucket(at, "bucket")?, key: want_key(at, "key")? }
+}
+
+/// A folder on one bucket of one remote.
+@derive(Eq, Show)
+pub struct Location { pub remote_id: str, pub bucket: str, pub prefix: str }
+pub fn location_json(it: Location) -> str {
+    let out = Obj {}
+    out.text("remoteId", it.remote_id)
+    out.text("bucket", it.bucket)
+    out.text("prefix", it.prefix)
+    out.done()
+}
+pub fn read_location(at: std.json.Cursor) -> Location fails { Broken } {
+    let prefix = want_text(at, "prefix")?
+    if !is_prefix(prefix) { fail broken("prefix is no folder") }
+    Location { remote_id: want_uuid(at, "remoteId")?, bucket: want_bucket(at, "bucket")?, prefix }
+}
+
+/// Items that the user chose, all in one bucket.
+@derive(Eq, Show)
+pub enum Selection {
+    /// A key that ends in `/` means the folder and everything in it.
+    Pick { key: Vec<str> },
+    /// A frozen selection, less what was let go afterwards.
+    Manifest { id: str, except: Vec<str> },
+}
+fn read_keys(at: std.json.Cursor, name: str) -> Vec<str> fails { Broken } {
+    let all = want_texts(at, name, SELECTION_MOST)?
+    for one in all { if !is_key(one) { fail broken("$name holds what is no key") } }
+    all
+}
+pub fn read_selection(at: std.json.Cursor) -> Selection fails { Broken } {
+    let tag = want_text(at, "_tag")?
+    if tag == "Manifest" { return Selection.Manifest { id: want_uuid(at, "manifestId")?, except: read_keys(at, "except")? } }
+    if tag != "Pick" { fail broken("the selection is unknown") }
+    let key = read_keys(at, "key")?
+    if key.is_empty() { fail broken("nothing is selected") }
+    Selection.Pick { key }
+}
+pub fn selection_json(it: Selection) -> str {
+    let out = Obj {}
+    match it {
+        .Pick { key } => { out.tag("Pick"); out.raw("key", text_list_json(key)) },
+        .Manifest { id, except } => { out.tag("Manifest"); out.text("manifestId", id); out.raw("except", text_list_json(except)) },
+    }
+    out.done()
+}
+
+@derive(Eq, Show)
+pub struct JobSource { pub remote_id: str, pub bucket: str, pub selection: Selection }
+fn read_source(at: std.json.Cursor) -> JobSource fails { Broken } {
+    JobSource { remote_id: want_uuid(at, "remoteId")?, bucket: want_bucket(at, "bucket")?, selection: read_selection(want(at, "selection")?)? }
+}
+fn source_json(it: JobSource) -> str {
+    let out = Obj {}
+    out.text("remoteId", it.remote_id)
+    out.text("bucket", it.bucket)
+    out.raw("selection", selection_json(it.selection))
+    out.done()
+}
+
+@derive(Eq, Show)
+pub enum JobRequest {
+    Copy { source: JobSource, target: Location },
+    Move { source: JobSource, target: Location },
+    /// One object, or one folder with everything in it when the key ends in `/`.
+    Rename { source: ObjectRef, name: str },
+    Delete { source: JobSource },
+    UploadPath { path: Vec<str>, target: Location },
+    DownloadPath { source: JobSource, directory: str },
+    /// Made by a browser. Kept as it is.
+    Upload { remote_id: str, text: str },
+    /// A new folder. It is no job of the user, but its one write needs a record like any other.
+    Folder { target: ObjectRef },
+}
+pub fn JobRequest.remote(it: JobRequest) -> Vec<str> {
+    match it {
+        .Copy { source, target } | .Move { source, target } => if source.remote_id == target.remote_id { [source.remote_id.clone()] } else { [source.remote_id.clone(), target.remote_id.clone()] },
+        .Rename { source, .. } => [source.remote_id.clone()],
+        .Delete { source } | .DownloadPath { source, .. } => [source.remote_id.clone()],
+        .UploadPath { target, .. } => [target.remote_id.clone()],
+        .Upload { remote_id, .. } => [remote_id.clone()],
+        .Folder { target } => [target.remote_id.clone()],
+    }
+}
+/// `stored` ones come from a journal, which also knows what no window asks for.
+pub fn read_job_request(at: std.json.Cursor, stored: bool) -> JobRequest fails { Broken } {
+    let tag = want_text(at, "_tag")?
+    match tag {
+        "Copy" => return JobRequest.Copy { source: read_source(want(at, "source")?)?, target: read_location(want(at, "target")?)? },
+        "Move" => return JobRequest.Move { source: read_source(want(at, "source")?)?, target: read_location(want(at, "target")?)? },
+        "Rename" => {
+            let name = want_text(at, "name")?
+            if !is_entry_name(name) { fail broken("name is no name of a file") }
+            return JobRequest.Rename { source: read_ref(want(at, "source")?)?, name }
+        },
+        "Delete" => return JobRequest.Delete { source: read_source(want(at, "source")?)? },
+        "UploadPath" => {
+            let path = want_texts(at, "path", 1000)?
+            if path.is_empty() { fail broken("path is empty") }
+            for one in path { if !is_local_path(one) || wide_len(one) > 4096 { fail broken("path is not absolute") } }
+            return JobRequest.UploadPath { path, target: read_location(want(at, "target")?)? }
+        },
+        "DownloadPath" => {
+            let directory = want_text(at, "directory")?
+            if !is_local_path(directory) || wide_len(directory) > 4096 { fail broken("directory is not absolute") }
+            return JobRequest.DownloadPath { source: read_source(want(at, "source")?)?, directory }
+        },
+        _ => {},
+    }
+    if stored && tag == "Folder" { return JobRequest.Folder { target: read_ref(want(at, "ref")?)? } }
+    if stored && tag == "Upload" {
+        let upload = want(at, "upload")?
+        let text = try { std.text.from_utf8_slice(upload.raw()?)? } catch { _ => fail broken("upload") }
+        return JobRequest.Upload { remote_id: read_location(want(upload, "location")?)?.remote_id.clone(), text }
+    }
+    fail broken("the request is unknown")
+}
+pub fn request_json(it: JobRequest) -> str {
+    let out = Obj {}
+    match it {
+        .Copy { source, target } => { out.tag("Copy"); out.raw("source", source_json(source)); out.raw("target", location_json(target)) },
+        .Move { source, target } => { out.tag("Move"); out.raw("source", source_json(source)); out.raw("target", location_json(target)) },
+        .Rename { source, name } => { out.tag("Rename"); out.raw("source", ref_json(source)); out.text("name", name) },
+        .Delete { source } => { out.tag("Delete"); out.raw("source", source_json(source)) },
+        .UploadPath { path, target } => { out.tag("UploadPath"); out.raw("path", text_list_json(path)); out.raw("target", location_json(target)) },
+        .DownloadPath { source, directory } => { out.tag("DownloadPath"); out.raw("source", source_json(source)); out.text("directory", directory) },
+        .Upload { text, .. } => { out.tag("Upload"); out.raw("upload", text) },
+        .Folder { target } => { out.tag("Folder"); out.raw("ref", ref_json(target)) },
+    }
+    out.done()
+}
+
+/// One end of an item.
+@derive(Eq, Show)
+pub enum Spot {
+    Remote { at: ObjectRef },
+    /// `name` is relative to `directory`, with `/` separators.
+    Disk { directory: str, name: str },
+}
+pub fn Spot.object(it: Spot) -> Option<ObjectRef> { match it { .Remote { at } => .Some(at.clone()), _ => .None } }
+/// Readable text for one end of an item.
+pub fn Spot.show(it: Spot) -> str { match it { .Remote { at } => display_key(at.key), .Disk { name, .. } => name.clone() } }
+fn read_spot(at: std.json.Cursor, name: str) -> Option<Spot> fails { Broken } {
+    let found = want(at, name)?
+    if is_null(found) { return .None }
+    if want_text(found, "_tag")? == "Remote" { return .Some(Spot.Remote { at: read_ref(want(found, "ref")?)? }) }
+    .Some(Spot.Disk { directory: want_text(found, "directory")?, name: want_text(found, "name")? })
+}
+fn spot_json(it: Option<Spot>) -> str {
+    let .Some(spot) = it else { return "null" }
+    let out = Obj {}
+    match spot {
+        .Remote { at } => { out.tag("Remote"); out.raw("ref", ref_json(at)) },
+        .Disk { directory, name } => { out.tag("Disk"); out.text("directory", directory); out.text("name", name) },
+    }
+    out.done()
+}
+
+fn read_state(at: std.json.Cursor, name: str) -> Option<Version> fails { Broken } {
+    let found = want(at, name)?
+    if is_null(found) { return .None }
+    .Some(Version { etag: want_maybe(found, "etag")?, size: want_count(found, "size")?, modified: want_int(found, "modifiedEpoch")? })
+}
+fn state_json(it: Option<Version>) -> str {
+    let .Some(version) = it else { return "null" }
+    let out = Obj {}
+    out.maybe("etag", version.etag)
+    out.count("size", version.size)
+    out.int("modifiedEpoch", version.modified)
+    out.done()
+}
+
+/// Which server a remote led to when the job was planned.
+@derive(Eq, Show)
+pub struct RemoteAddress { pub remote_id: str, pub provider: Option<str>, pub server: Server }
+fn address_json(it: RemoteAddress) -> str {
+    let out = Obj {}
+    out.text("remoteId", it.remote_id)
+    if it.provider is .Some(provider) { out.text("provider", provider) }
+    out.text("endpoint", it.server.endpoint)
+    out.text("region", it.server.area)
+    out.text("addressing", it.server.addressing)
+    out.done()
+}
+fn read_remote_address(at: std.json.Cursor) -> RemoteAddress fails { Broken } {
+    RemoteAddress {
+        remote_id: want_uuid(at, "remoteId")?, provider: may_text(at, "provider")?,
+        server: Server { endpoint: want_text(at, "endpoint")?, area: want_text(at, "region")?, addressing: want_known(at, "addressing", ADDRESSING)? },
+    }
+}
+
+@derive(Eq, Show)
+pub struct JobHeader {
+    pub job_id: str,
+    pub kind: str,
+    pub request: JobRequest,
+    pub label: str,
+    /// How many things the user chose, and the first names of them. An older version did not record it.
+    pub root_count: Option<u64>,
+    pub root: Vec<str>,
+    pub target: Option<str>,
+    pub notice: Vec<str>,
+    /// Every remote that the job uses. Without it a job cannot start.
+    pub address: Option<Vec<RemoteAddress>>,
+    pub epoch: i64,
+}
+
+@derive(Eq, Show)
+pub struct ItemEntry {
+    pub item: u64,
+    /// None for an upload from a browser.
+    pub source: Option<Spot>,
+    /// None for a delete.
+    pub target: Option<Spot>,
+    pub size: u64,
+    /// The source's at planning. None for a file of this computer.
+    pub etag: Option<str>,
+    pub modified: i64,
+    /// An empty object that ends in `/`. Markers go last.
+    pub marker: bool,
+    /// What occupied the target at planning.
+    pub existing: Option<Version>,
+}
+pub fn ItemEntry.version(it: ItemEntry) -> Version { Version { etag: it.etag.clone(), size: it.size, modified: it.modified } }
+pub fn ItemEntry.name(it: ItemEntry) -> str {
+    if it.source is .Some(spot) { return spot.show() }
+    if it.target is .Some(spot) { spot.show() } else { "" }
+}
+
+/// One line of a journal, in the order in which it was written. Planning writes Header, every Item, then Sealed; without
+/// Sealed it never became a plan. Work writes an Intent right before the request that puts an item in place, and a
+/// Multipart before the first part. A Refused takes an Intent back when the request certainly did nothing. A Done ends a
+/// step. The Phase line for `delete` is there only when every item was verified.
+///
+/// An Intent also reserves the object until the provider has answered. An Unanswered says that nobody waits for the answer
+/// any more, and an Answered that it came after all.
+@derive(Eq, Show)
+pub enum JournalEntry {
+    Header { header: JobHeader },
+    Item { entry: ItemEntry },
+    Sealed { count: u64, size: u64 },
+    Started { conflict: str, epoch: i64 },
+    Phase { phase: str },
+    Choice { item: u64, choice: str, every: bool },
+    /// An older version recorded no time.
+    Intent { item: u64, step: str, epoch: Option<i64> },
+    /// `target` is missing for a file on disk and in lines of an older version.
+    Refused { item: u64, target: Option<ObjectRef> },
+    Unanswered { item: u64, target: ObjectRef, epoch: i64 },
+    Answered { item: u64, target: ObjectRef },
+    Multipart { item: u64, upload_id: str, target: ObjectRef, part_size: u64 },
+    Part { item: u64, part: Part, digest: Option<str> },
+    /// `version` is the copy that a transfer has verified.
+    Done { item: u64, step: str, outcome: str, version: Option<Version>, detail: str },
+    State { state: str, detail: Option<str>, epoch: i64 },
+    /// The user is done with this job. Its record stays, unseen, while it still reserves an object.
+    Dismissed,
+}
+
+pub fn entry_json(it: JournalEntry, seq: u64) -> str {
+    let out = Obj {}
+    out.count("seq", seq)
+    match it {
+        .Header { header } => {
+            out.tag("Header")
+            out.count("version", 1)
+            out.text("jobId", header.job_id)
+            out.text("kind", header.kind)
+            out.raw("request", request_json(header.request))
+            out.text("label", header.label)
+            if header.root_count is .Some(count) { out.raw("root", "{\"count\":$count,\"name\":${text_list_json(header.root)}}") }
+            out.maybe("target", header.target)
+            out.raw("notice", text_list_json(header.notice))
+            if header.address is .Some(all) {
+                let list: Vec<str> = []
+                for one in all { list.push(address_json(one)) }
+                out.raw("address", array_json(list))
+            }
+            out.int("epoch", header.epoch)
+        },
+        .Item { entry } => {
+            out.tag("Item")
+            out.count("item", entry.item)
+            out.raw("source", spot_json(entry.source))
+            out.raw("target", spot_json(entry.target))
+            out.count("size", entry.size)
+            out.maybe("etag", entry.etag)
+            out.int("modifiedEpoch", entry.modified)
+            out.flag("marker", entry.marker)
+            out.raw("existing", state_json(entry.existing))
+        },
+        .Sealed { count, size } => { out.tag("Sealed"); out.count("count", count); out.count("size", size) },
+        .Started { conflict, epoch } => { out.tag("Started"); out.text("conflict", conflict); out.int("epoch", epoch) },
+        .Phase { phase } => { out.tag("Phase"); out.text("phase", phase) },
+        .Choice { item, choice, every } => { out.tag("Choice"); out.count("item", item); out.text("choice", choice); out.flag("everyItem", every) },
+        .Intent { item, step, epoch } => {
+            out.tag("Intent")
+            out.count("item", item)
+            out.text("step", step)
+            if epoch is .Some(at) { out.int("epoch", at) }
+        },
+        .Refused { item, target } => { out.tag("Refused"); out.count("item", item); if target is .Some(at) { out.raw("target", ref_json(at)) } },
+        .Unanswered { item, target, epoch } => { out.tag("Unanswered"); out.count("item", item); out.raw("target", ref_json(target)); out.int("epoch", epoch) },
+        .Answered { item, target } => { out.tag("Answered"); out.count("item", item); out.raw("target", ref_json(target)) },
+        .Multipart { item, upload_id, target, part_size } => {
+            out.tag("Multipart")
+            out.count("item", item)
+            out.text("uploadId", upload_id)
+            out.raw("target", ref_json(target))
+            out.count("partSize", part_size)
+        },
+        .Part { item, part, digest } => {
+            out.tag("Part")
+            out.count("item", item)
+            out.count("number", part.number)
+            out.text("etag", part.etag)
+            out.count("size", part.size)
+            if digest is .Some(sum) { out.text("digest", sum) }
+        },
+        .Done { item, step, outcome, version, detail } => {
+            out.tag("Done")
+            out.count("item", item)
+            out.text("step", step)
+            out.text("outcome", outcome)
+            out.raw("version", state_json(version))
+            out.text("detail", detail)
+        },
+        .State { state, detail, epoch } => { out.tag("State"); out.text("state", state); out.maybe("detail", detail); out.int("epoch", epoch) },
+        .Dismissed => out.tag("Dismissed"),
+    }
+    out.done()
+}
+
+fn read_header(at: std.json.Cursor) -> JobHeader fails { Broken } {
+    if want_int(at, "version")? != 1i64 { fail broken("version") }
+    let root_count: Option<u64> = .None
+    let root: Vec<str> = []
+    if may(at, "root") is .Some(found) {
+        root_count = .Some(want_count(found, "count")?)
+        root = want_texts(found, "name", 1000000)?
+    }
+    let address: Option<Vec<RemoteAddress>> = .None
+    if may(at, "address") is .Some(found) {
+        let all: Vec<RemoteAddress> = []
+        for one in elements(found)? { all.push(read_remote_address(std.json.Cursor.new(one))?) }
+        address = .Some(all)
+    }
+    let notice = want_texts(at, "notice", 100)?
+    for one in notice { if !known(JOB_NOTICE, one) { fail broken("notice is unknown") } }
+    JobHeader {
+        job_id: want_uuid(at, "jobId")?, kind: want_known(at, "kind", JOB_KIND)?, request: read_job_request(want(at, "request")?, true)?,
+        label: want_text(at, "label")?, root_count, root, target: want_maybe(at, "target")?, notice, address, epoch: want_int(at, "epoch")?,
+    }
+}
+
+pub struct JournalLine { pub seq: u64, pub entry: JournalEntry }
+pub fn read_entry(text: str) -> JournalLine fails { Broken } {
+    let at = std.json.Cursor.new(text)
+    let tag = want_text(at, "_tag")?
+    let seq = want_count(at, "seq")?
+    if tag == "Header" { return JournalLine { seq, entry: JournalEntry.Header { header: read_header(at)? } } }
+    let entry = match tag {
+        "Sealed" => JournalEntry.Sealed { count: want_count(at, "count")?, size: want_count(at, "size")? },
+        "Started" => JournalEntry.Started { conflict: want_known(at, "conflict", CONFLICT_POLICY)?, epoch: want_int(at, "epoch")? },
+        "Phase" => JournalEntry.Phase { phase: want_known(at, "phase", JOB_STEP)? },
+        "State" => JournalEntry.State { state: want_known(at, "state", JOB_STATE)?, detail: want_maybe(at, "detail")?, epoch: want_int(at, "epoch")? },
+        "Dismissed" => JournalEntry.Dismissed,
+        _ => read_item_entry(at, tag, want_count(at, "item")?)?,
+    }
+    JournalLine { seq, entry }
+}
+fn read_item_entry(at: std.json.Cursor, tag: str, item: u64) -> JournalEntry fails { Broken } {
+    match tag {
+        "Item" => JournalEntry.Item { entry: ItemEntry {
+            item, source: read_spot(at, "source")?, target: read_spot(at, "target")?, size: want_count(at, "size")?, etag: want_maybe(at, "etag")?,
+            modified: want_int(at, "modifiedEpoch")?, marker: want_flag(at, "marker")?, existing: read_state(at, "existing")?,
+        } },
+        "Choice" => JournalEntry.Choice { item, choice: want_known(at, "choice", CONFLICT_CHOICE)?, every: want_flag(at, "everyItem")? },
+        "Intent" => {
+            let epoch: Option<i64> = .None
+            if may(at, "epoch") is .Some(found) { epoch = .Some(as_int(found)?) }
+            JournalEntry.Intent { item, step: want_known(at, "step", JOB_STEP)?, epoch }
+        },
+        "Refused" => {
+            let target: Option<ObjectRef> = .None
+            if may(at, "target") is .Some(found) { target = .Some(read_ref(found)?) }
+            JournalEntry.Refused { item, target }
+        },
+        "Unanswered" => JournalEntry.Unanswered { item, target: read_ref(want(at, "target")?)?, epoch: want_int(at, "epoch")? },
+        "Answered" => JournalEntry.Answered { item, target: read_ref(want(at, "target")?)? },
+        "Multipart" => JournalEntry.Multipart { item, upload_id: want_text(at, "uploadId")?, target: read_ref(want(at, "target")?)?, part_size: want_count(at, "partSize")? },
+        "Part" => JournalEntry.Part { item, part: Part { number: want_count(at, "number")?, etag: want_text(at, "etag")?, size: want_count(at, "size")? }, digest: may_text(at, "digest")? },
+        "Done" => JournalEntry.Done {
+            item, step: want_known(at, "step", JOB_STEP)?, outcome: want_known(at, "outcome", JOB_OUTCOME)?,
+            version: read_state(at, "version")?, detail: want_text(at, "detail")?,
+        },
+        _ => fail broken("the line is unknown"),
+    }
+}

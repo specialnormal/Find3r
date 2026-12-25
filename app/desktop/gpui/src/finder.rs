@@ -111,7 +111,9 @@ pub struct Outside {
     /// The files in a drop.
     pub dropped: Box<Dropped>,
     /// Moves the window with the current press.
-    pub drag: Rc<dyn Fn()>,
+    pub drag: Rc<dyn Fn(&Window)>,
+    /// Whether the system put a title bar of its own around the window. Only Linux may, where some desktops insist.
+    pub framed: Box<dyn Fn(&Window) -> bool>,
 }
 type Choose = dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>;
 type OpenFile = dyn Fn(&Path, &mut App);
@@ -129,6 +131,7 @@ impl Default for Outside {
             link: Box::new(|address, cx| cx.open_url(address)),
             dropped: Box::new(|drop| drop.paths().to_vec()),
             drag: Rc::new(native::drag_window),
+            framed: Box::new(native::framed),
         }
     }
 }

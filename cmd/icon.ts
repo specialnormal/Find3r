@@ -18,6 +18,12 @@ export const WebIcon = [
 
 /** The picture that everything is drawn from, and the icon of the Windows app. */
 export const IconPath = { SOURCE: "deploy/icon.png", WINDOWS: "deploy/icon.ico" } as const
+/** The same for Find3r Edge, and the picture in the menu of a Linux desktop. */
+export const EdgeIconPath = {
+  SOURCE: "deploy/edge-icon.png",
+  WINDOWS: "deploy/edge-icon.ico",
+  LINUX: "deploy/edge-icon-512.png"
+} as const
 
 /**
  * SHA-256 of the source and of every file that `bun run icon` drew from it. That command writes these lines. Only a Mac
@@ -27,7 +33,10 @@ export const IconDigest = {
   "deploy/icon.png": "fb7f7127fd5295947d11605220fd73ba163739a281f152ea6241f05fa1ee8968",
   "deploy/icon.ico": "e361b70c9eeb4bc949ded919696946d5f9847699e1b2290b3f257f0929156a6f",
   "app/web/icon-32.png": "2618f0eae47b8cfb1759288085226a4f976026e52a9d6313c0538a0f8406b87e",
-  "app/web/icon-96.png": "a2aa82054719e16b86b152d4fd8f17e787724c3f7816db1e29e54379406f57ca"
+  "app/web/icon-96.png": "a2aa82054719e16b86b152d4fd8f17e787724c3f7816db1e29e54379406f57ca",
+  "deploy/edge-icon.png": "a71b8ca64b6f61b5449b1505b343b6eb39bb9ca92fce9a49f802d8c43f27f21f",
+  "deploy/edge-icon.ico": "4b37611cc090490ac6a6db877f468f6ea7a7a79c285baee562012e7f2ad910d7",
+  "deploy/edge-icon-512.png": "076cd4267ff771ace8d4e7bd879e212c78cb22fa76d494d6c24cb1d90ee97408"
 } as const
 
 /** The code of this file with another digest for `path`. */

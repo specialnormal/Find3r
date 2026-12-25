@@ -1,0 +1,68 @@
+namespace service
+
+fn plan_lines() -> Vec<JournalEntry> {
+    let all = every_entry()
+    [all[0].clone(), JournalEntry.Item { entry: ItemEntry {
+        item: 0, source: .Some(Spot.Remote { at: taken_object() }), target: .Some(Spot.Remote { at: taken_object() }), size: 3, etag: .Some("\"e\""), modified: 5i64, marker: false, existing: .None,
+    } }, all[2].clone()]
+}
+fn taken_object() -> ObjectRef { ObjectRef { remote_id: NAS_ID, bucket: "bb", key: "a%20b" } }
+fn begin_job(id: str) needs { Registry, std.sys.Clock } fails { Refusal } {
+    Registry.create(id, plan_lines())?
+    Registry.write(id, [JournalEntry.Started { conflict: CONFLICT_ASK, epoch: now_epoch() }])?
+    Registry.enter(id, STATE_RUNNING, .None)?
+}
+const OTHER_ID: str = "4b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
+
+test "a job lives in its journal, and what may still change keeps its name" {
+    provide { std.sys.Host, std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live, Signal.Live, Turn.Live } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { File.Disk(root.clone()) } {
+            provide { Registry.Live } {
+                begin_job(JOB_ID)?
+                assert Registry.has(JOB_ID)? && !Registry.has(OTHER_ID)? && Registry.uses(NAS_ID)? && !Registry.uses(OTHER_ID)?
+                let .Some(view) = Registry.view(JOB_ID)? else { assert false; return }
+                assert view.state == STATE_RUNNING && view.count == 1 && view.size == 3 && view.action == ["cancel"] && view.label == "ก 😀"
+                Registry.note(JOB_ID, JobNote.Moving { item: 0, size: 2 })
+                Registry.note(JOB_ID, JobNote.Current { name: .Some("x") })
+                let all = Registry.started()?
+                assert all.len() == 1 && all[0].done_size == 2 && job_view_json(all[0]).contains("\"doneSize\":2,\"current\":\"x\",\"conflict\":null")
+                // While it works, whoever wants the object waits its turn.
+                Registry.write(JOB_ID, [JournalEntry.Intent { item: 0, step: STEP_TRANSFER, epoch: .Some(now_epoch()) }])?
+                assert Registry.reserved([taken_object()], OTHER_ID)?.is_none() && Registry.pends(JOB_ID, 0, taken_object())
+                // An hour from now on once nobody waits for the answer.
+                Registry.write(JOB_ID, [JournalEntry.Unanswered { item: 0, target: taken_object(), epoch: now_epoch() }])?
+                let .Some(why) = Registry.reserved([taken_object()], OTHER_ID)? else { assert false; return }
+                assert why.starts_with("The provider never answered an earlier change of a b, which may still happen.")
+                assert Registry.reserved([taken_object()], JOB_ID)?.is_none() && Registry.holds(JOB_ID, 0, taken_object(), now_epoch())
+                Registry.enter(JOB_ID, STATE_FAILED, .Some("No."))?
+                Registry.drop(JOB_ID)?
+                assert Registry.view(JOB_ID)?.is_none() && Registry.has(JOB_ID)? && read_journal(JOB_ID)?.is_some()
+                begin_job(OTHER_ID)?
+            }
+            // The next start: a hidden record stays hidden, and a job that ran is interrupted.
+            provide { Registry.Live } {
+                assert Registry.view(JOB_ID)?.is_none() && Registry.has(JOB_ID)? && Registry.reserved([taken_object()], OTHER_ID)?.is_some()
+                let .Some(view) = Registry.view(OTHER_ID)? else { assert false; return }
+                assert view.state == STATE_INTERRUPTED && view.action == ["resume", "dismiss"]
+                Registry.drop(OTHER_ID)?
+                assert !Registry.has(OTHER_ID)? && read_journal(OTHER_ID)?.is_none()
+                Registry.close()
+                assert (try Registry.write(JOB_ID, [JournalEntry.Dismissed])).is_err()
+            }
+        }
+    }
+}
+
+test "jobs on one place follow each other in the order of their start" {
+    provide { std.sys.Host, Lane.Live } {
+        let first = Lane.join([Territory { place: "bucket a", prefix: "x/" }])
+        let second = Lane.join([Territory { place: "bucket a", prefix: "x/y/" }])
+        let other = Lane.join([Territory { place: "bucket a", prefix: "z/" }, Territory { place: "disk", prefix: "x/" }])
+        assert Lane.is_free(first) && Lane.is_free(other) && second.earlier == [first.own] && !Lane.is_free(second)
+        Lane.leave(first)
+        assert Lane.is_free(second)
+    }
+}

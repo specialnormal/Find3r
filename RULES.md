@@ -667,36 +667,92 @@ from `TZ`, or else the machine's. Clients show the label and sort by the epoch.
 
 ## Edge
 
-Find3r Edge replaces the helper of the Mac app by a service in Blood without changing the window. The window starts
-`find3r-service` and speaks the one contract, so whoever answers under that name can be exchanged.
+Find3r Edge is the same window over another service. Both answer the one contract over stdio, so whoever has the name
+`find3r-service` beside the window can be exchanged. The service of Edge is Blood 0.0.22 and C. It holds no JavaScript
+runtime and starts no other program, on macOS, Linux and Windows.
 
 ```text
-window (Rust) ── stdio frames ──> find3r-service (Blood) ── stdio frames ──> find3r-backend (the Bun helper)
+window (Rust) ── stdio frames ──> find3r-service: controller -> usecase -> repository, mapper -> adapter -> native C
 ```
 
-The service answers the calls that are in Blood and passes every other line on unchanged, acks and interrupts too. So
-the app has every feature from the first build, and one usecase after another can move. When none is left, the backend
-goes. In Blood today: `DeskRecall` and `DeskSave`.
+[`main.blood`](edge/service/src/main.blood) builds the layers in the order of `app/desktop/main.bun.ts`: directory, lock,
+key, jobs, then the first frame. Each layer has a file named as its TypeScript one, and a second layer in memory for tests.
 
-- [`main.blood`](edge/service/src/main.blood) takes a line from the window to its usecase or to the backend.
-  [`desk_usecase.blood`](edge/service/src/desk_usecase.blood) asks `DeskRepository`, which owns the file.
-  [`backend_adapter.blood`](edge/service/src/backend_adapter.blood) starts the backend.
-- The backend holds the lock of the data directory and sweeps partial files as it starts. The service therefore asks it
-  for its status under the id `edge:ready`, and keeps calls of its own back until the answer comes. The window never
-  sees that answer.
-- A payload that Blood refuses goes to the backend, which words the refusal as the contract does.
-- If the backend dies, the service exits with the same code, so the window tells the user why, as it does for the helper. It ignores
-  `SIGPIPE`, or a write to a backend that is dying would end it first. If the window
-  goes, the service closes the backend's input and waits for its orderly end.
-- The data directory, `~/.config/find3r-edge` with its own key, is Edge's own. An alpha compiler must not touch the
-  credentials of the main line. What builds before 0.6.0-edge.1 kept in the Keychain and in Application Support is left
-  alone and not moved, or Edge would need a second way into the Keychain. The service sets `FIND3R_KEYCHAIN=false`,
-  because the helper would otherwise ask for the key of the main line when it is given such an old directory.
-- The service sets `FIND3R_UPDATE_CHECK=false`. `releases/latest` is never an Edge build.
-- S3 stays out of Blood until its TLS is audited or the system's TLS is called instead. Real credentials pass there.
-- [`edge.bun.test.ts`](cmd/edge.bun.test.ts) asks the packaged service and the helper alone the same questions and wants
-  the same answers and the same files. A moved call adds its questions there. The parity check, the tests of the window
-  and `deploy/drive.sh` judge Edge as they judge the main line.
+Below the adapters, in [`edge/service/native`](edge/service/native):
+
+- **HTTP is libcurl** behind `http.c`: the system's on macOS, `libcurl.so.4` found while running on Linux, because Debian
+  tags its symbols and others do not, and a static one over Schannel on Windows. So TLS and its roots are the system's and
+  get its updates. It follows no redirect, decodes nothing, and sends paths and headers byte for byte. One driver owns all
+  connections. A request that changes something always gets a new connection, because curl repeats a request by itself
+  when a used one died without an answer. A refused certificate is tried once more with `NODE_EXTRA_CA_CERTS` or
+  `SSL_CERT_FILE` when one is set; nothing was sent by then.
+- **SQLite, TF-PSA-Crypto and utf8proc** are fetched by [`native.bun.ts`](cmd/native.bun.ts), which refuses bytes other than
+  those of `lock.json`, and built by [`native.sh`](deploy/native.sh) into one archive. Blood could build them, but would do
+  it for every test program.
+- **Letters**: `case.h` is written by `bun cmd/case.bun.ts` from the tables of the pinned Bun. Two names that differ on one
+  side only could fall on one file. The tests compare the sum over every letter.
+- **Files** go through `os_posix.c` and `os_windows.c`. A failure has the name that Node gives it. On Windows the zone
+  that `TZ` names comes from the system's ICU.
+- **The C runtime of Windows** is linked in, as in the window. Blood would link it as a DLL that not every Windows has, and
+  refuses the flags to change that, so it calls clang through [`cc_windows.c`](edge/service/native/cc_windows.c).
+
+What a job promises holds here as well: the intent is on disk before a request leaves, a request that was sent is not taken
+back, and an answer that never came is `Unanswered` and keeps its object reserved for an hour. A request that is cancelled
+gets 2 seconds to answer. What answers later is not heard. A resume finds out by looking.
+
+**Requests** are taken in order. 64 are worked on at once, each with a scope of its own, because cancelling a task of Blood
+cancels its whole scope. Saves of the desk, of remotes, of one arrangement and the commands of one job each keep their
+order. A `Signal` only says that something may have happened; whoever wakes up looks at the state itself. When the window
+goes, what has an end may still end for half a second, so its last save is kept; then all is cancelled, and after 8 seconds
+the service ends with 130.
+
+Data lies in `~/.config/find3r-edge` with a key of its own. An alpha compiler must not touch the credentials of the main
+line. Files have the same form on both sides, and either program can read a directory of the other. `releases/latest` is
+never an Edge build, so Edge never looks for one.
+
+### Where Edge differs from the main line on purpose
+
+- `UploadStart`, `UploadDescribe`, `UploadFinish`, `UploadAbort` and `RemoteProbe` are unknown to it. Only a browser asks them.
+- Remotes are ordered as names of files are. The main line asks the ICU of its runtime, and there are three of them.
+- A host name must be ASCII, and a directory from before 0.4 is refused with advice. No Keychain and no other store of
+  passwords is ever asked.
+- Of a multipart upload whose first request was given up, the id is lost, so it cannot be aborted. A provider's own rule
+  for unfinished uploads removes it.
+- The words for a mistake in the program, which only a log shows, are other ones.
+
+### How Edge is judged
+
+The main line is the measure. [`edge.bun.ts`](cmd/edge.bun.ts) `check` takes what a person unpacks, on each system:
+
+1. The package holds its files and nothing else, no mark of a JavaScript runtime and the notices of what is inside.
+2. [`twin.bun.test.ts`](cmd/twin.bun.test.ts) asks the service and the helper of this commit the same questions beside each
+   other, each over a strict S3 server of its own. Answers, objects afterwards and the requests that arrived must be equal.
+3. [`loss.bun.test.ts`](cmd/loss.bun.test.ts) plays a move, a move between servers, a rename and a copy once for every
+   request in them and for every fault there: the request is lost, only its answer is lost, it fails, it comes late, it says
+   nonsense, the service is killed. Then it resumes. Every file must still be somewhere, whole.
+4. [`disk.bun.test.ts`](cmd/disk.bun.test.ts) lets each program go on with a directory of the other, with a job in the middle.
+5. [`crowd.bun.test.ts`](cmd/crowd.bun.test.ts) asks hundreds of things at once, takes some back and leaves early.
+
+`blood test` runs the suites of the layers and the questions of [`corpus.ts`](cmd/corpus.ts), which the code of the main line
+answered. `corpus.test.ts` fails when that code would answer otherwise today: write them again and make Blood follow.
+`LARGE_SERVICE=<service> bash deploy/large.sh` tries files of many gigabytes against real servers.
+
+`edge.yml` builds all three systems and publishes one prerelease, or none. The Linux package is built on the oldest Ubuntu
+there is, because it runs only where the C library is as new as where it was built. It is opened on a newer one: the Vulkan
+of 22.04 that draws without a graphics card sends pictures of a wrong depth, which the X server refuses.
+
+Under X11, GPUI 0.2.2 starts to draw when it reads that its window is on the screen. It often reads that together with an
+answer it waits for and then does not look again until the next event, so the window stayed black until the mouse moved.
+`native::wake` sends the window an `Expose` over a connection of its own.
+
+### What was turned down
+
+- Another HTTP client for each system: three clients to prove instead of one.
+- A curl of our own with OpenSSL everywhere: we would owe every user its security updates and roots.
+- The TLS and the ciphers of Blood's own library: nobody has audited them.
+- Moving one call after another with the helper behind it, as the first Edge did: two owners of one database, and nobody
+  could say that the Blood part works alone.
+- `.deb`, Flatpak and AppImage: each wants tools and a home of its own. An archive works everywhere.
 
 ## Toolchain
 

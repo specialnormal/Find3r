@@ -1,0 +1,123 @@
+/// Writing and reading of the contract's JSON. Whatever comes from outside is read with calls that fail and never trap.
+namespace service
+
+/// `text` as JSON.
+pub fn q(text: str) -> str { std.json.encode(text) }
+
+/// An object that grows field by field, in the order of the contract.
+pub struct Obj { text: str = "{" }
+
+/// `value` is JSON already.
+pub fn Obj.raw(mut it: Obj, name: str, value: str) {
+    if it.text.len() > 1 { it.text.push(",") }
+    it.text.push("\"")
+    it.text.push(name)
+    it.text.push("\":")
+    it.text.push(value)
+}
+pub fn Obj.text(mut it: Obj, name: str, value: str) { it.raw(name, q(value)) }
+pub fn Obj.tag(mut it: Obj, value: str) { it.text("_tag", value) }
+pub fn Obj.count(mut it: Obj, name: str, value: u64) { it.raw(name, "$value") }
+pub fn Obj.int(mut it: Obj, name: str, value: i64) { it.raw(name, "$value") }
+pub fn Obj.flag(mut it: Obj, name: str, value: bool) { it.raw(name, if value { "true" } else { "false" }) }
+pub fn Obj.maybe(mut it: Obj, name: str, value: Option<str>) {
+    if value is .Some(found) { it.text(name, found) } else { it.raw(name, "null") }
+}
+pub fn Obj.done(it: Obj) -> str { "${it.text}}" }
+
+/// Every one is JSON already.
+pub fn array_json(all: [str]) -> str { "[${join_text(all, ",")}]" }
+pub fn text_list_json(all: [str]) -> str {
+    let out: Vec<str> = []
+    for one in all { out.push(q(one)) }
+    array_json(out)
+}
+
+/// What was sent or stored breaks its contract.
+@derive(Eq, Show)
+pub struct Broken { pub why: str }
+
+pub fn broken(why: str) -> Broken { Broken { why: why.clone() } }
+
+pub fn want(at: std.json.Cursor, name: str) -> std.json.Cursor fails { Broken } {
+    try { at.field(name)? } catch { std.json.Bad { .. } => fail broken("$name is missing") }
+}
+/// The field when it is there, whatever it holds.
+pub fn may(at: std.json.Cursor, name: str) -> Option<std.json.Cursor> {
+    at.get_field(name) ?? .None
+}
+/// The field when it is there and not null.
+pub fn have(at: std.json.Cursor, name: str) -> Option<std.json.Cursor> {
+    let found = may(at, name)
+    if found is .Some(one) { if is_null(one) { return .None } }
+    found
+}
+pub fn is_null(at: std.json.Cursor) -> bool {
+    try { at.kind()? is .Null } catch { std.json.Bad { .. } => false }
+}
+pub fn as_text(at: std.json.Cursor) -> str fails { Broken } {
+    try { at.as_str()? } catch { std.json.Bad { .. } => fail broken("not a text") }
+}
+pub fn as_int(at: std.json.Cursor) -> i64 fails { Broken } {
+    try { at.as_i64()? } catch { std.json.Bad { .. } => fail broken("not a whole number") }
+}
+pub fn as_count(at: std.json.Cursor) -> u64 fails { Broken } {
+    let value = as_int(at)?
+    if value < 0i64 || value > 9007199254740991i64 { fail broken("not a count") }
+    value.to_u64()
+}
+pub fn as_flag(at: std.json.Cursor) -> bool fails { Broken } {
+    try { at.as_bool()? } catch { std.json.Bad { .. } => fail broken("not true or false") }
+}
+pub fn want_text(at: std.json.Cursor, name: str) -> str fails { Broken } { as_text(want(at, name)?)? }
+pub fn want_int(at: std.json.Cursor, name: str) -> i64 fails { Broken } { as_int(want(at, name)?)? }
+pub fn want_count(at: std.json.Cursor, name: str) -> u64 fails { Broken } { as_count(want(at, name)?)? }
+pub fn want_flag(at: std.json.Cursor, name: str) -> bool fails { Broken } { as_flag(want(at, name)?)? }
+/// One of the words that the contract knows.
+pub fn want_known(at: std.json.Cursor, name: str, all: [str]) -> str fails { Broken } {
+    let text = want_text(at, name)?
+    if !known(all, text) { fail broken("$name is unknown") }
+    text
+}
+/// `None` for null.
+pub fn want_maybe(at: std.json.Cursor, name: str) -> Option<str> fails { Broken } {
+    let found = want(at, name)?
+    if is_null(found) { return .None }
+    .Some(as_text(found)?)
+}
+pub fn may_text(at: std.json.Cursor, name: str) -> Option<str> fails { Broken } {
+    if may(at, name) is .Some(found) { return .Some(as_text(found)?) }
+    .None
+}
+pub fn want_uuid(at: std.json.Cursor, name: str) -> str fails { Broken } {
+    let text = want_text(at, name)?
+    if !is_uuid(text) { fail broken("Expected a UUID\n  at [\"$name\"]") }
+    text
+}
+
+/// The elements of a list, each as its JSON.
+pub fn elements(at: std.json.Cursor) -> Vec<str> fails { Broken } {
+    let out: Vec<str> = []
+    try {
+        if !(at.kind()? is .Array) { fail broken("not a list") }
+        let walk = at
+        while walk.next_elem()? is .Some(one) {
+            out.push(std.text.from_utf8_slice(one.raw()?)?)
+        }
+    } catch {
+        std.json.Bad { .. } => fail broken("not a list"),
+        std.Malformed { .. } => fail broken("not UTF-8"),
+        Broken { why } => fail Broken { why },
+    }
+    out
+}
+pub fn want_elements(at: std.json.Cursor, name: str, most: u64) -> Vec<str> fails { Broken } {
+    let all = elements(want(at, name)?)?
+    if all.len() > most { fail broken("$name is too long") }
+    all
+}
+pub fn want_texts(at: std.json.Cursor, name: str, most: u64) -> Vec<str> fails { Broken } {
+    let out: Vec<str> = []
+    for one in want_elements(at, name, most)? { out.push(as_text(std.json.Cursor.new(one))?) }
+    out
+}

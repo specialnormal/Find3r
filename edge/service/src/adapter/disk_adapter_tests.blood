@@ -1,0 +1,156 @@
+namespace service
+
+const AWKWARD: [str; 8] = ["10:00:00.log", "CON", "nul.txt", "x.", "space ", "a\\b", "what?*<>|\"", "2026:12/aux/b. ."]
+const SPELLING: [(str, str); 10] = [
+    ("A.txt", "a.txt"), ("\u{c9}", "\u{e9}"), ("\u{e9}", "e\u{301}"), ("\u{3a3}", "\u{3c3}"), ("\u{3c3}", "\u{3c2}"),
+    ("stra\u{df}e", "STRASSE"), ("\u{fb01}", "fi"), ("\u{212a}", "k"), ("\u{131}", "I"), ("ก", "ข"),
+]
+
+fn put(directory: str, name: str, text: str) -> DiskFile needs { OsNative, Crypto } fails { DiskError } {
+    save_file(DiskSaveInput { directory: directory.clone(), name: name.clone(), size: text.len() }, text)?
+}
+fn put_over_old(directory: str, name: str, text: str, old: DiskFile) -> DiskFile needs { OsNative, Crypto } fails { DiskError } {
+    save_file(DiskSaveInput { directory: directory.clone(), name: name.clone(), size: text.len(), replace: .Some(old.version()) }, text)?
+}
+fn why_put(directory: str, name: str, text: str) -> Option<DiskReason> needs { OsNative, Crypto } {
+    try { let _ = put(directory, name, text)?; .None } catch { DiskError { reason, .. } => .Some(reason) }
+}
+fn why_over(directory: str, name: str, text: str, old: DiskFile) -> Option<DiskReason> needs { OsNative, Crypto } {
+    try { let _ = put_over_old(directory, name, text, old)?; .None } catch { DiskError { reason, .. } => .Some(reason) }
+}
+fn why_move(file: DiskFile, directory: str, name: str) -> Option<DiskReason> needs { OsNative } {
+    try { move_file(file, directory, name, false)?; .None } catch { DiskError { reason, .. } => .Some(reason) }
+}
+fn why_remove(file: DiskFile) -> Option<DiskReason> needs { OsNative } {
+    try { remove_file(file)?; .None } catch { DiskError { reason, .. } => .Some(reason) }
+}
+fn why_child(path: str) -> Option<DiskReason> needs { OsNative } {
+    try { let _ = child_file(path)?; .None } catch { DiskError { reason, .. } => .Some(reason) }
+}
+fn walk_all(path: str) -> Vec<DiskFile> needs { OsNative } fails { DiskError } {
+    let walk = walk_disk(path)?
+    let out: Vec<DiskFile> = []
+    while next_file(mut walk)? is .Some(one) { out.push(one) }
+    out
+}
+fn why_walk(path: str) -> Option<DiskReason> needs { OsNative } {
+    try { let _ = walk_all(path)?; .None } catch { DiskError { reason, .. } => .Some(reason) }
+}
+fn names_of(all: Vec<DiskFile>) -> str {
+    let out: Vec<str> = []
+    for one in all { out.push("${one.name}:${one.size}") }
+    join_text(out, " ")
+}
+
+test "a disk saves files, walks parents first and lists one folder" {
+    provide { std.sys.Host, OsNative, CryptoNative, Crypto.Live } {
+        let _ = CryptoNative.start()
+        let root = stage()?
+        defer unstage(root)
+        make_folder(root, "photo/empty", false)?
+        let saved = put(root, "photo/a.txt", "0123456789")?
+        assert names_of(walk_all(join_path(root, "photo"))?) == "photo:0 photo/a.txt:10 photo/empty:0"
+        let opened = open_read(saved)?
+        assert std.text.from_utf8_lossy(read_open(opened, 2, 3)?) == "234"
+        check_read(opened)?
+        close_read(opened)
+        assert names_of(child_file(join_path(root, "photo"))?) == "a.txt:10 empty:0"
+        assert why_child(join_path(root, "none")) == .Some(DiskReason.NotFound) && why_child(saved.path) == .Some(DiskReason.Unsafe)
+        assert why_walk(join_path(root, "none")) == .Some(DiskReason.NotFound)
+        assert free_byte(root)? > 0
+        for bad in ["../a", "/a", "a/../../b", "a\0"] { assert why_put(root, bad, "") == .Some(DiskReason.Unsafe) }
+        let foreign = if on_windows() { "/Users" } else { "C:\\Users" }
+        for path in ["Users", foreign, "\\\\?\\C:\\Users"] {
+            assert why_walk(path) == .Some(DiskReason.Unsafe) && why_child(path) == .Some(DiskReason.Unsafe)
+            assert why_put(path, "a", "") == .Some(DiskReason.Unsafe)
+        }
+    }
+}
+
+test "a disk never replaces without permission and leaves nothing of a short body" {
+    provide { std.sys.Host, OsNative, CryptoNative, Crypto.Live } {
+        let _ = CryptoNative.start()
+        let root = stage()?
+        defer unstage(root)
+        let old = put(root, "a", "old")?
+        assert why_put(root, "a", "new") == .Some(DiskReason.Exists)
+        // Somebody edits it while its replacement arrives.
+        let late = open_save(DiskSaveInput { directory: root.clone(), name: "a", size: 3, replace: .Some(old.version()) })?
+        write_save(mut late, "new")?
+        let _ = put_over_old(root, "a", "newer", old)?
+        let why = try { let _ = finish_save(late)?; DiskReason.Io } catch { DiskError { reason, .. } => reason }
+        assert why == DiskReason.Exists
+        assert why_over(root, "a", "newest", old) == .Some(DiskReason.Exists)
+        let added = open_save(DiskSaveInput { directory: root.clone(), name: "b", size: 1 })?
+        write_save(mut added, "1")?
+        make_folder(root, "b", false)?
+        let also = try { let _ = finish_save(added)?; DiskReason.Io } catch { DiskError { reason, .. } => reason }
+        assert also == DiskReason.Exists
+        let short = open_save(DiskSaveInput { directory: root.clone(), name: "c", size: 9 })?
+        write_save(mut short, "short")?
+        let count = try { let _ = finish_save(short)?; DiskReason.Io } catch { DiskError { reason, .. } => reason }
+        assert count == DiskReason.ByteCount
+        let dropped = open_save(DiskSaveInput { directory: root.clone(), name: "d", size: 9 })?
+        drop_save(dropped)
+        let _ = put_over_old(root, "gone", "new", old)?
+        assert names_of(child_file(root)?) == "a:5 b:0 gone:3"
+    }
+}
+
+test "a disk tells content apart, moves without replacing and removes only what was described" {
+    provide { std.sys.Host, OsNative, CryptoNative, Crypto.Live } {
+        let _ = CryptoNative.start()
+        let root = stage()?
+        defer unstage(root)
+        let first = put(root, "a", "old")?
+        let second = put(root, "b", "new")?
+        let same = put(root, "c", "old")?
+        assert digest_file(first)? == digest_file(same)? && digest_file(first)? != digest_file(second)?
+        assert digest_file(put(root, "empty", "")?)? == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let kept = join_path(root, "kept")
+        move_file(first, root, "kept/a", true)?
+        assert why_move(second, kept, "a") == .Some(DiskReason.Exists) && why_move(first, kept, "z") == .Some(DiskReason.NotFound)
+        let _ = put(root, "pack/one", "1")?
+        let pack = DiskFile { path: join_path(root, "pack"), name: "pack", folder: true, size: 0, epoch: 0i64 }
+        // A folder with something in it never goes, and moves as a whole.
+        assert why_remove(pack) == .Some(DiskReason.Exists) && why_move(pack, kept, "a") == .Some(DiskReason.Exists)
+        move_file(pack, kept, "pack", false)?
+        let moved = exist_file(kept, ["a", "none", "pack", "pack/one"])?
+        assert names_of(moved.clone()) == "a:3 pack:0 pack/one:1"
+        // Another file may still take the place of one that nobody may write.
+        let _ = put_over_old(kept, "a", "newer", moved[0])?
+        assert why_remove(moved[0]) == .Some(DiskReason.Changed)
+        remove_file(second)?
+        remove_file(second)?
+        assert names_of(child_file(root)?) == "c:3 empty:0 kept:0"
+        let top = make_temporary()?
+        let _ = put(top, "a/b/c", "1")?
+        clear_folder(top)
+        assert look_for(top)?.is_none()
+    }
+}
+
+test "a disk holds every name once it is fitted, and knows which are one" {
+    provide { std.sys.Host, OsNative, CryptoNative, Crypto.Live, TextNative, Text.Live } {
+        let _ = CryptoNative.start()
+        let root = stage()?
+        defer unstage(root)
+        for one in AWKWARD {
+            let fitted = fit_name(one, on_windows())
+            assert (fitted == one) == !on_windows()
+            if fitted != one { assert why_put(root, one, "1") == .Some(DiskReason.Unsafe) }
+            let _ = put(root, fitted, "1")?
+            assert exist_file(root, [fitted])?.len() == 1
+        }
+        let _ = put(root, "usual/case", "")?
+        let usual = exist_file(root, ["usual/CASE"])?.len() == 1
+        let i = 0u64
+        for pair in SPELLING {
+            let _ = put(root, "s$i/${pair.0}", "")?
+            let one = exist_file(root, ["s$i/${pair.1}"])?.len() == 1
+            let found = collide_name([pair.0.clone(), "other", pair.1.clone()], on_windows())
+            if one { assert found.len() == 1 } else if usual { assert found.is_empty() }
+            i += 1
+        }
+    }
+}

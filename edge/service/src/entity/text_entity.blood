@@ -1,0 +1,54 @@
+/// Texts in the order of JavaScript, which goes by UTF-16. Both helpers sort alike, and a cache of one is one of both.
+namespace service
+
+/// Letters outside the first plane come as a pair from U+D800 on there, and so before U+E000.
+fn weight(byte: u8) -> u8 {
+    if byte >= 0xf0u8 { byte - 2u8 } else if byte >= 0xeeu8 { byte + 5u8 } else { byte }
+}
+
+pub fn in_order(left: str, right: str) -> std.Ordering {
+    let size = if left.len() < right.len() { left.len() } else { right.len() }
+    for i in 0..size {
+        let a = left.byte(i)
+        let b = right.byte(i)
+        if a != b { return if weight(a) < weight(b) { std.Ordering.Less } else { std.Ordering.Greater } }
+    }
+    if left.len() < right.len() { std.Ordering.Less } else if left.len() > right.len() { std.Ordering.Greater } else { std.Ordering.Equal }
+}
+
+/// The length as JavaScript and the contract count it.
+pub fn wide_len(text: str) -> u64 {
+    let count = 0u64
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte & 0xc0u8 != 0x80u8 { count += if byte >= 0xf0u8 { 2 } else { 1 } }
+    }
+    count
+}
+
+/// All of them with `between` in between.
+pub fn join_text(part: [str], between: str) -> str {
+    let out = ""
+    for i in 0..part.len() {
+        if i > 0 { out.push(between) }
+        out.push(part[i])
+    }
+    out
+}
+
+fn is_blank_code(code: u32) -> bool {
+    (code >= 9 && code <= 13) || code == 0x20 || code == 0xa0 || code == 0x1680 || (code >= 0x2000 && code <= 0x200a) || code == 0x2028 || code == 0x2029 || code == 0x202f || code == 0x205f
+        || code == 0x3000 || code == 0xfeff
+}
+/// Without the white space at both ends, as the contract sees it.
+pub fn trim_wide(text: str) -> str {
+    let all: Vec<u32> = []
+    for one in text.chars() { let code: u32 = one; all.push(code) }
+    let from = 0u64
+    let end = all.len()
+    while from < end && is_blank_code(all[from]) { from += 1 }
+    while end > from && is_blank_code(all[end - 1]) { end -= 1 }
+    let out = ""
+    for i in from..end { out.push_scalar(all[i]) }
+    out
+}

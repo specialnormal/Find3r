@@ -1,0 +1,71 @@
+namespace service
+
+fn call_named(id: str, tag: str) -> Call { Call { id: id.clone(), tag: tag.clone() } }
+
+test "so many requests are begun with at once, and the next when one has ended" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Signal.Live } {
+            provide { Calls.Live } {
+                for i in 0..CALL_MOST + 3 { let _ = Calls.take(call_named("$i", "RemoteList"), "") }
+                let begun: Vec<u64> = []
+                while Calls.next() is .Some(number) { begun.push(number) }
+                assert begun.len() == CALL_MOST
+                Calls.end(begun[7])
+                let .Some(next) = Calls.next() else { assert false; return }
+                assert Calls.call(next) == Option.Some(call_named("$CALL_MOST", "RemoteList"))
+                assert Calls.next().is_none()
+                assert Calls.call(begun[7]).is_none() && Calls.is_stopped(begun[7])
+            }
+        }
+    }
+}
+test "a lane goes in the order of arrival and holds up nobody else" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Signal.Live } {
+            provide { Calls.Live } {
+                let first = Calls.take(call_named("1", "DeskSave"), "desk")
+                let other = Calls.take(call_named("2", "RemoteSave"), "remote")
+                let second = Calls.take(call_named("3", "DeskSave"), "desk")
+                for _ in 0..3 { let _ = Calls.next() }
+                assert Calls.is_first(first) && Calls.is_first(other) && !Calls.is_first(second)
+                Calls.end(first)
+                assert Calls.is_first(second)
+            }
+        }
+    }
+}
+test "what is taken back before anyone began is gone, and the rest is told to stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Signal.Live } {
+            provide { Calls.Live } {
+                let working = Calls.take(call_named("1", "JobFeed"), "")
+                let _ = Calls.next()
+                let waiting = Calls.take(call_named("2", "RemoteList"), "")
+                assert Calls.stop("2") == 1 && Calls.call(waiting).is_none() && !Calls.is_stopped(working)
+                assert Calls.stop("1") == 0 && Calls.is_stopped(working)
+                assert Calls.stop("9") == 0 && !Calls.is_over()
+                Calls.stop_all()
+                assert Calls.is_over()
+            }
+        }
+    }
+}
+test "chunks are counted for each request, and one that goes on keeps nobody" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Signal.Live } {
+            provide { Calls.Live } {
+                let _ = Calls.take(call_named("1", "JobFeed"), "")
+                assert Calls.is_settled()
+                Calls.ack("1")
+                Calls.ack("1")
+                Calls.ack("2")
+                assert Calls.acked("1") == 2 && Calls.acked("2") == 0
+                let save = Calls.take(call_named("2", "DeskSave"), "")
+                assert !Calls.is_settled()
+                for _ in 0..2 { let _ = Calls.next() }
+                Calls.end(save)
+                assert Calls.is_settled()
+            }
+        }
+    }
+}

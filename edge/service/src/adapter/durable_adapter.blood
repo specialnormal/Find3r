@@ -1,0 +1,147 @@
+/// Steps that the private data directory and the user's disk share: `server/adapter/durable.bun.adapter.ts`.
+namespace service
+
+/// Begins the name of every file that is not whole yet.
+pub const PARTIAL_PREFIX: str = ".find3r-tmp-"
+
+/// Waits between tries, in milliseconds. Together a little more than a second.
+const SHARED_WAIT: [u32; 7] = [10, 20, 50, 100, 200, 300, 500]
+
+/// What Windows says while another program, often a virus scanner, has the file open. It does not tell it from a
+/// denial. Elsewhere an open file is in nobody's way.
+fn is_shared(given: i32) -> bool {
+    if !on_windows() || given >= 0i32 { return false }
+    let code = os_code(given.to_i64())
+    code == "EPERM" || code == "EBUSY" || code == "EACCES"
+}
+
+pub fn rename_shared(from: str, to: str) needs { OsNative } fails { OsError } {
+    for wait in SHARED_WAIT {
+        let given = OsNative.rename(from, to)
+        if !is_shared(given) { sure_done(given)?; return }
+        OsNative.nap(wait)
+    }
+    sure_done(OsNative.rename(from, to))?
+}
+pub fn remove_shared(path: str) needs { OsNative } fails { OsError } {
+    for wait in SHARED_WAIT {
+        let given = OsNative.remove(path)
+        if !is_shared(given) { sure_done(given)?; return }
+        OsNative.nap(wait)
+    }
+    sure_done(OsNative.remove(path))?
+}
+pub fn remove_folder_shared(path: str) needs { OsNative } fails { OsError } {
+    for wait in SHARED_WAIT {
+        let given = OsNative.remove_folder(path)
+        if !is_shared(given) { sure_done(given)?; return }
+        OsNative.nap(wait)
+    }
+    sure_done(OsNative.remove_folder(path))?
+}
+/// For what may be gone already, or may stay until the next start.
+pub fn remove_quiet(path: str) needs { OsNative } {
+    remove_shared(path) ?? ()
+}
+
+/// Which one of the files that had this name may go.
+@derive(Copy, Eq, Show)
+pub struct DiskVersion { pub size: u64, pub epoch: i64 }
+
+/// What a name that must be free, or hold this very file, has become.
+pub const TAKEN: str = "TAKEN"
+
+/// Whether the file at `path` is the one that may be replaced. Anything else there is not ours to touch.
+pub fn may_replace(path: str, version: Option<DiskVersion>) -> bool needs { OsNative } fails { OsError } {
+    let .Some(found) = look_for(path)? else { return false }
+    if version is .Some(agreed) {
+        if found.kind is .File && found.size == agreed.size && found.epoch() == agreed.epoch { return true }
+    }
+    fail OsError { code: TAKEN }
+}
+
+fn put_over(temporary: str, path: str, version: Option<DiskVersion>) needs { OsNative } fails { OsError } {
+    for wait in SHARED_WAIT {
+        if version.is_some() { let _ = may_replace(path, version)? }
+        let given = OsNative.rename(temporary, path)
+        if !is_shared(given) { sure_done(given)?; return }
+        OsNative.nap(wait)
+    }
+    if version.is_some() { let _ = may_replace(path, version)? }
+    sure_done(OsNative.rename(temporary, path))?
+}
+
+/// Gives a finished file the name of another one, which goes. The file is looked at right before each try, since it may
+/// have changed while the last try waited. Windows replaces no read-only file, so there the mark goes first, and comes
+/// back when the rest fails.
+pub fn place_over(temporary: str, path: str, version: Option<DiskVersion>) needs { OsNative } fails { OsError } {
+    let id = std.Vec.filled(4, 0i64)
+    let marked = false
+    if on_windows() {
+        let old = look_for(path)?
+        if old is .Some(fact) {
+            if fact.kind is .File && fact.mode & 0o200i64 == 0i64 {
+                if version.is_some() { let _ = may_replace(path, version)? }
+                let given = OsNative.take_mark(path, mut id.items.slice_mut(0, 4))
+                sure_done(given)?
+                marked = given == 1i32
+            }
+        }
+    }
+    try { put_over(temporary, path, version)? } catch {
+        OsError { code } => {
+            if marked { let _ = OsNative.restore_mark(path, id.view_of()) }
+            fail OsError { code }
+        }
+    }
+}
+
+/// Claims the name first, which keeps the rename from replacing a file.
+fn place_by_rename(from: str, path: str) needs { OsNative } fails { OsError } {
+    let handle = sure_of(OsNative.open(path, 1i32))?.to_i64()
+    shut_quiet(handle)
+    try { rename_shared(from, path)? } catch {
+        OsError { code } => {
+            let _ = OsNative.remove(path)
+            fail OsError { code }
+        }
+    }
+}
+
+fn has_no_link(code: str) -> bool {
+    code == "EPERM" || code == "ENOTSUP" || code == "EMLINK" || code == "EISDIR"
+}
+
+/// Moves a finished file into place, and fails with `EEXIST` rather than replace anything.
+pub fn place_new(temporary: str, path: str) needs { OsNative } fails { OsError } {
+    let given = OsNative.link(temporary, path)
+    if given < 0i32 {
+        let code = os_code(given.to_i64())
+        // exFAT and some shares have no hard links.
+        if !has_no_link(code) { fail OsError { code } }
+        place_by_rename(temporary, path)?
+        return
+    }
+    remove_shared(temporary)?
+}
+
+/// Moves a folder to a name that was free a moment ago.
+pub fn place_folder(from: str, path: str) needs { OsNative } fails { OsError } {
+    // A rename replaces an empty folder, and only this one can be there: making it fails when the name is taken.
+    // Windows never replaces a folder, not even that one, so there the rename itself keeps what is there.
+    if !on_windows() { sure_done(OsNative.make_folder(path))? }
+    rename_shared(from, path)?
+}
+
+/// Moves a symlink itself to a name that was free a moment ago.
+pub fn place_link(from: str, path: str) needs { OsNative } fails { OsError } {
+    // On Windows a link to a folder is a folder too, and cannot take the place of the file that claims the name.
+    if on_windows() { rename_shared(from, path)? } else { place_by_rename(from, path)? }
+}
+
+pub fn temporary_in(folder: str) -> str needs { Crypto } fails { OsError } {
+    let byte = try { Crypto.random(8)? } catch { CryptoError { .. } => fail OsError { code: "RANDOM" } }
+    let name = ""
+    std.enc.push_hex_in(mut name, byte, 8, std.enc.Case.Lower)
+    join_path(folder, "$PARTIAL_PREFIX$name")
+}

@@ -9,7 +9,7 @@ COPY server server
 COPY client client
 COPY app/web app/web
 COPY app/api app/api
-COPY cmd/build-web.bun.ts cmd/notice.bun.ts cmd/notice.ts cmd/
+COPY cmd/build-web.bun.ts cmd/native.ts cmd/notice.bun.ts cmd/notice.ts cmd/
 COPY deploy/notice deploy/notice
 # The server looks for the bundle at ../../.build/web, so the image keeps the repository's layout.
 RUN bun run build:web \

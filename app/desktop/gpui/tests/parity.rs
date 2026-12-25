@@ -291,7 +291,7 @@ fn held(hold: &[Hold]) -> Modifiers {
             alt: option,
             ..Modifiers::default()
         },
-        Host::Windows => Modifiers {
+        Host::Windows | Host::Linux => Modifiers {
             shift,
             control: command || option,
             ..Modifiers::default()
@@ -779,7 +779,7 @@ impl Player {
         match (keyed, named) {
             (Some(key), _) => self.key(key),
             // Two commands share the button where one dialog cannot do both.
-            (None, Some(_)) if upload && Host::OWN == Host::Windows => {
+            (None, Some(_)) if upload && Host::OWN != Host::Mac => {
                 self.by_toolbar(Kind::Upload, word(command).ok_or(Missing)?)?
             }
             (None, Some(name)) => self.press(name)?,
@@ -1383,7 +1383,8 @@ fn plays_every_scenario_that_both_apps_must_pass() {
         .collect();
     if let Ok(path) = std::env::var("FIND3R_PARITY_REPORT") {
         let run = std::env::var("FIND3R_PARITY_RUN").unwrap_or_default();
-        let report = json!({"platform":Host::OWN.pick("mac", "windows"),"run":run,"result":result});
+        let report =
+            json!({"platform":Host::OWN.name("mac", "windows", "linux"),"run":run,"result":result});
         fs::write(path, report.to_string()).unwrap();
     }
     assert!(broken.is_empty(), "{}", broken.join("\n"));

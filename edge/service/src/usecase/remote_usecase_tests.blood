@@ -1,0 +1,142 @@
+/// The same cases as `server/usecase/remote.usecase.test.ts`, over a real store and journal.
+namespace service
+
+fn nas_draft() -> RemoteDraft { RemoteDraft { setting: nas("NAS"), credential: .Some(example()) } }
+fn draft_with(change: str) -> RemoteDraft {
+    let out = RemoteDraft { setting: nas("NAS"), credential: .None }
+    if change == "endpoint" { out.setting.endpoint = "https://nas.local:9000" }
+    if change == "region" { out.setting.area = "eu-west-1" }
+    if change == "addressing" { out.setting.addressing = "virtual-host" }
+    if change == "bucket" { out.setting.bucket = ["photo"] }
+    out
+}
+fn list_call() -> u64 needs { Memory } { let n = 0u64; for one in Memory.asked() { if one.starts_with("list_") { n += 1 } }; n }
+fn bucket_name(it: Catalog) -> Vec<str> { let out: Vec<str> = []; for one in it.bucket { out.push(one.name.clone()) }; out }
+
+test "a remote is saved, listed and removed, and its copies go with its credential" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } { provide { Registry.Live } {
+            assert why(try keep_remote(draft_with(""))) == "RemoteInvalid secret-required"
+            let draft = nas_draft()
+            draft.setting.name = " \u{a0}NAS \t"
+            let first = keep_remote(draft)?
+            assert first == RemoteRecord.Ready { setting: nas("NAS"), has_secret: true }
+            assert remote_json(first) == "{\"state\":\"ready\",\"id\":\"$NAS_ID\",\"setting\":${setting_json(nas("NAS"))},\"hasSecret\":true,\"warning\":[\"plain-http\"]}"
+            for endpoint in ["http://localhost:9000", "http://127.0.0.1:9000", "http://[::1]:9000", "https://a.test"] { assert !is_exposed(endpoint) }
+            for one in ["endpoint", "region", "addressing"] {
+                assert why(try keep_remote(draft_with(one))) == "RemoteInvalid secret-required" && why(try try_remote(draft_with(one))) == "RemoteInvalid secret-required"
+            }
+            for one in [(" \t", "", "name"), ("", "http://2852039166", "endpoint-blocked"), ("", "https://s3.{region}.amazonaws.com", "endpoint")] {
+                let bad = nas_draft()
+                if !one.0.is_empty() { bad.setting.name = one.0.clone() }
+                if !one.1.is_empty() { bad.setting.endpoint = one.1.clone() }
+                assert why(try keep_remote(bad)) == "RemoteInvalid ${one.2}"
+            }
+            for text in ["SUPER\nX-Evil: 1", "SUPER ", "SUPER\u{e01}"] {
+                let bad = nas_draft()
+                bad.credential = .Some(Credential { access_key: text.clone(), ..example() })
+                assert why(try keep_remote(bad)) == "RemoteInvalid credential"
+                bad.credential = .Some(Credential { secret_key: text.clone(), ..example() })
+                assert why(try keep_remote(bad)) == "RemoteInvalid credential"
+            }
+            // Remembered for as long as the credential and the address stay.
+            assert recall_bucket(NAS_ID)?.is_none()
+            let all = list_catalog(NAS_ID)?
+            assert bucket_name(all) == ["a", "b"] && !all.pinned
+            assert catalog_json(all) == "{\"bucket\":[{\"name\":\"a\",\"created\":null},{\"name\":\"b\",\"created\":{\"epoch\":1750000000000,\"label\":\"${moment_label(1750000000000, zone_at(1750000000000), on_mac())}\"}}],\"pinned\":false}"
+            let _ = keep_remote(draft_with("bucket"))?
+            assert recall_bucket(NAS_ID)?.is_none()
+            let before = list_call()
+            let pinned = list_catalog(NAS_ID)?
+            assert pinned.pinned && bucket_name(pinned) == ["photo"] && list_call() == before
+            let _ = keep_remote(draft_with(""))?
+            assert recall_bucket(NAS_ID)? is .Some(copy) && bucket_name(copy) == ["a", "b"]
+            Copies.keep_listing(nas_owner()?, "bb", "", ListingCopy { seen: 1i64, read: 0, row: [] })
+            sweep_copies()
+            assert clear_cache() == .Some(0i64)
+            Copies.keep_listing(nas_owner()?, "bb", "", ListingCopy { seen: 1i64, read: 0, row: [] })
+            let _ = keep_remote(nas_draft())?
+            assert recall_bucket(NAS_ID)?.is_none() && Drawer.listing_count() == 0
+            Copies.keep_listing(CacheOwner { remote_id: JOB_ID, endpoint: "", scope: "a" }, "bb", "", ListingCopy { seen: 1i64, read: 0, row: [] })
+            sweep_copies()
+            assert Drawer.listing_count() == 0
+            Store.write(JOB_ID, "x")?
+            assert why(try keep_remote(RemoteDraft { setting: RemoteSetting { id: JOB_ID, ..nas("x") }, credential: .None })) == "RemoteInvalid broken" && why(try list_catalog(JOB_ID)) == "RemoteInvalid broken"
+            drop_remote(JOB_ID)?
+            drop_remote(NAS_ID)?
+            assert why(try drop_remote(NAS_ID)) == "RemoteNotFound "
+        } }
+    } }
+}
+
+test "a key is tried before it is saved, and a name needs no network" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } { provide { Registry.Live } {
+            Memory.trip("list_bucket", memory_fault("invalid-credential"))
+            assert why(try try_remote(nas_draft())) == "ProviderError invalid-credential" && find_remote(NAS_ID).is_none()
+            Memory.trip("list_bucket", memory_fault("access-denied"))
+            assert why(try try_remote(nas_draft())) == "RemoteInvalid bucket"
+            let named = nas_draft()
+            named.setting.bucket = ["absent", "photo"]
+            Memory.trip("list_object", memory_fault("no-such-bucket"))
+            assert (try try_remote(named)) is .Err(error) && error.detail == "There is no bucket named “absent”."
+            Memory.trip("list_object", memory_fault("access-denied"))
+            assert (try try_remote(named)) is .Err(error) && error.detail.contains("may not list the files in “absent”")
+            assert find_remote(NAS_ID).is_none()
+            let _ = try_remote(nas_draft())?
+            let before = list_call()
+            let attic = draft_with("")
+            attic.setting.name = "Attic"
+            assert try_remote(attic)? is .Ready { setting, .. } && setting.name == "Attic" && list_call() == before
+            Memory.trip("list_object", memory_fault("unreachable"))
+            assert why(try try_remote(draft_with("bucket"))) == "ProviderError unreachable"
+            // A key that another window saved meanwhile is tried again.
+            Memory.hold("list_object", 0)
+            scope {
+                let trying = fork { why(try try_remote(draft_with("bucket"))) }
+                wait_for({ => Memory.waiting() == 1 })
+                let other = nas_draft()
+                other.setting.name = "Other"
+                other.setting.bucket = ["photo"]
+                let saved = why(try keep_remote(other))
+                Memory.go()
+                let one = std.tasks.Task.join_ok(move trying)
+                assert saved == "ok" && one == "ok" && Memory.asked().len() > before + 2
+            }
+            // Buckets are those of the setting that the remote has by then.
+            let _ = keep_remote(draft_with(""))?
+            Memory.hold("list_bucket", 0)
+            scope {
+                let asking = fork { (try list_catalog(NAS_ID)) is .Ok(all) && all.pinned }
+                wait_for({ => Memory.waiting() == 1 })
+                let saved = why(try keep_remote(draft_with("bucket")))
+                Memory.go()
+                let pinned = std.tasks.Task.join_ok(move asking)
+                assert saved == "ok" && pinned
+            }
+        } }
+    } }
+}
+
+test "a remote and its address stay while an unfinished job needs them" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } { provide { Registry.Live } {
+            let _ = keep_remote(nas_draft())?
+            begin_job(JOB_ID)?
+            assert why(try drop_remote(NAS_ID)) == "RemoteInvalid in-use"
+            let moved = nas_draft()
+            moved.setting.endpoint = "https://b.test"
+            assert why(try keep_remote(moved)) == "RemoteInvalid in-use"
+            let _ = keep_remote(draft_with("bucket"))?
+        } }
+    } }
+}

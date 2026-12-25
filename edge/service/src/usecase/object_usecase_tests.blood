@@ -1,0 +1,88 @@
+/// The same cases as `server/usecase/object.usecase.test.ts`.
+namespace service
+
+fn act_object(one: Case) needs { Program } fails { Refusal } {
+    match one.name {
+        "info" => act_info()?,
+        "folder info" => act_folder_info()?,
+        "no older copy" => act_no_older_copy()?,
+        "new folder" => act_new_folder()?,
+        "taken name" => act_taken_name()?,
+        "lost folder" => act_lost_folder()?,
+        "folder left" => act_folder_left()?,
+        _ => { assert false },
+    }
+}
+fn at_key(key: str) -> ObjectRef { ObjectRef { remote_id: NAS_ID, bucket: "photo", key: key.clone() } }
+fn stat_json(key: str) -> str needs { Program } { try { object_detail_json(stat_object(at_key(key))?) } catch { Refusal { tag, .. } => tag.clone() } }
+fn folder_told(prefix: str, name: str) -> str needs { Program } {
+    try { created_json(create_folder(at_prefix(prefix), name)?) } catch { Refusal { tag, reason, detail, .. } => if reason.is_empty() { "$tag $detail" } else { "$tag $reason" } }
+}
+
+fn act_info() needs { Program } fails { Refusal } {
+    Memory.put_titled(NAS_ID, "a/b.png", "abc", "Mine")
+    let all = stat_json("a/b.png")
+    assert all.starts_with("{\"_tag\":\"Object\",\"ref\":{\"remoteId\":\"$NAS_ID\",\"bucket\":\"photo\",\"key\":\"a/b.png\"},\"name\":\"b.png\",\"size\":3,\"modified\":{\"epoch\":")
+    assert all.ends_with("\"contentType\":\"text/plain\",\"storageClass\":null,\"metadata\":{\"title\":\"Mine\"},\"race\":true}")
+    let on = connect_remote(NAS_ID)?
+    for operation in [Guarded.PutObject, Guarded.CompleteUpload, Guarded.DeleteObject, Guarded.CopyObject, Guarded.CopyPart] { Guards.learn(guard_slot(on, "photo", operation), GuardState.Proven) }
+    assert stat_json("a/b.png").ends_with("\"race\":false}")
+    assert stat_json("a/c.png") == "ObjectNotFound" && stat_json("a/../c") == "ObjectUnaddressable"
+}
+fn act_folder_info() needs { Program } fails { Refusal } {
+    for key in ["a/", "a/1", "b/c/1"] { put_text(NAS_ID, key, "") }
+    assert stat_json("a/").ends_with("\"name\":\"a\",\"marker\":true}") && stat_json("b/").ends_with("\"name\":\"b\",\"marker\":false}") && stat_json("c/") == "ObjectNotFound"
+}
+fn act_no_older_copy() needs { Program } fails { Refusal } {
+    let owner = nas_owner()?
+    Copies.keep_listing(owner, "photo", "a/", ListingCopy { seen: 0i64, read: 0, row: [] })
+    Memory.strike(Strike { after: 0, count: NEVER, name: ["put_object"], reason: "access-denied" })
+    assert folder_told("a/", "new") == "ProviderError access-denied" && Copies.listing(owner, "photo", "a/").is_none()
+}
+fn act_new_folder() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a", "abc")
+    let open = Listings.open(folder_at(""), by_name())?
+    let row: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    scope {
+        let watching = fork { let _ = try watch_listing(open.listing_id, { one => keep_count(row, one.row_count) }) }
+        wait_for({ => row.with { held => held } == 1 })
+        assert folder_told("", "ใหม่") == "{\"key\":\"%E0%B9%83%E0%B8%AB%E0%B8%A1%E0%B9%88/\",\"name\":\"ใหม่\"}"
+        wait_for({ => row.with { held => held } == 2 })
+        std.tasks.Task.cancel(move watching)
+        Signal.ring()
+    }
+    let _ = std.sync.Mutex.into_inner(move row)
+    // Nothing of it stays on this disk, and it never was a job of the user.
+    assert Diskette.names(DATA_JOB).is_empty() && Registry.started()?.is_empty()
+}
+fn act_taken_name() needs { Program } fails { Refusal } {
+    for key in ["x/a/", "x/b/1", "x/c"] { put_text(NAS_ID, key, "") }
+    for one in [("a", "x/a/"), ("b", "x/b/"), ("c", "x/c")] { assert folder_told("x/", one.0) == "ObjectConflict ${one.1}" }
+    assert folder_told("../", "a") == "ObjectUnaddressable ../a/" && folder_told("", std.text.repeat("a", 1024)) == "JobRejected key-too-long" && calls_of("put_object") == 0
+}
+fn act_lost_folder() needs { Program } fails { Refusal } {
+    Memory.strike(Strike { after: 0, applied: true, name: ["put_object"] })
+    assert folder_told("", "a").contains("\"a/\"")
+    Memory.strike(Strike { after: 0, count: NEVER, applied: true, name: ["put_object"] })
+    assert folder_told("", "b").contains("\"b/\"")
+    Memory.strike(Strike { after: 0, count: NEVER, name: ["put_object"] })
+    assert folder_told("", "c") == "ProviderError unreachable"
+    Memory.strike(Strike { after: 0, count: NEVER, name: ["put_object"], reason: "access-denied" })
+    assert folder_told("", "d") == "ProviderError access-denied" && key_list() == "a/ b/"
+}
+/// The client goes while the provider says nothing. The name stays reserved, also in the next run.
+fn act_folder_left() needs { Program } fails { Refusal } {
+    Memory.hold("put_object", 0)
+    scope {
+        let client = fork { let _ = folder_told("", "a") }
+        wait_for({ => Memory.waiting() == 1 })
+        std.tasks.Task.cancel(move client)
+        Signal.ring()
+    }
+    assert key_list().is_empty() && folder_told("", "a") == "JobRejected reserved" && Diskette.names(DATA_JOB).len() == 1
+    Shift.add(JOB_LATE_MILLIS + 1000i64)
+    assert folder_told("", "a").contains("\"a/\"") && key_list() == "a/"
+}
+test "an object is described as it is now, and a folder is made once" {
+    provide { std.sys.Host, ShopBase } { play_all(["info", "folder info", "no older copy", "new folder", "taken name", "lost folder", "folder left"]) }
+}

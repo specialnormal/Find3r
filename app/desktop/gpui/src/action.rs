@@ -150,7 +150,7 @@ pub fn bind(host: Host, cx: &mut App) {
     };
     match host {
         Host::Mac => key! { CONTENT { "alt-up" => First, "alt-down" => Last } },
-        Host::Windows => key! {
+        Host::Windows | Host::Linux => key! {
             WINDOW {
                 "f5" => Reload, "alt-left" => Back, "alt-right" => Forward,
                 "secondary-shift-u" => UploadFolder,
@@ -294,7 +294,7 @@ pub fn menu(host: Host) -> Vec<Menu> {
 pub fn upload(host: Host) -> Vec<(&'static str, Box<dyn Action>)> {
     match host {
         Host::Mac => vec![("Upload…", Box::new(Upload))],
-        Host::Windows => vec![
+        Host::Windows | Host::Linux => vec![
             ("Upload Files…", Box::new(Upload)),
             ("Upload Folder…", Box::new(UploadFolder)),
         ],
@@ -338,7 +338,11 @@ mod test {
         }
         // Each platform names the list of its gaps, because the two of this window share one.
         let text = include_str!("../../../../shared/config/feature.config.ts");
-        let own = Host::OWN.pick("[Platform.MAC]: ", "[Platform.WINDOWS]: ");
+        let own = Host::OWN.name(
+            "[Platform.MAC]: ",
+            "[Platform.WINDOWS]: ",
+            "[Platform.LINUX]: ",
+        );
         let list = text.split_once(own).unwrap().1.lines().next().unwrap();
         let start = format!("const {} = {{", list.trim_end_matches(','));
         let gap = text.split_once(&start).unwrap().1;

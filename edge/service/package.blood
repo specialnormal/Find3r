@@ -1,6 +1,43 @@
+// The headers below `native/vendor` come from `bun cmd/native.bun.ts`, and the archive `f3vendor` of them from `deploy/native.sh`.
 Package {
     name: "service"
     entry: "service.main"
-    caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
-    ffi: Ffi { symbols: ["pipe"] }
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Net]
+    ffi: Ffi {
+        symbols: ["f3_*"]
+        common: Link {
+            c_sources: [
+                "native/http.c",
+                "native/db.c",
+                "native/crypto.c",
+                "native/text.c",
+                "native/os.c",
+            ]
+            include_dirs: [
+                "native",
+                "native/vendor/tf-psa-crypto-1.1.2/include",
+                "native/vendor/tf-psa-crypto-1.1.2/drivers/builtin/include",
+                "native/vendor/tf-psa-crypto-1.1.2/core",
+                "native/vendor/tf-psa-crypto-1.1.2/drivers/builtin/src",
+                "native/vendor/tf-psa-crypto-1.1.2/dispatch",
+                "native/vendor/tf-psa-crypto-1.1.2/platform",
+                "native/vendor/tf-psa-crypto-1.1.2/utilities",
+                "native/vendor/tf-psa-crypto-1.1.2/extras",
+            ]
+            c_flags: [
+                "-O2",
+                "-DUTF8PROC_STATIC",
+                "-DCURL_STATICLIB",
+            ]
+        }
+        macos: Link { c_sources: ["native/os_posix.c"], lib_dirs: ["native/vendor/macos/lib"], libs: ["f3vendor", "curl"] }
+        linux: Link { c_sources: ["native/os_posix.c"], lib_dirs: ["native/vendor/linux/lib"], libs: ["f3vendor", "dl", "m"] }
+        windows: Link {
+            c_sources: ["native/os_windows.c"]
+            include_dirs: ["native/vendor/windows/include"]
+            lib_dirs: ["native/vendor/windows/lib"]
+            libs: ["f3vendor", "libcurl", "libzs", "ws2_32", "crypt32", "secur32", "bcrypt", "advapi32", "iphlpapi", "normaliz", "user32"]
+        }
+    }
 }

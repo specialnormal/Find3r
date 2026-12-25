@@ -1,0 +1,152 @@
+/// The world of the tests of jobs. A case plays in a world of its own, in one or more runs of the program, and time goes a
+/// hundred times faster there. What a provider keeps and what is on disk outlives a run.
+namespace service
+
+const TWO_ID: str = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22"
+/// Small parts, so that a few mebibytes are a large object.
+const SHOP_PART: u64 = 1048576
+const SHOP_SINGLE: u64 = 2097152
+
+bundle Ground = { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, TextNative }
+layer ShopBase = { std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, TextNative }
+bundle World = {
+    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, Crypto, TextNative, Text, Shift, Signal, Turn, Memory, S3, Drawer, Copies,
+    Guards, Diskette, File, Store, Vault, Budget, Cutting,
+}
+bundle Program = {
+    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, Crypto, TextNative, Text, Shift, Signal, Turn, Memory, S3, Drawer, Copies,
+    Guards, Diskette, File, Store, Vault, Budget, Cutting, Listings, Registry, Lane, Orders,
+}
+layer ShopWorld = { Signal.Live, Turn.Live, Memory.Held, S3.Memory, Drawer.Held, Copies.Memory, Guards.Held, Diskette.Held, File.Held }
+layer ShopProgram = { Registry.Live, Lane.Live, Orders.Live }
+
+/// One case. What the numbers mean is its own business.
+struct Case { name: str, root: str = "", target: str = NAS_ID, strike: Option<Strike> = .None, who: u64 = 0, skip: u64 = 0, cut: u64 = 0, again: bool = false, way: str = "", pace: u64 = QUICK }
+
+fn enact(one: Case) -> u64 needs { Ground } fails { Refusal, OsError, StoreError, CryptoError } {
+    provide { Crypto.Live, Text.Live, Shift.Held } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        Shift.hurry(one.pace)
+        Shift.begin(std.sys.Clock.now())
+        provide { ClockQuick } {
+            provide { ShopWorld, Budget.Live(BUDGET_BYTE), Cutting.Live(SHOP_PART, SHOP_SINGLE, SHOP_PART), Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+                save_nas("https://one.test")?
+                save_two("https://two.test")?
+                play_case(Case { root: root.clone(), ..one.clone() })?
+            }
+        }
+    }
+}
+fn save_two(endpoint: str) needs { Store, Vault, Crypto } fails { Refusal } {
+    let _ = save_remote(RemoteSetting { id: TWO_ID, name: "Two", provider: "minio", endpoint: endpoint.clone(), area: "us-east-1", addressing: "path" }, .Some(example()))?
+}
+/// Plays the case in one run of the program.
+fn run_case(one: Case, part: u64) -> u64 needs { World } fails { Refusal } {
+    provide { Listings.Live(LISTING_CACHE) } {
+        provide { ShopProgram } {
+            let out = scope {
+                let driver = fork { drive_jobs() }
+                defer end_drive(move driver)
+                act_case(one, part)?
+            }
+            Registry.close()
+            out
+        }
+    }
+}
+fn end_drive(move driver: std.tasks.Task<(), std.tasks.NoError>) needs { Signal, std.tasks.Tasks } {
+    std.tasks.Task.cancel(move driver)
+    Signal.ring()
+}
+fn enact_told(one: Case) -> u64 needs { Ground } {
+    try { enact(one)? } catch {
+        Refusal { tag, detail, .. } => { sure_case(false, one, "$tag $detail"); 0 },
+        OsError { code } => { sure_case(false, one, code); 0 },
+        StoreError { detail, .. } => { sure_case(false, one, detail); 0 },
+        CryptoError { .. } => { sure_case(false, one, "crypto"); 0 },
+    }
+}
+/// Plays cases beside each other, and gives what each came to.
+fn enact_all(all: Vec<Case>) -> Vec<u64> needs { Ground } { std.tasks.par_map_dynamic(all, 1, { one => enact_told(one) }) }
+fn tally_of(all: [u64], wanted: u64) -> u64 {
+    let out = 0u64
+    for one in all { if one == wanted { out += 1 } }
+    out
+}
+/// `assert` for a case among many: it says which one.
+fn sure_case(ok: bool, one: Case, what: str) needs { std.sys.Stdio } {
+    if ok { return }
+    let fault = if one.strike is .Some(strike) { ", call ${strike.after} ${if strike.applied { "lost its answer" } else { "failed" }} ${strike.count} times" } else { "" }
+    std.sys.Stdio.eprintln("${one.name} ${one.way} to ${one.target[34..]}, who ${one.who}, skip ${one.skip}, cut ${one.cut}, again ${one.again}$fault: $what")
+    assert false
+}
+
+fn pick(key: [str]) -> JobSource { JobSource { remote_id: NAS_ID, bucket: "photo", selection: Selection.Pick { key: key.to_vec() } } }
+fn copy_to(target: str, key: [str]) -> JobRequest { JobRequest.Copy { source: pick(key), target: Location { remote_id: target.clone(), bucket: "photo", prefix: "to/" } } }
+fn move_to(target: str, key: [str]) -> JobRequest { JobRequest.Move { source: pick(key), target: Location { remote_id: target.clone(), bucket: "photo", prefix: "to/" } } }
+fn plan_of(request: JobRequest) -> JobPlan needs { Program } fails { Refusal } { plan_job(JOB_ID, request, { count, size => })? }
+fn begin_plan(plan: JobPlan, conflict: str) needs { Program } fails { Refusal } { let _ = start_job(plan.job_id, plan.count, conflict)? }
+/// The job once it has settled or asks something.
+fn settle_job(id: str) -> JobView needs { Registry, Signal } fails { Refusal } {
+    let signal = "job $id"
+    while true {
+        let seen = Signal.now(signal)
+        let view = view_for(id)?
+        if view.state != STATE_QUEUED && view.state != STATE_RUNNING { return view }
+        Signal.after(signal, seen, NEVER, false)
+        if std.tasks.scope_cancelled() { fail refuse_quit() }
+    }
+    view_for(id)?
+}
+fn settle() -> JobView needs { Registry, Signal } fails { Refusal } { settle_job(JOB_ID)? }
+fn carry_out(request: JobRequest, conflict: str) -> JobView needs { Program } fails { Refusal } {
+    begin_plan(plan_of(request)?, conflict)?
+    settle()?
+}
+fn go_on() needs { Program } fails { Refusal } { let _ = resume_job(JOB_ID)? }
+/// Answers what the job asks now.
+fn reply_job(choice: str, every: bool) needs { Program } fails { Refusal } {
+    let .Some(one) = view_for(JOB_ID)?.question else { assert false; return }
+    let _ = resolve_job(JOB_ID, Resolution { question_id: one.question_id.clone(), choice: choice.clone(), every })?
+}
+fn reason_in() -> Vec<str> needs { Registry } fails { Refusal } {
+    let out: Vec<str> = []
+    for one in report_job(JOB_ID, 0)?.row { out.push("${one.outcome}: ${one.detail}") }
+    out
+}
+fn journal_of(id: str) -> Vec<JournalEntry> needs { File } fails { Refusal } {
+    let out: Vec<JournalEntry> = []
+    if read_journal(id)? is .Some(found) { for one in found.line { out.push(one.entry.clone()) } }
+    out
+}
+/// The names of the lines after the plan.
+fn line_tags(id: str) -> Vec<str> needs { File } fails { Refusal } {
+    let out: Vec<str> = []
+    for one in journal_of(id)? {
+        out.push(match one {
+            .Header { .. } => "Header", .Item { .. } => "Item", .Sealed { .. } => "Sealed", .Started { .. } => "Started", .Phase { phase } => "Phase $phase", .Choice { .. } => "Choice",
+            .Intent { .. } => "Intent", .Refused { .. } => "Refused", .Unanswered { .. } => "Unanswered", .Answered { .. } => "Answered", .Multipart { .. } => "Multipart", .Part { .. } => "Part",
+            .Done { .. } => "Done", .State { state, .. } => "State $state", .Dismissed => "Dismissed",
+        })
+    }
+    out
+}
+fn put_text(server: str, key: str, text: str) needs { Memory } { Memory.put_titled(server, key, text, "") }
+/// Every object of a server as text: `a=1 b=2`.
+fn content(server: str) -> str needs { Memory } {
+    let out: Vec<str> = []
+    for key in Memory.keys(server, "photo") { out.push("$key=${Memory.text(server, "photo", key) ?? ""}") }
+    join_text(out, " ")
+}
+fn tree() -> Vec<(str, str)> { [("a/", ""), ("a/1.txt", "first"), ("a/b/", ""), ("a/b/2.txt", "second"), ("a/b/3.txt", "third")] }
+fn put_tree() needs { Memory } { for one in tree() { put_text(NAS_ID, one.0, one.1) } }
+const TREE: str = "a/= a/1.txt=first a/b/= a/b/2.txt=second a/b/3.txt=third"
+const TREE_MOVED: str = "to/a/= to/a/1.txt=first to/a/b/= to/a/b/2.txt=second to/a/b/3.txt=third"
+fn calls_of(name: str) -> u64 needs { Memory } {
+    let out = 0u64
+    for one in Memory.calls() { if one.name == name { out += 1 } }
+    out
+}
+fn has_text(it: Option<str>, part: str) -> bool { if it is .Some(text) { text.contains(part) } else { false } }

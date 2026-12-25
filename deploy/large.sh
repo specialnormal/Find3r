@@ -4,11 +4,12 @@
 # Evidence goes to .eval/large/. Each run has a Compose project and a work folder of its own, removes them in every case,
 # says so when something is left, and stops when space runs low on either side.
 #   LARGE_SIZE   another size in bytes. Up to 5 GB, copies inside one server are single requests and are not interrupted.
+#   LARGE_SERVICE  a built service to try instead, such as that of Edge. With one it also runs on Linux.
 #   LARGE_FLOOR  the free bytes to keep on both sides, 25 GB by default.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/share/bun-1.5/bin:$PATH"
-[[ $(uname) == Darwin ]] || { echo "The Mac helper runs on macOS only." >&2; exit 1; }
+[[ $(uname) == Darwin || -n ${LARGE_SERVICE:-} ]] || { echo "The Mac helper runs on macOS only." >&2; exit 1; }
 [[ $(bun --version) == 1.5.* ]] || { echo "Bun 1.5 must come first on PATH." >&2; exit 1; }
 
 # Above 6 GiB, and not a whole number of parts.
@@ -134,8 +135,12 @@ quiet() { "$@" >>"$LARGE_WORK/compose.log" 2>&1 || { tail -n 3 "$LARGE_WORK/comp
 address() { echo "http://$("${compose[@]}" port "$1" "$2")"; }
 
 # The helper of the app, built as deploy/gpui.sh builds it.
-run bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
-  app/desktop/main.bun.ts --outfile "$LARGE_HELPER" >"$LARGE_WORK/build.log" 2>&1
+if [[ -n ${LARGE_SERVICE:-} ]]; then
+  cp "$LARGE_SERVICE" "$LARGE_HELPER"
+else
+  run bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    app/desktop/main.bun.ts --outfile "$LARGE_HELPER" >"$LARGE_WORK/build.log" 2>&1
+fi
 
 key=GKf1ad3ef1ad3ef1ad3ef1ad3e
 garage() { quiet "${compose[@]}" exec --no-TTY garage /garage "$@"; }

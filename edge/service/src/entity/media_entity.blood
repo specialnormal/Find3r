@@ -1,0 +1,211 @@
+/// What a name says about its bytes: `server/usecase/media.usecase.ts`. The only place that knows extensions. The window
+/// shows what the service says.
+namespace service
+
+/// What rows are put together by when they are grouped by kind, in the order in which the groups are listed.
+pub const MEDIA_IMAGE: str = "Images"
+pub const MEDIA_MOVIE: str = "Movies"
+pub const MEDIA_AUDIO: str = "Audio"
+pub const MEDIA_PDF: str = "PDF Documents"
+pub const MEDIA_DOCUMENT: str = "Documents"
+pub const MEDIA_CODE: str = "Code and Data"
+pub const MEDIA_ARCHIVE: str = "Archives"
+pub const MEDIA_OTHER: str = "Other"
+pub const MEDIA_GROUP: [str; 8] = [MEDIA_IMAGE, MEDIA_MOVIE, MEDIA_AUDIO, MEDIA_PDF, MEDIA_DOCUMENT, MEDIA_CODE, MEDIA_ARCHIVE, MEDIA_OTHER]
+
+/// The media type, the words of the Kind column, and the group.
+struct Media { mime: str, label: str, group: str }
+fn media_of(extension: str) -> Option<Media> {
+    match extension {
+        "png" => .Some(Media { mime: "image/png", label: "PNG image", group: MEDIA_IMAGE }),
+        "jpg" | "jpeg" | "jpe" => .Some(Media { mime: "image/jpeg", label: "JPEG image", group: MEDIA_IMAGE }),
+        "gif" => .Some(Media { mime: "image/gif", label: "GIF image", group: MEDIA_IMAGE }),
+        "webp" => .Some(Media { mime: "image/webp", label: "WebP image", group: MEDIA_IMAGE }),
+        "avif" => .Some(Media { mime: "image/avif", label: "AVIF image", group: MEDIA_IMAGE }),
+        "bmp" => .Some(Media { mime: "image/bmp", label: "BMP image", group: MEDIA_IMAGE }),
+        "heic" => .Some(Media { mime: "image/heic", label: "HEIC image", group: MEDIA_IMAGE }),
+        "tif" | "tiff" => .Some(Media { mime: "image/tiff", label: "TIFF image", group: MEDIA_IMAGE }),
+        "svg" => .Some(Media { mime: "image/svg+xml", label: "SVG image", group: MEDIA_IMAGE }),
+        "ico" => .Some(Media { mime: "image/vnd.microsoft.icon", label: "Windows icon", group: MEDIA_IMAGE }),
+        "mp4" => .Some(Media { mime: "video/mp4", label: "MPEG-4 movie", group: MEDIA_MOVIE }),
+        "m4v" => .Some(Media { mime: "video/x-m4v", label: "MPEG-4 movie", group: MEDIA_MOVIE }),
+        "webm" => .Some(Media { mime: "video/webm", label: "WebM movie", group: MEDIA_MOVIE }),
+        "mov" => .Some(Media { mime: "video/quicktime", label: "QuickTime movie", group: MEDIA_MOVIE }),
+        "mkv" => .Some(Media { mime: "video/matroska", label: "Matroska movie", group: MEDIA_MOVIE }),
+        "avi" => .Some(Media { mime: "video/x-msvideo", label: "AVI movie", group: MEDIA_MOVIE }),
+        "mp3" => .Some(Media { mime: "audio/mpeg", label: "MP3 audio", group: MEDIA_AUDIO }),
+        "m4a" => .Some(Media { mime: "audio/mp4", label: "MPEG-4 audio", group: MEDIA_AUDIO }),
+        "aac" => .Some(Media { mime: "audio/aac", label: "AAC audio", group: MEDIA_AUDIO }),
+        "wav" => .Some(Media { mime: "audio/wav", label: "WAV audio", group: MEDIA_AUDIO }),
+        "ogg" => .Some(Media { mime: "audio/ogg", label: "Ogg audio", group: MEDIA_AUDIO }),
+        "opus" => .Some(Media { mime: "audio/ogg", label: "Opus audio", group: MEDIA_AUDIO }),
+        "flac" => .Some(Media { mime: "audio/flac", label: "FLAC audio", group: MEDIA_AUDIO }),
+        "aif" | "aiff" => .Some(Media { mime: "audio/aiff", label: "AIFF audio", group: MEDIA_AUDIO }),
+        "pdf" => .Some(Media { mime: "application/pdf", label: "PDF document", group: MEDIA_PDF }),
+        "txt" => .Some(Media { mime: "text/plain", label: "Plain text", group: MEDIA_DOCUMENT }),
+        "log" => .Some(Media { mime: "text/plain", label: "Log file", group: MEDIA_DOCUMENT }),
+        "md" => .Some(Media { mime: "text/markdown", label: "Markdown document", group: MEDIA_DOCUMENT }),
+        "rtf" => .Some(Media { mime: "application/rtf", label: "Rich text document", group: MEDIA_DOCUMENT }),
+        "doc" => .Some(Media { mime: "application/msword", label: "Word document", group: MEDIA_DOCUMENT }),
+        "docx" => .Some(Media { mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", label: "Word document", group: MEDIA_DOCUMENT }),
+        "pages" => .Some(Media { mime: "application/vnd.apple.pages", label: "Pages document", group: MEDIA_DOCUMENT }),
+        "xls" => .Some(Media { mime: "application/vnd.ms-excel", label: "Excel workbook", group: MEDIA_DOCUMENT }),
+        "xlsx" => .Some(Media { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", label: "Excel workbook", group: MEDIA_DOCUMENT }),
+        "ppt" => .Some(Media { mime: "application/vnd.ms-powerpoint", label: "PowerPoint presentation", group: MEDIA_DOCUMENT }),
+        "pptx" => .Some(Media { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", label: "PowerPoint presentation", group: MEDIA_DOCUMENT }),
+        "csv" => .Some(Media { mime: "text/csv", label: "CSV document", group: MEDIA_CODE }),
+        "tsv" => .Some(Media { mime: "text/tab-separated-values", label: "TSV document", group: MEDIA_CODE }),
+        "json" => .Some(Media { mime: "application/json", label: "JSON document", group: MEDIA_CODE }),
+        "yaml" | "yml" => .Some(Media { mime: "application/yaml", label: "YAML document", group: MEDIA_CODE }),
+        "toml" => .Some(Media { mime: "application/toml", label: "TOML document", group: MEDIA_CODE }),
+        "html" | "htm" => .Some(Media { mime: "text/html", label: "HTML document", group: MEDIA_CODE }),
+        "xml" => .Some(Media { mime: "application/xml", label: "XML document", group: MEDIA_CODE }),
+        "css" => .Some(Media { mime: "text/css", label: "CSS file", group: MEDIA_CODE }),
+        "js" | "mjs" | "jsx" => .Some(Media { mime: "text/javascript", label: "JavaScript file", group: MEDIA_CODE }),
+        "ts" | "mts" | "tsx" => .Some(Media { mime: "text/plain", label: "TypeScript file", group: MEDIA_CODE }),
+        "rs" => .Some(Media { mime: "text/plain", label: "Rust file", group: MEDIA_CODE }),
+        "go" => .Some(Media { mime: "text/plain", label: "Go file", group: MEDIA_CODE }),
+        "py" => .Some(Media { mime: "text/plain", label: "Python file", group: MEDIA_CODE }),
+        "rb" => .Some(Media { mime: "text/plain", label: "Ruby file", group: MEDIA_CODE }),
+        "sh" => .Some(Media { mime: "text/plain", label: "Shell script", group: MEDIA_CODE }),
+        "sql" => .Some(Media { mime: "text/plain", label: "SQL file", group: MEDIA_CODE }),
+        "c" => .Some(Media { mime: "text/plain", label: "C file", group: MEDIA_CODE }),
+        "h" => .Some(Media { mime: "text/plain", label: "C header", group: MEDIA_CODE }),
+        "cpp" => .Some(Media { mime: "text/plain", label: "C++ file", group: MEDIA_CODE }),
+        "java" => .Some(Media { mime: "text/plain", label: "Java file", group: MEDIA_CODE }),
+        "swift" => .Some(Media { mime: "text/plain", label: "Swift file", group: MEDIA_CODE }),
+        "kt" => .Some(Media { mime: "text/plain", label: "Kotlin file", group: MEDIA_CODE }),
+        "zip" => .Some(Media { mime: "application/zip", label: "ZIP archive", group: MEDIA_ARCHIVE }),
+        "gz" | "tgz" => .Some(Media { mime: "application/gzip", label: "Gzip archive", group: MEDIA_ARCHIVE }),
+        "tar" => .Some(Media { mime: "application/x-tar", label: "Tar archive", group: MEDIA_ARCHIVE }),
+        "xz" => .Some(Media { mime: "application/x-xz", label: "XZ archive", group: MEDIA_ARCHIVE }),
+        "bz2" => .Some(Media { mime: "application/x-bzip2", label: "Bzip2 archive", group: MEDIA_ARCHIVE }),
+        "zst" => .Some(Media { mime: "application/zstd", label: "Zstandard archive", group: MEDIA_ARCHIVE }),
+        "7z" => .Some(Media { mime: "application/x-7z-compressed", label: "7-Zip archive", group: MEDIA_ARCHIVE }),
+        "rar" => .Some(Media { mime: "application/vnd.rar", label: "RAR archive", group: MEDIA_ARCHIVE }),
+        "dmg" => .Some(Media { mime: "application/x-apple-diskimage", label: "Disk image", group: MEDIA_ARCHIVE }),
+        "iso" => .Some(Media { mime: "application/x-iso9660-image", label: "Disk image", group: MEDIA_ARCHIVE }),
+        _ => .None,
+    }
+}
+
+fn is_word(byte: u8) -> bool { is_letter(byte) || (byte >= '0' && byte <= '9') }
+/// Where the extension begins, with its dot. The length of the name when it has none.
+fn extension_at(name: str) -> u64 {
+    let i = name.len()
+    while i > 0 && name.len() - i < 9 && is_word(name.byte(i - 1)) { i -= 1 }
+    // At least one letter, and something other than a dot before the dot.
+    if i == name.len() || name.len() - i > 8 || i < 2 || name.byte(i - 1) != '.' || name.byte(i - 2) == '.' { name.len() } else { i - 1 }
+}
+fn extension_of(name: str) -> str {
+    let at = extension_at(name)
+    if at == name.len() { "" } else { std.text.ascii_lower_str(name[at + 1..].clone()) }
+}
+
+pub const MEDIA_ANY: str = "application/octet-stream"
+pub fn content_type_of(name: str) -> str { if media_of(extension_of(name)) is .Some(one) { one.mime } else { MEDIA_ANY.clone() } }
+/// The text of the Kind column.
+pub fn kind_label(name: str) -> str {
+    let extension = extension_of(name)
+    if extension.is_empty() { return "Document" }
+    if media_of(extension) is .Some(one) { one.label } else { "${std.text.ascii_upper_str(extension)} file" }
+}
+/// A name without an extension is a document, as in the Kind column.
+pub fn kind_group(name: str) -> str {
+    let extension = extension_of(name)
+    if extension.is_empty() { return MEDIA_DOCUMENT.clone() }
+    if media_of(extension) is .Some(one) { one.group } else { MEDIA_OTHER.clone() }
+}
+
+pub const PREVIEW_IMAGE: str = "image"
+pub const PREVIEW_TEXT: str = "text"
+pub const PREVIEW_NONE: str = "none"
+/// How a type is shown. Only these are ever shown: SVG and HTML are absent on purpose, since they can run script.
+pub fn preview_kind(mime: str) -> Option<str> {
+    match mime {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" => .Some(PREVIEW_IMAGE.clone()),
+        "text/plain" => .Some(PREVIEW_TEXT.clone()),
+        "application/pdf" => .Some("pdf"),
+        "audio/mpeg" | "audio/mp4" | "audio/wav" | "audio/ogg" | "audio/flac" => .Some("audio"),
+        "video/mp4" | "video/webm" | "video/quicktime" => .Some("video"),
+        _ => .None,
+    }
+}
+fn trimmed(text: str) -> str {
+    let from = 0u64
+    let end = text.len()
+    while from < end && (text.byte(from) == ' ' || text.byte(from) == '\t') { from += 1 }
+    while end > from && (text.byte(end - 1) == ' ' || text.byte(end - 1) == '\t') { end -= 1 }
+    text[from..end].clone()
+}
+/// The type that an object may be shown as. None means that it can only be downloaded.
+pub fn inline_type(name: str, stored: Option<str>) -> Option<str> {
+    let base = if stored is .Some(text) { std.text.ascii_lower_str(trimmed(text[0..text.find(";") ?? text.len()].clone())) } else { "" }
+    // These carry no information, because an uploader did not know better.
+    let mime = if base.is_empty() || base == MEDIA_ANY || base == "binary/octet-stream" { content_type_of(name) } else { base }
+    if preview_kind(mime).is_some() { return .Some(mime) }
+    // Text to a reader, and harmless when it is served as nothing more.
+    match mime {
+        "text/markdown" | "text/csv" | "text/tab-separated-values" | "text/css" | "text/javascript" | "application/json" | "application/yaml" | "application/toml" => .Some("text/plain"),
+        _ => .None,
+    }
+}
+
+/// What has to be undone before the bytes are what their type says, in the order in which it was done. What only says how
+/// the bytes were sent is left out.
+pub fn encoding_of(encoding: Option<str>) -> str {
+    let .Some(given) = encoding else { return "" }
+    let all: Vec<str> = []
+    let text = std.text.ascii_lower_str(given)
+    let from = 0u64
+    while from <= text.len() {
+        let end = text.find_from(",", from) ?? text.len()
+        let one = trimmed(text[from..end].clone())
+        if !one.is_empty() && one != "identity" && one != "aws-chunked" { all.push(one) }
+        from = end + 1
+    }
+    join_text(all, ",")
+}
+/// Whether a client can undo it by itself.
+pub fn is_compressed(encoding: Option<str>) -> bool {
+    let one = encoding_of(encoding)
+    one == "gzip" || one == "br" || one == "zstd" || one == "deflate"
+}
+
+/// One file name that any disk accepts and that keeps its extension when cut.
+pub fn safe_name(name: str) -> str {
+    let clean = ""
+    for one in scalars(name) {
+        let code: u32 = one
+        if code < 0x20u32 || code == 0x7fu32 || code == 0x2fu32 || code == 0x5cu32 || code == 0x3au32 { clean.push("_") } else { clean.push_scalar(code) }
+    }
+    if clean.is_empty() || clean == "." || clean == ".." { return "download" }
+    let at = extension_at(clean)
+    let out = ""
+    let count = 0u64
+    // 60 letters of any script fit the 255 bytes that file systems allow.
+    for one in scalars(clean[0..at].clone()) {
+        if count == 60 { break }
+        out.push_scalar(one)
+        count += 1
+    }
+    out.push(clean[at..])
+    out
+}
+
+/// `report.pdf` becomes `report (2).pdf`. A key stays in its wire form, so names that are no text survive.
+pub fn alternate_name(path: str, serial: u64, wire: bool) -> str {
+    let name = base_part(path)
+    let start = path.len() - name.len()
+    let at = extension_at(name)
+    // `.tar.gz` is one extension, if something other than a dot stands before it.
+    if at < name.len() && at >= 5 && name.byte(at - 4) == '.' && name.byte(at - 3) == 't' && name.byte(at - 2) == 'a' && name.byte(at - 1) == 'r' && name.byte(at - 5) != '.' { at -= 4 }
+    let mark = if wire { "%20%28$serial%29" } else { " ($serial)" }
+    "${path[0..start + at]}$mark${path[start + at..]}"
+}
+/// What stands after the last slash.
+fn base_part(path: str) -> str {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '/' { i -= 1 }
+    path[i..].clone()
+}

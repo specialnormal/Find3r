@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Opens the package that deploy/edge-linux.sh left in .build/edge/find3r-edge on a screen that nobody sees, takes its
+# picture into .eval/linux/, closes it and looks whether anything is left. Then it installs and removes the package.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+folder=$PWD/.build/edge/find3r-edge
+[[ -x $folder/find3r-edge ]] || { echo "Run deploy/edge-linux.sh first." >&2; exit 1; }
+out=$PWD/.eval/linux
+work=$(mktemp -d)
+mkdir -p "$out" "$work/run"
+chmod 700 "$work/run"
+export XDG_RUNTIME_DIR=$work/run DISPLAY=:97
+unset WAYLAND_DISPLAY FIND3R_SERVICE
+Xvfb $DISPLAY -screen 0 1400x900x24 >"$out/screen.log" 2>&1 &
+screen=$!
+trap 'kill $screen 2>/dev/null; rm -rf "$work"' EXIT
+fail() { echo "$1" >&2; cat "$out/window.log" >&2; exit 1; }
+
+# With a space in the path, as people have it.
+cp -R "$folder" "$work/a folder"
+FIND3R_DATA_DIR=$work/data "$work/a folder/find3r-edge" >"$out/window.log" 2>&1 &
+window=$!
+id=
+for _ in {1..60}; do
+  sleep 0.5
+  id=$(xwininfo -root -tree 2>/dev/null | awk '/"Find3r"/ { print $1; exit }') && [[ -n $id ]] && break
+  kill -0 $window 2>/dev/null || fail "The window ended by itself."
+done
+[[ -n $id ]] || fail "There was no window."
+color=0
+for _ in {1..20}; do
+  sleep 0.5
+  import -window "$id" "$out/window.png"
+  color=$(identify -format %k "$out/window.png")
+  ((color > 24)) && break
+done
+((color > 24)) || fail "The window is blank: $color colours."
+kill -0 $window 2>/dev/null || fail "The window ended by itself."
+[[ -e $work/data/find3r.lock ]] || fail "The service never opened its data folder."
+pgrep -f "$work/a folder/find3r-service" >/dev/null || fail "The service does not run."
+
+# The window may be gone before xdotool lets go of the keys, which it calls an error. What counts is looked at below.
+xdotool windowfocus "$id"
+xdotool key --window "$id" ctrl+q || true
+for _ in {1..20}; do kill -0 $window 2>/dev/null || break; sleep 0.5; done
+kill -0 $window 2>/dev/null && fail "Ctrl+Q did not end the app."
+wait $window || fail "The app ended with $?."
+sleep 1
+! pgrep -f "$work/a folder/find3r-service" >/dev/null || fail "The service kept running without its window."
+
+export XDG_DATA_HOME=$work/share
+"$work/a folder/install.sh"
+entry=$XDG_DATA_HOME/applications/find3r-edge.desktop
+grep -qx "Exec=\"$XDG_DATA_HOME/find3r-edge/find3r-edge\"" "$entry"
+if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$entry"; fi
+cmp "$folder/find3r-service" "$XDG_DATA_HOME/find3r-edge/find3r-service"
+"$XDG_DATA_HOME/find3r-edge/install.sh"
+"$XDG_DATA_HOME/find3r-edge/install.sh" remove
+[[ ! -e $XDG_DATA_HOME/find3r-edge && ! -e $entry ]] || { echo "install.sh remove left something." >&2; exit 1; }
+echo "$out/window.png has $color colours. The app opened, closed, and was installed and removed."

@@ -1,0 +1,153 @@
+/// Objects and the servers that hold them: `server/entity/object.entity.ts` and `connection.entity.ts`.
+namespace service
+
+@derive(Eq)
+pub struct Credential {
+    pub access_key: str,
+    pub secret_key: str,
+    pub session_token: Option<str> = .None,
+}
+
+/// All that is needed to call one remote. It holds secrets, so it is never shown, stored or sent on.
+@derive(Eq)
+pub struct Connection {
+    pub remote_id: str,
+    pub provider: str,
+    pub endpoint: str,
+    /// As it was set. The adapter learns a different one by itself.
+    pub area: str,
+    pub addressing: str,
+    pub credential: Credential,
+    /// Changes whenever the remote leads somewhere else or as somebody else. Empty for one that is not saved yet.
+    pub scope: str = "",
+}
+
+const CLOUDFLARE_HOST: str = ".r2.cloudflarestorage.com"
+const AMAZON_HOST: [str; 2] = [".amazonaws.com", ".amazonaws.com.cn"]
+
+fn endpoint_name(endpoint: str) -> str {
+    let .Some(found) = read_address(endpoint) else { return "" }
+    if found.name.ends_with(".") { found.name[0..found.name.len() - 1].clone() } else { found.name }
+}
+fn is_amazon_host(name: str) -> bool { name.ends_with(AMAZON_HOST[0]) || name.ends_with(AMAZON_HOST[1]) }
+/// The host decides for a remote that was saved as another kind, and the setting for R2 behind a proxy.
+pub fn is_cloudflare(endpoint: str, provider: str) -> bool {
+    provider == "cloudflare-r2" || endpoint_name(endpoint).ends_with(CLOUDFLARE_HOST)
+}
+
+/// How a server answers metadata beyond ASCII.
+@derive(Copy, Eq, Show)
+pub enum WordForm {
+    /// As it was sent.
+    Plain,
+    /// Cloudflare R2: RFC 2047 words of the text.
+    Text,
+    /// Amazon: RFC 2047 words of the sent bytes, each taken for a Latin-1 letter.
+    Latin,
+}
+/// The host goes first: an official host tells more than a setting.
+pub fn word_form(endpoint: str, provider: str) -> WordForm {
+    let name = endpoint_name(endpoint)
+    if name.ends_with(CLOUDFLARE_HOST) { return .Text }
+    if is_amazon_host(name) { return .Latin }
+    if provider == "cloudflare-r2" { .Text } else if provider == "aws" { .Latin } else { .Plain }
+}
+
+/// Equal text means the same object on this server. R2 takes all spellings of one text for one key. Never sent: it is
+/// for comparing alone.
+pub fn key_identity(endpoint: str, provider: str, key: str) -> str needs { Text } {
+    if is_cloudflare(endpoint, provider) { normal_key(key) } else { key.clone() }
+}
+/// The address of an object with every part normal. Equal texts mean one object, even through two remotes.
+pub fn object_address(endpoint: str, provider: str, bucket: str, key: str) -> str needs { Text } {
+    "${endpoint_base(endpoint)}/$bucket/${key_identity(endpoint, provider, key)}"
+}
+/// The endpoint without the slashes at its end.
+fn endpoint_base(endpoint: str) -> str {
+    let .Some(found) = read_address(endpoint) else { return endpoint.clone() }
+    "${found.scheme()}//${found.host()}${trimmed_end(found.path, '/')}"
+}
+fn trimmed_end(text: str, byte: u8) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == byte { end -= 1 }
+    text[0..end].clone()
+}
+
+/// One state of an object, or of a file, which has no ETag.
+@derive(Eq, Show)
+pub struct Version {
+    pub etag: Option<str> = .None,
+    pub size: u64 = 0,
+    pub modified: i64 = 0,
+}
+/// No version of an object lacks an ETag, so an empty one matches nothing.
+pub fn Version.tag(it: Version) -> str { if it.etag is .Some(etag) { etag.clone() } else { "" } }
+fn second_of(epoch: i64) -> i64 { std.i64.div_floor(epoch, 1000i64) }
+/// Whether something is still what was planned. The ETag alone is not enough: the same bytes with other metadata keep
+/// it. HEAD rounds to seconds and a listing does not, so objects are compared by the second.
+pub fn is_version(left: Version, right: Version) -> bool {
+    if left.etag != right.etag || left.size != right.size { return false }
+    if left.etag.is_none() { left.modified == right.modified } else { second_of(left.modified) == second_of(right.modified) }
+}
+
+/// What a listing says about an object.
+@derive(Eq, Show)
+pub struct ObjectEntry {
+    pub key: str,
+    pub size: u64,
+    /// In quotes. It is compared within one remote only.
+    pub etag: str,
+    pub modified: i64,
+    pub storage_class: Option<str> = .None,
+}
+pub fn ObjectEntry.version(it: ObjectEntry) -> Version {
+    Version { etag: .Some(it.etag.clone()), size: it.size, modified: it.modified }
+}
+/// A version as text, for the window to send back.
+pub fn version_text(it: ObjectEntry) -> str { "${it.etag} ${it.size} ${second_of(it.modified)}" }
+
+/// Whether two equal versions with this ETag surely have the same bytes.
+pub fn is_strong_etag(etag: str) -> bool { etag.len() > 2 && etag.starts_with("\"") && etag.ends_with("\"") }
+/// What a read asks of the object. A weak ETag never matches where a provider follows RFC 9110, so a read that only
+/// shows something goes without it.
+pub fn read_condition(version: Version, show: bool) -> Option<str> {
+    let etag = version.tag()
+    if show && etag.starts_with("W/") { return .None }
+    .Some(etag)
+}
+
+/// The headers that a copy must carry.
+@derive(Eq, Show)
+pub struct ObjectHeader {
+    pub content_type: Option<str> = .None,
+    pub content_encoding: Option<str> = .None,
+    pub content_disposition: Option<str> = .None,
+    pub content_language: Option<str> = .None,
+    pub cache_control: Option<str> = .None,
+    /// Names without `x-amz-meta-`.
+    pub metadata: Vec<(str, str)> = [],
+}
+@derive(Eq, Show)
+pub struct ObjectHead {
+    pub entry: ObjectEntry,
+    pub header: ObjectHeader,
+}
+
+/// From `start` up to and including `end`, as in HTTP.
+@derive(Copy, Eq, Show)
+pub struct ByteRange { pub start: u64, pub end: u64 }
+pub fn ByteRange.size(it: ByteRange) -> u64 { it.end - it.start + 1 }
+
+@derive(Eq, Show)
+pub struct Part { pub number: u64, pub etag: str, pub size: u64 }
+@derive(Eq, Show)
+pub struct UploadAddress { pub bucket: str, pub key: str, pub upload_id: str }
+@derive(Eq, Show)
+pub struct ObjectPage {
+    pub object: Vec<ObjectEntry>,
+    pub folder: Vec<str>,
+    /// `None` on the last page.
+    pub cursor: Option<str>,
+}
+@derive(Eq, Show)
+pub struct Bucket { pub name: str, pub created: Option<i64> }

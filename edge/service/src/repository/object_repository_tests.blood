@@ -1,0 +1,79 @@
+namespace service
+
+fn refused<T>(it: Result<T, Refusal>) -> str { match it { .Ok(_) => "ok", .Err(error) => if error.reason.is_empty() { error.tag.clone() } else { error.reason.clone() } } }
+
+fn note_told(told: std.sync.Mutex<Vec<str>>, one: Sending) -> Option<Refusal> {
+    let word = match one { .Before => "before", .After { fault } => if fault.is_some() { "fault" } else { "after" } }
+    told.with { mut all => all.push(word.clone()) }
+    .None
+}
+
+test "a write goes only where the caller expects it to, and says when it was sent" {
+    provide { std.sys.Host, Memory.Held, S3.Memory, Guards.Held } {
+        let on = on_memory("r")
+        let told: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+        let note = WriteInput { bucket: "b", key: "x", header: ObjectHeader { content_type: .Some("text/plain") } }
+        assert refused(try write_object(on, note, "1", { one => note_told(told, one) })) == "ok"
+        assert refused(try write_object(on, note, "2", { one => .None })) == "ObjectConflict"
+        // Somebody came between the look and the write.
+        assert is_create_unproven(on, "b")
+        let old = seen_version("r", "b", "x")
+        note.expect = .Some(old)
+        assert refused(try write_object(on, note, "22", { one => .None })) == "ok"
+        assert refused(try write_object(on, note, "3", { one => .None })) == "ObjectChanged"
+        note.expect = .None
+        note.key = "y"
+        assert refused(try write_object(on, note, "3", { one => match one { .Before => .Some(refuse_quit()), _ => .None } })) == "Quit"
+        assert Memory.text("r", "b", "y").is_none() && Memory.text("r", "b", "x") == .Some("22")
+        assert std.sync.Mutex.into_inner(move told) == ["before", "after"]
+    }
+}
+
+test "a condition that the provider refuses is left out from then on, and a failed one is proof" {
+    provide { std.sys.Host, Memory.Held, S3.Memory, Guards.Held } {
+        let on = on_memory("r")
+        let note = WriteInput { bucket: "b", key: "x" }
+        Memory.trip("put_object", memory_fault("condition-unsupported"))
+        assert refused(try write_object(on, note, "1", { one => .None })) == "ok"
+        note.key = "y"
+        assert refused(try write_object(on, note, "1", { one => .None })) == "ok"
+        let asked = Memory.asked()
+        assert asked == ["head_object b x", "put_object b x guarded", "head_object b x", "put_object b x", "head_object b y", "put_object b y"]
+        assert is_create_unproven(on, "b")
+        let version = seen_version("r", "b", "x")
+        Memory.trip("delete_object", condition_failed())
+        assert is_delete_unproven(on, "b")
+        assert refused(try erase_object(on, "b", "x", version, { one => .None }, { one => .None })) == "ObjectChanged"
+        assert !is_delete_unproven(on, "b")
+        assert refused(try erase_object(on, "b", "x", version, { one => .Some(refuse_named("ObjectConflict", "kept")) }, { one => .None })) == "ObjectConflict"
+        assert refused(try erase_object(on, "b", "x", version, { one => .None }, { one => .None })) == "ok"
+        assert refused(try erase_object(on, "b", "x", version, { one => .None }, { one => .None })) == "ok"
+        assert Memory.keys("r", "b") == ["y"]
+    }
+}
+
+test "copies, parts and reads hold to the version of their source" {
+    provide { std.sys.Host, Memory.Held, S3.Memory, Guards.Held } {
+        let on = on_memory("r")
+        Memory.put("r", "b", "x", "hello")
+        let version = seen_version("r", "b", "x")
+        let input = CloneInput { source_bucket: "b", source_key: "x", version, bucket: "c", key: "y" }
+        assert refused(try clone_object(on, input, { one => .None })) == "ok"
+        assert refused(try clone_object(on, input, { one => .None })) == "ObjectConflict"
+        let upload = create_upload(on, "c", "z", ObjectHeader {})?
+        let part = copy_part(on, input, upload, 1, ByteRange { start: 1, end: 3 })?
+        assert part.size == 3 && list_part(on, upload)? == [part.clone()]
+        assert refused(try complete_upload(on, upload, [part], .None, { one => .None })) == "ok"
+        assert Memory.text("r", "c", "z") == .Some("ell") && Memory.upload_count() == 0
+        let body = open_object(on, ReadInput { bucket: "b", key: "x", version: .Some(input.version.clone()), range: .Some(ByteRange { start: 0, end: 1 }) })?
+        assert std.text.from_utf8(next_byte(mut body, 100)?)? == "he"
+        Memory.put("r", "b", "x", "other")
+        assert refused(try open_object(on, ReadInput { bucket: "b", key: "x", version: .Some(input.version.clone()) })) == "ObjectChanged"
+        assert refused(try open_object(on, ReadInput { bucket: "b", key: "gone" })) == "ObjectNotFound"
+        assert refused(try copy_part(on, input, upload, 2, ByteRange { start: 0, end: 0 })) == "ObjectChanged"
+        Memory.set_page(1)
+        let page = page_object(on, "b", "", true, .None)?
+        assert page.object.len() == 1 && page.cursor.is_none()
+        assert refused(try browse_bucket(on, "b")) == "ok" && list_provider_bucket(on)?.len() == 2
+    }
+}

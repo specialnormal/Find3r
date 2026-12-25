@@ -9,8 +9,8 @@ use gpui_component::{
 
 pub const TEXT: Pixels = px(13.);
 pub const SMALL: Pixels = px(11.);
-/// The font of a text file. Every copy of the system has it.
-pub const CODE: &str = Host::OWN.pick("Menlo", "Consolas");
+/// The font of a text file. Every copy of the system has it. Linux has a name for whichever it is.
+pub const CODE: &str = Host::OWN.name("Menlo", "Consolas", "monospace");
 
 pub fn row() -> Div {
     div().flex().flex_row().items_center()

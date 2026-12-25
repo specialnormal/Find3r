@@ -1,0 +1,61 @@
+/// What a provider means by a failure: `server/adapter/fault.adapter.ts`.
+namespace service
+
+const OF_CODE: [(str, str); 28] = [
+    ("AccessDenied", "access-denied"), ("AllAccessDisabled", "access-denied"), ("AccountProblem", "access-denied"),
+    ("InvalidAccessKeyId", "invalid-credential"), ("SignatureDoesNotMatch", "invalid-credential"),
+    ("InvalidToken", "invalid-credential"), ("ExpiredToken", "invalid-credential"), ("RequestTimeTooSkewed", "clock-skew"),
+    ("NoSuchBucket", "no-such-bucket"), ("NoSuchKey", "no-such-key"), ("NoSuchUpload", "no-such-upload"),
+    ("AuthorizationHeaderMalformed", "wrong-region"), ("PermanentRedirect", "wrong-region"),
+    ("TemporaryRedirect", "wrong-region"), ("IllegalLocationConstraintException", "wrong-region"),
+    ("PreconditionFailed", "precondition-failed"),
+    // Another write to the key was under way, so the condition cannot be trusted to have held.
+    ("ConditionalRequestConflict", "precondition-failed"),
+    ("MethodNotAllowed", "not-implemented"), ("NotImplemented", "not-implemented"), ("EntityTooLarge", "too-large"),
+    ("InvalidPart", "invalid-part"), ("InvalidPartOrder", "invalid-part"), ("EntityTooSmall", "invalid-part"),
+    ("InvalidRange", "invalid-range"), ("SlowDown", "throttled"), ("ServiceUnavailable", "throttled"),
+    ("TooManyRequests", "throttled"), ("RequestTimeout", "timeout"),
+]
+
+pub struct Fault {
+    pub status: u64,
+    pub code: str = "",
+    /// Read here only and never passed on, because it may quote a credential.
+    pub message: str = "",
+    /// What a 404 without a code means for this call.
+    pub missing: str,
+    /// The request may have changed something.
+    pub write: bool = false,
+    /// It carried a condition.
+    pub conditional: bool = false,
+}
+
+/// Garage answers `AccessDenied` for a wrong secret and an unknown key too. Only its message tells them apart.
+fn is_bad_credential(message: str) -> bool {
+    let rest = if message.starts_with("Forbidden: ") { message[11..].clone() } else { message.clone() }
+    rest == "Invalid signature" || rest.starts_with("No such key: ")
+}
+
+fn reason_of_status(status: u64) -> str {
+    if status == 401 || status == 403 { "access-denied" }
+    else if status == 405 || status == 501 { "not-implemented" }
+    else if status == 408 { "timeout" }
+    else if status == 412 { "precondition-failed" }
+    else if status == 413 { "too-large" }
+    else if status == 416 { "invalid-range" }
+    else if status == 429 || status == 503 { "throttled" }
+    else { "internal" }
+}
+
+pub fn provider_reason(it: Fault) -> str {
+    if it.code == "AccessDenied" && is_bad_credential(it.message) { return "invalid-credential" }
+    let found = if it.code == "InternalError" { "internal" } else { "" }
+    for one in OF_CODE { if one.0 == it.code { found = one.1.clone() } }
+    if it.conditional && (it.status == 501 || (it.status == 400 && found.is_empty())) { return "condition-unsupported" }
+    if !found.is_empty() { return found }
+    if it.status >= 300 && it.status < 400 { return "wrong-region" }
+    if it.status == 404 { return it.missing.clone() }
+    // A gateway answered in place of the provider, which may have done the work.
+    if it.write && (it.status == 502 || it.status == 504) { return "timeout" }
+    reason_of_status(it.status)
+}

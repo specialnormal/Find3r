@@ -17,7 +17,7 @@ use std::{
     rc::Rc,
 };
 
-const BOTH: [Host; 2] = [Host::Mac, Host::Windows];
+const EACH: [Host; 3] = [Host::Mac, Host::Windows, Host::Linux];
 
 /// What the chooser is asked for: files, folders.
 fn asked(host: Host, command: impl Action, cx: &mut TestAppContext) -> Vec<(bool, bool)> {
@@ -41,6 +41,8 @@ fn windows_is_asked_for_files_or_for_folders_and_never_for_both(cx: &mut TestApp
     let (file, folder, both) = ((true, false), (false, true), (true, true));
     assert_eq!(asked(Host::Windows, action::Upload, cx), [file]);
     assert_eq!(asked(Host::Windows, action::UploadFolder, cx), [folder]);
+    assert_eq!(asked(Host::Linux, action::Upload, cx), [file]);
+    assert_eq!(asked(Host::Linux, action::UploadFolder, cx), [folder]);
     assert_eq!(asked(Host::Mac, action::Upload, cx), [both]);
 }
 
@@ -61,7 +63,7 @@ fn control(host: Host, filtering: bool) -> Vec<&'static str> {
         "jobs",
         if filtering { "field-Filter" } else { "find" },
     ];
-    if host == Host::Windows {
+    if host != Host::Mac {
         name.extend(["menu", "minimize", "maximize", "close-window"]);
     }
     name
@@ -90,12 +92,12 @@ fn each_bar(host: Host, cx: &mut TestAppContext, look: impl Fn(&mut Stage, &[&'s
 /// button in it has to hide the bar from the pointer.
 #[gpui::test]
 fn only_the_empty_bar_moves_the_window(cx: &mut TestAppContext) {
-    for host in BOTH {
+    for host in EACH {
         each_bar(host, cx, |stage, control| {
             let moved = Rc::new(Cell::new(0));
             let count = moved.clone();
             stage.finder.update(stage.cx, |finder, cx| {
-                finder.outside.drag = Rc::new(move || count.set(count.get() + 1));
+                finder.outside.drag = Rc::new(move |_| count.set(count.get() + 1));
                 cx.notify();
             });
             stage.cx.run_until_parked();
@@ -134,7 +136,7 @@ fn a_preview_leaves_the_buttons_of_the_window_free(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nothing_in_the_bar_lies_on_something_else_in_the_smallest_window(cx: &mut TestAppContext) {
-    for host in BOTH {
+    for host in EACH {
         each_bar(host, cx, |stage, control| {
             let right = window::smallest(host).width;
             let place = seen(stage, control);
@@ -177,6 +179,43 @@ fn windows_gets_its_own_buttons_in_the_corner_also_over_a_question(cx: &mut Test
     assert_eq!(place[1].right(), place[2].left());
     // A pointer thrown into the corner is on the last one.
     assert_eq!((place[2].top(), place[2].right()), (px(0.), px(1_200.)));
+}
+
+/// On Linux nobody but the window answers its buttons and its edges.
+#[gpui::test]
+fn linux_closes_by_its_own_button_and_asks_while_a_job_runs(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo_on(Host::Linux, cx);
+    let edge = ["edge-top-left", "edge-right", "edge-bottom"];
+    seen(&mut stage, &edge);
+    let time = serde_json::json!({"epoch":0,"label":"today"});
+    let job = serde_json::from_value(serde_json::json!({
+        "jobId":"j","kind":"copy","state":"running","phase":"transfer","label":"plans","target":"photo/",
+        "count":2,"doneCount":0,"skippedCount":0,"failedCount":0,"keptCount":0,"size":30,"doneSize":0,
+        "current":null,"conflict":null,"action":["cancel"],"detail":null,"created":time,"updated":time
+    }))
+    .unwrap();
+    stage
+        .finder
+        .update(stage.cx, |finder, _| finder.board.replace(vec![job]));
+    stage.press("close-window");
+    stage.until("whether to stop it", |finder| {
+        matches!(finder.sheet, Some(Sheet::Quit { active: 1 }))
+    });
+}
+
+/// Some desktops keep the title bar to themselves. The menu button stays, as nothing else holds it.
+#[gpui::test]
+fn linux_leaves_the_buttons_to_a_desktop_that_draws_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo_on(Host::Linux, cx);
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.outside.framed = Box::new(|_| true);
+        cx.notify();
+    });
+    stage.cx.run_until_parked();
+    for name in ["minimize", "maximize", "close-window", "edge-top"] {
+        assert!(!stage.has(name), "{name}");
+    }
+    seen(&mut stage, &["menu"]);
 }
 
 #[gpui::test]
@@ -250,7 +289,11 @@ fn windows_has_the_keys_of_its_own_file_manager(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_key_that_copies_dragged_rows_is_the_one_people_know(cx: &mut TestAppContext) {
     let (alt, control) = (Modifiers::alt(), Modifiers::control());
-    for (host, moving, copying) in [(Host::Mac, control, alt), (Host::Windows, alt, control)] {
+    for (host, moving, copying) in [
+        (Host::Mac, control, alt),
+        (Host::Windows, alt, control),
+        (Host::Linux, alt, control),
+    ] {
         for (held, verb) in [(moving, Verb::Move), (copying, Verb::Copy)] {
             let mut stage = Stage::photo_on(host, cx);
             let place = seen(&mut stage, &["name-0-notes.txt", "name-0-2026"]);
@@ -305,7 +348,7 @@ fn an_upload_is_called_by_its_name_and_not_by_its_path(cx: &mut TestAppContext) 
 /// The scripted helper writes every path with `/`, also on Windows.
 #[gpui::test]
 fn a_file_is_opened_by_the_path_its_system_writes(cx: &mut TestAppContext) {
-    for host in BOTH {
+    for host in EACH {
         let mut stage = Stage::photo_on(host, cx);
         let opened = Rc::new(RefCell::new(None::<PathBuf>));
         let heard = opened.clone();
@@ -319,7 +362,7 @@ fn a_file_is_opened_by_the_path_its_system_writes(cx: &mut TestAppContext) {
         stage.until("it is open", |finder| finder.look.is_none());
         let path = opened.take().unwrap();
         let path = path.to_str().unwrap();
-        assert_eq!(path.contains('/'), host == Host::Mac, "{path}");
+        assert_eq!(path.contains('/'), host != Host::Windows, "{path}");
         assert!(path.ends_with("txt"));
     }
 }

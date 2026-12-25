@@ -1,0 +1,31 @@
+{
+  "library": [
+    {
+      "name": "sqlite",
+      "version": "3.55.0",
+      "url": "https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz",
+      "sha256": "1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8",
+      "folder": "sqlite-autoconf-3550000",
+      "license": "sqlite3.h",
+      "phrase": "The author disclaims copyright to this source code"
+    },
+    {
+      "name": "tf-psa-crypto",
+      "version": "1.1.2",
+      "url": "https://github.com/Mbed-TLS/TF-PSA-Crypto/releases/download/tf-psa-crypto-1.1.2/tf-psa-crypto-1.1.2.tar.bz2",
+      "sha256": "799764c15cebd0d8cc161c71f9601009b2992f471828739fb4d72573b87f8298",
+      "folder": "tf-psa-crypto-1.1.2",
+      "license": "LICENSE",
+      "phrase": "Apache License"
+    },
+    {
+      "name": "utf8proc",
+      "version": "2.12.0",
+      "url": "https://github.com/JuliaStrings/utf8proc/releases/download/v2.12.0/utf8proc-2.12.0.tar.gz",
+      "sha256": "a393fbef160835fb315bc3e91ba8d86f7a73a7cec9e6198b6c60b848b498bfeb",
+      "folder": "utf8proc-2.12.0",
+      "license": "LICENSE.md",
+      "phrase": "Permission is hereby granted, free of charge"
+    }
+  ]
+}

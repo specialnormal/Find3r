@@ -1,0 +1,39 @@
+namespace service
+
+test "only names that stay below their folder are plain" {
+    for windows in [false, true] {
+        for name in ["a", "a/b c/ก.txt", "..a", "a..b", ".env"] { assert is_plain_name(name, windows) }
+        for name in ["", ".", "..", "../a", "/a", "a/", "a//b", "a/./b", "a/../../b", "a\0", "a/\0/b"] { assert !is_plain_name(name, windows) }
+    }
+}
+
+test "what Windows cannot hold is changed, and nothing else" {
+    let misfit = [
+        ("10:00:00.log", "10_00_00.log"), ("a\\b", "a_b"), ("<a>\"b\"|c?*", "_a__b__c__"), ("tab\there", "tab_here"),
+        ("x.", "x_"), ("x. .", "x___"), ("...", "___"), ("space ", "space_"), ("CON", "_CON"), ("nul.txt", "_nul.txt"),
+        ("Aux.tar.gz", "_Aux.tar.gz"), ("com1", "_com1"), ("LPT9.log", "_LPT9.log"), ("COM\u{b2}", "_COM\u{b2}"),
+        ("CON .txt", "_CON .txt"), ("CONOUT$$", "_CONOUT$$"), ("CON.", "CON_"), ("NUL:", "NUL_"),
+        ("2026/10:00/x./CON", "2026/10_00/x_/_CON"),
+    ]
+    for one in misfit {
+        assert fit_name(one.0, true) == one.1
+        assert !is_plain_name(one.0, true) && is_plain_name(one.1, true)
+        assert fit_name(one.0, false) == one.0 && is_plain_name(one.0, false)
+    }
+    for name in ["CONSOLE", "COM0", "COM10", "a.con", "a b", ".env", "ก. ข", "a'b&c;d%e", "a/b/c.txt"] {
+        assert fit_name(name, true) == name && is_plain_name(name, true)
+    }
+}
+
+test "names that one folder treats as one are grouped" {
+    provide { TextNative, Text.Live } {
+        let apfs = [("A.txt", "a.txt"), ("\u{e9}", "e\u{301}"), ("stra\u{df}e", "STRASSE"), ("\u{1e9e}", "\u{df}"), ("\u{3c3}", "\u{3c2}"), ("\u{fb01}", "fi"), ("\u{212a}", "k"), ("photo/a", "Photo/A")]
+        for one in apfs { assert fold_name(one.0, false) == fold_name(one.1, false) }
+        assert collide_name(["\u{131}", "i", "x", "y"], false).is_empty()
+        assert collide_name(["photo/a", "Photo/A", "b"], false) == [["photo/a", "Photo/A"]]
+        let ntfs = [("A.txt", "a.txt"), ("\u{c9}", "\u{e9}"), ("\u{3a3}", "\u{3c3}"), ("photo/a", "Photo/A")]
+        for one in ntfs { assert fold_name(one.0, true) == fold_name(one.1, true) }
+        let other = [("\u{e9}", "e\u{301}"), ("stra\u{df}e", "STRASSE"), ("\u{3c3}", "\u{3c2}"), ("\u{fb01}", "fi"), ("\u{212a}", "k"), ("\u{131}", "I")]
+        for one in other { assert fold_name(one.0, true) != fold_name(one.1, true) }
+    }
+}

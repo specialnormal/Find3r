@@ -8,6 +8,7 @@ import { ChildProcess } from "effect/process"
 
 import { Archive, ArchiveName } from "@/shared/config/update.config"
 
+import { EdgeArchive, EdgeHost } from "./edge"
 import { ReadVersion, RunIn, RunInherit } from "./git.bun"
 import {
   AnswerProblem,
@@ -31,6 +32,8 @@ import {
  * The Windows app, as `deploy/gpui.sh` and `deploy/mac.sh` make the Mac app. A program and no shell script, because a
  * Windows machine need not have bash.
  *
+ * `edge` after a step makes Find3r Edge instead, whose service `cmd/edge.bun.ts` has built and judges.
+ *
  *   build  the window, the compiled helper and the licences into .build/windows/Find3r
  *   pack   that folder into .build/release/Find3r-<version>-windows-x64.zip, and checks what a person unpacks
  *   look   opens the unpacked app, takes its picture into .eval/windows and closes it
@@ -38,18 +41,25 @@ import {
  */
 
 const root = resolve(import.meta.dirname, "..")
+const edge = Bun.argv[3] === "edge"
+/** What Edge calls its folder and its window, so that both apps can be there. */
+const Name = edge
+  ? { FOLDER: "Find3r-Edge", WINDOW: "Find3r-Edge.exe" }
+  : { FOLDER: PackageFolder, WINDOW: PackageFile.WINDOW }
 const Folder = {
-  WORK: join(root, ".build/windows"),
+  WORK: join(root, edge ? ".build/windows-edge" : ".build/windows"),
   RELEASE: join(root, ".build/release"),
   EVIDENCE: join(root, ".eval/windows"),
   TARGET: process.env["CARGO_TARGET_DIR"] ?? join(homedir(), ".cache", "find3r-gpui-target"),
   /** Where the package is unpacked: people have spaces and other scripts in their folder names. */
-  UNPACKED: join(root, ".build/windows/แกะแล้ว new folder"),
+  UNPACKED: join(root, edge ? ".build/windows-edge" : ".build/windows", "แกะแล้ว new folder"),
   KIT: "C:\\Program Files (x86)\\Windows Kits\\10\\bin"
 } as const
 const Source = {
   MANIFEST: "app/desktop/gpui/Cargo.toml",
   HELPER: "app/desktop/main.bun.ts",
+  /** Built by `bun cmd/edge.bun.ts service`. */
+  SERVICE: ".build/edge/find3r-service.exe",
   QUESTION: "app/desktop/frame/app-status.in.ndjson",
   ICON: "deploy/icon.ico",
   CAMERA: "deploy/window.ps1"
@@ -123,7 +133,8 @@ const buildWindow = Effect.fnUntraced(function* (output: string) {
   yield* run("cargo", ["build", ...CargoFlag], {
     ...process.env,
     CARGO_TARGET_DIR: Folder.TARGET,
-    GPUI_FXC_PATH: shader
+    GPUI_FXC_PATH: shader,
+    FIND3R_EDGE_WINDOW: `${edge}`
   })
   yield* file.copyFile(join(Folder.TARGET, "release", "find3r-gpui.exe"), output)
 })
@@ -132,22 +143,30 @@ const build = Effect.gen(function* () {
   yield* windowsOnly
   const file = yield* FileSystem.FileSystem
   const version = yield* ReadVersion(root)
-  const output = join(Folder.WORK, PackageFolder)
+  const output = join(Folder.WORK, Name.FOLDER)
   yield* file.remove(Folder.WORK, { recursive: true, force: true })
   yield* file.makeDirectory(output, { recursive: true })
   yield* Effect.all(
     [
-      buildWindow(join(output, PackageFile.WINDOW)),
+      buildWindow(join(output, Name.WINDOW)),
+      edge
+        ? file.copyFile(join(root, Source.SERVICE), join(output, PackageFile.HELPER))
+        : RunInherit(
+            "bun",
+            "build",
+            ...HelperFlag,
+            `--windows-version=${FullVersion(version)}`,
+            Source.HELPER,
+            "--outfile",
+            join(output, PackageFile.HELPER)
+          ),
       RunInherit(
         "bun",
-        "build",
-        ...HelperFlag,
-        `--windows-version=${FullVersion(version)}`,
-        Source.HELPER,
-        "--outfile",
-        join(output, PackageFile.HELPER)
+        "--no-env-file",
+        "cmd/notice.bun.ts",
+        edge ? "edge-windows" : "windows",
+        join(output, PackageFile.NOTICE)
       ),
-      RunInherit("bun", "--no-env-file", "cmd/notice.bun.ts", "windows", join(output, PackageFile.NOTICE)),
       file.copyFile(join(root, "LICENSE"), join(output, PackageFile.LICENSE))
     ],
     { concurrency: "unbounded", discard: true }
@@ -162,7 +181,7 @@ const tar =
 const askHelper = Effect.fnUntraced(
   function* (folder: string) {
     const file = yield* FileSystem.FileSystem
-    const child = yield* ChildProcess.make(join(folder, PackageFolder, PackageFile.HELPER), [], {
+    const child = yield* ChildProcess.make(join(folder, Name.FOLDER, PackageFile.HELPER), [], {
       cwd: folder,
       stdin: file.stream(join(root, Source.QUESTION)),
       stderr: "inherit",
@@ -187,21 +206,9 @@ const refuse = Effect.fnUntraced(function* (problem: ReadonlyArray<string>) {
   if (problem.length > 0) return yield* new WindowsError({ message: problem.join("\n") })
 })
 
-const pack = Effect.gen(function* () {
+/** What a person unpacks: the files, the version of each program, the notices and an answer from the helper. */
+const judge = Effect.fnUntraced(function* (version: string) {
   const file = yield* FileSystem.FileSystem
-  const version = yield* ReadVersion(root)
-  if (!(yield* file.exists(join(Folder.WORK, PackageFolder)))) {
-    return yield* new WindowsError({ message: "Run bun run build:windows first." })
-  }
-  const name = ArchiveName[Archive.WINDOWS](version)
-  const archive = join(Folder.WORK, name)
-  yield* file.remove(archive, { force: true })
-  yield* RunIn(Folder.WORK, tar, "-a", "-c", "-f", name, PackageFolder)
-  yield* file.remove(Folder.UNPACKED, { recursive: true, force: true })
-  yield* file.makeDirectory(Folder.UNPACKED, { recursive: true })
-  // Relative, because tar.exe reads its arguments in the code page of the machine.
-  yield* RunIn(Folder.UNPACKED, tar, "-x", "-f", join("..", name))
-
   yield* refuse(FileProblem(yield* listFile(Folder.UNPACKED)))
   const unpacked = (one: PackageFile) => join(Folder.UNPACKED, PackageFolder, one)
   const program = yield* Effect.forEach([PackageFile.WINDOW, PackageFile.HELPER], (one) =>
@@ -218,6 +225,34 @@ const pack = Effect.gen(function* () {
   yield* refuse(answer === undefined ? [] : [answer])
   // The same program again, with a real provider and a download.
   yield* run("bun", LiveFlag, { ...process.env, FIND3R_HELPER: unpacked(PackageFile.HELPER) })
+})
+
+/** The rest of what Edge must be is the same on every system. */
+const judgeEdge = Effect.fnUntraced(function* (version: string) {
+  const file = yield* FileSystem.FileSystem
+  const window = yield* file.readFile(join(Folder.UNPACKED, Name.FOLDER, Name.WINDOW))
+  yield* refuse(ProgramProblem(PackageFile.WINDOW, window, version))
+  yield* RunInherit("bun", "--no-env-file", "cmd/edge.bun.ts", "check", EdgeHost.WINDOWS, Folder.UNPACKED)
+})
+
+const pack = Effect.gen(function* () {
+  const file = yield* FileSystem.FileSystem
+  const version = yield* ReadVersion(root)
+  if (!(yield* file.exists(join(Folder.WORK, Name.FOLDER)))) {
+    return yield* new WindowsError({ message: "Run bun run build:windows first." })
+  }
+  const name = edge
+    ? EdgeArchive[EdgeHost.WINDOWS](process.env["FIND3R_EDGE_VERSION"] ?? `${version}-edge.dev`)
+    : ArchiveName[Archive.WINDOWS](version)
+  const archive = join(Folder.WORK, name)
+  yield* file.remove(archive, { force: true })
+  yield* RunIn(Folder.WORK, tar, "-a", "-c", "-f", name, Name.FOLDER)
+  yield* file.remove(Folder.UNPACKED, { recursive: true, force: true })
+  yield* file.makeDirectory(Folder.UNPACKED, { recursive: true })
+  // Relative, because tar.exe reads its arguments in the code page of the machine.
+  yield* RunIn(Folder.UNPACKED, tar, "-x", "-f", join("..", name))
+
+  yield* edge ? judgeEdge(version) : judge(version)
 
   yield* file.makeDirectory(Folder.RELEASE, { recursive: true })
   yield* file.rename(archive, join(Folder.RELEASE, name))
@@ -228,7 +263,7 @@ const pack = Effect.gen(function* () {
 const requirePackage = Effect.gen(function* () {
   yield* windowsOnly
   const file = yield* FileSystem.FileSystem
-  const window = join(Folder.UNPACKED, PackageFolder, PackageFile.WINDOW)
+  const window = join(Folder.UNPACKED, Name.FOLDER, Name.WINDOW)
   if (!(yield* file.exists(window))) return yield* new WindowsError({ message: "Run bun run pack:windows first." })
   yield* file.makeDirectory(Folder.EVIDENCE, { recursive: true })
   return window
@@ -293,7 +328,7 @@ const program = Effect.gen(function* () {
   else if (name === "pack") yield* pack
   else if (name === "look") yield* look
   else if (name === "scene") yield* scene
-  else return yield* new WindowsError({ message: "Name a step: build, pack, look or scene." })
+  else return yield* new WindowsError({ message: "Name a step: build, pack, look or scene, and edge for Find3r Edge." })
 })
 
 BunRuntime.runMain(Effect.provide(program, BunServices.layer))

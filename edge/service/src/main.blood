@@ -1,139 +1,137 @@
 /// `find3r-service` of the Edge app: what the window starts and talks to over stdio.
 namespace service
 
-const DATA_DIRECTORY: str = "FIND3R_DATA_DIR"
-/// Replaces the bundled backend during development and in tests.
-const BACKEND: str = "FIND3R_BACKEND"
-const BUNDLED: str = "find3r-backend"
+/// What the environment says: `shared/config/app.config.ts`.
+const ENV_DATA: str = "FIND3R_DATA_DIR"
+const ENV_KEY: str = "FIND3R_MASTER_KEY"
+const ENV_KEY_FILE: str = "FIND3R_MASTER_KEY_FILE"
+/// A file of certificates to trust beside those of the system, as Node and OpenSSL name it.
+const ENV_TRUST: [str; 2] = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]
+const ENV_ZONE: str = "TZ"
 /// Beside the data of the main line and never the same, so that an Edge build cannot harm it.
 const FOLDER: str = ".config/find3r-edge"
-/// The newest release is one of the main line, so Edge offers none.
-const UPDATE_CHECK: str = "FIND3R_UPDATE_CHECK"
-/// Builds before 0.6.0-edge.1 kept a key in the Keychain. The helper would look for it under the name of the main line.
-const KEYCHAIN: str = "FIND3R_KEYCHAIN"
-/// No window uses such an id: theirs are numbers.
-const PROBE: str = "edge:ready"
 
-/// Calls that came before the backend held the data directory.
-struct Gate {
-    open: bool,
-    /// The window has gone, so the end of the backend is no accident.
-    closing: bool,
-    waiting: Vec<Vec<u8>>,
-}
+/// What the window knows about an end: `shared/config/start.config.ts`.
+const CODE_LOCKED: u8 = 71
+const CODE_KEY: u8 = 72
+const CODE_NEWER: u8 = 73
+/// A stop that takes longer is cut off. That is safe: what a request changes is on disk before it is sent, so the next
+/// start reserves its object.
+const STOP_NANO: u64 = 8000000000
+const CODE_STOP: u8 = 130
 
-fn chosen_or(name: str, otherwise: str) -> str needs { std.sys.Env } {
+fn env_text(name: str) -> Option<str> needs { std.sys.Env } {
     let found = std.sys.Env.var(name) ?? ""
-    if found.is_empty() { otherwise.clone() } else { found }
+    if found.is_empty() { .None } else { .Some(found) }
 }
-
-/// Two tasks write frames, and a frame must stay whole.
-fn send(out: view std.sync.Mutex<u64>, frame: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    out.with_try { mut count =>
-        std.sys.Stdio.write_out(frame)?
-        count += 1
+fn start_code(error: Refusal) -> u8 {
+    match error.reason {
+        "locked" => CODE_LOCKED,
+        "key-missing" | "key-wrong" | "key-invalid" => CODE_KEY,
+        "newer" => CODE_NEWER,
+        _ => 1u8,
     }
 }
-
-/// Window to backend, until the window closes our input. Closing the backend's input then ends it in order.
-fn read_window(mut input: std.sys.PipeChild, gate: view std.sync.Mutex<Gate>, out: view std.sync.Mutex<u64>) needs { DeskRepository, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let held = std.bytes.Bytes.new()
-    while std.sys.Stdio.read_in(mut held)? > 0 {
-        for line in drain_lines(mut held) {
-            if needs_lock(line) && !gate.with({ mut now =>
-                if !now.open { now.waiting.push(line.clone()) }
-                now.open
-            }) { continue }
-            match answer(line) {
-                .Some(reply) => send(out, reply)?,
-                .None => input.write_all(line)?,
-            }
-        }
-    }
+/// The folder that is there, with every link followed. Other apps are given paths below it.
+fn data_directory() -> str needs { std.sys.Env, OsNative } fails { Refusal } {
+    let home = env_text(if on_windows() { "USERPROFILE" } else { "HOME" }) ?? ""
+    let given = env_text(ENV_DATA) ?? join_path(home, FOLDER)
+    if home.is_empty() && env_text(ENV_DATA).is_none() { fail refuse_state("read", "The environment names no home folder.") }
+    try {
+        ensure_folder(given)?
+        real_path(given)?
+    } catch { OsError { code } => fail refuse_state("write", "The data directory cannot be made: $code") }
 }
 
-/// Backend to window, until the backend ends.
-fn read_backend(output: std.os.Fd, gate: view std.sync.Mutex<Gate>, out: view std.sync.Mutex<u64>) needs { DeskRepository, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    let held = std.bytes.Bytes.new()
-    while std.sys.Fs.read_some(output, mut held)? > 0 {
-        for line in drain_lines(mut held) {
-            if !ends(line, PROBE) {
-                send(out, line)?
-                continue
-            }
-            // Open only when none is left: a later save must not overtake an earlier one.
-            while true {
-                let waiting = gate.with { mut now =>
-                    now.open = now.waiting.is_empty()
-                    std.mem.take(mut now.waiting)
-                }
-                if waiting.is_empty() { break }
-                for early in waiting {
-                    if answer(early) is .Some(reply) { send(out, reply)? }
-                }
-            }
-        }
+/// Ends the program when its orderly end takes too long.
+fn watch_stop() needs { Signal, Calls, std.sys.Clock, std.sys.Process } {
+    while !std.tasks.scope_cancelled() {
+        let seen = Signal.now("over")
+        if Calls.is_over() { break }
+        Signal.after("over", seen, NEVER, false)
     }
+    if pause(STOP_NANO) { std.sys.Process.exit(CODE_STOP) }
 }
-
-/// The window hears of the backend's death by ours, and by its code why it did not start. The other task waits for the
-/// window, so only an exit ends it.
-fn follow(output: std.os.Fd, pid: i32, gate: view std.sync.Mutex<Gate>, out: view std.sync.Mutex<u64>) needs { DeskRepository, std.sys.ProcSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    try { read_backend(output, gate, out)? } catch {
-        std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("find3r-service: $path: $kind"),
-    }
-    if !gate.with({ mut now => now.closing }) { std.sys.Process.exit(ended(pid)) }
-}
-
-fn serve(move backend: Backend) needs { DeskRepository, std.sys.ProcSys, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let Backend { input, output } = move backend
-    let pid = std.sys.PipeChild.pid(input).to_i32()
-    let gate = std.sync.Mutex.new(Gate { open: false, closing: false, waiting: [] })
-    let out = std.sync.Mutex.new(0u64)
+/// Serves the window until it closes our input.
+fn serve() needs { Finder, Http } {
     scope {
-        let reader = fork { follow(output, pid, gate, out) }
-        try {
-            input.write_all(request(PROBE, "AppStatus"))?
-            read_window(mut input, gate, out)?
-            gate.with { mut now => now.closing = true }
-        } catch {
-            // A backend that is dead already takes no more. `follow` tells the window why.
-            std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("find3r-service: $path: $kind"),
+        let copier = fork { Copies.drive() }
+        scope {
+            let tidy = fork { settle_gifts(true); sweep_copies() }
+            let driver = fork { drive_jobs() }
+            serve_calls()
+            std.tasks.Task.cancel(move driver)
+            wake_all()
+            std.tasks.Task.join_ok(move tidy)
         }
-        input.close_stdin()
-        std.tasks.Task.join_ok(move reader)
+        Registry.close()
+        Copies.stop()
+        std.tasks.Task.join_ok(move copier)
     }
-    let _ = std.sync.Mutex.into_inner(move gate)
-    let _ = std.sync.Mutex.into_inner(move out)
-    std.sys.Fs.close_quiet(move output)
-    let _ = std.sys.PipeChild.close_exit(move input)?
+    settle_gifts(false)
+    end_previews()
+}
+/// The library of the system that carries the requests.
+fn start_http() needs { HttpNative, std.sys.Env } fails { Refusal } {
+    let code = HttpNative.start(env_text(ENV_TRUST[0]) ?? env_text(ENV_TRUST[1]) ?? "")
+    if code == -2i32 { fail refuse_state("read", "libcurl is not installed.") }
+    if code != 0i32 { fail refuse_state("read", "libcurl does not start.") }
+}
+fn serve_online() needs { Finder, Http } {
+    scope {
+        let line = fork { Http.drive() }
+        serve()
+        Http.stop()
+        std.tasks.Task.join_ok(move line)
+    }
+}
+
+bundle Machine = {
+    std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative, Crypto, Text, Signal, Turn, Calls,
+}
+/// Every later step builds on the one before it, so nothing reads the directory unlocked or serves without a key.
+fn start() needs { Machine } fails { Refusal, FileError, StoreError, CryptoError } {
+    let directory = data_directory()?
+    provide { File.Disk(directory.clone()) } {
+        provide { Store.Disk(directory.clone()) } {
+            let unlocked = unlock(KeyOption { text: env_text(ENV_KEY), file: env_text(ENV_KEY_FILE) })?
+            start_http()?
+            provide { Vault.Held(unlocked.key.clone()), Http.Live, S3.Live, Cache.Disk(directory.clone()), Copies.Sealed, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART) } {
+                provide { Listings.Live(LISTING_CACHE), Registry.Live, Lane.Live, Orders.Live, Gifts.Live(directory.clone(), GIFT_RESERVE), Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT) } {
+                    Registry.load()?
+                    provide { Status.Held(unlocked.source.clone(), env_text(ENV_ZONE) ?? "Local"), Wire.Stdio } { serve_online() }
+                }
+            }
+        }
+    }
+}
+fn start_told() -> u8 needs { Machine } {
+    let error = try { start()?; return 0u8 } catch {
+        Refusal { tag, reason, detail, number, question } => Refusal { tag, reason, detail, number, question },
+        FileError { reason, name, detail } => file_refusal(FileError { reason, name, detail }),
+        StoreError { reason, detail } => store_refusal(StoreError { reason, detail }),
+        CryptoError { code } => crypto_refusal(CryptoError { code }),
+    }
+    std.sys.Stdio.eprintln("find3r-service: ${error.detail}")
+    start_code(error)
+}
+fn run() -> u8 needs { Machine } {
+    scope {
+        let guard = fork { watch_stop() }
+        let code = start_told()
+        std.tasks.Task.cancel(move guard)
+        Signal.ring()
+        code
+    }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, PipeSys, std.sys.ProcSys, std.tasks.PoolTasks } {
-        try {
-            // The window starts us with the signal on, and a backend that dies early would then end us without its code.
-            std.sys.Process.ignore_sigpipe()
-            let home = std.sys.Env.var("HOME") ?? ""
-            let directory = chosen_or(DATA_DIRECTORY, "$home/$FOLDER")
-            let bundled = std.path.join(std.path.parent(std.sys.Process.self_path()?)?, BUNDLED)
-            let backend = start_backend(chosen_or(BACKEND, bundled), [
-                (DATA_DIRECTORY, directory.clone()),
-                (UPDATE_CHECK, "false"),
-                (KEYCHAIN, "false"),
-            ])?
-            provide { DeskRepository.Disk(directory) } { serve(move backend)? }
-            0u8
-        } catch {
-            std.sys.IoError { kind, path } => failed("$path: $kind"),
-            std.os.Errno { code } => failed("error $code"),
-            std.Malformed { .. } => failed("the environment is malformed"),
-            NotFound { .. } => failed("no folder holds this program"),
+    provide { std.sys.Host, std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative, Crypto.Live, Text.Live } {
+        // The window may go in the middle of a frame.
+        std.sys.Process.ignore_sigpipe()
+        if CryptoNative.start() != 0i32 { std.sys.Stdio.eprintln("find3r-service: the cryptography does not start"); return 1u8 }
+        provide { ClockZoned(env_text(ENV_ZONE) ?? "") } {
+            provide { Signal.Live, Turn.Live, Calls.Live } { run() }
         }
     }
-}
-
-fn failed(reason: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("find3r-service: $reason")
-    1u8
 }

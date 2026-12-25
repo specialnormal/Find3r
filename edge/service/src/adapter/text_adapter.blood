@@ -1,0 +1,60 @@
+/// The text functions of JavaScript that the contract and the names on a disk depend on.
+namespace service
+
+pub shareable extern service TextNative {
+    /// `kind`: 0 NFC, 1 NFD, 2 NFKD, 3 lower case, 4 upper case.
+    fn map(text: [u8], kind: i32, mut out: [u8]) -> i64 = "f3_text";
+    fn letter(code: u32, upper: i32, mut out: [u32]) -> i32 = "f3_letter";
+}
+
+@derive(Copy, Eq)
+pub enum Form { Nfc, Nfd, Nfkd }
+
+pub shareable service Text {
+    fn normal(text: str, form: Form) -> str;
+    /// `toLowerCase`, with the final sigma.
+    fn lower(text: str) -> str;
+    fn upper(text: str) -> str;
+    /// One letter as it is mapped alone. It may become up to three.
+    fn letter(code: u32, upper: bool) -> Vec<u32>;
+}
+
+fn is_ascii(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) >= 128u8 { return false } }
+    true
+}
+
+/// Every text here is valid UTF-8, so the C side never refuses one. Should it, the text stays as it was.
+fn mapped(text: str, kind: i32) -> str needs { TextNative } {
+    let room = text.len() * 2 + 16
+    while true {
+        let out = std.Vec.filled(room, 0u8)
+        let size = TextNative.map(text, kind, mut out.items.slice_mut(0, room))
+        if size < 0i64 { break }
+        if size.to_u64() <= room {
+            out.truncate(size.to_u64())
+            return std.text.from_utf8(out) ?? text.clone()
+        }
+        room = size.to_u64()
+    }
+    text.clone()
+}
+
+pub layer Text.Live: Text needs { TextNative } {
+    fn normal(text: str, form: Form) -> str {
+        if is_ascii(text) { return text.clone() }
+        mapped(text, match form { Form.Nfc => 0i32, Form.Nfd => 1i32, Form.Nfkd => 2i32 })
+    }
+    fn lower(text: str) -> str {
+        if is_ascii(text) { std.text.ascii_lower_str(text) } else { mapped(text, 3i32) }
+    }
+    fn upper(text: str) -> str {
+        if is_ascii(text) { std.text.ascii_upper_str(text) } else { mapped(text, 4i32) }
+    }
+    fn letter(code: u32, upper: bool) -> Vec<u32> {
+        let out = std.Vec.filled(3, 0u32)
+        let count = TextNative.letter(code, if upper { 1i32 } else { 0i32 }, mut out.items.slice_mut(0, 3))
+        out.truncate(count.to_u64())
+        out
+    }
+}

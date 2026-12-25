@@ -1,0 +1,67 @@
+namespace service
+
+fn reason_of(done: Result<(), FileError>) -> Option<FileReason> {
+    match done { .Ok(_) => .None, .Err(error) => .Some(error.reason) }
+}
+
+test "private files are written, replaced, added to, listed and removed" {
+    provide { std.sys.Host, OsNative, DbNative, CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        let root = stage()?
+        defer unstage(root)
+        let home = join_path(root, "deep/data")
+        provide { File.Disk(home.clone()) } {
+            assert File.read("remote/a.json")?.is_none()
+            assert File.list("remote")?.is_empty()
+            File.write("remote/b.json", "ก")?
+            File.write("remote/a.json", "1")?
+            File.write("remote/a.json", "2")?
+            File.append("job/a.ndjson", "x\n")?
+            File.append("job/a.ndjson", "y\n")?
+            assert File.list("remote")? == ["a.json", "b.json"]
+            assert File.read("remote/a.json")? == .Some("2")
+            assert File.read("remote/b.json")? == .Some("ก")
+            assert File.read("job/a.ndjson")? == .Some("x\ny\n")
+            assert File.modified("absent")?.is_none()
+            assert File.modified("remote/a.json")?.is_some()
+            for name in ["remote", "remote/a.json", "job/a.ndjson", "job", "find3r.lock"] {
+                assert OsNative.is_private(join_path(home, name)) == 1i32
+            }
+            File.remove("remote/a.json")?
+            File.remove("remote/a.json")?
+            assert File.list("remote")? == ["b.json"]
+            File.create("master.key", "first")?
+            assert reason_of(try File.create("master.key", "second")) == .Some(FileReason.Exists)
+            assert File.read("master.key")? == .Some("first")
+            for bad in ["../a", "/etc/passwd", "a/../../b", "", "a//b"] {
+                assert reason_of(try File.write(bad, "")) == .Some(FileReason.Name)
+                let .Err(error) = try File.read(bad) else { assert false; return }
+                assert error.reason == FileReason.Name
+            }
+        }
+    }
+}
+
+test "one holder at a time, and the next one sweeps and closes what the last left" {
+    provide { std.sys.Host, OsNative, DbNative, CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        let root = stage()?
+        defer unstage(root)
+        let first = lock_data(root)?
+        let .Err(error) = try lock_data(root) else { assert false; return }
+        assert error.reason == FileReason.Locked
+        close_db(first)
+        let left = join_path(root, ".find3r-tmp-1")
+        let open = join_path(root, "desk.json")
+        for path in [left.clone(), open.clone()] { shut_quiet(sure_of(OsNative.open(path, 1i32))?.to_i64()) }
+        let second = lock_data(root)?
+        defer close_db(second)
+        assert look_for(left)?.is_none()
+        assert OsNative.is_private(open) == 1i32
+    }
+}
+
+test "an administrator is told what to type" {
+    assert repair_text("/a'b/master.key", "501", false) == "chown 501 '/a'\\''b/master.key' && chmod 600 '/a'\\''b/master.key'"
+    assert repair_text("C:\\a\\master.key", "S-1-5-21-1", true) == "takeown /F \"C:\\a\\master.key\" && icacls \"C:\\a\\master.key\" /reset && icacls \"C:\\a\\master.key\" /inheritance:r /grant:r \"*S-1-5-21-1:F\" \"*S-1-5-18:F\" && icacls \"C:\\a\\master.key\" /setowner \"*S-1-5-21-1\""
+}

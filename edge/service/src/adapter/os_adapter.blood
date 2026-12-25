@@ -1,0 +1,183 @@
+/// Files as every system knows them, over `native/os.h`. A failure is named as Node names it, such as `ENOENT`.
+namespace service
+
+pub shareable extern service OsNative {
+    fn open(path: [u8], how: i32) -> i64 = "f3_os_open";
+    fn shut(handle: i64) -> i32 = "f3_os_shut";
+    fn read(handle: i64, at: u64, mut out: [u8]) -> i64 = "f3_os_read";
+    fn write(handle: i64, at: u64, byte: [u8]) -> i32 = "f3_os_write";
+    fn sync(handle: i64) -> i32 = "f3_os_sync";
+    fn sync_folder(path: [u8]) -> i32 = "f3_os_sync_folder";
+    fn look(path: [u8], follow: i32, mut out: [i64]) -> i32 = "f3_os_look";
+    fn look_open(handle: i64, mut out: [i64]) -> i32 = "f3_os_look_open";
+    fn rename(from: [u8], to: [u8]) -> i32 = "f3_os_rename";
+    fn link(from: [u8], to: [u8]) -> i32 = "f3_os_link";
+    fn remove(path: [u8]) -> i32 = "f3_os_remove";
+    fn remove_folder(path: [u8]) -> i32 = "f3_os_remove_folder";
+    fn make_folder(path: [u8]) -> i32 = "f3_os_make_folder";
+    fn freeze(path: [u8]) -> i32 = "f3_os_freeze";
+    fn names(path: [u8], mut out: [u8]) -> i64 = "f3_os_names";
+    fn real(path: [u8], mut out: [u8]) -> i64 = "f3_os_real";
+    fn temporary(mut out: [u8]) -> i64 = "f3_os_temporary";
+    fn free(path: [u8]) -> i64 = "f3_os_free";
+    fn create_private(path: [u8], folder: i32) -> i32 = "f3_os_create_private";
+    fn close_private(path: [u8], folder: i32) -> i32 = "f3_os_close_private";
+    fn is_private(path: [u8]) -> i32 = "f3_os_is_private";
+    fn read_private(path: [u8], mut out: [u8]) -> i64 = "f3_os_read_private";
+    fn user(mut out: [u8]) -> i64 = "f3_os_user";
+    fn take_mark(path: [u8], mut id: [i64]) -> i32 = "f3_os_take_mark";
+    fn restore_mark(path: [u8], id: [i64]) -> i32 = "f3_os_restore_mark";
+    fn foreign(path: [u8]) -> i32 = "f3_os_foreign";
+    fn zone(name: [u8], milli: i64) -> i32 = "f3_os_zone";
+    fn nap(millis: u32) = "f3_os_nap";
+}
+
+const CODE: [str; 19] = [
+    "ENOENT", "ENOTDIR", "EEXIST", "EISDIR", "ENOTEMPTY", "ELOOP", "ENAMETOOLONG", "EILSEQ", "EACCES", "EPERM",
+    "EROFS", "EBUSY", "ENOSPC", "EDQUOT", "ENOTSUP", "EMLINK", "EINVAL", "OPEN", "LINK",
+]
+const OTHER: i64 = 1000
+
+@derive(Eq, Show)
+pub struct OsError { pub code: str }
+
+pub fn os_code(given: i64) -> str {
+    let number = 0i64 - given
+    if number >= 1i64 && number <= 19i64 { CODE[(number - 1i64).to_u64()].clone() } else { "SYSTEM_${number - OTHER}" }
+}
+
+pub fn sure_of(given: i64) -> u64 fails { OsError } {
+    if given < 0i64 { fail OsError { code: os_code(given) } }
+    given.to_u64()
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { File, Folder, Link, Rest }
+
+fn kind_of(number: i64) -> Kind {
+    if number == 1i64 { Kind.File } else if number == 2i64 { Kind.Folder } else if number == 3i64 { Kind.Link } else { Kind.Rest }
+}
+
+/// What the system says of a name or of an open file.
+@derive(Copy, Eq, Show)
+pub struct Fact {
+    pub kind: Kind,
+    pub size: u64,
+    /// Nanoseconds since 1970.
+    pub time: i64,
+    pub id: i64,
+    pub mode: i64,
+    pub disk: i64,
+}
+
+/// As the contract tells a time.
+pub fn Fact.epoch(it: Fact) -> i64 { it.time / 1000000i64 }
+
+fn fact_of(found: Vec<i64>) -> Fact {
+    Fact { kind: kind_of(found[0]), size: found[1].to_u64(), time: found[2], id: found[3], mode: found[4], disk: found[5] }
+}
+
+/// What has this name itself, also when that is a link.
+pub fn look(path: str) -> Fact needs { OsNative } fails { OsError } {
+    let out = std.Vec.filled(6, 0i64)
+    let _ = sure_of(OsNative.look(path, 0i32, mut out.items.slice_mut(0, 6)).to_i64())?
+    fact_of(out)
+}
+
+pub fn look_open(handle: i64) -> Fact needs { OsNative } fails { OsError } {
+    let out = std.Vec.filled(6, 0i64)
+    let _ = sure_of(OsNative.look_open(handle, mut out.items.slice_mut(0, 6)).to_i64())?
+    fact_of(out)
+}
+
+pub fn is_absent(code: str) -> bool { code == "ENOENT" || code == "ENOTDIR" }
+
+/// `None` when nothing has the name.
+pub fn look_for(path: str) -> Option<Fact> needs { OsNative } fails { OsError } {
+    try { .Some(look(path)?) } catch {
+        OsError { code } => { if is_absent(code) { .None } else { fail OsError { code } } }
+    }
+}
+
+pub struct Item { pub name: str, pub kind: Kind }
+
+/// What is in a folder, by the bytes of the names. A name that is no UTF-8 cannot be told to anybody, so it is left out.
+pub fn names_in(path: str) -> Vec<Item> needs { OsNative } fails { OsError } {
+    let room = 16384u64
+    while true {
+        let out = std.Vec.filled(room, 0u8)
+        let size = sure_of(OsNative.names(path, mut out.items.slice_mut(0, room)))?
+        if size <= room {
+            let item: Vec<Item> = []
+            let i = 0u64
+            while i < size {
+                let end = i + 1
+                while end < size && out[end] != 0u8 { end += 1 }
+                let name = std.text.from_utf8_slice(out.view_of()[i + 1..end]) ?? ""
+                if !name.is_empty() { item.push(Item { name, kind: kind_of(out[i].to_i64()) }) }
+                i = end + 1
+            }
+            item.sort_by { left, right => in_order(left.name, right.name) }
+            return item
+        }
+        // Others may add names meanwhile.
+        room = size + 4096
+    }
+    []
+}
+
+fn text_of(out: Vec<u8>, size: u64) -> str fails { OsError } {
+    try { std.text.from_utf8_slice(out.view_of()[0..size])? } catch { std.Malformed { .. } => fail OsError { code: "EILSEQ" } }
+}
+
+/// The path without links, as the disk spells it.
+pub fn real_path(path: str) -> str needs { OsNative } fails { OsError } {
+    let room = 8192u64
+    let out = std.Vec.filled(room, 0u8)
+    let size = sure_of(OsNative.real(path, mut out.items.slice_mut(0, room)))?
+    if size > room { fail OsError { code: "ENAMETOOLONG" } }
+    text_of(out, size)?
+}
+
+pub fn temporary_folder() -> str needs { OsNative } fails { OsError } {
+    let room = 8192u64
+    let out = std.Vec.filled(room, 0u8)
+    let size = sure_of(OsNative.temporary(mut out.items.slice_mut(0, room)))?
+    if size > room { fail OsError { code: "ENAMETOOLONG" } }
+    text_of(out, size)?
+}
+
+pub fn sure_done(given: i32) fails { OsError } {
+    let _ = sure_of(given.to_i64())?
+}
+
+/// Flushed and shut, whatever happens.
+pub fn fill_file(path: str, byte: [u8]) needs { OsNative } fails { OsError } {
+    let handle = sure_of(OsNative.open(path, 2i32))?.to_i64()
+    defer shut_quiet(handle)
+    sure_done(OsNative.write(handle, 0, byte))?
+    sure_done(OsNative.sync(handle))?
+}
+
+/// The whole file, or as much of it as `most` allows.
+pub fn read_file(path: str, most: u64) -> Vec<u8> needs { OsNative } fails { OsError } {
+    let handle = sure_of(OsNative.open(path, 0i32))?.to_i64()
+    defer shut_quiet(handle)
+    let size = look_open(handle)?.size
+    let room = if size + 1 < most { size + 1 } else { most }
+    let out = std.Vec.filled(room, 0u8)
+    let used = 0u64
+    while used < most {
+        // It grew while it was read.
+        if used == out.len() { out.append_copy(std.Vec.filled(if used * 2 + 4096 < most { used + 4096 } else { most - used }, 0u8)) }
+        let count = sure_of(OsNative.read(handle, used, mut out.items.slice_mut(used, out.len())))?
+        if count == 0 { break }
+        used += count
+    }
+    out.truncate(used)
+    out
+}
+
+pub fn shut_quiet(handle: i64) needs { OsNative } {
+    let _ = OsNative.shut(handle)
+}

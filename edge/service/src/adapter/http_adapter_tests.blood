@@ -1,0 +1,96 @@
+namespace service
+
+fn length_of(head: str) -> u64 {
+    let low = std.text.ascii_lower_str(head)
+    let at = low.find("content-length: ") ?? low.len()
+    if at == low.len() { return 0 }
+    let rest = low[at + 16..].clone()
+    let end = rest.find("\r\n") ?? rest.len()
+    std.text.parse_u64(rest[0..end].clone()) ?? 0
+}
+
+fn read_request(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let held = std.bytes.Bytes.new()
+    let size = 0u64
+    while size == 0 || held.len() < size {
+        let count = std.sys.Net.recv_upto(fd, mut held, 65536) ?? 0
+        if count == 0 { break }
+        let text = std.text.from_utf8_lossy(held.view_of())
+        let end = text.find("\r\n\r\n") ?? text.len()
+        if end < text.len() { size = end + 4 + length_of(text[0..end].clone()) }
+    }
+    std.text.from_utf8_lossy(held.view_of())
+}
+
+/// Answers each connection with the next text. An empty one closes it without an answer, and `~` keeps it open.
+fn serve_script(listener: std.os.Fd, answer: Vec<str>, seen: std.sync.Mutex<Vec<str>>, done: std.sync.Semaphore) needs { std.sys.Net } {
+    for one in answer {
+        let .Ok(fd) = try std.sys.Net.accept(listener) else { return }
+        let text = read_request(fd)
+        seen.with { mut all => all.push(text.clone()) }
+        if one == "~" { done.acquire(1) } else if !one.is_empty() { std.sys.Net.send(fd, one) ?? () }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+const PATIENCE: HttpWait = HttpWait { head: 5000, idle: 5000 }
+
+fn talk(port: u16) needs { Http, std.sys.Clock } fails { HttpError } {
+    let base = "http://127.0.0.1:$port"
+    let got = ask_http(HttpRequest { method: "GET", url: "$base/a/../b%2Fc", header: "range: bytes=0-4\nx-empty: " }, "", 100, PATIENCE)?
+    assert got.head.status == 206 && std.text.from_utf8_lossy(got.body) == "hello"
+    assert got.head.get("etag") == .Some("\"1\"") && got.head.get("x-amz-meta-a") == .Some("ก")
+    let put = ask_http(HttpRequest { method: "PUT", url: "$base/p", header: "content-type: text/plain", changes: true, has_body: true }, "", 100, PATIENCE)?
+    assert put.head.status == 301 && put.head.get("location") == .Some("http://127.0.0.1:1/")
+    let lost = try ask_http(HttpRequest { method: "POST", url: "$base/lost", changes: true, has_body: true }, "abc", 100, PATIENCE)
+    assert lost is .Err(HttpError.Lost { .. })
+    assert ask_http(HttpRequest { method: "GET", url: "$base/long" }, "", 3000000, PATIENCE)?.body.len() == 3000000
+    assert (try ask_http(HttpRequest { method: "GET", url: "$base/large" }, "", 1000, PATIENCE)) is .Err(HttpError.Large)
+    assert (try ask_http(HttpRequest { method: "GET", url: "$base/half" }, "", 1000, PATIENCE)) is .Err(HttpError.Lost { .. })
+    let id = Http.open(HttpRequest { method: "GET", url: "$base/trailer" }, "")?
+    defer Http.close(id)
+    std.sys.Clock.sleep(std.time.millis(200))
+    let head = Http.head(id, std.sys.Clock.now() + 5000000000, false)?
+    assert head.get("etag") == .Some("\"1\"") && head.get("x-late").is_none() && Http.read(id, 100, 5000, false)?.len() == 3
+    assert (try ask_http(HttpRequest { method: "GET", url: "$base/late" }, "", 1000, HttpWait { head: 300, idle: 300 })) is .Err(HttpError.Late)
+    assert (try ask_http(HttpRequest { method: "GET", url: "http://127.0.0.1:1/" }, "", 1000, PATIENCE)) is .Err(HttpError.Shut { .. })
+}
+
+test "requests go out as they were signed, once each, and answers come back whole" {
+    provide { std.sys.Host, HttpNative, Http.Live, std.tasks.PoolTasks } {
+        assert HttpNative.start("") == 0i32
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener) ?? 0u16
+        let seen: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+        let done = std.sync.Semaphore.new(0)
+        let long = "x".repeat(3000000)
+        let answer: Vec<str> = [
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 206 Partial Content\r\nX-Amz-Meta-A: ก\r\nETag: \"1\"\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+            "HTTP/1.1 301 Moved\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n",
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\nConnection: close\r\n\r\n$long",
+            "HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\nConnection: close\r\n\r\n$long",
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nhalf",
+            "HTTP/1.1 200 OK\r\nETag: \"1\"\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n0\r\nX-Late: 1\r\n\r\n",
+            "~",
+        ]
+        scope {
+            let driver = fork { Http.drive() }
+            let server = fork { serve_script(listener, answer, seen, done) }
+            let outcome = try talk(port)
+            done.release(1)
+            std.tasks.Task.join_ok(move server)
+            Http.stop()
+            std.tasks.Task.join_ok(move driver)
+            assert outcome is .Ok(_)
+        }
+        let all = seen.with { mut all => all.clone() }
+        let _ = std.sync.Mutex.into_inner(move seen)
+        assert all.len() == 8
+        assert all[0].starts_with("GET /a/../b%2Fc HTTP/1.1\r\n") && all[0].contains("range: bytes=0-4\r\n") && all[0].contains("x-empty:\r\n")
+        assert !all[0].contains("Accept") && !all[0].contains("Content-Length")
+        assert all[1].contains("Content-Length: 0\r\n") && all[1].contains("content-type: text/plain\r\n")
+        assert all[2].contains("Content-Length: 3\r\n") && all[2].ends_with("abc") && !all[2].contains("Expect") && !all[2].contains("Content-Type")
+    }
+}

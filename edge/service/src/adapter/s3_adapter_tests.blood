@@ -1,0 +1,181 @@
+namespace service
+
+/// Answers requests in order and keeps what was asked. An answer is a status, its header lines and its body. Status 0
+/// never connects, 1 gives no answer, and 2 is given up. 3 is given up too, but answers 200 to whoever is patient. 4 answers 500 then, and its body never comes.
+struct Scripted { status: u64, header: str = "", body: str = "" }
+shareable service Script {
+    /// Keeps what was asked and gives the number of its answer.
+    fn ask(text: str) -> u64;
+    fn answer(id: u64) -> Option<Scripted>;
+    /// The body, once.
+    fn body(id: u64) -> str;
+    fn seen() -> Vec<str>;
+}
+layer Script.Held(move answer: Vec<Scripted>): Script {
+    let asked: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    let read: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([])
+    fn ask(text: str) -> u64 { asked.with { mut all => all.push(text.clone()); all.len() - 1 } }
+    fn answer(id: u64) -> Option<Scripted> { answer.get_cloned(id) }
+    fn body(id: u64) -> str {
+        if read.with({ mut all => if all.contains(id) { true } else { all.push(id); false } }) { "" } else { answer[id].body.clone() }
+    }
+    fn seen() -> Vec<str> { asked.with { mut all => all.clone() } }
+}
+layer Http.Script: Http needs { Script } {
+    fn drive() {}
+    fn stop() {}
+    fn open(request: HttpRequest, body: [u8]) -> i32 fails { HttpError } {
+        let id = Script.ask("${request.method} ${request.url}\n${request.header}\n\n${std.text.from_utf8_lossy(body)}")
+        let .Some(one) = Script.answer(id) else { fail HttpError.Full }
+        if one.status == 0 { fail HttpError.Shut { code: 0i32 } }
+        id.to_i32()
+    }
+    fn head(id: i32, until: u64, patient: bool) -> HttpHead fails { HttpError } {
+        let .Some(one) = Script.answer(id.to_u64()) else { fail HttpError.Full }
+        if one.status == 1 { fail HttpError.Lost { code: 0i32 } }
+        if one.status == 2 { fail HttpError.Quit }
+        if one.status >= 3 && one.status <= 4 && !patient { fail HttpError.Quit }
+        let status = if one.status == 3 { 200 } else if one.status == 4 { 500 } else { one.status }
+        parse_head(std.bytes.of_str("HTTP/1.1 $status x\n${one.header}\n"), status)
+    }
+    fn read(id: i32, most: u64, idle: u64, patient: bool) -> Vec<u8> fails { HttpError } {
+        // One patience is for the head and the body together.
+        if Script.answer(id.to_u64()) is .Some(one) { if one.status == 4 { fail HttpError.Late }; if one.status == 3 && !(patient && idle <= S3_PATIENCE_MILLIS + 1) { fail HttpError.Lost { code: 0i32 } } }
+        std.bytes.of_str(Script.body(id.to_u64()))
+    }
+    fn close(id: i32) {}
+    fn ring() {}
+}
+
+fn on_amazon() -> Connection {
+    Connection { remote_id: "r", provider: "aws", endpoint: "https://s3.us-east-1.amazonaws.com", area: "us-east-1", addressing: "virtual-host", credential: example() }
+}
+fn on_nas() -> Connection {
+    Connection { remote_id: "n", provider: "minio", endpoint: "http://nas.local:9000/s3/", area: "us-east-1", addressing: "path", credential: example() }
+}
+const FACT: str = "etag: \"e\"\nlast-modified: Fri, 24 May 2013 00:00:00 GMT\n"
+fn reason_text<T>(it: Result<T, S3Fault>) -> str { match it { .Ok(_) => "ok", .Err(fault) => "${fault.reason} ${fault.status ?? 0} ${fault.detail}" } }
+
+test "a request goes to the right address, signed, with its condition" {
+    let answer: Vec<Scripted> = [
+        Scripted { status: 200, header: FACT },
+        Scripted { status: 200, header: "etag: bare\n" },
+        Scripted { status: 200, body: "<CopyObjectResult><ETag>\"c\"</ETag></CopyObjectResult>" },
+        Scripted { status: 204 },
+    ]
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
+        assert CryptoNative.start() == 0i32
+        assert reason_text(try S3.put_object(on_amazon(), PutInput { bucket: "b", key: "a%20b", header: ObjectHeader { content_type: .Some("text/plain"), metadata: [("Title", "ก")] }, if_none_match: true }, "hello")) == "ok"
+        assert S3.put_object(on_nas(), PutInput { bucket: "b", key: "x" }, "")? == "\"bare\""
+        assert S3.copy_object(on_nas(), CopyInput { source_bucket: "b", source_key: "x", bucket: "c", key: "y", source_if_match: .Some("\"e\"") })? == "\"c\""
+        S3.delete_object(on_nas(), "b", "x", .Some("\"e\""))?
+        assert (try S3.head_object(on_nas(), "b", "a/../b")) is .Err(_)
+        let seen = Script.seen()
+        assert seen.len() == 4
+        assert seen[0].starts_with("PUT https://b.s3.us-east-1.amazonaws.com/a%20b\naccept-encoding: identity\n") && seen[0].ends_with("\n\nhello")
+        assert seen[0].contains("\ncontent-type: text/plain\nx-amz-meta-title: ก\nif-none-match: *\n") && seen[0].contains("SignedHeaders=content-type;host;if-none-match;x-amz-content-sha256;x-amz-date;x-amz-meta-title,")
+        assert seen[1].starts_with("PUT http://nas.local:9000/s3/b/x\n") && !seen[1].contains("if-none-match")
+        assert seen[2].contains("\nx-amz-copy-source: /b/x\nx-amz-copy-source-if-match: \"e\"\n") && seen[3].contains("\nif-match: \"e\"\n")
+    }
+}
+
+test "the region of a bucket is learned once and then used" {
+    let wrong = "<Error><Code>AuthorizationHeaderMalformed</Code><Region>eu-west-1</Region></Error>"
+    let empty = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+    let answer: Vec<Scripted> = [
+        Scripted { status: 400, body: wrong }, Scripted { status: 200, body: empty.clone() }, Scripted { status: 200, body: empty },
+        Scripted { status: 400 }, Scripted { status: 200, body: "<LocationConstraint>EU</LocationConstraint>" }, Scripted { status: 200, header: "${FACT}content-length: 3\n" },
+        Scripted { status: 301, header: "x-amz-bucket-region: bad region\n" },
+    ]
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
+        assert CryptoNative.start() == 0i32
+        assert S3.list_object(on_amazon(), ListInput { bucket: "b", prefix: "a/ก", cursor: .Some("x=") })?.object.is_empty()
+        let _ = S3.list_object(on_amazon(), ListInput { bucket: "b", delimiter: false })?
+        assert S3.head_object(on_amazon(), "other", "k")?.entry.size == 3
+        assert reason_text(try S3.list_object(on_nas(), ListInput { bucket: "b" })) == "wrong-region 301 listObject failed: HTTP 301"
+        let seen = Script.seen()
+        assert seen[0].starts_with("GET https://b.s3.us-east-1.amazonaws.com/?list-type=2&encoding-type=url&max-keys=1000&prefix=a%2Fก&delimiter=%2F&continuation-token=x%3D\n")
+        assert seen[1].starts_with("GET https://b.s3.eu-west-1.amazonaws.com/?") && seen[1].contains("/eu-west-1/s3/aws4_request")
+        assert seen[2].starts_with("GET https://b.s3.eu-west-1.amazonaws.com/?") && !seen[2].contains("delimiter")
+        assert seen[4].starts_with("GET https://other.s3.us-east-1.amazonaws.com/?location=\n") && seen[5].starts_with("HEAD https://other.s3.eu-west-1.amazonaws.com/k\n")
+    }
+}
+
+test "a read is tried again, a change only when that is safe" {
+    let busy = Scripted { status: 503, body: "<Error><Code>SlowDown</Code></Error>" }
+    let answer: Vec<Scripted> = [
+        busy.clone(), Scripted { status: 0 }, Scripted { status: 200, header: "${FACT}content-length: 0\n" },
+        busy.clone(), Scripted { status: 200, header: "etag: p\n" },
+        busy.clone(),
+        Scripted { status: 1 }, Scripted { status: 1 },
+        Scripted { status: 200, body: "<Error><Code>InternalError</Code></Error>" },
+        Scripted { status: 403, body: "<Error><Code>AccessDenied</Code><Message>AKIAIOSFODNN7EXAMPLE</Message></Error>" },
+        Scripted { status: 403, body: "<Error><Code>AKIAIOSFODNN7EXAMPLE</Code></Error>" },
+        Scripted { status: 200 }, Scripted { status: 2 }, Scripted { status: 0 }, Scripted { status: 3, header: "etag: late\n" }, Scripted { status: 4 },
+    ]
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
+        assert CryptoNative.start() == 0i32
+        let on = on_nas()
+        let upload = UploadAddress { bucket: "b", key: "k", upload_id: "u/1" }
+        assert S3.head_object(on, "b", "k")?.entry.modified == 1369353600000i64
+        assert S3.upload_part(on, upload, 3, "abc")? == Part { number: 3, etag: "\"p\"", size: 3 }
+        assert reason_text(try S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")) == "throttled 503 putObject failed: SlowDown"
+        assert reason_text(try S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")) == "timeout 0 putObject failed: no answer arrived"
+        assert reason_text(try S3.upload_part(on, upload, 1, "")) == "timeout 0 uploadPart failed: no answer arrived"
+        assert reason_text(try S3.complete_upload(on, upload, [], false)) == "internal 200 completeUpload failed: InternalError"
+        assert reason_text(try S3.list_bucket(on)) == "access-denied 403 listBucket failed: AccessDenied"
+        assert reason_text(try S3.list_bucket(on)) == "access-denied 403 listBucket failed: HTTP 403"
+        assert reason_text(try S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")) == "protocol 200 putObject failed: no ETag in the answer"
+        assert reason_text(try S3.list_bucket(on)) == "quit 0 listBucket failed: given up"
+        assert reason_text(try S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")) == "unreachable 0 putObject failed: could not connect"
+        assert S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")? == "\"late\""
+        assert reason_text(try S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")).starts_with("timeout 0 ")
+        assert reason_text(try S3.list_bucket(Connection { area: "x\ny: z", ..on_nas() })) == "internal 0 listBucket failed: unusable header"
+        let seen = Script.seen()
+        assert seen.len() == 16 && seen[4].starts_with("PUT http://nas.local:9000/s3/b/k?uploadId=u%2F1&partNumber=3\n")
+    }
+}
+
+fn read_body(on: Connection, range: Option<ByteRange>) -> str needs { S3 } fails { S3Fault } {
+    let body = S3.open_object(on, GetInput { bucket: "b", key: "k", range })?
+    defer S3.close_object(body)
+    let out = "${body.length}/${body.head.entry.size} "
+    while true {
+        let part = S3.read_object(mut body, 100)?
+        if part.is_empty() { break }
+        out.push(std.text.from_utf8_lossy(part))
+    }
+    out
+}
+
+test "a body is exactly what was asked for" {
+    let range = Option.Some(ByteRange { start: 0, end: 2 })
+    let answer: Vec<Scripted> = [
+        Scripted { status: 200, header: "${FACT}content-length: 5\n", body: "hello" },
+        Scripted { status: 206, header: "${FACT}content-length: 3\ncontent-range: bytes 0-2/5\n", body: "hel" },
+        Scripted { status: 200, header: "${FACT}content-length: 5\n", body: "hello" },
+        Scripted { status: 200, header: "${FACT}content-length: 5\n", body: "hell" },
+        Scripted { status: 206, header: "${FACT}content-length: 3\ncontent-range: bytes 1-3/5\n", body: "ell" },
+        Scripted { status: 200, header: "${FACT}content-length: 0\n" },
+        Scripted { status: 200, header: "content-length: 5\n", body: "hello" },
+        Scripted { status: 416 },
+    ]
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
+        assert CryptoNative.start() == 0i32
+        let on = on_nas()
+        assert read_body(on, .None)? == "5/5 hello" && read_body(on, range)? == "3/5 hel" && read_body(on, range)? == "3/5 hel"
+        assert reason_text(try read_body(on, .None)) == "byte-count 200 getObject failed: expected 5 bytes"
+        assert reason_text(try read_body(on, range)) == "protocol 206 getObject failed: not the requested range"
+        assert read_body(on, .None)? == "0/0 "
+        assert reason_text(try read_body(on, .None)) == "protocol 200 getObject failed: incomplete object headers"
+        assert reason_text(try read_body(on, range)) == "invalid-range 416 getObject failed: HTTP 416"
+    }
+}
+
+test "hosts, dates and header names are told as S3 means them" {
+    assert region_host("s3.amazonaws.com", "eu-west-1") == "s3.eu-west-1.amazonaws.com" && region_host("s3.cn-north-1.amazonaws.com.cn", "cn-northwest-1") == "s3.cn-northwest-1.amazonaws.com.cn"
+    assert region_host("s3.us-gov-west-1.amazonaws.com", "x-y-1") == "s3.x-y-1.amazonaws.com" && region_host("s3.example.com", "a") == "s3.example.com" && region_host("nas-us-1.amazonaws.com", "a") == "nas-us-1.amazonaws.com"
+    assert is_bare_address("127.0.0.1") && is_bare_address("[::1]") && !is_bare_address("nas.local")
+    assert http_epoch("Fri, 24 May 2013 01:02:03 GMT") == Option.Some(1369357323000i64) && http_epoch("today").is_none() && http_epoch("Fri, 99 May 2013 01:02:03 GMT").is_none()
+    assert is_header("x-amz-meta-a_b", "ก") && !is_header("a b", "") && !is_header("", "") && !is_header("a", "x\ny") && !is_header("xก", "")
+}

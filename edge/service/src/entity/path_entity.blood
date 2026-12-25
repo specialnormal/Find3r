@@ -1,0 +1,124 @@
+/// Absolute paths as each host writes them: `shared/dto/path.dto.ts`. A path tells by its start whose it is.
+namespace service
+
+pub const PATH_LENGTH: u64 = 4096
+
+pub fn on_windows() -> bool { std.os.target() is .Windows }
+pub fn on_mac() -> bool { std.os.target() is .MacOs }
+
+pub fn is_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') }
+
+/// A server or a share: at least one letter, and no separator, colon or zero.
+fn word_end(path: str, from: u64) -> u64 {
+    let i = from
+    while i < path.len() {
+        let byte = path.byte(i)
+        if byte == '\\' || byte == '/' || byte == ':' || byte == 0u8 { break }
+        i += 1
+    }
+    i
+}
+
+fn holds(path: str, from: u64, byte: u8) -> bool {
+    for i in from..path.len() { if path.byte(i) == byte { return true } }
+    false
+}
+
+/// A drive or a share. `\\.\` and `\\?\` name devices and skip every check of a name, and `C:a` depends on where the
+/// program stands. A later colon would name a hidden stream of a file.
+fn is_windows_rooted(path: str) -> bool {
+    let rest = 0u64
+    if path.len() >= 3 && is_letter(path.byte(0)) && path.byte(1) == ':' && path.byte(2) == '\\' {
+        rest = 3
+    } else {
+        if !path.starts_with("\\\\") || path.len() < 3 { return false }
+        let first = path.byte(2)
+        if (first == '.' || first == '?') && (path.len() == 3 || path.byte(3) == '\\' || path.byte(3) == '/') { return false }
+        let server = word_end(path, 2)
+        if server == 2 || server >= path.len() || path.byte(server) != '\\' { return false }
+        rest = word_end(path, server + 1)
+        if rest == server + 1 || (rest < path.len() && path.byte(rest) != '\\') { return false }
+    }
+    !holds(path, rest, ':') && !holds(path, rest, 0u8)
+}
+
+/// Whether this is an absolute path as that host writes it.
+pub fn is_rooted(path: str, windows: bool) -> bool {
+    if windows { is_windows_rooted(path) } else { path.starts_with("/") && !holds(path, 0, 0u8) }
+}
+
+/// An absolute path of either host. The disk refuses one that is not its own.
+pub fn is_local_path(path: str) -> bool {
+    (is_rooted(path, false) || is_rooted(path, true)) && wide_len(path) <= PATH_LENGTH
+}
+
+fn is_windows_path(path: str) -> bool {
+    path.starts_with("\\\\") || (path.len() >= 2 && is_letter(path.byte(0)) && path.byte(1) == ':')
+}
+fn separator_of(path: str) -> str { if is_windows_path(path) { "\\" } else { "/" } }
+fn closed(folder: str) -> str {
+    let mark = separator_of(folder)
+    if folder.ends_with(mark) { folder.clone() } else { "$folder$mark" }
+}
+
+/// With `/` for every separator, to compare or to cut. On POSIX a backslash is a letter like any other.
+pub fn slash_path(path: str) -> str { if is_windows_path(path) { path.replace("\\", "/") } else { path.clone() } }
+
+/// The path of a name with `/` separators below a folder.
+pub fn join_path(directory: str, name: str) -> str {
+    let below = if is_windows_path(directory) { name.replace("/", "\\") } else { name.clone() }
+    "${closed(directory)}$below"
+}
+
+/// The folder that `name` is below, so that `join_path` gives `path` again.
+pub fn base_path(path: str, name: str) -> str {
+    if path.len() < name.len() + 1 { return closed("") }
+    let base = path[0..path.len() - name.len() - 1].clone()
+    // Without its separator a root is another place: the empty path, or where the program stands on that drive.
+    if base.is_empty() || (base.len() == 2 && is_letter(base.byte(0)) && base.byte(1) == ':') { closed(base) } else { base }
+}
+
+/// The name of `path` below a folder that holds it, with `/` separators. Empty for the folder itself if it is a root.
+pub fn name_below(directory: str, path: str) -> str {
+    let all = slash_path(path)
+    let from = closed(directory).len()
+    if from >= all.len() { "" } else { all[from..].clone() }
+}
+
+/// Whether `path` is this folder or in it. Both must be real paths, or a link could lead out.
+pub fn is_below(path: str, folder: str) -> bool { path == folder || path.starts_with(closed(folder)) }
+
+/// What stands after the last separator, and what before it. A root is its own folder.
+pub fn base_name(path: str) -> str {
+    let all = slash_path(path)
+    let at = all.rfind("/") ?? 0
+    if all.contains("/") { all[at + 1..].clone() } else { all }
+}
+pub fn folder_of(path: str) -> str {
+    let all = slash_path(path)
+    let at = all.rfind("/") ?? 0
+    let base = path[0..at].clone()
+    if base.is_empty() || (base.len() == 2 && is_letter(base.byte(0)) && base.byte(1) == ':') { return closed(base) }
+    // A share is a root too.
+    if is_windows_path(path) && !is_windows_rooted(base) { path.clone() } else { base }
+}
+
+/// An absolute path without `.`, `..`, doubled or trailing separators.
+pub fn resolve_path(path: str) -> str {
+    let windows = is_windows_path(path)
+    let all = if windows { path.replace("/", "\\") } else { path.clone() }
+    let mark = separator_of(path)
+    let share = windows && all.starts_with("\\\\")
+    let part: Vec<str> = []
+    for one in all.split(mark) {
+        if one.is_empty() || one == "." { continue }
+        if one == ".." {
+            // The drive, or the server and its share, stay.
+            if part.len() > (if share { 2u64 } else if windows { 1u64 } else { 0u64 }) { part.truncate(part.len() - 1) }
+            continue
+        }
+        part.push(one.clone())
+    }
+    let below = join_text(part, mark)
+    if share { "\\\\$below" } else if windows { if part.len() == 1 { "$below\\" } else { below } } else { "/$below" }
+}

@@ -1,0 +1,459 @@
+/// The same cases as `server/usecase/job.usecase.test.ts`. A request that changes something and gets no answer is given up
+/// two seconds after a cancel, so an answer that comes later is never heard here, and the name stays reserved for an hour.
+namespace service
+
+const LATER_ID: str = "22222222-2222-4222-8222-222222222222"
+const ELSE_ID: str = "33333333-3333-4333-8333-333333333333"
+
+fn act_job(one: Case, part: u64) needs { Program } fails { Refusal } {
+    match one.name {
+        "count" => act_count()?,
+        "start twice" => act_start_twice()?,
+        "outlives" => act_outlives()?,
+        "lane" => act_lane()?,
+        "crowd" => act_crowd()?,
+        "left queue" => act_left_queue()?,
+        "watch" => act_watch()?,
+        "let go" => act_let_go()?,
+        "cancel" => act_cancel()?,
+        "silent" => act_silent()?,
+        "silent parts" => act_silent_parts(one.way)?,
+        "quit" => act_quit(part)?,
+        "late landing" => act_late_landing()?,
+        "marker" => act_marker()?,
+        "client left" => act_client_left()?,
+        "dismiss" => act_dismiss()?,
+        "wrong answer" => act_wrong_answer()?,
+        "restart" => act_restart(part)?,
+        "damaged" => act_damaged(part)?,
+        "moved server" => act_moved_server(part)?,
+        "one server" => act_one_server(one.way)?,
+        "lost line" => act_lost_line(part)?,
+        "old parts" => act_old_parts()?,
+        _ => { assert false },
+    }
+}
+fn play_runs(one: Case) -> u64 needs { World } fails { Refusal } {
+    for part in 1..4 { let _ = run_case(one, part)? }
+    1
+}
+
+fn plan_as(id: str, request: JobRequest) -> JobPlan needs { Program } fails { Refusal } { plan_job(id, request, { count, size => })? }
+fn start_as(id: str, request: JobRequest) needs { Program } fails { Refusal } { let _ = start_job(id, plan_as(id, request)?.count, CONFLICT_ASK)? }
+fn copy_into(prefix: str, key: str) -> JobRequest { JobRequest.Copy { source: pick([key.clone()]), target: at_prefix(prefix) } }
+fn put_all(key: [str]) needs { Memory } { for one in key { put_text(NAS_ID, one, "abc") } }
+fn key_list() -> str needs { Memory } { join_text(Memory.keys(NAS_ID, "photo"), " ") }
+/// The places of the calls of this name.
+fn places_of(name: str) -> str needs { Memory } {
+    let out: Vec<str> = []
+    for one in Memory.calls() { if one.name == name { out.push(one.key.clone()) } }
+    join_text(out, " ")
+}
+/// The reason why it was refused, or its tag when it has none.
+fn why_not<T>(it: Result<T, Refusal>) -> str { match it { .Ok(_) => "", .Err(error) => if error.reason.is_empty() { error.tag.clone() } else { error.reason.clone() } } }
+/// Holds the first request of this kind and starts the job.
+fn start_held(name: str, request: JobRequest) needs { Program } fails { Refusal } {
+    Memory.hold(name, 0)
+    start_as(JOB_ID, request)?
+    wait_for({ => Memory.waiting() == 1 })
+}
+fn state_of(id: str) -> str needs { Registry } { try { view_for(id)?.state.clone() } catch { Refusal { tag, .. } => tag.clone() } }
+
+fn act_count() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    let count = plan_as(JOB_ID, copy_into("to/", "a"))?.count
+    assert Registry.started()?.is_empty() && why_not(try start_job(JOB_ID, count + 1, CONFLICT_ASK)) == "count-mismatch"
+    Shift.add(86400000i64)
+    assert why_not(try start_job(JOB_ID, count, CONFLICT_ASK)) == "plan-expired" && why_not(try start_job(JOB_ID, count, CONFLICT_ASK)) == "JobNotFound"
+    assert calls_of("copy_object") == 0
+}
+fn start_again() -> bool needs { Program } { try { let _ = start_job(JOB_ID, 1, CONFLICT_REPLACE)?; true } catch { Refusal { .. } => false } }
+fn act_start_twice() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    let _ = plan_as(JOB_ID, copy_into("to/", "a"))?
+    scope {
+        let first = fork { start_again() }
+        let second = fork { start_again() }
+        let own = start_again()
+        let one = std.tasks.Task.join_ok(move first)
+        let two = std.tasks.Task.join_ok(move second)
+        assert own && one && two
+    }
+    assert settle()?.state == STATE_SUCCEEDED && start_job(JOB_ID, 1, CONFLICT_REPLACE)?.state == STATE_SUCCEEDED
+    let _ = pause(1000000000)
+    assert places_of("copy_object") == "to/a" && tally_tag("Started")? == 1
+}
+fn tally_tag(tag: str) -> u64 needs { File } fails { Refusal } {
+    let out = 0u64
+    for one in line_tags(JOB_ID)? { if one == tag { out += 1 } }
+    out
+}
+fn act_outlives() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    Memory.hold("copy_object", 0)
+    scope {
+        let client = fork { let _ = try start_as(JOB_ID, copy_into("to/", "a")); let _ = pause(NEVER / 1000) }
+        wait_for({ => Memory.waiting() == 1 })
+        std.tasks.Task.cancel(move client)
+        Signal.ring()
+    }
+    Memory.go()
+    assert settle()?.tally.done == 1 && key_list() == "a to/a"
+}
+fn act_lane() needs { Program } fails { Refusal } {
+    put_all(["a/1", "c/1"])
+    start_held("copy_object", copy_into("b/", "a/"))?
+    put_all(["b/a/0"])
+    start_as(LATER_ID, copy_into("d/", "b/a/"))?
+    start_as(ELSE_ID, copy_into("e/", "c/"))?
+    assert settle_job(ELSE_ID)?.state == STATE_SUCCEEDED
+    let view = view_for(LATER_ID)?
+    assert view.state == STATE_QUEUED && view.action == ["cancel"]
+    Memory.go()
+    // What the first one wrote after the plan is not part of the second.
+    assert settle_job(LATER_ID)?.state == STATE_SUCCEEDED && key_list() == "a/1 b/a/0 b/a/1 c/1 d/a/0 e/c/1" && Registry.started()?.len() == 3
+}
+/// More jobs than there are threads, all behind one that is stuck.
+fn act_crowd() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    start_held("copy_object", copy_into("to/", "a"))?
+    let all: Vec<str> = []
+    for i in 0..600 {
+        let id = "44444444-4444-4444-8444-${100000000000 + i}"
+        start_as(id, copy_into("to/$i/", "a"))?
+        all.push(id)
+    }
+    assert state_of(all[599]) == STATE_QUEUED
+    Memory.go()
+    for id in all { assert settle_job(id)?.state == STATE_SUCCEEDED }
+    assert calls_of("copy_object") == 601
+}
+fn act_left_queue() needs { Program } fails { Refusal } {
+    put_all(["a/1"])
+    start_held("copy_object", copy_into("b/", "a/"))?
+    // Both would write where the first one writes.
+    start_as(LATER_ID, copy_into("b/c/", "a/"))?
+    start_as(ELSE_ID, copy_into("b/c/d/", "a/"))?
+    assert cancel_job(LATER_ID)?.state == STATE_CANCELED && state_of(ELSE_ID) == STATE_QUEUED
+    Memory.go()
+    assert settle_job(ELSE_ID)?.state == STATE_SUCCEEDED && key_list() == "a/1 b/a/1 b/c/d/a/1"
+    // It can be taken up again.
+    let _ = resume_job(LATER_ID)?
+    assert settle_job(LATER_ID)?.state == STATE_SUCCEEDED
+}
+
+fn note_view(seen: std.sync.Mutex<Vec<JobView>>, one: JobView) -> bool { seen.with { mut held => held.push(one.clone()) }; true }
+fn keep_views(fed: std.sync.Mutex<Vec<JobView>>, all: Vec<JobView>) -> bool { fed.with { mut held => held = all.clone() }; false }
+fn keep_count(row: std.sync.Mutex<u64>, count: u64) -> bool { row.with { mut held => held = count }; true }
+fn act_watch() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    assert why_not(try watch_job(JOB_ID, { one => true })) == "JobNotFound"
+    start_held("copy_object", copy_into("to/", "a"))?
+    let seen: std.sync.Mutex<Vec<JobView>> = std.sync.Mutex.new([])
+    scope {
+        let watcher = fork { try watch_job(JOB_ID, { one => note_view(seen, one) }) }
+        wait_for({ => seen.with { held => held.len() } > 0 })
+        Memory.go()
+        assert std.tasks.Task.join_ok(move watcher).is_ok()
+    }
+    let all = std.sync.Mutex.into_inner(move seen)
+    let last = all[all.len() - 1].clone()
+    assert all[0].state == STATE_RUNNING && last.state == STATE_SUCCEEDED && last.action == ["dismiss"]
+    let fed: std.sync.Mutex<Vec<JobView>> = std.sync.Mutex.new([])
+    assert why_not(try feed_job({ one => keep_views(fed, one) })) == ""
+    let list = std.sync.Mutex.into_inner(move fed)
+    assert list.len() == 1 && list[0].job_id == JOB_ID && list[0].state == STATE_SUCCEEDED
+}
+fn act_let_go() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    let _ = plan_as(JOB_ID, copy_into("to/", "a"))?
+    let seen: std.sync.Mutex<Vec<JobView>> = std.sync.Mutex.new([])
+    scope {
+        let watcher = fork { try watch_job(JOB_ID, { one => note_view(seen, one) }) }
+        wait_for({ => seen.with { held => held.len() } > 0 })
+        assert why_not(try dismiss_job(JOB_ID)) == ""
+        assert std.tasks.Task.join_ok(move watcher).is_ok()
+    }
+    let all = std.sync.Mutex.into_inner(move seen)
+    for one in all { assert one.state == STATE_PLANNED }
+}
+
+fn cancel_told(id: str) -> JobView needs { Program } { try { cancel_job(id)? } catch { Refusal { detail, .. } => { assert detail == ""; empty_view() } } }
+fn empty_view() -> JobView {
+    JobView {
+        job_id: "", kind: "", state: "", phase: "", label: "", target: .None, count: 0, tally: Tally {}, size: 0, done_size: 0, current: .None, question: .None, action: [], detail: .None,
+        created: 0i64, updated: 0i64, serial: 0,
+    }
+}
+fn act_cancel() needs { Program } fails { Refusal } {
+    put_large("a", SHOP_SINGLE + 1)
+    start_held("copy_part", copy_into("to/", "a"))?
+    assert Memory.upload_count() == 1
+    let view = scope {
+        let canceling = fork { cancel_told(JOB_ID) }
+        let _ = pause(500000000)
+        assert state_of(JOB_ID) == STATE_RUNNING
+        Memory.go()
+        std.tasks.Task.join_ok(move canceling)
+    }
+    assert view.state == STATE_CANCELED && view.detail.is_none() && view.action == ["resume", "dismiss"]
+    assert Memory.upload_count() == 0 && calls_of("copy_part") == 1 && cancel_job(JOB_ID)?.state == STATE_CANCELED
+    let _ = resume_job(JOB_ID)?
+    assert settle()?.state == STATE_SUCCEEDED && key_list() == "a to/a"
+    assert why_not(try cancel_job(JOB_ID)) == "wrong-state" && why_not(try resume_job(JOB_ID)) == "wrong-state"
+}
+fn act_silent() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    start_held("copy_object", move_to(NAS_ID, ["a"]))?
+    let view = cancel_job(JOB_ID)?
+    assert view.state == STATE_CANCELED && view.phase == STEP_TRANSFER && has_text(view.detail, "did not answer") && key_list() == "a"
+    // Nobody here writes to the same place while the copy may still land there. A look proves nothing.
+    put_all(["b/a"])
+    assert why_not(try plan_as(LATER_ID, copy_into("to/", "b/a"))) == "reserved" && calls_of("copy_object") == 0
+    // It lands. The job was the only one that could write there, so it takes the equal file for its own and copies nothing twice.
+    put_all(["to/a"])
+    let _ = resume_job(JOB_ID)?
+    let done = settle()?
+    assert done.state == STATE_SUCCEEDED && done.tally.done == 1 && key_list() == "b/a to/a" && calls_of("copy_object") == 0
+    Shift.add(JOB_LATE_MILLIS + 1000i64)
+    assert plan_as(LATER_ID, copy_into("to/", "b/a"))?.conflict_count == 1
+}
+/// `create_upload`, `copy_part` and `abort_upload` that never answer.
+fn act_silent_parts(name: str) needs { Program } fails { Refusal } {
+    put_large("a", SHOP_SINGLE + 1)
+    let abort = name == "abort_upload"
+    if abort { Memory.hold(name, 0) }
+    start_held(if abort { "copy_part" } else { name }, copy_into("to/", "a"))?
+    let view = cancel_job(JOB_ID)?
+    assert view.state == STATE_CANCELED && key_list() == "a"
+    // Only the removal itself can fail to remove it. Then the user hears of it, and dismissing tries once more.
+    assert Memory.upload_count() == (if abort { 1 } else { 0 }) && has_text(view.detail, "Some uploaded parts are still at the provider.") == abort
+    dismiss_job(JOB_ID)?
+    assert Memory.upload_count() == 0
+}
+fn act_quit(part: u64) needs { Program } fails { Refusal } {
+    if part == 1 {
+        put_all(["a"])
+        start_held("copy_object", move_to(NAS_ID, ["a"]))?
+        return
+    }
+    // What was sent is on disk, and nothing was written behind the back of this run.
+    let tag = line_tags(JOB_ID)?
+    assert state_of(JOB_ID) == STATE_INTERRUPTED
+    if part == 2 { assert last_of(tag) == "Intent" || last_of(tag) == "Unanswered" }
+}
+fn act_late_landing() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    let open = Listings.open(folder_at("to/"), by_name())?
+    let row: std.sync.Mutex<u64> = std.sync.Mutex.new(9)
+    scope {
+        let watching = fork { let _ = try watch_listing(open.listing_id, { one => keep_count(row, one.row_count) }) }
+        wait_for({ => row.with { held => held } == 0 })
+        assert why_not(try start_held("copy_object", move_to(NAS_ID, ["a"]))) == ""
+        let canceling = fork { cancel_told(JOB_ID) }
+        let _ = pause(100000000)
+        assert row.with { held => held } == 0
+        Memory.go()
+        let _ = std.tasks.Task.join_ok(move canceling)
+        wait_for({ => row.with { held => held } == 1 })
+        std.tasks.Task.cancel(move watching)
+        Signal.ring()
+    }
+    let _ = std.sync.Mutex.into_inner(move row)
+}
+fn act_marker() needs { Program } fails { Refusal } {
+    Memory.put_titled(NAS_ID, "a/", "", "ไทย")
+    Memory.put_titled(NAS_ID, "to/a/", "", "")
+    start_as(JOB_ID, move_to(NAS_ID, ["a/"]))?
+    assert settle()?.tally.kept == 1 && key_list() == "a/ to/a/"
+}
+fn act_client_left() needs { Program } fails { Refusal } {
+    put_all(["a"])
+    start_held("copy_object", copy_into("to/", "a"))?
+    scope {
+        let client = fork { let _ = cancel_told(JOB_ID) }
+        wait_for({ => is_stopping(JOB_ID) })
+        std.tasks.Task.cancel(move client)
+        Signal.ring()
+    }
+    Memory.go()
+    assert settle()?.state == STATE_CANCELED
+}
+fn act_dismiss() needs { Program } fails { Refusal } {
+    put_large("a", SHOP_SINGLE + 1)
+    Memory.strike(Strike { after: 1, count: NEVER, name: ["copy_part", "abort_upload"] })
+    start_as(JOB_ID, copy_into("to/", "a"))?
+    assert settle()?.state == STATE_FAILED && why_not(try dismiss_job(JOB_ID)) == "wrong-state" && Registry.has(JOB_ID)?
+    Memory.heal()
+    dismiss_job(JOB_ID)?
+    assert Memory.upload_count() == 0 && !Registry.has(JOB_ID)? && Diskette.names(DATA_JOB).is_empty()
+    dismiss_job(JOB_ID)?
+    assert Registry.started()?.is_empty()
+}
+fn act_wrong_answer() needs { Program } fails { Refusal } {
+    put_all(["a", "to/a"])
+    start_as(JOB_ID, copy_into("to/", "a"))?
+    let .Some(question) = settle()?.question else { assert false; return }
+    assert why_not(try dismiss_job(JOB_ID)) == "wrong-state"
+    let answer = Resolution { question_id: question.question_id, choice: CONFLICT_SKIP, every: false }
+    assert why_not(try resolve_job(JOB_ID, Resolution { question_id: LATER_ID, ..answer.clone() })) == "wrong-state" && resume_job(JOB_ID)?.state == STATE_WAITING
+    let _ = resolve_job(JOB_ID, answer)?
+    assert settle()?.state == STATE_SUCCEEDED && reason_in()?.len() == 1 && report_job(JOB_ID, 1)?.row.is_empty() && report_job(JOB_ID, 1)?.total == 1
+    assert why_not(try resolve_job(JOB_ID, answer)) == "wrong-state"
+}
+fn act_restart(part: u64) needs { Program } fails { Refusal } {
+    if part == 1 {
+        put_large("a", SHOP_SINGLE + 1)
+        start_held("copy_part", copy_into("to/", "a"))?
+        return
+    }
+    if part == 3 { assert state_of(JOB_ID) == STATE_SUCCEEDED; return }
+    let before = calls_of("copy_part")
+    let _ = pause(1000000000)
+    let list = Registry.started()?
+    assert list.len() == 1 && list[0].state == STATE_INTERRUPTED && list[0].action == ["resume", "dismiss"] && calls_of("copy_part") == before
+    let _ = resume_job(JOB_ID)?
+    assert settle()?.state == STATE_SUCCEEDED && key_list() == "a to/a" && Memory.upload_count() == 0
+}
+fn act_damaged(part: u64) needs { Program } fails { Refusal } {
+    if part == 1 {
+        put_all(["a"])
+        let _ = plan_as(JOB_ID, copy_into("to/", "a"))?
+        return
+    }
+    if part == 3 { assert Registry.started()?.is_empty() && Diskette.names(DATA_JOB).is_empty(); return }
+    // This run has not read anything yet.
+    let text = Diskette.find(job_file(JOB_ID)) ?? ""
+    let entry = journal_of(JOB_ID)?
+    let short = entry[0..entry.len() - 1].to_vec()
+    Diskette.put(job_file(LATER_ID), "${lines_text(short, 0)}{\"seq")
+    Diskette.put(job_file(ELSE_ID), "nothing\nof use\n")
+    entry.push(JournalEntry.Started { conflict: CONFLICT_ASK, epoch: 1i64 })
+    Diskette.put(job_file(JOB_ID), "${lines_text(entry, 0)}nothing\n{}\n")
+    assert !text.is_empty()
+    let list = Registry.started()?
+    assert list.len() == 2 && Diskette.find(job_file(LATER_ID)).is_none()
+    for one in list { assert one.state == STATE_INTERRUPTED && one.action == ["dismiss"] }
+    assert why_not(try resume_job(JOB_ID)) == "journal-damaged" && why_not(try start_job(JOB_ID, 1, CONFLICT_ASK)) == "journal-damaged"
+    dismiss_job(JOB_ID)?
+    dismiss_job(ELSE_ID)?
+}
+
+/// Points the remote elsewhere, as the user may once no running job needs its address.
+fn point(away: bool) needs { Memory, Store, Vault, Crypto } fails { Refusal } {
+    Memory.lead("https://away.test", "away")
+    save_nas(if away { "https://away.test" } else { "https://one.test" })?
+}
+fn act_moved_server(part: u64) needs { Program } fails { Refusal } {
+    if part == 1 {
+        put_all(["a"])
+        // The other server has the same names with the same bytes, as a backup would.
+        for key in ["a", "to/a"] { put_text("away", key, "abc") }
+        Memory.strike(Strike { after: 0, count: NEVER, name: ["delete_object"], reason: "access-denied" })
+        start_as(JOB_ID, move_to(NAS_ID, ["a"]))?
+        assert settle()?.tally.kept == 1
+        Memory.heal()
+        point(true)?
+        assert why_not(try resume_job(JOB_ID)) == "remote-changed"
+        return
+    }
+    // The address is part of the record, so a restart does not forget it.
+    if part == 2 {
+        assert why_not(try resume_job(JOB_ID)) == "remote-changed" && content("away") == "a=abc to/a=abc"
+        return
+    }
+    let count = plan_as(LATER_ID, copy_into("new/", "a"))?.count
+    point(false)?
+    assert why_not(try start_job(LATER_ID, count, CONFLICT_ASK)) == "remote-changed"
+    let _ = resume_job(JOB_ID)?
+    let view = settle()?
+    assert view.state == STATE_SUCCEEDED && view.tally.done == 1 && key_list() == "to/a" && content("away") == "a=abc to/a=abc"
+}
+/// The remote leads elsewhere while the plan reads and while the job runs. Neither may take one address and use another.
+fn act_one_server(way: str) needs { Program } fails { Refusal } {
+    put_all(["a/1"])
+    for key in ["a/1", "a/2"] { put_text("away", key, "abc") }
+    let request = match way {
+        "delete" => JobRequest.Delete { source: pick(["a/"]) },
+        "copy" => copy_into("to/", "a/"),
+        "move" => move_to(NAS_ID, ["a/"]),
+        _ => JobRequest.Rename { source: ObjectRef { remote_id: NAS_ID, bucket: "photo", key: "a/" }, name: "b" },
+    }
+    Memory.hold("list_object", 0)
+    let count = scope {
+        let planning = fork { try { plan_as(JOB_ID, request)?.count } catch { Refusal { .. } => 0 } }
+        wait_for({ => Memory.waiting() == 1 })
+        assert why_not(try point(true)) == ""
+        Memory.go()
+        std.tasks.Task.join_ok(move planning)
+    }
+    assert count == 1
+    // Pointed back before the confirmation, and away again right after the job has its connection.
+    point(false)?
+    let change = if way == "delete" { "delete_object" } else { "copy_object" }
+    Memory.hold(change, 0)
+    let _ = start_job(JOB_ID, count, CONFLICT_ASK)?
+    wait_for({ => Memory.waiting() == 1 })
+    point(true)?
+    Memory.go()
+    assert settle()?.state == STATE_SUCCEEDED && content("away") == "a/1=abc a/2=abc"
+    for one in Memory.calls() { assert one.server == NAS_ID }
+}
+fn act_lost_line(part: u64) needs { Program } fails { Refusal } {
+    if part == 1 {
+        put_all(["a/1", "a/2"])
+        Memory.strike(Strike { after: 1, count: NEVER, name: ["delete_object"], reason: "access-denied" })
+        start_as(JOB_ID, JobRequest.Delete { source: pick(["a/"]) })?
+        assert settle()?.state == STATE_FAILED
+        Memory.heal()
+        // Someone puts the deleted file back, byte for byte.
+        assert Memory.keys(NAS_ID, "photo").len() == 1
+        put_all([if key_list() == "a/1" { "a/2" } else { "a/1" }])
+        return
+    }
+    if part == 2 {
+        // The line that says so is lost.
+        let out = ""
+        for line in (Diskette.find(job_file(JOB_ID)) ?? "").split("\n") { if !line.is_empty() && !line.contains("\"outcome\":\"done\"") { out.push("$line\n") } }
+        Diskette.put(job_file(JOB_ID), out)
+        assert why_not(try resume_job(JOB_ID)) == "journal-damaged"
+        // Even with a record that looks whole, the file is not the one that was confirmed.
+        let entry = journal_of(JOB_ID)?
+        Diskette.put(job_file(JOB_ID), lines_text(entry, 0))
+        return
+    }
+    let _ = resume_job(JOB_ID)?
+    let view = settle()?
+    assert view.state == STATE_FAILED && view.tally.done == 1 && view.tally.failed == 1 && Memory.keys(NAS_ID, "photo").len() == 1
+}
+fn act_old_parts() needs { Program } fails { Refusal } {
+    put_large("a", SHOP_SINGLE + 1)
+    Memory.strike(Strike { after: 1, count: NEVER, name: ["copy_part"], reason: "access-denied" })
+    start_as(JOB_ID, copy_into("to/", "a"))?
+    assert settle()?.state == STATE_FAILED
+    point(true)?
+    let before = Memory.calls().len()
+    assert why_not(try dismiss_job(JOB_ID)) == "wrong-state" && Memory.calls().len() == before
+    dismiss_job(JOB_ID)?
+    assert !Registry.has(JOB_ID)?
+}
+
+test "a job is started once, waits for others and outlives its client" {
+    provide { std.sys.Host, ShopBase } { play_all(["count", "start twice", "outlives", "lane", "crowd", "left queue", "watch", "let go", "marker", "wrong answer"]) }
+}
+test "a job is canceled, dismissed and interrupted without a trace too many" {
+    provide { std.sys.Host, ShopBase } {
+        let all: Vec<Case> = []
+        for name in ["cancel", "silent", "quit", "late landing", "client left", "dismiss", "restart"] { all.push(Case { name: name.clone(), pace: 10 }) }
+        for way in ["create_upload", "copy_part", "abort_upload"] { all.push(Case { name: "silent parts", way: way.clone(), pace: 10 }) }
+        assert tally_of(enact_all(all), 1) == all.len()
+    }
+}
+test "a job trusts neither a damaged record nor another server" {
+    provide { std.sys.Host, ShopBase } {
+        play_all(["damaged", "moved server", "lost line", "old parts"])
+        let all: Vec<Case> = []
+        for way in ["delete", "copy", "move", "rename"] { all.push(Case { name: "one server", way: way.clone() }) }
+        assert tally_of(enact_all(all), 1) == 4
+    }
+}

@@ -1,0 +1,432 @@
+/// The same cases as `server/usecase/work.usecase.test.ts`.
+namespace service
+
+fn play_case(one: Case) -> u64 needs { World } fails { Refusal } {
+    match one.name {
+        "struck" => play_struck(one)?,
+        "killed" => play_killed(one)?,
+        "contest" => play_contest(one)?,
+        "refused write" | "failed look" => play_twice(one)?,
+        "next name" => play_next_name(one)?,
+        "cut" => play_cut(one)?,
+        "quit" | "restart" | "damaged" | "moved server" | "lost line" => play_runs(one)?,
+        _ => run_case(one, 0)?,
+    }
+}
+fn act_case(one: Case, part: u64) -> u64 needs { Program } fails { Refusal } {
+    match one.name {
+        "one copy" => { act_one_copy()?; 1 },
+        "failed copy" => { act_failed_copy()?; 1 },
+        "line first" => { act_line_first()?; 1 },
+        "ask" => { act_ask()?; 1 },
+        "skip and both" => { act_skip_both()?; 1 },
+        "replace seen" => { act_replace_seen()?; 1 },
+        "one for all" => { act_one_for_all()?; 1 },
+        "copies gone" => { act_copies_gone()?; 1 },
+        "delete only" => { act_delete_only()?; 1 },
+        "in parts" => { act_in_parts()?; 1 },
+        "missing parts" => { act_missing_parts()?; 1 },
+        "spoiled" => { act_spoiled()?; 1 },
+        "lied" => { act_lied()?; 1 },
+        "their object" => { act_their_object()?; 1 },
+        "down" => { act_down()?; 1 },
+        "too large" => { act_too_large()?; 1 },
+        "journal full" => { act_journal_full()?; 1 },
+        "other name" => { act_other_name()?; 1 },
+        "both ends" => { act_both_ends()?; 1 },
+        "forgotten upload" => { act_forgotten_upload()?; 1 },
+        "skipped parts" => { act_skipped_parts()?; 1 },
+        "no free name" => { act_no_free_name()?; 1 },
+        "short" => { act_short()?; 1 },
+        "removed remote" => { act_removed_remote()?; 1 },
+        "upload" => { act_upload(one.root)?; 1 },
+        "download" => { act_download(one.root)?; 1 },
+        "folder there" => { act_folder_there(one.root)?; 1 },
+        "edited meanwhile" => { act_edited_meanwhile(one.root)?; 1 },
+        "filled later" => { act_filled_later(one.root)?; 1 },
+        "struck" => act_struck(one)?,
+        "killed" => if part == 1 { act_until_cut(one)? } else { act_after_cut(one)? },
+        "contest" => act_contest(one)?,
+        "source changed" => act_source_changed(one)?,
+        "place taken" => act_place_taken(one)?,
+        "refused write" => act_refused_write(one, part)?,
+        "failed look" => act_failed_look(one, part)?,
+        "never left" => { act_never_left(one)?; 1 },
+        "one version" => { act_one_version()?; 1 },
+        "lands late" => { act_lands_late()?; 1 },
+        "their metadata" => { act_their_metadata()?; 1 },
+        "next name" => act_next_name(one, part)?,
+        "next question" => { act_next_question(one.again)?; 1 },
+        "cut" => act_cut(one, part)?,
+        "quarrel" => act_quarrel(one)?,
+        "info" | "folder info" | "no older copy" | "new folder" | "taken name" | "lost folder" | "folder left" => { act_object(one)?; 1 },
+        "whole folder" | "rename" | "every page" | "own source" | "two names" | "missing" | "everything" | "what is left" | "names" | "conflicts" | "notices" | "same id" | "stray" | "given up"
+            | "local" | "collision" | "awkward" => { act_plan(one)?; 1 },
+        _ => { act_job(one, part)?; 1 },
+    }
+}
+fn act_one_copy() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    let view = carry_out(copy_to(NAS_ID, ["a.txt"]), CONFLICT_ASK)?
+    assert view.state == STATE_SUCCEEDED && view.tally.done == 1 && view.question.is_none()
+    assert content(NAS_ID) == "a.txt=first to/a.txt=first"
+}
+fn act_failed_copy() needs { Program } fails { Refusal } {
+    put_tree()
+    Memory.strike(Strike { after: 1, name: ["copy_object"], reason: "access-denied" })
+    let view = carry_out(move_to(NAS_ID, ["a/"]), CONFLICT_ASK)?
+    assert view.state == STATE_FAILED && view.phase == STEP_TRANSFER && view.tally.failed == 1 && view.tally.done == 4
+    assert view.detail == .Some("1 item failed. Nothing was deleted.")
+    assert content(NAS_ID).starts_with(TREE) && calls_of("delete_object") == 0
+    assert !line_tags(JOB_ID)?.contains("Phase delete")
+    let report = report_job(JOB_ID, 0)?
+    assert report.total == 1 && report.row.len() == 1 && report.row[0].outcome == OUTCOME_FAILED
+    assert job_report_json(report).starts_with("{\"total\":1,\"item\":[{\"item\":") && report_job(JOB_ID, 1)?.row.is_empty()
+}
+fn act_line_first() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    Memory.hold("copy_object", 0)
+    Memory.hold("delete_object", 0)
+    begin_plan(plan, CONFLICT_ASK)?
+    wait_for({ => Memory.waiting() == 1 })
+    assert last_of(line_tags(JOB_ID)?) == "Intent"
+    Memory.go()
+    wait_for({ => calls_of("copy_object") == 1 && Memory.waiting() == 1 })
+    assert line_tags(JOB_ID)?.contains("Phase delete")
+    Memory.go()
+    assert settle()?.state == STATE_SUCCEEDED && content(NAS_ID) == "to/a.txt=first"
+}
+fn act_ask() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    put_text(NAS_ID, "to/a.txt", "theirs")
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    assert plan.conflict_count == 1 && plan.conflict[0].item == 0 && plan.conflict[0].name == "to/a.txt" && plan.conflict[0].source_size == 5 && plan.conflict[0].target_size == 6
+    begin_plan(plan, CONFLICT_ASK)?
+    let asked = settle()?
+    let .Some(question) = asked.question else { assert false; return }
+    assert asked.state == STATE_WAITING && question.item == 0 && question.name == "to/a.txt"
+    Shift.add(3600000i64)
+    assert content(NAS_ID) == "a.txt=first to/a.txt=theirs"
+    reply_job(CONFLICT_REPLACE, false)?
+    let view = settle()?
+    assert view.state == STATE_SUCCEEDED && view.question.is_none() && content(NAS_ID) == "to/a.txt=first"
+}
+fn act_skip_both() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    put_text(NAS_ID, "to/a.txt", "theirs")
+    put_text(NAS_ID, "to/a%20%282%29.txt", "taken")
+    let skipped = carry_out(move_to(NAS_ID, ["a.txt"]), CONFLICT_SKIP)?
+    assert skipped.state == STATE_SUCCEEDED && skipped.tally.skipped == 1 && skipped.tally.done == 0
+    assert content(NAS_ID) == "a.txt=first to/a%20%282%29.txt=taken to/a.txt=theirs"
+    dismiss_job(JOB_ID)?
+    let view = carry_out(move_to(NAS_ID, ["a.txt"]), CONFLICT_BOTH)?
+    assert view.state == STATE_SUCCEEDED && view.tally.done == 1
+    assert content(NAS_ID) == "to/a%20%282%29.txt=taken to/a%20%283%29.txt=first to/a.txt=theirs"
+}
+
+fn act_replace_seen() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    put_text(NAS_ID, "to/a.txt", "theirs")
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    put_text(NAS_ID, "to/a.txt", "newer")
+    begin_plan(plan, CONFLICT_REPLACE)?
+    assert asked_size(settle()?) == 5
+    // It changes once more while the question is open, so the answer was about something else.
+    put_text(NAS_ID, "to/a.txt", "even newer")
+    reply_job(CONFLICT_REPLACE, false)?
+    assert asked_size(settle()?) == 10
+    assert content(NAS_ID) == "a.txt=first to/a.txt=even newer"
+    reply_job(CONFLICT_REPLACE, false)?
+    assert settle()?.state == STATE_SUCCEEDED && content(NAS_ID) == "to/a.txt=first"
+}
+fn act_one_for_all() needs { Program } fails { Refusal } {
+    put_tree()
+    for one in [("to/a/1.txt", "x"), ("to/a/b/2.txt", "y"), ("to/a/b/3.txt", "z")] { put_text(NAS_ID, one.0, one.1) }
+    let _ = carry_out(move_to(NAS_ID, ["a/"]), CONFLICT_ASK)?
+    reply_job(CONFLICT_SKIP, true)?
+    let view = settle()?
+    assert view.state == STATE_SUCCEEDED && view.tally.skipped == 3
+    assert Memory.text(NAS_ID, "photo", "a/1.txt") == .Some("first") && Memory.text(NAS_ID, "photo", "to/a/1.txt") == .Some("x") && Memory.text(NAS_ID, "photo", "to/a/b/3.txt") == .Some("z")
+}
+fn left_copies(owner: CacheOwner) -> str needs { Copies } {
+    let out = ""
+    for prefix in ["", "to/"] { out.push(if Copies.listing(owner, "photo", prefix).is_some() { "+" } else { "-" }) }
+    out
+}
+fn act_copies_gone() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "a")
+    let owner = nas_owner()?
+    for prefix in ["", "to/"] { Copies.keep_listing(owner, "photo", prefix, ListingCopy { seen: 0i64, read: 0, row: [] }) }
+    assert left_copies(owner) == "++"
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    Memory.hold("copy_object", 0)
+    Memory.hold("delete_object", 0)
+    begin_plan(plan, CONFLICT_ASK)?
+    wait_for({ => Memory.waiting() == 1 })
+    // The one of the source goes before the source does.
+    assert left_copies(owner).ends_with("-")
+    Memory.go()
+    wait_for({ => calls_of("copy_object") == 1 && Memory.waiting() == 1 })
+    assert left_copies(owner) == "--"
+    Memory.go()
+    assert settle()?.state == STATE_SUCCEEDED
+}
+fn act_delete_only() needs { Program } fails { Refusal } {
+    put_tree()
+    let plan = plan_of(JobRequest.Delete { source: pick(["a/"]) })?
+    put_text(NAS_ID, "a/new.txt", "new")
+    put_text(NAS_ID, "a/1.txt", "changed")
+    begin_plan(plan, CONFLICT_ASK)?
+    let view = settle()?
+    assert view.state == STATE_FAILED && view.tally.done == 4 && view.tally.failed == 1 && view.detail == .Some("1 item failed.")
+    assert content(NAS_ID) == "a/1.txt=changed a/new.txt=new"
+}
+
+fn rich_header() -> ObjectHeader {
+    ObjectHeader {
+        content_type: .Some("video/mp4"), content_encoding: .Some("br"), content_disposition: .Some("inline"), content_language: .Some("th"), cache_control: .Some("no-store"),
+        metadata: [("owner", "h")],
+    }
+}
+/// Bytes that differ from part to part.
+fn many_byte(size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..size { out.push((i % 251).to_u8()) }
+    out
+}
+fn put_large(key: str, size: u64) needs { Memory } { let _ = Memory.store("$NAS_ID/photo/$key", key, many_byte(size), rich_header()) }
+fn is_whole(server: str, key: str, size: u64) -> bool needs { Memory } {
+    let .Some(found) = Memory.find("$server/photo/$key") else { return false }
+    found.byte == many_byte(size) && found.head.header == rich_header()
+}
+fn act_in_parts() needs { Program } fails { Refusal } {
+    let size = SHOP_SINGLE + 1
+    put_large("a.txt", size)
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    Memory.hold("copy_part", 0)
+    begin_plan(plan, CONFLICT_ASK)?
+    wait_for({ => Memory.waiting() == 1 })
+    assert line_tags(JOB_ID)?.contains("Multipart")
+    Memory.go()
+    let view = settle()?
+    assert view.state == STATE_SUCCEEDED && view.done_size == size && calls_of("copy_part") == 3
+    assert Memory.keys(NAS_ID, "photo") == ["to/a.txt"] && is_whole(NAS_ID, "to/a.txt", size)
+}
+fn act_missing_parts() needs { Program } fails { Refusal } {
+    let size = SHOP_PART * 2 + 10
+    put_large("a.txt", size)
+    Memory.strike(Strike { after: 1, count: NEVER, name: ["upload_part"] })
+    assert carry_out(copy_to(TWO_ID, ["a.txt"]), CONFLICT_ASK)?.state == STATE_FAILED
+    Memory.heal()
+    let before = calls_of("upload_part")
+    go_on()?
+    let view = settle()?
+    assert view.state == STATE_SUCCEEDED && view.done_size == size && calls_of("upload_part") == before + 2
+    assert is_whole(TWO_ID, "to/a.txt", size) && Memory.upload_count() == 0
+}
+
+fn act_spoiled() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    Memory.flaw("spoil")
+    let view = carry_out(move_to(TWO_ID, ["a.txt"]), CONFLICT_ASK)?
+    assert view.state == STATE_FAILED && view.tally.failed == 1 && reason_in()? == ["failed: The copy does not match its source."]
+    assert content(NAS_ID) == "a.txt=first"
+}
+fn act_lied() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    Memory.flaw("lie")
+    let view = carry_out(move_to(NAS_ID, ["a.txt"]), CONFLICT_ASK)?
+    assert view.state == STATE_FAILED && view.phase == STEP_TRANSFER && content(NAS_ID) == "a.txt=first"
+}
+fn act_their_object() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    let plan = plan_of(copy_to(TWO_ID, ["a.txt"]))?
+    Memory.strike(Strike { after: 0, name: ["put_object"], reason: "timeout" })
+    Memory.meddle(Meddle { name: "put_object", act: MeddleAct.Put { server: TWO_ID, key: "to/a.txt", text: "other", title: "" } })
+    begin_plan(plan, CONFLICT_ASK)?
+    assert settle()?.state == STATE_WAITING && content(TWO_ID) == "to/a.txt=other"
+}
+fn act_down() needs { Program } fails { Refusal } {
+    for i in 0..200 { put_text(NAS_ID, "a/$i", "$i") }
+    let plan = plan_of(move_to(NAS_ID, ["a/"]))?
+    let old = content(NAS_ID)
+    Memory.strike(Strike { after: 0, count: NEVER })
+    let before = Memory.calls().len()
+    begin_plan(plan, CONFLICT_ASK)?
+    assert settle()?.state == STATE_FAILED && Memory.calls().len() - before < 80 && content(NAS_ID) == old
+}
+fn act_too_large() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.bin", "")
+    Memory.swell("a.bin", BUDGET_BYTE * PART_COUNT + 1)
+    assert carry_out(copy_to(TWO_ID, ["a.bin"]), CONFLICT_ASK)?.state == STATE_FAILED
+    assert reason_in()? == ["failed: The object is too large to pass through this server."] && Memory.upload_count() == 0
+}
+fn act_journal_full() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    Diskette.cut_after(2)
+    begin_plan(plan, CONFLICT_ASK)?
+    let view = settle()?
+    assert view.state == STATE_FAILED && has_text(view.detail, "record cannot be written") && content(NAS_ID) == "a.txt=first"
+    assert last_of(line_tags(JOB_ID)?) == "State running"
+}
+fn act_other_name() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    let plan = plan_of(move_into(TWO_ID, "", ["a.txt"]))?
+    // The copy was written elsewhere. From its check on, the second name leads to the first server.
+    Memory.meddle(Meddle { name: "open_object", skip: 1, act: MeddleAct.Alias { endpoint: "https://two.test", server: NAS_ID } })
+    begin_plan(plan, CONFLICT_ASK)?
+    assert settle()?.state == STATE_FAILED && Memory.acted().len() == 1 && content(NAS_ID) == "a.txt=first"
+}
+fn act_both_ends() needs { Program } fails { Refusal } {
+    Memory.flaw("still")
+    put_text(NAS_ID, "a.txt", "first")
+    // Both have one key, one content and one time, which is all that S3 can tell about an alias.
+    let view = carry_out(move_into(TWO_ID, "", ["a.txt"]), CONFLICT_ASK)?
+    assert view.state == STATE_FAILED && view.phase == STEP_DELETE && view.tally.kept == 1 && view.detail == .Some("1 item copied, but the original stayed.")
+    assert reason_in()? == ["source-kept: Source and destination look like the same object."]
+    assert content(NAS_ID) == "a.txt=first" && content(TWO_ID) == "a.txt=first"
+}
+fn act_forgotten_upload() needs { Program } fails { Refusal } {
+    put_large("a.txt", SHOP_SINGLE + 1)
+    Memory.strike(Strike { after: 2, count: NEVER, name: ["copy_part"] })
+    assert carry_out(move_to(NAS_ID, ["a.txt"]), CONFLICT_ASK)?.state == STATE_FAILED
+    Memory.strike(Strike { after: 0, name: ["list_part"], reason: "no-such-upload" })
+    go_on()?
+    assert settle()?.state == STATE_SUCCEEDED && Memory.keys(NAS_ID, "photo") == ["to/a.txt"] && is_whole(NAS_ID, "to/a.txt", SHOP_SINGLE + 1)
+}
+fn act_skipped_parts() needs { Program } fails { Refusal } {
+    put_large("a.txt", SHOP_SINGLE + 1)
+    let plan = plan_of(move_to(NAS_ID, ["a.txt"]))?
+    Memory.meddle(Meddle { name: "complete_upload", act: MeddleAct.Put { server: NAS_ID, key: "to/a.txt", text: "theirs", title: "" } })
+    begin_plan(plan, CONFLICT_ASK)?
+    assert settle()?.state == STATE_WAITING && Memory.upload_count() == 1
+    reply_job(CONFLICT_SKIP, false)?
+    let view = settle()?
+    assert view.state == STATE_SUCCEEDED && view.tally.skipped == 1 && Memory.upload_count() == 0
+    assert Memory.keys(NAS_ID, "photo") == ["a.txt", "to/a.txt"] && Memory.text(NAS_ID, "photo", "to/a.txt") == .Some("theirs")
+}
+fn act_no_free_name() needs { Program } fails { Refusal } {
+    let long = "${std.text.repeat("x", 1018)}.md"
+    for one in [(long.clone(), "long"), ("to/$long", "theirs"), ("b/", ""), ("to/b/", "not empty")] { put_text(NAS_ID, one.0, one.1) }
+    assert carry_out(copy_to(NAS_ID, [long, "b/"]), CONFLICT_BOTH)?.tally.failed == 2
+    assert reason_in()? == ["failed: The new name would be too long.", "failed: Something else has the name of this folder."]
+}
+fn act_short() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    Memory.flaw("short")
+    let view = carry_out(copy_to(TWO_ID, ["a.txt"]), CONFLICT_ASK)?
+    assert view.state == STATE_FAILED && view.tally.failed == 1 && content(TWO_ID).is_empty()
+}
+fn act_removed_remote() needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a.txt", "first")
+    let plan = plan_of(copy_to(TWO_ID, ["a.txt"]))?
+    drop_remote(TWO_ID)?
+    begin_plan(plan, CONFLICT_ASK)?
+    assert settle()?.state == STATE_FAILED && reason_in()? == ["failed: The remote was removed."]
+}
+
+/// A file of the user.
+fn plant(root: str, name: str, text: str) needs { OsNative, Crypto } {
+    let path = join_path(join_path(root, "h"), name)
+    try {
+        remove_quiet(path)
+        make_folder(root, "h", false)?
+        let _ = save_file(DiskSaveInput { directory: join_path(root, "h"), name: name.clone(), size: text.len() }, text)?
+    } catch { DiskError { detail, .. } => { assert detail == "" } }
+}
+/// The files of the user with their text.
+fn planted(root: str) -> str needs { OsNative } {
+    let out: Vec<str> = []
+    try {
+        for one in walk_all(join_path(root, "h"))? {
+            if one.folder { continue }
+            let opened = open_read(one)?
+            defer close_read(opened)
+            out.push("${one.name[2..]}=${std.text.from_utf8_lossy(read_open(opened, 0, one.size)?)}")
+        }
+    } catch { DiskError { .. } => {} }
+    join_text(out, " ")
+}
+fn upload_from(root: str, name: str) -> JobRequest { JobRequest.UploadPath { path: [join_path(join_path(root, "h"), name)], target: Location { remote_id: NAS_ID, bucket: "photo", prefix: "to/" } } }
+fn download_into(root: str) -> JobRequest { JobRequest.DownloadPath { source: pick(["a/"]), directory: join_path(root, "h") } }
+fn move_into(target: str, prefix: str, key: [str]) -> JobRequest { JobRequest.Move { source: pick(key), target: Location { remote_id: target.clone(), bucket: "photo", prefix: prefix.clone() } } }
+
+fn act_upload(root: str) needs { Program } fails { Refusal } {
+    plant(root, "web/index.html", "<p>")
+    plant(root, "web/note.txt", "note")
+    let plan = plan_of(upload_from(root, "web"))?
+    plant(root, "web/note.txt", "longer")
+    begin_plan(plan, CONFLICT_ASK)?
+    let view = settle()?
+    assert view.state == STATE_FAILED && view.tally.done == 1 && view.tally.failed == 1
+    let .Some(found) = Memory.find("$NAS_ID/photo/to/web/index.html") else { assert false; return }
+    assert content(NAS_ID) == "to/web/index.html=<p>" && found.head.header.content_type == .Some("text/html")
+    let report = report_job(JOB_ID, 0)?
+    assert report.row.len() == 1 && report.row[0].name == "web/note.txt" && report.row[0].detail == "The file changed after you confirmed."
+}
+fn act_download(root: str) needs { Program } fails { Refusal } {
+    put_tree()
+    put_text(NAS_ID, "a/empty/", "")
+    plant(root, "a/1.txt", "mine")
+    let plan = plan_of(download_into(root))?
+    assert plan.conflict_count == 1 && plan.conflict[0].name == "a/1.txt" && plan.conflict[0].target_size == 4
+    begin_plan(plan, CONFLICT_ASK)?
+    assert settle()?.state == STATE_WAITING
+    reply_job(CONFLICT_BOTH, false)?
+    let view = settle()?
+    assert view.state == STATE_SUCCEEDED && view.tally.done == 6
+    assert planted(root) == "a/1 (2).txt=first a/1.txt=mine a/b/2.txt=second a/b/3.txt=third"
+}
+fn act_folder_there(root: str) needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a/1.txt", "first")
+    plant(root, "a/1.txt/inside", "mine")
+    assert carry_out(download_into(root), CONFLICT_REPLACE)?.state == STATE_FAILED
+    assert reason_in()? == ["failed: A folder has this name."] && planted(root) == "a/1.txt/inside=mine"
+}
+fn act_edited_meanwhile(root: str) needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "a/1.txt", "first")
+    plant(root, "a/1.txt", "old")
+    let plan = plan_of(download_into(root))?
+    Memory.hold("open_object", 0)
+    begin_plan(plan, CONFLICT_REPLACE)?
+    wait_for({ => Memory.waiting() == 1 })
+    plant(root, "a/1.txt", "edited")
+    Memory.go()
+    assert asked_size(settle()?) == 6 && planted(root) == "a/1.txt=edited"
+    reply_job(CONFLICT_REPLACE, false)?
+    assert settle()?.state == STATE_SUCCEEDED && planted(root) == "a/1.txt=first"
+}
+fn act_filled_later(root: str) needs { Program } fails { Refusal } {
+    put_text(NAS_ID, "to/note.txt", "theirs")
+    plant(root, "note.txt", "")
+    let plan = plan_of(upload_from(root, "note.txt"))?
+    plant(root, "note.txt", "filled")
+    begin_plan(plan, CONFLICT_REPLACE)?
+    assert settle()?.state == STATE_FAILED && reason_in()? == ["failed: The file changed after you confirmed."] && content(NAS_ID) == "to/note.txt=theirs"
+}
+
+fn last_of(all: Vec<str>) -> str { all[all.len() - 1].clone() }
+/// How large the object is that the job asks about. 0 when it asks nothing.
+fn asked_size(view: JobView) -> u64 { if view.question is .Some(one) { one.target_size } else { 0 } }
+/// Plays these cases beside each other.
+fn play_all(name: [str]) needs { Ground } {
+    let all: Vec<Case> = []
+    for one in name { all.push(Case { name: one.clone() }) }
+    assert tally_of(enact_all(all), 1) == name.len()
+}
+
+test "a job copies, skips, renames and asks" {
+    provide { std.sys.Host, ShopBase } {
+        play_all(["one copy", "failed copy", "line first", "ask", "skip and both", "replace seen", "one for all", "copies gone", "delete only", "in parts", "missing parts"])
+    }
+}
+test "what a provider does wrong costs nobody a file" {
+    provide { std.sys.Host, ShopBase } {
+        play_all(["spoiled", "lied", "their object", "down", "too large", "journal full", "other name", "both ends", "forgotten upload", "skipped parts", "no free name", "short", "removed remote"])
+    }
+}
+test "files go up and come down" {
+    provide { std.sys.Host, ShopBase } { play_all(["upload", "download", "folder there", "edited meanwhile", "filled later"]) }
+}

@@ -1,0 +1,413 @@
+/// The user's own files: `server/adapter/disk.bun.adapter.ts`. Nothing here follows a symlink out of a folder the user
+/// chose.
+namespace service
+
+const DISK_CHUNK: u64 = 262144
+
+@derive(Copy, Eq, Show)
+pub enum DiskReason {
+    NotFound,
+    Exists,
+    /// `..`, NUL, an absolute child name or a symlink that leaves the chosen folder.
+    Unsafe,
+    /// The file's size or modification time moved while it was being read.
+    Changed,
+    /// The written byte count is not the expected one.
+    ByteCount,
+    Denied,
+    Full,
+    Io,
+}
+
+@derive(Eq, Show)
+pub struct DiskError { pub reason: DiskReason, pub path: str, pub detail: str }
+
+@derive(Eq, Show)
+pub struct DiskFile {
+    /// Absolute.
+    pub path: str,
+    /// Below the parent of what was walked, with `/` separators, so that a dropped folder keeps its own name.
+    pub name: str,
+    pub folder: bool,
+    pub size: u64,
+    pub epoch: i64,
+}
+pub fn DiskFile.version(it: DiskFile) -> DiskVersion { DiskVersion { size: it.size, epoch: it.epoch } }
+
+fn disk_reason(code: str) -> DiskReason {
+    if code == "ENOENT" || code == "ENOTDIR" { return DiskReason.NotFound }
+    if code == "EEXIST" || code == "EISDIR" || code == "ENOTEMPTY" { return DiskReason.Exists }
+    if code == "ELOOP" || code == "ENAMETOOLONG" || code == "EILSEQ" { return DiskReason.Unsafe }
+    // Busy means that another program has it open, which stops nobody but on Windows.
+    if code == "EACCES" || code == "EPERM" || code == "EROFS" || code == "EBUSY" { return DiskReason.Denied }
+    if code == "ENOSPC" || code == "EDQUOT" { DiskReason.Full } else { DiskReason.Io }
+}
+const DISK_TAKEN: str = "Something with this name exists."
+
+pub fn disk_error(reason: DiskReason, path: str, detail: str) -> DiskError { DiskError { reason, path: path.clone(), detail: detail.clone() } }
+fn disk_unsafe(path: str) -> DiskError { disk_error(DiskReason.Unsafe, path, "The path leaves the chosen folder.") }
+fn disk_changed(path: str) -> DiskError { disk_error(DiskReason.Changed, path, "The file changed while it was read.") }
+fn disk_taken(path: str) -> DiskError { disk_error(DiskReason.Exists, path, DISK_TAKEN) }
+fn disk_code(path: str, code: str) -> DiskError {
+    if code == TAKEN { disk_taken(path) } else { disk_error(disk_reason(code), path, code) }
+}
+
+fn disk_look(path: str) -> Fact needs { OsNative } fails { DiskError } {
+    try { look(path)? } catch { OsError { code } => fail disk_code(path, code) }
+}
+fn disk_look_for(path: str) -> Option<Fact> needs { OsNative } fails { DiskError } {
+    try { look_for(path)? } catch { OsError { code } => fail disk_code(path, code) }
+}
+fn disk_real_for(path: str) -> Option<str> needs { OsNative } fails { DiskError } {
+    try { .Some(real_path(path)?) } catch { OsError { code } => { if is_absent(code) { .None } else { fail disk_code(path, code) } } }
+}
+fn disk_done(path: str, given: i32) fails { DiskError } {
+    if given < 0i32 { fail disk_code(path, os_code(given.to_i64())) }
+}
+
+fn describe_file(path: str, name: str, found: Fact) -> DiskFile {
+    let folder = found.kind is .Folder
+    DiskFile { path: path.clone(), name: name.clone(), folder, size: if folder { 0 } else { found.size }, epoch: found.epoch() }
+}
+
+/// A folder and everything below it, parents first and names in order. Symlinks are not followed or returned.
+pub struct DiskWalk { root: str, base: str, pending: Vec<str> }
+
+pub fn walk_disk(path: str) -> DiskWalk fails { DiskError } {
+    if !is_rooted(path, on_windows()) { fail disk_unsafe(path) }
+    let root = resolve_path(path)
+    DiskWalk { root: root.clone(), base: folder_of(root), pending: [root] }
+}
+
+/// The next one. `None` at the end.
+pub fn next_file(mut walk: DiskWalk) -> Option<DiskFile> needs { OsNative } fails { DiskError } {
+    while !walk.pending.is_empty() {
+        let item = walk.pending[walk.pending.len() - 1].clone()
+        walk.pending.truncate(walk.pending.len() - 1)
+        let top = item == walk.root
+        // A child that is gone was deleted during the walk. The root must exist.
+        let found: Option<Fact> = if top { Option.Some(disk_look(item)?) } else { disk_look_for(item)? }
+        let .Some(fact) = found else { continue }
+        if !(fact.kind is .Folder) && !(fact.kind is .File) {
+            if top { fail disk_error(DiskReason.Unsafe, item, "Only files and folders can be read.") }
+            continue
+        }
+        if fact.kind is .Folder {
+            let below = try { names_in(item)? } catch { OsError { code } => fail disk_code(item, code) }
+            below.reverse()
+            for one in below {
+                if one.kind is .Folder || one.kind is .File { walk.pending.push(join_path(item, one.name)) }
+            }
+        }
+        return .Some(describe_file(item, name_below(walk.base, item), fact))
+    }
+    .None
+}
+
+/// What is directly in this folder, by its name there, and nothing below. A symlink is listed as the file it is, not as
+/// what it leads to, and a folder must not be one.
+pub fn child_file(path: str) -> Vec<DiskFile> needs { OsNative } fails { DiskError } {
+    if !is_rooted(path, on_windows()) || !(disk_look(path)?.kind is .Folder) { fail disk_unsafe(path) }
+    let out: Vec<DiskFile> = []
+    for one in (try { names_in(path)? } catch { OsError { code } => fail disk_code(path, code) }) {
+        let below = join_path(path, one.name)
+        if disk_look_for(below)? is .Some(fact) { out.push(describe_file(below, one.name, fact)) }
+    }
+    out
+}
+
+/// An open file that is as it was described.
+pub struct DiskRead { handle: i64, before: Fact, path: str }
+
+fn is_same(left: Fact, right: Fact) -> bool {
+    left.id == right.id && left.disk == right.disk && left.size == right.size && left.time == right.time
+}
+
+/// Close it with `close_read`. None of the bytes can be trusted until `check_read` says so.
+pub fn open_read(file: DiskFile) -> DiskRead needs { OsNative } fails { DiskError } {
+    let named = disk_look(file.path)?
+    if named.kind is .Link { fail disk_unsafe(file.path) }
+    let handle = OsNative.open(file.path, 0i32)
+    if handle < 0i64 { fail disk_code(file.path, os_code(handle)) }
+    let before = try { look_open(handle)? } catch {
+        OsError { code } => {
+            shut_quiet(handle)
+            fail disk_code(file.path, code)
+        }
+    }
+    if !(before.kind is .File) || !is_same(before, named) || before.size != file.size || before.epoch() != file.epoch {
+        shut_quiet(handle)
+        fail disk_changed(file.path)
+    }
+    DiskRead { handle, before, path: file.path.clone() }
+}
+pub fn close_read(opened: DiskRead) needs { OsNative } { shut_quiet(opened.handle) }
+
+/// Fills `out` from there on, and fails when the file has become shorter.
+pub fn read_open(opened: DiskRead, at: u64, size: u64) -> Vec<u8> needs { OsNative } fails { DiskError } {
+    let out = std.Vec.filled(size, 0u8)
+    let used = 0u64
+    while used < size {
+        let given = OsNative.read(opened.handle, at + used, mut out.slice_mut(used, size))
+        if given < 0i64 { fail disk_code(opened.path, os_code(given)) }
+        if given == 0i64 { fail disk_changed(opened.path) }
+        used += given.to_u64()
+    }
+    out
+}
+/// The open file and the name must both still be what was described.
+pub fn check_read(opened: DiskRead) needs { OsNative } fails { DiskError } {
+    let now = try { look_open(opened.handle)? } catch { OsError { code } => fail disk_code(opened.path, code) }
+    let named = disk_look_for(opened.path)?
+    let same = if named is .Some(fact) { is_same(opened.before, fact) } else { false }
+    if !same || !is_same(opened.before, now) { fail disk_changed(opened.path) }
+}
+
+/// The same text for the same content only. Fails with `Changed` unless the file is as described.
+pub fn digest_file(file: DiskFile) -> str needs { OsNative, Crypto } fails { DiskError } {
+    let opened = open_read(file)?
+    defer close_read(opened)
+    let broken = disk_error(DiskReason.Io, file.path, "SUM")
+    let sum = try { Crypto.sum_start()? } catch { CryptoError { .. } => fail broken.clone() }
+    let at = 0u64
+    while at < file.size {
+        let size = if file.size - at < DISK_CHUNK { file.size - at } else { DISK_CHUNK }
+        let part = read_open(opened, at, size)?
+        try { Crypto.sum_add(mut sum, part)? } catch { CryptoError { .. } => fail broken.clone() }
+        at += size
+    }
+    check_read(opened)?
+    let out = try { Crypto.sum_end(mut sum)? } catch { CryptoError { .. } => fail broken.clone() }
+    hex_text(out)
+}
+pub fn hex_text(byte: [u8]) -> str {
+    let out = ""
+    std.enc.push_hex_in(mut out, byte, byte.len(), std.enc.Case.Lower)
+    out
+}
+
+fn part_of(directory: str, name: str) -> Vec<str> fails { DiskError } {
+    if !is_rooted(directory, on_windows()) || !is_plain_name(name, on_windows()) { fail disk_unsafe(join_path(directory, name)) }
+    name.split("/")
+}
+
+fn enter_new(folder: str, next: str, closed: bool) needs { OsNative } fails { DiskError } {
+    let given = if closed { OsNative.create_private(next, 1i32) } else { OsNative.make_folder(next) }
+    // Two items of one job may create the same folder at once.
+    if given < 0i32 && os_code(given.to_i64()) != "EEXIST" { disk_done(next, given)? }
+    disk_done(folder, OsNative.sync_folder(folder))?
+}
+
+/// Follows folder names below `directory` one at a time, so that no symlink can lead outside it, and returns the real
+/// path. Missing folders are created, or reported as `None`. Of private ones, no link is followed at all.
+fn enter_folder(directory: str, part: [str], create: bool, closed: bool) -> Option<str> needs { OsNative } fails { DiskError } {
+    let root = try { real_path(directory)? } catch { OsError { code } => fail disk_code(directory, code) }
+    let folder = root.clone()
+    for name in part {
+        let next = join_path(folder, name)
+        if create && disk_look_for(next)?.is_none() { enter_new(folder, next, closed)? }
+        let .Some(real) = disk_real_for(next)? else {
+            // While creating, only a link to nowhere is still absent.
+            if create { fail disk_unsafe(next) }
+            return .None
+        }
+        if !is_below(real, root) { fail disk_unsafe(next) }
+        if create && !(disk_look(real)?.kind is .Folder) { fail disk_error(DiskReason.Exists, next, "A file has the name of a folder.") }
+        if closed {
+            if !(disk_look(next)?.kind is .Folder) { fail disk_unsafe(next) }
+            let given = OsNative.is_private(next)
+            disk_done(next, given)?
+            if given != 1i32 { disk_done(next, OsNative.close_private(next, 1i32))? }
+        }
+        folder = real
+    }
+    .Some(folder)
+}
+/// Like `enter_folder` for the folder of a name, which is there afterwards.
+fn make_parent(directory: str, name: str, closed: bool) -> str needs { OsNative } fails { DiskError } {
+    let part = part_of(directory, name)?
+    let .Some(folder) = enter_folder(directory, part.view_of()[0..part.len() - 1], true, closed)? else {
+        fail disk_unsafe(join_path(directory, name))
+    }
+    folder
+}
+
+/// Which of these names below `directory` exist, compared as this disk compares them.
+pub fn exist_file(directory: str, name: Vec<str>) -> Vec<DiskFile> needs { OsNative } fails { DiskError } {
+    let out: Vec<DiskFile> = []
+    for value in name {
+        let part = part_of(directory, value)?
+        let last = part.len() - 1
+        let .Some(folder) = enter_folder(directory, part.view_of()[0..last], false, false)? else { continue }
+        let path = join_path(folder, part[last])
+        let .Some(found) = disk_look_for(path)? else { continue }
+        // The disk may know the file under another spelling, and that one is worth showing.
+        let spelling = if found.kind is .Link { path.clone() } else { disk_real_for(path)? ?? path.clone() }
+        let shown = "${value[0..value.len() - part[last].len()]}${base_name(spelling)}"
+        out.push(describe_file(join_path(directory, shown), value, found))
+    }
+    out
+}
+
+pub struct DiskSaveInput {
+    /// The folder the user chose.
+    pub directory: str,
+    /// Destination below `directory`, with `/` separators. Missing folders are created.
+    pub name: str,
+    /// Bytes that must arrive.
+    pub size: u64,
+    /// The file that may be replaced. It is looked at again right before the rename, and any other file or folder with
+    /// this name fails with `Exists`.
+    pub replace: Option<DiskVersion> = .None,
+    /// Marks it as a file from elsewhere on a system that knows such a mark, before `epoch` is read.
+    pub foreign: bool = false,
+    /// Nobody but the user, from the first byte on. Otherwise it is as the user's settings say.
+    pub closed: bool = false,
+}
+
+/// A file that is being written under a temporary name beside its place. End it with `finish_save` or `drop_save`.
+pub struct DiskSave { input: DiskSaveInput, folder: str, path: str, temporary: str, handle: i64, size: u64 }
+
+pub fn save_target(input: DiskSaveInput) -> str { join_path(input.directory, input.name) }
+
+fn may_save(input: DiskSaveInput, path: str) -> bool needs { OsNative } fails { DiskError } {
+    try { may_replace(path, input.replace)? } catch { OsError { code } => fail disk_code(save_target(input), code) }
+}
+
+pub fn open_save(move input: DiskSaveInput) -> DiskSave needs { OsNative, Crypto } fails { DiskError } {
+    let target = save_target(input)
+    let folder = make_parent(input.directory, input.name, input.closed)?
+    let path = join_path(folder, base_name("/${input.name}"))
+    // Only saves a pointless transfer. The look before the rename and `place_new` are what count.
+    let _ = may_save(input, path)?
+    let temporary = try { temporary_in(folder)? } catch { OsError { code } => fail disk_code(target, code) }
+    // A private one is closed while it is still empty.
+    if input.closed { disk_done(target, OsNative.create_private(temporary, 0i32))? }
+    let handle = OsNative.open(temporary, if input.closed { 2i32 } else { 1i32 })
+    if handle < 0i64 {
+        if input.closed { remove_quiet(temporary) }
+        fail disk_code(target, os_code(handle))
+    }
+    DiskSave { input, folder, path, temporary, handle, size: 0 }
+}
+
+fn wrong_count(input: DiskSaveInput, size: u64) -> DiskError {
+    disk_error(DiskReason.ByteCount, save_target(input), "Expected ${input.size} bytes and received $size.")
+}
+
+pub fn write_save(mut saving: DiskSave, byte: [u8]) needs { OsNative } fails { DiskError } {
+    let size = saving.size + byte.len()
+    if size > saving.input.size { fail wrong_count(saving.input, size) }
+    disk_done(save_target(saving.input), OsNative.write(saving.handle, saving.size, byte))?
+    saving.size = size
+}
+
+fn place_save(saving: DiskSave) -> DiskFile needs { OsNative } fails { DiskError } {
+    let target = save_target(saving.input)
+    // Before the time is read, which it moves.
+    if saving.input.foreign { disk_done(target, OsNative.foreign(saving.temporary))? }
+    // The download may have taken an hour, and the user may have edited the file meanwhile.
+    let old = may_save(saving.input, saving.path)?
+    try {
+        if old { place_over(saving.temporary, saving.path, saving.input.replace)? } else { place_new(saving.temporary, saving.path)? }
+        sure_done(OsNative.sync_folder(saving.folder))?
+        describe_file(target, saving.input.name, look(saving.path)?)
+    } catch { OsError { code } => fail disk_code(target, code) }
+}
+
+/// Checks the count, makes the bytes durable and gives the file its name. A failure leaves no partial file.
+pub fn finish_save(saving: DiskSave) -> DiskFile needs { OsNative } fails { DiskError } {
+    let target = save_target(saving.input)
+    errdefer remove_quiet(saving.temporary)
+    let synced = if saving.size == saving.input.size { OsNative.sync(saving.handle) } else { 0i32 }
+    shut_quiet(saving.handle)
+    if saving.size != saving.input.size { fail wrong_count(saving.input, saving.size) }
+    disk_done(target, synced)?
+    place_save(saving)?
+}
+/// Leaves nothing. Only in place of `finish_save`.
+pub fn drop_save(saving: DiskSave) needs { OsNative } {
+    shut_quiet(saving.handle)
+    remove_quiet(saving.temporary)
+}
+
+/// All of it at once.
+pub fn save_file(move input: DiskSaveInput, byte: [u8]) -> DiskFile needs { OsNative, Crypto } fails { DiskError } {
+    let saving = open_save(move input)?
+    try { write_save(mut saving, byte)? } catch {
+        DiskError { reason, path, detail } => {
+            drop_save(saving)
+            fail DiskError { reason, path, detail }
+        }
+    }
+    finish_save(saving)?
+}
+
+/// With `closed`, folders on the way that exist already are closed to others too.
+pub fn make_folder(directory: str, name: str, closed: bool) needs { OsNative } fails { DiskError } {
+    let _ = enter_folder(directory, part_of(directory, name)?, true, closed)?
+}
+
+fn move_kind(path: str, target: str, kind: Kind, locked: bool) needs { OsNative } fails { OsError } {
+    if kind is .Folder { place_folder(path, target)?; return }
+    if kind is .Link { place_link(path, target)?; return }
+    if locked { sure_done(OsNative.freeze(path))? }
+    place_new(path, target)?
+    // Windows takes the mark off to delete the old name, and both names are one file.
+    if locked && on_windows() { sure_done(OsNative.freeze(target))? }
+}
+
+/// Gives a file or a folder another place, where the user may change it and nobody else may do anything. Never replaces
+/// anything: a taken name fails with `Exists`. With `locked` nobody may write the file from the moment it has its new
+/// name, so that an editor says so instead of saving.
+pub fn move_file(file: DiskFile, directory: str, name: str, locked: bool) needs { OsNative } fails { DiskError } {
+    let found = disk_look(file.path)?
+    let parent = make_parent(directory, name, false)?
+    let target = join_path(parent, base_name("/$name"))
+    if disk_look_for(target)?.is_some() { fail disk_taken(target) }
+    // Neither its rights nor another name may be given to what a symlink leads to.
+    if !(found.kind is .Link) {
+        disk_done(file.path, OsNative.close_private(file.path, if found.kind is .Folder { 1i32 } else { 0i32 }))?
+    }
+    try {
+        move_kind(file.path, target, found.kind, locked)?
+        sure_done(OsNative.sync_folder(parent))?
+        sure_done(OsNative.sync_folder(folder_of(file.path)))?
+    } catch { OsError { code } => fail disk_code(file.path, code) }
+}
+
+/// Deletes a file that is still as described, and otherwise fails with `Changed`. A folder must be empty, or it fails
+/// with `Exists`. Succeeds for what is gone.
+pub fn remove_file(file: DiskFile) needs { OsNative } fails { DiskError } {
+    let .Some(found) = disk_look_for(file.path)? else { return }
+    if !file.folder && (!(found.kind is .File) || found.size != file.size || found.epoch() != file.epoch) { fail disk_changed(file.path) }
+    try {
+        if file.folder { remove_folder_shared(file.path)? } else { remove_shared(file.path)? }
+        sure_done(OsNative.sync_folder(folder_of(file.path)))?
+    } catch { OsError { code } => fail disk_code(file.path, code) }
+}
+
+/// Bytes that this user may still write to the disk that holds this path.
+pub fn free_byte(path: str) -> u64 needs { OsNative } fails { DiskError } {
+    let given = OsNative.free(path)
+    if given < 0i64 { fail disk_code(path, os_code(given)) }
+    given.to_u64()
+}
+
+/// A private folder for as long as the program runs. `clear_folder` takes it away.
+pub fn make_temporary() -> str needs { OsNative, Crypto } fails { DiskError } {
+    let top = try { real_path(temporary_folder()?)? } catch { OsError { code } => fail disk_code("", code) }
+    let byte = try { Crypto.random(8)? } catch { CryptoError { .. } => fail disk_error(DiskReason.Io, top, "RANDOM") }
+    let path = join_path(top, "find3r-${hex_text(byte)}")
+    disk_done(path, OsNative.create_private(path, 1i32))?
+    path
+}
+/// Removes everything below, links as links, and the folder itself. What cannot go stays.
+pub fn clear_folder(path: str) needs { OsNative } {
+    let .Ok(all) = try names_in(path) else { return }
+    for one in all {
+        let below = join_path(path, one.name)
+        if one.kind is .Folder { clear_folder(below) } else { remove_quiet(below) }
+    }
+    remove_folder_shared(path) ?? ()
+}

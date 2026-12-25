@@ -29,12 +29,14 @@ export const ParityFile = {
 /** A player writes its report to the first path and repeats the second in it. */
 export const ParityEnvironment = { REPORT: "FIND3R_PARITY_REPORT", RUN: "FIND3R_PARITY_RUN" } as const
 
+const DesktopOf: Readonly<Record<string, Platform>> = { win32: Platform.WINDOWS, linux: Platform.LINUX }
+
 /**
  * The apps that `check:parity` plays: the named one, or without a name the web app and the desktop app of this
  * `system`, as `process.platform` calls it. Undefined for anything else.
  */
 export const PlayedBy = (argument: ReadonlyArray<string>, system: string): ReadonlyArray<Platform> | undefined => {
-  if (argument.length === 0) return [Platform.WEB, system === "win32" ? Platform.WINDOWS : Platform.MAC]
+  if (argument.length === 0) return [Platform.WEB, DesktopOf[system] ?? Platform.MAC]
   const named = Object.values(Platform).filter((platform) => argument.length === 1 && platform === argument[0])
   return named.length === 1 ? named : undefined
 }

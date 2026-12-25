@@ -1,0 +1,262 @@
+/// What can be shown of an object, and the copies that show it: `server/usecase/preview.usecase.ts`, `bound.usecase.ts` and
+/// `shown.usecase.ts`.
+namespace service
+
+/// Text shown before the preview is cut.
+const PREVIEW_TEXT_BYTE: u64 = 524288
+const PREVIEW_IMAGE_BYTE: u64 = 67108864
+/// The same two for a preview nobody asked for, which the gallery loads when the selection rests.
+const PREVIEW_AUTOMATIC_TEXT: u64 = 65536
+const PREVIEW_AUTOMATIC_IMAGE: u64 = 8388608
+/// Bytes that copies for previews may hold together. The least recently shown go first.
+pub const PREVIEW_COPY_BYTE: u64 = 268435456
+/// Copies that stay whatever they weigh, because the window may still be about to read them.
+pub const PREVIEW_COPY_COUNT: u64 = 8
+
+pub const BOUND_NONE: str = "none"
+pub const BOUND_LOOK: str = "look"
+pub const BOUND_GALLERY: str = "gallery"
+const BOUND_KIND: [str; 3] = [BOUND_NONE, BOUND_LOOK, BOUND_GALLERY]
+
+@derive(Eq, Show)
+pub struct Preview {
+    pub at: ObjectRef, pub name: str, pub kind: str, pub content_type: str, pub size: u64, pub preview_size: u64, pub automatic: bool, pub version: str,
+}
+pub fn preview_json(it: Preview) -> str {
+    let out = Obj {}
+    out.raw("ref", ref_json(it.at))
+    out.text("name", it.name)
+    out.text("kind", it.kind)
+    out.text("contentType", it.content_type)
+    out.count("size", it.size)
+    out.count("previewSize", it.preview_size)
+    out.flag("automatic", it.automatic)
+    out.text("version", it.version)
+    out.done()
+}
+pub struct PreviewRequest { pub at: ObjectRef, pub bound: str, pub version: Option<str> }
+pub fn read_preview_request(at: std.json.Cursor) -> PreviewRequest fails { Broken } {
+    let bound = if may(at, "bound").is_some() { want_known(at, "bound", BOUND_KIND)? } else { BOUND_NONE.clone() }
+    PreviewRequest { at: read_ref(at)?, bound, version: may_text(at, "version")? }
+}
+pub struct PreviewFile { pub path: str, pub preview: Preview }
+
+/// What can be shown of an object, from its HEAD alone.
+pub fn describe_preview(at: ObjectRef, head: ObjectHead) -> Preview {
+    let name = display_name(at.key)
+    let size = head.entry.size
+    let inline = inline_type(name, head.header.content_type)
+    let kind = if inline is .Some(own) { preview_kind(own) ?? PREVIEW_NONE } else { PREVIEW_NONE }
+    let long = kind == PREVIEW_TEXT && size > PREVIEW_TEXT_BYTE
+    let compressed = is_compressed(head.header.content_encoding)
+    // Two encodings, or one that no client knows, would be shown as they are.
+    let unreadable = !compressed && !encoding_of(head.header.content_encoding).is_empty()
+    // A compressed text cannot be cut, and a huge image would fill the memory.
+    let hidden = inline.is_none() || unreadable || (long && compressed) || (kind == PREVIEW_IMAGE && size > PREVIEW_IMAGE_BYTE)
+    // Nobody knows what a compressed text unpacks to, so nobody gets one without asking.
+    let automatic = !hidden && (if kind == PREVIEW_IMAGE { size <= PREVIEW_AUTOMATIC_IMAGE } else { kind == PREVIEW_TEXT && !compressed })
+    let shown = if hidden { 0 } else if long { PREVIEW_TEXT_BYTE } else { size }
+    let content_type = if hidden { MEDIA_ANY.clone() } else { inline ?? MEDIA_ANY.clone() }
+    Preview {
+        at: at.clone(), name, kind: if hidden { PREVIEW_NONE.clone() } else { kind.clone() }, size, preview_size: shown, automatic,
+        // Stored again with another type or compression, an object may keep a weak ETag, its length and its second.
+        version: "${version_text(head.entry)} $content_type ${encoding_of(head.header.content_encoding)} $shown $automatic", content_type,
+    }
+}
+fn meaning_of(head: ObjectHead) -> str { "${inline_type(display_name(head.entry.key), head.header.content_type) ?? "undefined"} ${encoding_of(head.header.content_encoding)}" }
+
+/// Opens the object that this HEAD described. Fails when the body is not what it said, before any of it is read: a weak
+/// ETag, the length and the second of the time can stay while an image takes the place of a text.
+pub fn open_meaning(on: Connection, head: ObjectHead, range: Option<ByteRange>, bucket: str) -> Body needs { S3 } fails { Refusal } {
+    let key = head.entry.key
+    let body = open_object(on, ReadInput { bucket: bucket.clone(), key: key.clone(), range, version: .Some(head.entry.version()), show: true })?
+    if meaning_of(head) != meaning_of(body.head) {
+        S3.close_object(body)
+        fail refuse_named("ObjectChanged", key)
+    }
+    body
+}
+
+/// The most bytes that an answer within this bound may hold. Fails when the bound allows no preview of this object, or
+/// when the object is not the one that the window was shown.
+fn bound_size(bound: str, version: Option<str>, preview: Preview) -> u64 fails { Refusal } {
+    if bound == BOUND_NONE { return preview.size }
+    if (version ?? "") != preview.version { fail refuse_named("ObjectChanged", preview.at.key) }
+    if bound == BOUND_LOOK && preview.kind != PREVIEW_NONE { return preview.preview_size }
+    if bound == BOUND_GALLERY && preview.automatic { return if preview.kind == PREVIEW_TEXT && preview.size > PREVIEW_AUTOMATIC_TEXT { PREVIEW_AUTOMATIC_TEXT } else { preview.size } }
+    fail refuse_provider("too-large", "This object is too large, or not of a kind that a preview can show.", .None)
+}
+
+/// One temporary copy for previews. It has a folder of its own, so that it keeps its name.
+struct ShownCopy {
+    address: str,
+    directory: str,
+    /// The described version it holds. None until all bytes are there.
+    version: Option<str>,
+    size: u64,
+    /// Requests that write or answer with it now.
+    user: u64,
+}
+/// The copies by address, the least recently used first.
+pub shareable service Previews {
+    /// Holds the copy at an address, if there is one: its folder, its version and its size.
+    fn hold(address: str) -> Option<(str, Option<str>, u64)>;
+    /// A new one, held at once.
+    fn adopt(address: str, directory: str);
+    fn mark(address: str, version: Option<str>, size: u64);
+    /// Lets go of a copy. Returns the folders that have to make room, which nobody finds any more.
+    fn leave(address: str) -> Vec<str>;
+    /// Forgets all of them.
+    fn close() -> Vec<str>;
+}
+/// The place of a copy, which becomes the most recent one.
+fn touch_copy(mut all: Vec<ShownCopy>, address: str) -> Option<u64> {
+    for i in 0..all.len() {
+        if all[i].address == address {
+            let own = all.remove(i) ?? return Option.None
+            all.push(own)
+            return .Some(all.len() - 1)
+        }
+    }
+    .None
+}
+/// Makes room. What is in use or was only just shown stays.
+fn trim_shown(mut all: Vec<ShownCopy>, most: u64, least: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let byte = 0u64
+    let count = 0u64
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        if all[i].user > 0 { continue }
+        byte += all[i].size
+        if all[i].version.is_some() {
+            count += 1
+            if count <= least || byte <= most { continue }
+        }
+        byte -= all[i].size
+        out.push(all[i].directory.clone())
+        let _ = all.remove(i) ?? return out
+    }
+    out
+}
+pub layer Previews.Live(byte: u64, count: u64): Previews {
+    let state: std.sync.Mutex<Vec<ShownCopy>> = std.sync.Mutex.new([])
+    fn hold(address: str) -> Option<(str, Option<str>, u64)> {
+        state.with { mut held =>
+            let .Some(i) = touch_copy(mut held, address) else { return .None }
+            held[i].user += 1
+            Option.Some((held[i].directory.clone(), held[i].version.clone(), held[i].size))
+        }
+    }
+    fn adopt(address: str, directory: str) { state.with { mut held => held.push(ShownCopy { address: address.clone(), directory: directory.clone(), version: .None, size: 0, user: 1 }) } }
+    fn mark(address: str, version: Option<str>, size: u64) {
+        state.with { mut held => for i in 0..held.len() { if held[i].address == address { held[i].version = version.clone(); held[i].size = size } } }
+    }
+    fn leave(address: str) -> Vec<str> {
+        state.with { mut held =>
+            // It may have taken long, and only now somebody begins to read it.
+            if touch_copy(mut held, address) is .Some(i) { held[i].user -= 1 }
+            trim_shown(mut held, byte, count)
+        }
+    }
+    fn close() -> Vec<str> {
+        state.with { mut held =>
+            let out: Vec<str> = []
+            for one in held { out.push(one.directory.clone()) }
+            held.clear()
+            out
+        }
+    }
+}
+/// Deletes every copy when the program ends.
+pub fn end_previews() needs { Previews, OsNative } { for one in Previews.close() { clear_folder(one) } }
+
+fn look_object(at: ObjectRef) -> (Connection, ObjectHead) needs { S3, Store, Vault } fails { Refusal } {
+    if !is_addressable(at.key) { fail refuse_named("ObjectUnaddressable", at.key) }
+    let on = connect_remote(at.remote_id)?
+    let .Some(head) = head_object(on, at.bucket, at.key)? else { fail refuse_named("ObjectNotFound", at.key) }
+    (on, head)
+}
+pub fn describe_object(at: ObjectRef) -> Preview needs { S3, Store, Vault } fails { Refusal } { describe_preview(at, look_object(at)?.1) }
+
+/// Reads bytes that are only looked at, into a file. They come from the last look while the provider says that the object
+/// is still that one, which a weak ETag cannot say. Otherwise they are read and, if they are few, kept.
+fn fill_shown(on: Connection, at: ObjectRef, head: ObjectHead, size: u64, mut saving: DiskSave) needs { S3, Copies, OsNative } fails { Refusal } {
+    let small = size > 0 && size <= COPY_PREVIEW && is_strong_etag(head.entry.etag)
+    let version = version_text(head.entry)
+    if small {
+        if Copies.preview(owner_of(on), at.bucket, at.key, size) is .Some(copy) {
+            if copy.version == version && copy.byte.len() == size {
+                try { write_save(mut saving, copy.byte)? } catch { error => fail disk_refusal(error) }
+                return
+            }
+        }
+    }
+    let range: Option<ByteRange> = if size < head.entry.size { .Some(ByteRange { start: 0, end: size - 1 }) } else { .None }
+    let body = open_meaning(on, head, range, at.bucket)?
+    defer S3.close_object(body)
+    let byte: Vec<u8> = []
+    pour_body(mut body, mut saving, mut byte, small)?
+    if small && byte.len() == size { Copies.keep_preview(owner_of(on), at.bucket, at.key, size, PreviewCopy { version, byte }) }
+}
+
+fn save_preview(request: PreviewRequest) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, OsNative, Crypto, Text, Turn } fails { Refusal } {
+    let (on, head) = look_object(request.at)?
+    let described = describe_preview(request.at, head)
+    let size = bound_size(request.bound, request.version, described)?
+    let name = fit_name(safe_name(described.name), on_windows())
+    let version = described.version.clone()
+    if request.bound == BOUND_NONE {
+        // It belongs to the user from then on and may hold their edits, so nothing here shows it, writes to it or gives it
+        // again. `gift_usecase.blood` decides what becomes of it when the program ends.
+        return PreviewFile { path: join_path(give_body(on, head, request.at.bucket, name)?, name), preview: described }
+    }
+    let cut = size < head.entry.size
+    if cut { described.preview_size = size }
+    // Two spellings may be one object, and two remotes may lead to it. Its copy has one place. Whoever asks for the whole
+    // object never gets the start of it.
+    let place = locate_object(on, request.at.bucket, request.at.key)
+    let address = if cut { "$place\n$size" } else { place }
+    if !Turn.take("preview $address", false) { fail refuse_quit() }
+    defer Turn.leave("preview $address")
+    let held = hold_copy(address)?
+    defer leave_copy(address)
+    let directory = held.0.clone()
+    let found: Option<DiskVersion> = .None
+    for one in (try { exist_file(directory, [name.clone()])? } catch { error => fail disk_refusal(error) }) { found = .Some(one.version()) }
+    let whole = if found is .Some(file) { file.size == size } else { false }
+    if whole && held.1 == .Some(version.clone()) && is_strong_etag(head.entry.etag) { return PreviewFile { path: join_path(directory, name), preview: described } }
+    Previews.mark(address, .None, held.2)
+    let saving = try { open_save(DiskSaveInput { directory: directory.clone(), name: name.clone(), size, replace: found, closed: true })? } catch { error => fail disk_refusal(error) }
+    try { fill_shown(on, request.at, head, size, mut saving)? } catch { error => { drop_save(saving); fail error } }
+    // It holds exactly `size` bytes or fails.
+    let _ = try { finish_save(saving)? } catch { error => fail disk_refusal(error) }
+    Previews.mark(address, .Some(version), size)
+    PreviewFile { path: join_path(directory, name), preview: described }
+}
+/// The copy at an address while somebody works with it: its folder, its version and its size.
+fn hold_copy(address: str) -> (str, Option<str>, u64) needs { Previews, OsNative, Crypto } fails { Refusal } {
+    if Previews.hold(address) is .Some(known) { return known.clone() }
+    let directory = try { make_temporary()? } catch { error => fail disk_refusal(error) }
+    Previews.adopt(address, directory)
+    (directory, .None, 0)
+}
+fn leave_copy(address: str) needs { Previews, OsNative } { for one in Previews.leave(address) { clear_folder(one) } }
+
+pub fn fetch_preview(request: PreviewRequest) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, OsNative, Crypto, Text, Turn } fails { Refusal } {
+    try { save_preview(request)? } catch {
+        error => {
+            if !error.is("ObjectChanged") { fail error }
+            // Replaced between the look and the download. Whoever wants the whole object wants the new one, and a bounded
+            // request stands for the old one, which the second look refuses.
+            save_preview(request)?
+        }
+    }
+}
+pub fn preview_file_json(it: PreviewFile) -> str {
+    let out = Obj {}
+    out.text("path", it.path)
+    out.raw("preview", preview_json(it.preview))
+    out.done()
+}

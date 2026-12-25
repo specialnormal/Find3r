@@ -1,0 +1,18 @@
+/// A folder of its own for a test: `let root = stage()?` and `defer unstage(root)`.
+namespace service
+
+/// The separator of this system.
+pub fn sep() -> str { if std.os.target() is .Windows { "\\" } else { "/" } }
+
+pub fn stage() -> str needs { OsNative, std.sys.Clock } fails { OsError } {
+    let top = real_path(temporary_folder()?)?
+    for i in 0..1000 {
+        let path = "$top${sep()}find3r-test-${std.sys.Clock.now()}-$i"
+        if OsNative.create_private(path, 1i32) == 0i32 { return path }
+    }
+    fail OsError { code: "EEXIST" }
+}
+
+pub fn unstage(path: str) needs { std.sys.Fs } {
+    let _ = std.sys.Fs.remove_tree(path) ?? ()
+}

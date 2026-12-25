@@ -1,0 +1,242 @@
+/// The same cases as `server/usecase/plan.usecase.test.ts`.
+namespace service
+
+test "the longest shared start of keys is found" {
+    assert common_prefix([]) == "" && common_prefix(["a/b/1", "a/b/2"]) == "a/b/" && common_prefix(["%E0%B8%81", "%E0%B8%82"]) == "%E0%B8"
+    assert common_prefix(["ก/x", "ข/x"]) == "" && rest_of("a/b/", "a/b/c/d") == "c/d" && rest_of("a", "a") == ""
+}
+
+fn act_plan(one: Case) needs { Program } fails { Refusal } {
+    match one.name {
+        "whole folder" => act_whole_folder()?,
+        "rename" => act_rename()?,
+        "every page" => act_every_page()?,
+        "own source" => act_own_source()?,
+        "two names" => act_two_names()?,
+        "missing" => act_missing()?,
+        "everything" => act_everything()?,
+        "what is left" => act_what_is_left()?,
+        "names" => act_names()?,
+        "conflicts" => act_conflicts()?,
+        "notices" => act_notices()?,
+        "same id" => act_same_id()?,
+        "stray" => act_stray()?,
+        "given up" => act_given_up()?,
+        "local" => act_local(one.root)?,
+        "collision" => act_collision(one.root)?,
+        "awkward" => act_awkward(one.root)?,
+        _ => { assert false },
+    }
+}
+/// The frozen items: from, to, and whether something is in the way.
+fn item_line(all: [ItemEntry]) -> str {
+    let out: Vec<str> = []
+    for one in all { out.push("${spot_text(one.source)} > ${spot_text(one.target)}${if one.existing.is_some() { " !" } else { "" }}") }
+    join_text(out, ", ")
+}
+fn spot_text(it: Option<Spot>) -> str { match it { .None => "null", .Some(spot) => match spot { .Remote { at } => at.key.clone(), .Disk { name, .. } => "|$name" } } }
+fn planned() -> str needs { Registry } { item_line(Registry.entries(JOB_ID, 0, 10000)) }
+/// Every object holds its own key, and markers nothing.
+fn put_named(server: str, key: [str]) needs { Memory } { for one in key { put_text(server, one, if one.ends_with("/") { "" } else { one.clone() }) } }
+fn rename_to(key: str, name: str) -> JobRequest { JobRequest.Rename { source: at_key(key), name: name.clone() } }
+fn delete_of(key: [str]) -> JobRequest { JobRequest.Delete { source: pick(key) } }
+fn copy_of(target: str, prefix: str, key: [str]) -> JobRequest { JobRequest.Copy { source: pick(key), target: Location { remote_id: target.clone(), bucket: "photo", prefix: prefix.clone() } } }
+/// Why there is no plan. Then there is no record either.
+fn no_plan(request: JobRequest) -> str needs { Program } {
+    let why = why_not(try plan_of(request))
+    assert Diskette.names(DATA_JOB).is_empty()
+    why
+}
+/// Plans, and forgets it again.
+fn plan_once(request: JobRequest) -> JobPlan needs { Program } fails { Refusal } {
+    let plan = plan_of(request)?
+    dismiss_job(JOB_ID)?
+    plan
+}
+
+fn act_whole_folder() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a/", "a/b/", "a/b/1", "a/2", "ab"])
+    let plan = plan_of(copy_to(NAS_ID, ["a/", "a/2"]))?
+    assert planned() == "a/2 > to/a/2, a/b/1 > to/a/b/1, a/b/ > to/a/b/, a/ > to/a/"
+    assert plan.kind == KIND_COPY && plan.count == 4 && plan.size == 8 && plan.label == "a" && plan.conflict_count == 0 && plan.expires > now_epoch()
+}
+fn act_rename() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["x/a/1", "x/a/b/2"])
+    let plan = plan_of(rename_to("x/a/", "ใหม่"))?
+    let next = "x/%E0%B9%83%E0%B8%AB%E0%B8%A1%E0%B9%88/"
+    assert plan.kind == KIND_RENAME && plan.label == "a" && planned() == "x/a/1 > ${next}1, x/a/b/2 > ${next}b/2"
+    begin_plan(plan, CONFLICT_ASK)?
+    assert settle()?.state == STATE_SUCCEEDED && key_list() == "${next}1 ${next}b/2"
+}
+fn note_step(all: std.sync.Mutex<Vec<str>>, count: u64, size: u64) { all.with { mut held => held.push(counting_json(count, size)) } }
+fn act_every_page() needs { Program } fails { Refusal } {
+    for i in 0..3500 { put_text(NAS_ID, "a/$i", "1") }
+    // A view of the same folder that has loaded one page only.
+    assert open_folder("a/")?.loaded_count < 3500
+    let told: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    let plan = try plan_job(JOB_ID, move_to(NAS_ID, ["a/"]), { count, size => note_step(told, count, size) })
+    let step = std.sync.Mutex.into_inner(move told)
+    assert step.len() == 3 && step[2] == "{\"_tag\":\"Counting\",\"count\":3000,\"size\":3000}"
+    assert plan?.count == 3500
+}
+fn act_own_source() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a/1", "a/b/2", "b/1", "1"])
+    assert no_plan(copy_of(NAS_ID, "a/b/", ["a/"])) == "self-nesting" && no_plan(move_into(NAS_ID, "a/", ["a/"])) == "self-nesting"
+    assert no_plan(move_into(NAS_ID, "", ["a/"])) == "same-object" && no_plan(move_into(NAS_ID, "a/", ["a/1"])) == "same-object" && no_plan(rename_to("a/", "a")) == "same-object"
+    assert no_plan(copy_to(NAS_ID, ["a/1", "b/1"])) == "duplicate-target" && no_plan(rename_to("1", std.text.repeat("x", 1025))) == "key-too-long"
+}
+fn act_two_names() needs { Program } fails { Refusal } {
+    Memory.flaw("still")
+    Memory.lead("https://two.test", NAS_ID)
+    put_named(NAS_ID, ["a/1", "a/b/2"])
+    assert no_plan(move_into(TWO_ID, "", ["a/"])) == "same-object" && no_plan(move_into(TWO_ID, "a/", ["a/1"])) == "same-object" && no_plan(copy_of(TWO_ID, "a/b/", ["a/"])) == "self-nesting"
+    // Even when the first object proves nothing, an equal one further on does.
+    Memory.lead("https://two.test", TWO_ID)
+    put_text(TWO_ID, "a/1", "something longer")
+    put_named(TWO_ID, ["a/b/2"])
+    assert no_plan(move_into(TWO_ID, "", ["a/"])) == "same-object"
+    // The same names on a server of its own are no reason to refuse.
+    put_named(TWO_ID, ["a/1"])
+    Memory.age("a/1", MEMORY_EPOCH + 60000i64)
+    put_named(NAS_ID, ["a/1"])
+    assert plan_of(move_into(TWO_ID, "a/", ["a/1"]))?.conflict_count == 1
+}
+fn act_missing() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a/1", "a/../2", "b/./3"])
+    assert no_plan(copy_to(NAS_ID, ["nothing"])) == "ObjectNotFound" && no_plan(copy_to(NAS_ID, ["nothing/"])) == "ObjectNotFound"
+    assert no_plan(copy_to(NAS_ID, ["a/../2"])) == "ObjectUnaddressable" && no_plan(copy_of(NAS_ID, "x/../", ["a/1"])) == "ObjectUnaddressable" && no_plan(delete_of(["b/"])) == "empty"
+    let plan = plan_of(delete_of(["a/"]))?
+    assert plan.count == 1 && plan.notice.contains(NOTICE_UNADDRESSABLE)
+}
+fn freeze_all() -> str needs { Program } fails { Refusal } {
+    let view = open_folder("a/")?
+    freeze_listing(view.listing_id, view.revision, .None)?.manifest_id.clone()
+}
+fn frozen_source(id: str, except: str) -> JobSource { JobSource { remote_id: NAS_ID, bucket: "photo", selection: Selection.Manifest { id: id.clone(), except: [except.clone()] } } }
+fn act_everything() needs { Program } fails { Refusal } {
+    for i in 0..150 { put_text(NAS_ID, "a/$i", "1") }
+    let id = freeze_all()?
+    put_text(NAS_ID, "a/later", "1")
+    let plan = plan_of(JobRequest.Copy { source: frozen_source(id, "a/7"), target: at_prefix("to/") })?
+    assert plan.count == 149 && plan.label == "149 items" && !planned().contains("later") && !planned().contains("a/7 >")
+}
+fn act_what_is_left() needs { Program } fails { Refusal } {
+    for i in 0..1000 { put_text(NAS_ID, "a/${1000 + i}", "1") }
+    let id = freeze_all()?
+    for i in 0..3 { Memory.drop("$NAS_ID/photo/a/${1000 + i}") }
+    let request = JobRequest.Delete { source: frozen_source(id, "a/1004") }
+    let plan = plan_of(request)?
+    assert plan.count == 996 && plan.label == "996 items" && plan.root_count == 996 && plan.root == ["1003", "1005", "1006"]
+    // The same id is the same plan, read again from its record.
+    assert job_plan_json(plan_of(request)?) == job_plan_json(plan)
+}
+fn act_names() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["b%20c/1", "b%20c/2", "a", "x/2"])
+    let several = plan_once(delete_of(["b%20c/", "b%20c/1", "a"]))?
+    assert several.count == 3 && several.root_count == 2 && several.root == ["b c", "a"]
+    let one = plan_once(rename_to("b%20c/", "d"))?
+    assert one.count == 2 && one.root_count == 1 && one.root == ["b c"]
+}
+fn act_conflicts() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a/", "a/1", "a/2", "to/a/", "to/a/2"])
+    let plan = plan_of(copy_to(NAS_ID, ["a/"]))?
+    assert planned() == "a/1 > to/a/1, a/2 > to/a/2 !, a/ > to/a/"
+    assert plan.conflict_count == 1 && plan.conflict[0].item == 1 && plan.conflict[0].name == "to/a/2" && plan.conflict[0].source_size == 3 && plan.conflict[0].target_size == 6
+    assert ready_json(plan).contains("\"conflict\":[{\"item\":1,\"name\":\"to/a/2\",\"sourceSize\":3,\"targetSize\":6,\"targetModified\":{\"epoch\":")
+    dismiss_job(JOB_ID)?
+    for i in 0..300 { put_text(NAS_ID, "b/$i", "1"); put_text(NAS_ID, "to/b/$i", "1") }
+    let before = Memory.calls().len()
+    let many = plan_once(copy_to(NAS_ID, ["b/"]))?
+    assert many.conflict_count == 300 && many.conflict.len() == 100 && Memory.calls().len() - before < 10
+    // Items of several folders are looked up in one sweep.
+    let mixed: Vec<str> = []
+    for i in 0..120 { mixed.push(if i % 2 == 0 { "b/$i" } else { "to/b/$i" }) }
+    assert plan_of(copy_of(NAS_ID, "new/", mixed))?.count == 120
+}
+fn prove(id: str) needs { Store, Vault, Guards } fails { Refusal } {
+    let on = connect_remote(id)?
+    for operation in [Guarded.PutObject, Guarded.CompleteUpload, Guarded.DeleteObject, Guarded.CopyObject, Guarded.CopyPart] { Guards.learn(guard_slot(on, "photo", operation), GuardState.Proven) }
+}
+fn act_notices() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a"])
+    let away = copy_to(TWO_ID, ["a"])
+    assert plan_once(move_to(NAS_ID, ["a"]))?.notice == [NOTICE_RACE] && plan_once(away)?.notice == [NOTICE_METADATA, NOTICE_RACE] && plan_once(delete_of(["a"]))?.notice == [NOTICE_VERSION, NOTICE_RACE]
+    prove(NAS_ID)?
+    prove(TWO_ID)?
+    // A copy inside one remote can guard its source but never its destination.
+    assert plan_once(copy_to(NAS_ID, ["a"]))?.notice == [NOTICE_RACE] && plan_once(move_to(NAS_ID, ["a"]))?.notice == [NOTICE_RACE] && plan_once(away)?.notice == [NOTICE_METADATA]
+    // Nothing guards the object that Replace overwrites.
+    put_named(TWO_ID, ["to/a"])
+    assert plan_once(away)?.notice == [NOTICE_METADATA, NOTICE_RACE] && plan_once(delete_of(["a"]))?.notice == [NOTICE_VERSION]
+}
+fn act_stray() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a/", "a/1", "b"])
+    Memory.flaw("stray")
+    assert no_plan(delete_of(["a/"])) == "protocol" && no_plan(copy_to(NAS_ID, ["a/"])) == "protocol"
+}
+fn act_same_id() needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a", "b"])
+    let first = job_plan_json(plan_of(copy_to(NAS_ID, ["a"]))?)
+    put_named(NAS_ID, ["to/a"])
+    assert job_plan_json(plan_of(copy_to(NAS_ID, ["a"]))?) == first && why_not(try plan_of(copy_to(NAS_ID, ["b"]))) == "id-reused"
+    Shift.add(86400000i64)
+    let _ = plan_as(LATER_ID, copy_to(NAS_ID, ["b"]))?
+    assert Diskette.names(DATA_JOB) == ["$LATER_ID.ndjson"]
+}
+fn act_given_up() needs { Program } fails { Refusal } {
+    for i in 0..2500 { put_text(NAS_ID, "a/$i", "") }
+    Memory.hold("list_object", 1)
+    scope {
+        let planning = fork { let _ = no_plan(copy_to(NAS_ID, ["a/"])) }
+        wait_for({ => Memory.waiting() == 1 })
+        std.tasks.Task.cancel(move planning)
+        Signal.ring()
+    }
+    assert Diskette.names(DATA_JOB).is_empty() && Registry.started()?.is_empty() && plan_of(copy_to(NAS_ID, ["a/"]))?.count == 2500
+}
+
+fn act_local(root: str) needs { Program } fails { Refusal } {
+    for one in [("web/รูป.png", "abc"), ("web/css/a b.css", "abcd"), ("note.txt", "1"), ("x/note.txt", "1")] { plant(root, one.0, one.1) }
+    put_named(NAS_ID, ["to/note.txt"])
+    let from = join_path(root, "h")
+    let upload = JobRequest.UploadPath { path: [join_path(from, "web"), join_path(from, "note.txt"), join_path(from, "note.txt")], target: at_prefix("to/") }
+    let plan = plan_of(upload)?
+    assert plan.kind == KIND_UPLOAD_PATH && plan.label == "2 items" && plan.size == 8 && plan.root_count == 2 && plan.root == ["web", "note.txt"] && plan.conflict_count == 1
+    assert planned() == "|web/css/a b.css > to/web/css/a%20b.css, |web/รูป.png > to/web/%E0%B8%A3%E0%B8%B9%E0%B8%9B.png, |note.txt > to/note.txt !"
+    dismiss_job(JOB_ID)?
+    prove(NAS_ID)?
+    assert plan_once(upload_from(root, "web"))?.notice.is_empty() && plan_once(upload_from(root, "note.txt"))?.notice == [NOTICE_RACE]
+    assert no_plan(JobRequest.UploadPath { path: [join_path(from, "note.txt"), join_path(join_path(from, "x"), "note.txt")], target: at_prefix("to/") }) == "duplicate-target"
+    // It has no reason that a client could act on.
+    assert why_not(try plan_of(upload_from(root, "missing"))) != "" && no_plan(JobRequest.UploadPath { path: [join_path(from, "note.txt")], target: at_prefix("../") }) == "ObjectUnaddressable"
+}
+fn act_collision(root: str) needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a/", "a/Report.pdf", "a/report.pdf", "a/x", "a/X/1", "a/empty/", "a/%FF", "a/%FE", "b//1", "c/%00"])
+    plant(root, "x", "")
+    let plan = plan_of(download_into(root))?
+    assert plan.notice.contains(NOTICE_COLLISION)
+    assert planned() == "a/%FE > |a/\u{fffd}, a/%FF > |a/\u{fffd} (2), a/Report.pdf > |a/Report.pdf, a/X/1 > |a/X/1, a/report.pdf > |a/report (2).pdf, a/x > |a/x (2), a/empty/ > |a/empty, a/ > |a"
+    dismiss_job(JOB_ID)?
+    for key in ["b/", "c/"] { assert no_plan(JobRequest.DownloadPath { source: pick([key.clone()]), directory: join_path(root, "h") }) == "unsafe-path" }
+}
+/// Names that Windows cannot hold, as planned there.
+fn act_awkward(root: str) needs { Program } fails { Refusal } {
+    put_named(NAS_ID, ["a/10%3A00%3A00.log", "a/10_00_00.log", "a/CON", "a/Fine.txt", "a/fine.txt", "a/x.", "a/x./1%7C2", "a/nul/"])
+    let link = [connect_remote(NAS_ID)?].to_vec()
+    let there = plan_download(link, pick(["a/"]), root, true, { size => })?
+    assert there.notice.contains(NOTICE_FITTED) && there.notice.contains(NOTICE_COLLISION)
+    assert item_line(there.draft) == "a/10%3A00%3A00.log > |a/10_00_00.log, a/10_00_00.log > |a/10_00_00 (2).log, a/CON > |a/_CON, a/Fine.txt > |a/Fine.txt, a/fine.txt > |a/fine (2).txt, a/nul/ > |a/_nul, a/x. > |a/x_ (2), a/x./1%7C2 > |a/x_/1_2"
+    assert !plan_download(link, pick(["a/Fine.txt"]), root, true, { size => })?.notice.contains(NOTICE_FITTED)
+    // Where the disk can hold them they stay as they are. That of Windows cannot.
+    if on_windows() { return }
+    let here = plan_download(link, pick(["a/10%3A00%3A00.log", "a/CON", "a/x."]), root, false, { size => })?
+    assert here.notice.is_empty() && item_line(here.draft) == "a/10%3A00%3A00.log > |10:00:00.log, a/CON > |CON, a/x. > |x."
+}
+test "a plan holds everything that was chosen, and refuses what would do harm" {
+    provide { std.sys.Host, ShopBase } {
+        play_all(["whole folder", "rename", "every page", "own source", "two names", "missing", "everything", "what is left", "names", "conflicts", "notices", "same id", "stray", "given up"])
+    }
+}
+test "a plan gives files names that the disk can hold" {
+    provide { std.sys.Host, ShopBase } { play_all(["local", "collision", "awkward"]) }
+}

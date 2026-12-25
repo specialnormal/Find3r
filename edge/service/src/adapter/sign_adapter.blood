@@ -1,0 +1,201 @@
+/// AWS Signature Version 4 and texts in headers: `server/adapter/sigv4.adapter.ts`.
+namespace service
+
+/// Stands for the sum of the body, so that no body is read twice.
+pub const UNSIGNED_PAYLOAD: str = "UNSIGNED-PAYLOAD"
+const ALGORITHM: str = "AWS4-HMAC-SHA256"
+
+/// Part of a query, where a slash is escaped. The escapes of a key stay as they are.
+pub fn query_wire(wire: str) -> str { wire.replace("/", "%2F") }
+pub fn query_text(text: str) -> str { query_wire(encode_key(text)) }
+
+pub struct SignInput {
+    pub method: str,
+    /// With the port, when it is not the scheme's own.
+    pub host: str,
+    /// Encoded exactly as it travels.
+    pub path: str,
+    /// Names and values that are encoded already, in any order.
+    pub query: Vec<(str, str)> = [],
+    /// Names in lower case. All are signed.
+    pub header: Vec<(str, str)> = [],
+    pub payload: str = UNSIGNED_PAYLOAD,
+    pub area: str,
+    pub epoch: i64,
+}
+
+fn in_pair_order(left: (str, str), right: (str, str)) -> std.Ordering {
+    match compare_text(left.0, right.0) { .Equal => compare_text(left.1, right.1), other => other }
+}
+fn compare_text(left: str, right: str) -> std.Ordering {
+    let size = if left.len() < right.len() { left.len() } else { right.len() }
+    for i in 0..size {
+        if left.byte(i) != right.byte(i) { return if left.byte(i) < right.byte(i) { std.Ordering.Less } else { std.Ordering.Greater } }
+    }
+    if left.len() < right.len() { std.Ordering.Less } else if left.len() > right.len() { std.Ordering.Greater } else { std.Ordering.Equal }
+}
+
+/// Only for the signed text. What is sent keeps its spaces.
+fn canonical_value(value: str) -> str {
+    let from = 0u64
+    let end = value.len()
+    while from < end && (value.byte(from) == ' ' || value.byte(from) == '\t') { from += 1 }
+    while end > from && (value.byte(end - 1) == ' ' || value.byte(end - 1) == '\t') { end -= 1 }
+    let out = value[from..end].clone()
+    while out.contains("  ") { out = out.replace("  ", " ") }
+    out
+}
+
+fn four(number: i64) -> str {
+    let text = "$number"
+    while text.len() < 4 { text = "0$text" }
+    text
+}
+/// `20130524T000000Z`.
+pub fn sign_instant(epoch: i64) -> str {
+    let second = std.i64.div_floor(epoch, 1000i64)
+    let number = std.i64.div_floor(second, 86400i64)
+    let rest = second - number * 86400i64
+    let day = day_of(number)
+    "${four(day.year)}${two(day.month.to_i64())}${two(day.day.to_i64())}T${two(rest / 3600i64)}${two(rest / 60i64 % 60i64)}${two(rest % 60i64)}Z"
+}
+
+/// The given headers and those that authorize the request.
+pub fn sign(input: SignInput, credential: Credential) -> Vec<(str, str)> needs { Crypto } fails { CryptoError } {
+    let instant = sign_instant(input.epoch)
+    let header = input.header.clone()
+    header.push(("x-amz-content-sha256", input.payload.clone()))
+    header.push(("x-amz-date", instant.clone()))
+    if credential.session_token is .Some(token) { header.push(("x-amz-security-token", token.clone())) }
+
+    let signed = header.clone()
+    signed.push(("host", input.host.clone()))
+    signed.sort_by(in_pair_order)
+    let name: Vec<str> = []
+    let line: Vec<str> = []
+    for one in signed {
+        name.push(one.0.clone())
+        line.push("${one.0}:${canonical_value(one.1)}")
+    }
+    let query = input.query.clone()
+    query.sort_by(in_pair_order)
+    let pair: Vec<str> = []
+    for one in query { pair.push("${one.0}=${one.1}") }
+    let names = join_text(name, ";")
+    let canonical = "${input.method}\n${input.path}\n${join_text(pair, "&")}\n${join_text(line, "\n")}\n\n$names\n${input.payload}"
+
+    let day = instant[0..8].clone()
+    let scope = "$day/${input.area}/s3/aws4_request"
+    let sum = std.enc.hex_str(Crypto.sha256(std.bytes.of_str(canonical))?)
+    let key = std.bytes.of_str("AWS4${credential.secret_key}")
+    for part in scope.split("/") { key = Crypto.hmac(key, std.bytes.of_str(part))? }
+    let signature = std.enc.hex_str(Crypto.hmac(key, std.bytes.of_str("$ALGORITHM\n$instant\n$scope\n$sum"))?)
+    header.push(("authorization", "$ALGORITHM Credential=${credential.access_key}/$scope, SignedHeaders=$names, Signature=$signature"))
+    header
+}
+
+fn is_gap(text: str, at: u64) -> bool { at >= text.len() || text.byte(at) == ' ' || text.byte(at) == '\t' }
+
+/// The bytes of the encoded word at `from`, and where it ends. `None` unless it is complete, valid and stands alone.
+struct Word { byte: Option<Vec<u8>>, end: u64 }
+fn word_at(text: str, from: u64) -> Option<Word> {
+    let i = from
+    if i + 8 > text.len() || std.text.ascii_lower_str(text[i..text.floor_char_boundary(i + 7)].clone()) != "=?utf-8" { return .None }
+    i += 7
+    if text.byte(i) == '*' {
+        i += 1
+        let start = i
+        while i < text.len() && (is_letter(text.byte(i)) || text.byte(i) == '-') { i += 1 }
+        if i == start { return .None }
+    }
+    if i + 3 > text.len() || text.byte(i) != '?' || text.byte(i + 2) != '?' { return .None }
+    let form = text.byte(i + 1)
+    let is_q = form == 'q' || form == 'Q'
+    if !is_q && form != 'b' && form != 'B' { return .None }
+    i += 3
+    let start = i
+    let byte: Vec<u8> = []
+    if is_q {
+        while i < text.len() && text.byte(i) != '?' {
+            let one = text.byte(i)
+            if one == '=' {
+                if i + 2 >= text.len() || !is_hex(text.byte(i + 1), false) || !is_hex(text.byte(i + 2), false) { return .None }
+                byte.push(hex_of(text.byte(i + 1)) * 16u8 + hex_of(text.byte(i + 2)))
+                i += 3
+                continue
+            }
+            if one < '!' || one > '~' { return .None }
+            byte.push(if one == '_' { ' ' } else { one })
+            i += 1
+        }
+    } else {
+        while i < text.len() && text.byte(i) != '?' {
+            let one = text.byte(i)
+            if !is_letter(one) && !is_digit(one) && one != '+' && one != '/' && one != '=' { return .None }
+            i += 1
+        }
+    }
+    if i + 2 > text.len() || text.byte(i) != '?' || text.byte(i + 1) != '=' || !is_gap(text, i + 2) { return .None }
+    if is_q { return .Some(Word { byte: .Some(byte), end: i + 2 }) }
+    // A provider writes the one canonical form. Anything else was written by somebody else.
+    let sent = text[start..i].clone()
+    let found: Option<Vec<u8>> = try { .Some(std.enc.base64_decode_vec(std.bytes.of_str(sent), std.enc.Base64.Standard)?) } catch { std.Malformed { .. } => .None }
+    if found is .Some(all) { if std.enc.base64_str(all, std.enc.Base64.Standard) == sent { return .Some(Word { byte: .Some(all.clone()), end: i + 2 }) } }
+    .Some(Word { byte: .None, end: i + 2 })
+}
+
+/// Undoes that UTF-8 was taken for Latin-1. A text that cannot have come from that stays as it is.
+fn latin_text(text: str) -> str {
+    let byte: Vec<u8> = []
+    let high = false
+    for one in text.chars() {
+        if one > 0xffu32 { return text.clone() }
+        if one > 0x7fu32 { high = true }
+        byte.push(one.to_u8())
+    }
+    if !high { return text.clone() }
+    std.text.from_utf8(byte) ?? text.clone()
+}
+
+/// The text of a run of words, or `None` when it is not what a provider makes.
+fn words_text(byte: Vec<u8>, form: WordForm) -> Option<str> {
+    let found = std.text.from_utf8_slice(byte) ?? ""
+    if is_ascii(found) { return .None }
+    // A line break in a header would be refused, or worse, start another header.
+    for i in 0..found.len() { if found.byte(i) < ' ' || found.byte(i) == 0x7fu8 { return .None } }
+    .Some(if form == WordForm.Latin { latin_text(found) } else { found })
+}
+
+/// User metadata as it was meant. Amazon and R2 answer text beyond ASCII as RFC 2047 words. The bytes of neighbouring
+/// words are joined before they are read, because a word may end inside a letter. Whatever is not complete and valid
+/// stays as it is, and so do words of plain ASCII, which no provider makes.
+pub fn metadata_text(text: str, form: WordForm) -> str {
+    if form == WordForm.Plain || !text.contains("=?") { return text.clone() }
+    let out = ""
+    let done = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) != '=' || (i > 0 && !is_gap(text, i - 1)) { i += 1; continue }
+        let .Some(first) = word_at(text, i) else { i += 1; continue }
+        let end = first.end
+        let valid = first.byte.is_some()
+        let byte = first.byte ?? []
+        while true {
+            let next = end
+            while next < text.len() && is_gap(text, next) { next += 1 }
+            let .Some(word) = word_at(text, next) else { break }
+            if word.byte is .Some(more) { byte.append_copy(more) } else { valid = false }
+            end = word.end
+        }
+        if valid {
+            if words_text(byte, form) is .Some(meant) {
+                out.push(text[done..i])
+                out.push(meant)
+                done = end
+            }
+        }
+        i = end
+    }
+    out.push(text[done..])
+    out
+}

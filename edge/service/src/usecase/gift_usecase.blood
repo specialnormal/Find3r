@@ -1,0 +1,106 @@
+/// Files for other apps, and what becomes of them: `server/usecase/gift.usecase.ts`.
+namespace service
+
+/// What stays free on the disk when another app is given a file.
+pub const GIFT_RESERVE: u64 = 1000000000
+
+pub shareable service Gifts {
+    /// The data directory.
+    fn root() -> str;
+    /// Refuses a file that would fill the disk, and otherwise keeps its room until `settle_room`.
+    fn claim(name: str, size: u64) fails { Refusal };
+    fn unclaim(size: u64);
+    /// Begins a gift of this run.
+    fn begin(id: str);
+    fn is_own(id: str) -> bool;
+}
+struct GiftHold { coming: u64, own: Vec<str> }
+fn make_gift_hold() -> GiftHold { GiftHold { coming: 0, own: [] } }
+fn fits_disk(free: u64, promised: u64, size: u64, reserve: u64) -> bool { free >= promised + size + reserve }
+
+pub layer Gifts.Live(move directory: str, reserve: u64): Gifts needs { OsNative, Turn } {
+    /// The bytes of files that are not whole yet. What has arrived counts as well: it may still wait to be written, and
+    /// nobody knows when the disk begins to count it. Rather one file too few than a full disk.
+    let state: std.sync.Mutex<GiftHold> = std.sync.Mutex.new(make_gift_hold())
+    fn root() -> str { directory.clone() }
+    fn claim(name: str, size: u64) fails { Refusal } {
+        if !Turn.take("gift", false) { fail refuse_quit() }
+        defer Turn.leave("gift")
+        // Read before the disk is asked: a file that becomes whole meanwhile may be missing in the answer.
+        let promised = state.with { held => held.coming }
+        // A disk that does not tell is not known to be full, and a write that does not fit fails safely.
+        let free = try { free_byte(directory)? } catch { DiskError { .. } => NEVER }
+        if !fits_disk(free, promised, size, reserve) {
+            fail refuse_state("full", "“$name” was not opened, because less than 1 GB would stay free on this disk. Quitting $APP_NAME deletes the files it gave to other apps, except changed ones.")
+        }
+        state.with { mut held => held.coming += size }
+    }
+    fn unclaim(size: u64) { state.with { mut held => held.coming -= size } }
+    fn begin(id: str) { state.with { mut held => held.own.push(id.clone()) } }
+    fn is_own(id: str) -> bool { state.with { held => held.own.contains(id) } }
+}
+
+/// Whether deleting this loses nothing: it is what the note says. No name proves that.
+fn is_ours(note: Option<GiftNote>, file: DiskFile) -> bool needs { OsNative, Crypto } {
+    let .Some(own) = note else { return false }
+    if file.folder || file.name != own.name || file.size != own.size || file.epoch != own.modified { return false }
+    // An app may write as many bytes as before and put the old time back. What cannot be read is not known to be ours.
+    try { digest_file(file)? == own.digest } catch { DiskError { .. } => false }
+}
+/// Moves a file to where a person finds it, under the first name that is free.
+fn keep_changed(root: str, file: DiskFile) needs { OsNative, std.sys.Stdio } fails { DiskError } {
+    let name = file.name.clone()
+    let serial = 2u64
+    while !keep_gift(root, file, name)? {
+        name = alternate_name(file.name, serial, false)
+        serial += 1
+    }
+    std.sys.Stdio.eprintln("Another app changed a file that it was given. It is now in $DATA_KEPT.")
+}
+/// Deletes a gift that is as it was given, and keeps everything else. A failure leaves the rest for the next time.
+fn settle_gift(root: str, id: str) needs { File, OsNative, Crypto, std.sys.Stdio } fails { DiskError } {
+    let found = find_gift(root, id)?
+    for one in found.file { if is_ours(found.note, one) { remove_file(one)? } else { keep_changed(root, one)? } }
+    forget_gift(root, id)?
+}
+/// Settles what other apps were given. `earlier` for what an earlier run left when it crashed, with its half downloads.
+pub fn settle_gifts(earlier: bool) needs { Gifts, File, OsNative, Crypto, std.sys.Stdio } {
+    let root = Gifts.root()
+    let all = try { list_gift(root)? } catch {
+        error => { std.sys.Stdio.eprintln("Files given to other apps cannot be listed: ${error.detail}"); return }
+    }
+    for id in all {
+        if earlier && Gifts.is_own(id) { continue }
+        try { settle_gift(root, id)? } catch { DiskError { detail, .. } => std.sys.Stdio.eprintln("A file given to another app stays where it is: $detail") }
+    }
+    if earlier { for id in list_draft(root) { if !Gifts.is_own(id) { drop_draft(root, id) } } }
+}
+
+/// Copies what is left of a body into a file, and into `also` when that is wanted.
+pub fn pour_body(mut body: Body, mut saving: DiskSave, mut also: Vec<u8>, keep: bool) needs { S3, OsNative } fails { Refusal } {
+    while true {
+        let byte = next_byte(mut body, GIFT_CHUNK)?
+        if byte.is_empty() { return }
+        try { write_save(mut saving, byte)? } catch { error => fail disk_refusal(error) }
+        if keep { also.append_copy(byte) }
+    }
+}
+const GIFT_CHUNK: u64 = 262144
+
+/// Gives another app a file with these bytes, as long as the disk has room for it. Nobody may change it, and nothing
+/// remains when it fails. Returns its folder.
+pub fn give_body(on: Connection, head: ObjectHead, bucket: str, name: str) -> str needs { Gifts, S3, File, OsNative, Crypto } fails { Refusal } {
+    let size = head.entry.size
+    Gifts.claim(name, size)?
+    defer Gifts.unclaim(size)
+    let body = open_meaning(on, head, .None, bucket)?
+    defer S3.close_object(body)
+    let root = Gifts.root()
+    let id = uuid()?
+    Gifts.begin(id)
+    errdefer undo_gift(root, id)
+    let saving = try { open_gift(root, id, size)? } catch { error => fail disk_refusal(error) }
+    let none: Vec<u8> = []
+    try { pour_body(mut body, mut saving, mut none, false)? } catch { error => { drop_save(saving); fail error } }
+    finish_gift(root, id, name, saving)?
+}

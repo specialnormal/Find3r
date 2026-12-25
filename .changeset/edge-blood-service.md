@@ -2,4 +2,4 @@
 "@homelab/find3r": minor
 ---
 
-Add Find3r Edge, the same Mac app with a service that is being rewritten in Blood
+Add Find3r Edge for macOS, Linux and Windows: the same app with a service written in Blood, without a JavaScript runtime

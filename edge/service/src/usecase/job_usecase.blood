@@ -1,0 +1,288 @@
+/// What a user does with jobs: `server/usecase/job.usecase.ts`. A job runs in `drive_jobs`, never in the call that started
+/// it, so no caller can take it down with it.
+namespace service
+
+/// Jobs on their way to `drive_jobs`. One that waits for another is only an entry here, never a task: hundreds of waiting
+/// tasks would hold every thread there is, and the job they wait for could not go on.
+pub shareable service Orders {
+    fn put(order: JobOrder);
+    /// The ones that do not run yet, in the order in which they came.
+    fn all() -> Vec<JobOrder>;
+    /// Says that this one runs now.
+    fn give(own: u64);
+    /// Takes one out. A task gets its order this way, because it can only be handed a number.
+    fn take(own: u64) -> Option<JobOrder>;
+}
+pub struct JobOrder { id: str, binding: Binding, ticket: LaneTicket }
+struct OrderState { waiting: Vec<JobOrder>, given: Vec<JobOrder> }
+fn take_order(mut held: Vec<JobOrder>, own: u64) -> Option<JobOrder> {
+    for i in 0..held.len() { if held[i].ticket.own == own { return try { Option.Some(held.remove(i)?) } catch { std.NotFound { .. } => .None } } }
+    .None
+}
+pub layer Orders.Live: Orders needs { Signal } {
+    let state: std.sync.Mutex<OrderState> = std.sync.Mutex.new(make_orders())
+    fn put(order: JobOrder) {
+        state.with { mut held => held.waiting.push(order.clone()) }
+        Signal.bump("order")
+    }
+    fn all() -> Vec<JobOrder> { state.with { held => held.waiting.clone() } }
+    fn give(own: u64) { state.with { mut held => if take_order(mut held.waiting, own) is .Some(one) { held.given.push(one.clone()) } } }
+    fn take(own: u64) -> Option<JobOrder> { state.with { mut held => if take_order(mut held.given, own) is .Some(one) { Option.Some(one.clone()) } else { take_order(mut held.waiting, own) } } }
+}
+fn make_orders() -> OrderState { OrderState { waiting: [], given: [] } }
+
+fn work_order(order: JobOrder)
+needs { Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } {
+    try { run_job(order.id, order.binding.clone())? } catch {
+        Refusal { .. } => { try { Registry.enter(order.id, STATE_FAILED, .Some("The job stopped because of an internal error."))? } catch { Refusal { .. } => {} } }
+    }
+}
+fn work_told(order: JobOrder)
+needs { Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } {
+    work_order(order)
+    Signal.bump("job ${order.id}")
+}
+fn is_stopping(id: str) -> bool needs { Registry } { try { if Registry.fact(id)? is .Some(fact) { fact.stopping } else { true } } catch { Refusal { .. } => false } }
+/// Gives up the place of a job that does not run any more.
+fn leave_order(order: JobOrder) needs { Registry, Lane, Signal } {
+    Lane.leave(order.ticket)
+    Registry.note(order.id, JobNote.Working { on: false })
+    // Another one may have waited for it.
+    Signal.bump("order")
+}
+/// Runs one job until it ends or a cancel stops it.
+fn watch_order(own: u64)
+needs { Orders, Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(order) = Orders.take(own) else { return }
+    let signal = "job ${order.id}"
+    let ended: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    scope {
+        let work = fork { work_told(order); ended.store(true, std.sync.Ordering.Release); Signal.bump(signal) }
+        defer std.tasks.Task.cancel(move work)
+        while !std.tasks.scope_cancelled() {
+            let seen = Signal.now(signal)
+            if ended.load(std.sync.Ordering.Acquire) || is_stopping(order.id) { break }
+            Signal.after(signal, seen, NEVER, false)
+        }
+    }
+    let _ = std.sync.Atomic.into_inner(move ended)
+    leave_order(order)
+}
+/// Runs jobs until its own call is given up, and then waits a moment for the requests in flight. A shutdown writes nothing.
+pub fn drive_jobs()
+needs { Orders, Registry, Listings, Lane, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        while !std.tasks.scope_cancelled() {
+            let seen = Signal.now("order")
+            for order in Orders.all() {
+                let own = order.ticket.own
+                if is_stopping(order.id) { if Orders.take(own).is_some() { leave_order(order) } } else if Lane.is_free(order.ticket) {
+                    Orders.give(own)
+                    all.push(fork { watch_order(own) })
+                }
+            }
+            Signal.after("order", seen, NEVER, false)
+        }
+        std.Vec.drain_with(move all) { move one => std.tasks.Task.join_ok(move one) }
+    }
+}
+
+/// Commands for one job run one at a time, whichever usecase they come from.
+fn take_job(id: str) needs { Turn } fails { Refusal } { if !Turn.take("job $id", false) { fail refuse_quit() } }
+fn fact_for(id: str) -> JobFact needs { Registry } fails { Refusal } {
+    let .Some(fact) = Registry.fact(id)? else { fail refuse_named("JobNotFound", id) }
+    fact
+}
+fn view_for(id: str) -> JobView needs { Registry } fails { Refusal } {
+    let .Some(view) = Registry.view(id)? else { fail refuse_named("JobNotFound", id) }
+    view
+}
+
+/// What a job reads and changes. A bucket goes by its name alone, because two remotes may be one server: waiting for
+/// nothing now and then costs less than two jobs in one folder. For the same reason the spelling of a key is ignored.
+fn territory_of(id: str) -> Vec<Territory> needs { Registry, Text } {
+    let start: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let from = 0u64
+    while true {
+        let some = Registry.entries(id, from, 1000)
+        if some.is_empty() { break }
+        for one in some {
+            for (side, spot) in [("source", one.source.clone()), ("target", one.target.clone())] {
+                let .Some(place) = spot else { continue }
+                let slot = if place is .Remote { at } { "$side bucket ${at.bucket}" } else { "$side disk" }
+                let text = match place {
+                    .Remote { at } => normal_key(at.key),
+                    // Both desktop systems ignore case, so the lane does too.
+                    .Disk { directory, name } => Text.lower(Text.normal(slash_path(join_path(directory, name)), Form.Nfc)),
+                }
+                let common = start.get_cloned(slot) ?? text.clone()
+                let _ = start.insert(slot, if text.starts_with(common) { common } else { shared_start(common, text) })
+            }
+        }
+        from += some.len()
+    }
+    let out: Vec<Territory> = []
+    for one in start.entries_cloned() {
+        let common = whole_escape(one.1)
+        // Keep Both writes beside the destination, so the whole folder around it belongs to the job.
+        let prefix = if one.0.starts_with("target") { common[0..last_slash(common)].clone() } else { common }
+        out.push(Territory { place: one.0[7..].clone(), prefix })
+    }
+    out
+}
+
+/// Waits for work that has settled its job and is only cleaning up.
+fn rest_job(id: str) needs { Registry, Signal } fails { Refusal } {
+    let signal = "job $id"
+    while true {
+        let seen = Signal.now(signal)
+        if Registry.fact(id)? is .Some(fact) { if !fact.working { return } } else { return }
+        Signal.after(signal, seen, NEVER, true)
+    }
+}
+/// The connections of the coming run. Refuses a job whose remote has moved: on another server the same key is another
+/// object, and a resumed move would delete it. A remote that is gone or broken is left to the run, which says so for each
+/// item.
+fn bind_unmoved(id: str) -> Binding needs { Registry, Store, Vault } fails { Refusal } {
+    let binding = bind_job(id)?
+    if binding.moved { fail refuse_job("remote-changed", "A remote of this job leads to another server now. Point it back, or dismiss the job and plan it again.") }
+    binding
+}
+/// Queues a job. It joins the lane right here, so jobs run in the order in which they were started.
+fn launch_job(id: str, binding: Binding, first: [JournalEntry]) needs { Registry, Orders, Lane, Signal, Text, std.sys.Clock } fails { Refusal } {
+    rest_job(id)?
+    let line = first.to_vec()
+    line.push(JournalEntry.State { state: STATE_QUEUED.clone(), detail: .None, epoch: now_epoch() })
+    Registry.write(id, line)?
+    Registry.note(id, JobNote.Working { on: true })
+    Orders.put(JobOrder { id: id.clone(), binding: binding.clone(), ticket: Lane.join(territory_of(id)) })
+}
+
+pub fn start_job(id: str, count: u64, conflict: str) -> JobView needs { Registry, Orders, Lane, Turn, Signal, Store, Vault, Text, std.sys.Clock } fails { Refusal } {
+    take_job(id)?
+    defer Turn.leave("job $id")
+    let fact = fact_for(id)?
+    if fact.damaged { fail refuse_job("journal-damaged", "The record of this job is damaged.") }
+    if fact.count != Option.Some(count) { fail refuse_job("count-mismatch", "The plan has a different number of items.") }
+    // An answer got lost and the client asks again. The job must not run twice.
+    if fact.state != STATE_PLANNED { return view_for(id)? }
+    if Registry.expired(now_epoch())?.contains(id) {
+        Registry.drop(id)?
+        fail refuse_job("plan-expired", "The plan is too old. Make a new one.")
+    }
+    launch_job(id, bind_unmoved(id)?, [JournalEntry.Started { conflict: conflict.clone(), epoch: now_epoch() }])?
+    view_for(id)?
+}
+
+pub fn resume_job(id: str) -> JobView needs { Registry, Orders, Lane, Turn, Signal, Store, Vault, Text, std.sys.Clock } fails { Refusal } {
+    take_job(id)?
+    defer Turn.leave("job $id")
+    let fact = fact_for(id)?
+    if fact.damaged { fail refuse_job("journal-damaged", "The record of this job is damaged. It can only be dismissed.") }
+    if fact.kind == KIND_UPLOAD { fail refuse_job("wrong-state", "Only the browser that has the file can continue an upload.") }
+    if !is_active(fact.state) {
+        if fact.state == STATE_PLANNED || fact.state == STATE_SUCCEEDED { fail refuse_job("wrong-state", "The job has nothing to continue.") }
+        let none: Vec<JournalEntry> = []
+        launch_job(id, bind_unmoved(id)?, none)?
+    }
+    view_for(id)?
+}
+
+pub struct Resolution { pub question_id: str, pub choice: str, pub every: bool }
+pub fn resolve_job(id: str, given: Resolution) -> JobView needs { Registry, Turn } fails { Refusal } {
+    take_job(id)?
+    defer Turn.leave("job $id")
+    let item: Option<u64> = .None
+    if fact_for(id)?.question is .Some(one) { if one.question_id == given.question_id { item = .Some(one.item) } }
+    // Also a second question about the same item: the user has not seen what it is about.
+    let .Some(own) = item else { fail refuse_job("wrong-state", "This question is no longer open.") }
+    Registry.write(id, [JournalEntry.Choice { item: own, choice: given.choice.clone(), every: given.every }])?
+    Registry.note(id, JobNote.Asked)
+    view_for(id)?
+}
+
+/// Waits for the requests in flight, but not for long. The work may also finish its last item just now.
+fn stop_job(id: str) needs { Registry, Signal } fails { Refusal } {
+    Registry.note(id, JobNote.Stopping { on: true })
+    // It may not have begun yet.
+    Signal.bump("order")
+    defer Registry.note(id, JobNote.Stopping { on: false })
+    rest_job(id)?
+}
+pub fn cancel_job(id: str) -> JobView needs { Registry, Turn, Signal, Store, Vault, S3, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    take_job(id)?
+    defer Turn.leave("job $id")
+    let fact = fact_for(id)?
+    if fact.state == STATE_CANCELED { return view_for(id)? }
+    if !is_active(fact.state) { fail refuse_job("wrong-state", "The job is not running.") }
+    stop_job(id)?
+    let now = fact_for(id)?
+    if !is_active(now.state) { return view_for(id)? }
+    let detail: Vec<str> = []
+    if now.silent > 0 { detail.push("The provider did not answer a request in time. It may still take effect.") }
+    if abort_job(id) is .Some(left) { detail.push("Some uploaded parts are still at the provider. $left") }
+    Registry.enter(id, STATE_CANCELED, if detail.is_empty() { Option.None } else { Option.Some(join_text(detail, " ")) })?
+    view_for(id)?
+}
+
+pub fn dismiss_job(id: str) needs { Registry, Turn, Signal, Store, Vault, S3, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    take_job(id)?
+    defer Turn.leave("job $id")
+    let .Some(fact) = Registry.fact(id)? else { return }
+    if is_active(fact.state) { fail refuse_job("wrong-state", "Cancel the job first.") }
+    rest_job(id)?
+    if abort_job(id) is .Some(left) {
+        if !fact.warned {
+            // The journal is the only place that knows these parts. The user may still insist.
+            Registry.note(id, JobNote.Warned)
+            fail refuse_job("wrong-state", "Uploaded parts are still at the provider. $left Dismiss again to leave them there.")
+        }
+    }
+    Registry.drop(id)?
+}
+
+pub fn report_job(id: str, offset: u64) -> JobReport needs { Registry } fails { Refusal } {
+    let _ = fact_for(id)?
+    Registry.report(id, offset)
+}
+pub fn job_report_json(it: JobReport) -> str {
+    let all: Vec<str> = []
+    for one in it.row {
+        let row = Obj {}
+        row.count("item", one.item)
+        row.text("name", one.name)
+        row.text("outcome", one.outcome)
+        row.text("detail", one.detail)
+        all.push(row.done())
+    }
+    let out = Obj {}
+    out.count("total", it.total)
+    out.raw("item", array_json(all))
+    out.done()
+}
+
+/// The state now and after changes, a few times a second at most. A slow reader gets the newest state, never a backlog.
+/// `tell` answers whether to go on.
+pub fn watch_job(id: str, tell: JobView -> bool) needs { Registry, Signal, std.sys.Clock } fails { Refusal } {
+    let _ = fact_for(id)?
+    let signal = "job $id"
+    while true {
+        // Taken before the state, so a change in between is told again rather than lost.
+        let seen = Signal.now(signal)
+        let .Some(view) = Registry.view(id)? else { return }
+        if !tell(view) || (!is_active(view.state) && view.state != STATE_PLANNED) { return }
+        if !pause(JOB_PROGRESS) { fail refuse_quit() }
+        Signal.after(signal, seen, NEVER, false)
+        if std.tasks.scope_cancelled() { fail refuse_quit() }
+    }
+}
+pub fn feed_job(tell: Vec<JobView> -> bool) needs { Registry, Signal, std.sys.Clock } fails { Refusal } {
+    while true {
+        let seen = Signal.now("job")
+        if !tell(Registry.started()?) { return }
+        if !pause(JOB_PROGRESS) { fail refuse_quit() }
+        Signal.after("job", seen, NEVER, false)
+        if std.tasks.scope_cancelled() { fail refuse_quit() }
+    }
+}

@@ -1,0 +1,62 @@
+/// The only place where a time becomes text: `server/entity/moment.entity.ts`. The zone is that of this computer, or the
+/// one that `TZ` names.
+namespace service
+
+const MONTH: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+/// The farthest time that JavaScript knows would not fit in nanoseconds. Nothing real lies beyond these.
+const EPOCH_MOST: i64 = 9000000000000
+
+@derive(Copy, Eq, Show)
+pub struct Day { pub year: i64, pub month: u64, pub day: u64 }
+
+/// The day that is so many days after 1 January 1970.
+pub fn day_of(number: i64) -> Day {
+    let shifted = number + 719468i64
+    let era = std.i64.div_floor(shifted, 146097i64)
+    let doe = shifted - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let day = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let month = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    Day { year: yoe + era * 400i64 + (if month <= 2i64 { 1i64 } else { 0i64 }), month: month.to_u64(), day: day.to_u64() }
+}
+/// How many days a day is after 1 January 1970.
+pub fn number_of(day: Day) -> i64 {
+    let year = if day.month <= 2 { day.year - 1i64 } else { day.year }
+    let era = std.i64.div_floor(year, 400i64)
+    let yoe = year - era * 400i64
+    let month = day.month.to_i64()
+    let doy = (153i64 * (if month > 2i64 { month - 3i64 } else { month + 9i64 }) + 2i64) / 5i64 + day.day.to_i64() - 1i64
+    era * 146097i64 + yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy - 719468i64
+}
+
+fn two(number: i64) -> str { if number < 10i64 { "0$number" } else { "$number" } }
+
+/// Seconds that the local time is ahead of UTC at this moment.
+pub fn zone_at(epoch: i64) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: capped_epoch(epoch) * 1000000i64 }) ?? 0i64
+}
+fn capped_epoch(epoch: i64) -> i64 {
+    if epoch > EPOCH_MOST { EPOCH_MOST } else if epoch < 0i64 - EPOCH_MOST { 0i64 - EPOCH_MOST } else { epoch }
+}
+
+/// As `en-GB` writes it, such as `3 Sept 2026, 04:05`. Apple writes `3 Sep 2026 at 04:05`, and so the main line does there.
+pub fn moment_label(epoch: i64, offset: i64, mac: bool) -> str {
+    let second = std.i64.div_floor(capped_epoch(epoch), 1000i64) + offset
+    let number = std.i64.div_floor(second, 86400i64)
+    let rest = second - number * 86400i64
+    let day = day_of(number)
+    let month = if mac && day.month == 9 { "Sep" } else { MONTH[day.month - 1].clone() }
+    "${day.day} $month ${day.year}${if mac { " at" } else { "," }} ${two(rest / 3600i64)}:${two(rest / 60i64 % 60i64)}"
+}
+
+pub fn moment_json(epoch: i64) -> str needs { std.sys.Clock } {
+    "{\"epoch\":$epoch,\"label\":\"${moment_label(epoch, zone_at(epoch), on_mac())}\"}"
+}
+pub fn now_epoch() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1000000i64) }
+
+/// The number of the local day that a moment falls on.
+pub fn local_day(epoch: i64) -> i64 needs { std.sys.Clock } {
+    std.i64.div_floor(std.i64.div_floor(capped_epoch(epoch), 1000i64) + zone_at(epoch), 86400i64)
+}

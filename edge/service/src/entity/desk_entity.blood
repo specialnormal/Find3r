@@ -1,0 +1,184 @@
+/// What the window should bring back when it opens again: `shared/dto/desk.dto.ts`.
+namespace service
+
+const VIEW: [str; 4] = ["icon", "list", "column", "gallery"]
+const FIELD: [str; 4] = ["name", "size", "modified", "kind"]
+const ORDER: [str; 2] = ["ascending", "descending"]
+const GROUP: [str; 5] = ["none", "name", "kind", "modified", "size"]
+const ICON: [str; 3] = ["small", "medium", "large"]
+
+const KEY_BYTE: u64 = 1024
+
+@derive(Eq)
+pub enum Place {
+    Nowhere,
+    Remote { remote_id: str },
+    Folder { remote_id: str, bucket: str, prefix: str },
+}
+
+@derive(Eq)
+pub struct Look {
+    pub view: str = "list",
+    pub field: str = "name",
+    pub order: str = "ascending",
+    pub group: str = "none",
+    pub icon_size: str = "medium",
+    pub item_info: bool = true,
+    pub detail: bool = true,
+}
+
+@derive(Eq)
+pub struct Desk {
+    pub place: Place = Place.Nowhere,
+    pub look: Look = Look {},
+}
+
+const NIL_ID: str = "00000000-0000-0000-0000-000000000000"
+const MAX_ID: str = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+
+fn known(all: [str], text: str) -> bool {
+    for one in all {
+        if one == text { return true }
+    }
+    false
+}
+
+fn is_hex(byte: u8, upper_only: bool) -> bool {
+    (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'F') || (!upper_only && byte >= 'a' && byte <= 'f')
+}
+
+fn is_plain(byte: u8) -> bool {
+    (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z')
+}
+
+/// As `Schema.isUUID` has it: a version, a variant, or one of the two ids that have neither.
+pub fn is_uuid(text: str) -> bool {
+    if text.len() != 36 { return false }
+    for i in 0..text.len() {
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (text.byte(i) == '-') || (!dash && !is_hex(text.byte(i), false)) { return false }
+    }
+    if text == NIL_ID || std.text.ascii_lower_str(text) == MAX_ID { return true }
+    let version = text.byte(14)
+    let variant = text.byte(19)
+    version >= '1' && version <= '8'
+        && (variant == '8' || variant == '9' || variant == 'a' || variant == 'b' || variant == 'A' || variant == 'B')
+}
+
+pub fn is_bucket(text: str) -> bool {
+    if text.len() < 2 || text.len() > 255 || !is_plain(text.byte(0)) { return false }
+    for i in 1..text.len() {
+        let byte = text.byte(i)
+        if !is_plain(byte) && byte != '.' && byte != '_' && byte != '-' { return false }
+    }
+    true
+}
+
+/// A folder in the one percent-encoding of `shared/dto/key.dto.ts`: uppercase hex, and only for bytes that need it.
+pub fn is_prefix(text: str) -> bool {
+    if text.is_empty() { return true }
+    if !text.ends_with("/") { return false }
+    let size = 0u64
+    let i = 0u64
+    while i < text.len() {
+        let byte = text.byte(i)
+        if byte == '%' {
+            if i + 2 >= text.len() || !is_hex(text.byte(i + 1), true) || !is_hex(text.byte(i + 2), true) { return false }
+            let value = hex_value(text.byte(i + 1)) * 16 + hex_value(text.byte(i + 2))
+            if stays_plain(value) { return false }
+            i += 3
+        } else {
+            if !stays_plain(byte) { return false }
+            i += 1
+        }
+        size += 1
+    }
+    size <= KEY_BYTE
+}
+
+fn stays_plain(byte: u8) -> bool {
+    is_plain(byte) || byte == '-' || byte == '.' || byte == '_' || byte == '~' || byte == '/'
+}
+
+fn hex_value(byte: u8) -> u8 {
+    if byte <= '9' { byte - '0' } else { byte - 'A' + 10 }
+}
+
+fn chosen(look: std.json.Cursor, name: str, all: [str]) -> Option<str> {
+    let found = look.opt_str(name) ?? .None
+    match found {
+        .Some(text) => if known(all, text) { .Some(text.clone()) } else { .None },
+        .None => .None,
+    }
+}
+
+fn place_of(at: std.json.Cursor) -> Option<Place> {
+    try {
+        if at.kind()? is .Null { return .Some(Place.Nowhere) }
+        let tag = at.field("_tag")?.as_str()?
+        if tag == "Remote" {
+            let remote_id = at.field("remoteId")?.as_str()?
+            return if is_uuid(remote_id) { .Some(Place.Remote { remote_id }) } else { .None }
+        }
+        if tag != "Folder" { return .None }
+        let location = at.field("location")?
+        let remote_id = location.field("remoteId")?.as_str()?
+        let bucket = location.field("bucket")?.as_str()?
+        let prefix = location.field("prefix")?.as_str()?
+        if is_uuid(remote_id) && is_bucket(bucket) && is_prefix(prefix) {
+            .Some(Place.Folder { remote_id, bucket, prefix })
+        } else {
+            .None
+        }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// The desk a client sent. `None` when any part of it breaks the contract.
+pub fn desk_sent(payload: std.json.Cursor) -> Option<Desk> {
+    try {
+        let look = payload.field("look")?
+        let item_info = look.field("itemInfo")?.as_bool()?
+        let detail = look.field("detail")?.as_bool()?
+        let .Some(place) = place_of(payload.field("place")?) else { return .None }
+        let .Some(view_mode) = chosen(look, "view", VIEW) else { return .None }
+        let .Some(field) = chosen(look, "field", FIELD) else { return .None }
+        let .Some(order) = chosen(look, "order", ORDER) else { return .None }
+        let .Some(group) = chosen(look, "group", GROUP) else { return .None }
+        let .Some(icon_size) = chosen(look, "iconSize", ICON) else { return .None }
+        .Some(Desk { place, look: Look { view: view_mode, field, order, group, icon_size, item_info, detail } })
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// A saved document of any version. Each part is read on its own, so one unknown value costs only itself.
+pub fn desk_saved(text: str) -> Desk {
+    let desk = Desk {}
+    let root = std.json.Cursor.new(text)
+    let place = root.opt_field("place") ?? .None
+    if place is .Some(at) { desk.place = place_of(at) ?? Place.Nowhere }
+    let found = root.opt_field("look") ?? .None
+    if found is .Some(look) {
+        desk.look.view = chosen(look, "view", VIEW) ?? desk.look.view.clone()
+        desk.look.field = chosen(look, "field", FIELD) ?? desk.look.field.clone()
+        desk.look.order = chosen(look, "order", ORDER) ?? desk.look.order.clone()
+        desk.look.group = chosen(look, "group", GROUP) ?? desk.look.group.clone()
+        desk.look.icon_size = chosen(look, "iconSize", ICON) ?? desk.look.icon_size.clone()
+        desk.look.item_info = (look.opt_bool("itemInfo") ?? .None) ?? true
+        desk.look.detail = (look.opt_bool("detail") ?? .None) ?? true
+    }
+    desk
+}
+
+pub fn desk_json(desk: Desk) -> str {
+    let place = match desk.place {
+        Place.Nowhere => "null",
+        Place.Remote { remote_id } => "{\"_tag\":\"Remote\",\"remoteId\":${std.json.encode(remote_id)}}",
+        Place.Folder { remote_id, bucket, prefix } =>
+            "{\"_tag\":\"Folder\",\"location\":{\"remoteId\":${std.json.encode(remote_id)},\"bucket\":${std.json.encode(bucket)},\"prefix\":${std.json.encode(prefix)}}}",
+    }
+    let look = desk.look
+    "{\"place\":$place,\"look\":{\"view\":\"${look.view}\",\"field\":\"${look.field}\",\"order\":\"${look.order}\",\"group\":\"${look.group}\",\"iconSize\":\"${look.icon_size}\",\"itemInfo\":${look.item_info},\"detail\":${look.detail}}}"
+}

@@ -129,18 +129,21 @@ it("finds features without a scenario, names used twice, idle acts and gaps that
 it("plays one app when it is named, and otherwise the web app and the desktop app of this computer", () => {
   expect(PlayedBy([], "darwin")).toEqual([Platform.WEB, Platform.MAC])
   expect(PlayedBy([], "win32")).toEqual([Platform.WEB, Platform.WINDOWS])
-  for (const system of ["darwin", "win32"]) {
+  expect(PlayedBy([], "linux")).toEqual([Platform.WEB, Platform.LINUX])
+  for (const system of ["darwin", "win32", "linux"]) {
     expect(PlayedBy(["web"], system)).toEqual([Platform.WEB])
     expect(PlayedBy(["mac"], system)).toEqual([Platform.MAC])
     expect(PlayedBy(["windows"], system)).toEqual([Platform.WINDOWS])
+    expect(PlayedBy(["linux"], system)).toEqual([Platform.LINUX])
     // A misspelt name must not pass for a check that found nothing.
     for (const wrong of [["ios"], ["Web"], [""], ["web", "mac"]])
       expect(PlayedBy(wrong, system), wrong.join()).toBeUndefined()
   }
 })
 
-it("lets the Windows app lack what the Mac app lacks, and nothing else", () => {
+it("lets the Windows and the Linux app lack what the Mac app lacks, and nothing else", () => {
   expect(FeatureGap[Platform.WINDOWS]).toEqual(FeatureGap[Platform.MAC])
+  expect(FeatureGap[Platform.LINUX]).toEqual(FeatureGap[Platform.MAC])
   const [first = {}] = saw(pdf).seen
   const drawn: Observation = { dialog: "look", preview: { name: "a.pdf", kind: "none", text: null } }
   expect(check(Platform.WINDOWS, pdf, saw(pdf, { seen: [first, drawn] }))).toEqual([])

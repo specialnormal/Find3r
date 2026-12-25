@@ -3,20 +3,42 @@ import { Console, Data, Effect, FileSystem, Layer, Path, Schema, Stream } from "
 import { Argument, Command } from "effect/cli"
 import { ChildProcess } from "effect/process"
 
-import { BunProblem, CrateOf, FolderOf, IsOwnText, LicenseProblem, NoticeOf, TextOf, type Package } from "./notice"
+import { NativeLock, WindowsLibrary } from "./native"
+import {
+  BunProblem,
+  CrateOf,
+  FolderOf,
+  HeadOf,
+  IsOwnText,
+  LicenseProblem,
+  NoticeOf,
+  TextOf,
+  type Package
+} from "./notice"
 
 /**
  * Writes the licence and copyright texts of everything one download contains, and fails when one is missing.
  *
- *   bun cmd/notice.bun.ts <mac|windows|server> <output>
+ *   bun cmd/notice.bun.ts <mac|windows|server|edge-mac|edge-linux|edge-windows> <output>
  */
 
-const Download = { MAC: "mac", WINDOWS: "windows", SERVER: "server" } as const
+const Download = {
+  MAC: "mac",
+  WINDOWS: "windows",
+  SERVER: "server",
+  EDGE_MAC: "edge-mac",
+  EDGE_LINUX: "edge-linux",
+  EDGE_WINDOWS: "edge-windows"
+} as const
 
 const Entry = {
   [Download.MAC]: ["app/desktop/main.bun.ts"],
   [Download.WINDOWS]: ["app/desktop/main.bun.ts"],
-  [Download.SERVER]: ["app/api/main.bun.ts", "app/web/main.ts"]
+  [Download.SERVER]: ["app/api/main.bun.ts", "app/web/main.ts"],
+  /** The service of Edge is Blood and C, so there is no Bun and no npm package in it. */
+  [Download.EDGE_MAC]: undefined,
+  [Download.EDGE_LINUX]: undefined,
+  [Download.EDGE_WINDOWS]: undefined
 } as const
 
 const Crate = {
@@ -25,7 +47,10 @@ const Crate = {
   TARGET: {
     [Download.MAC]: "aarch64-apple-darwin",
     [Download.WINDOWS]: "x86_64-pc-windows-msvc",
-    [Download.SERVER]: undefined
+    [Download.SERVER]: undefined,
+    [Download.EDGE_MAC]: "aarch64-apple-darwin",
+    [Download.EDGE_LINUX]: "x86_64-unknown-linux-gnu",
+    [Download.EDGE_WINDOWS]: "x86_64-pc-windows-msvc"
   },
   /** Texts for crates that are published without one, or without a holder, by the project they come from. */
   SUPPLEMENT: "deploy/notice/crate"
@@ -37,6 +62,7 @@ const Supplement: Readonly<Record<string, ReadonlyArray<string>>> = {
   "cc0.txt": ["hexf-parse", "workspace-hack"],
   "dtolnay.txt": ["unsafe-libyaml", "zmij"],
   "dtor.txt": ["dtor"],
+  "endi.txt": ["endi"],
   "gpu-alloc.txt": ["gpu-alloc", "gpu-alloc-ash", "gpu-alloc-types"],
   "leak.txt": ["leak"],
   "leaky-cow.txt": ["leaky-cow"],
@@ -65,7 +91,10 @@ const Supplement: Readonly<Record<string, ReadonlyArray<string>>> = {
   "taffy.txt": ["taffy"],
   "tree-sitter.txt": ["tree-sitter"],
   "tree-sitter-json.txt": ["tree-sitter-json"],
-  "winnow.txt": ["winnow"]
+  "wayland.txt": ["wayland-protocols-plasma"],
+  "winnow.txt": ["winnow"],
+  "xim.txt": ["xim-ctext", "xim-parser"],
+  "zvariant.txt": ["zvariant_utils"]
 }
 
 class NoticeError extends Data.TaggedError("NoticeError")<{ readonly message: string }> {}
@@ -203,18 +232,45 @@ const readRust = Effect.gen(function* () {
   return TextOf(yield* file.readFileString(path.join(root, "share/doc/rust/COPYRIGHT-library.html")))
 })
 
+const Native = { LOCK: "edge/service/native/lock.json", VENDOR: "edge/service/native/vendor" } as const
+
+const readNative = Effect.fnUntraced(function* (windows: boolean) {
+  const file = yield* FileSystem.FileSystem
+  const { library } = yield* Schema.decodeEffect(Schema.fromJsonString(NativeLock))(
+    yield* file.readFileString(Native.LOCK)
+  )
+  const wanted = [
+    ...library.map((one) => ({ ...one, license: `${one.folder}/${one.license}` })),
+    ...(windows ? WindowsLibrary : [])
+  ]
+  const text = yield* Effect.forEach(wanted, ({ license, name, phrase }) =>
+    Effect.gen(function* () {
+      const found = HeadOf(yield* file.readFileString(`${Native.VENDOR}/${license}`))
+      if (found.includes(phrase)) return `${"-".repeat(80)}\n${name}\n${"-".repeat(80)}\n\n${found}\n`
+      return yield* new NoticeError({ message: `The licence of ${name} does not say "${phrase}".` })
+    })
+  )
+  return `C LIBRARIES\n\n${text.join("\n")}`
+})
+const readBlood = Effect.gen(function* () {
+  return `BLOOD RUNTIME\n\n${yield* (yield* FileSystem.FileSystem).readFileString("deploy/notice/blood.txt")}`
+})
+
 const bar = "=".repeat(80)
 const Notice = Command.make(
   "notice",
   { download: Argument.Literals("download", Object.values(Download)), output: Argument.String("output") },
   Effect.fnUntraced(function* ({ download, output }) {
     const target = Crate.TARGET[download]
+    const entry = Entry[download]
     const part = yield* Effect.all(
       [
-        Effect.flatMap(readNpm(Entry[download]), (list) => write("JAVASCRIPT PACKAGES", list)),
+        entry
+          ? Effect.flatMap(readNpm(entry), (list) => write("JAVASCRIPT PACKAGES", list))
+          : readNative(download === Download.EDGE_WINDOWS),
         target ? Effect.flatMap(readCrate(target), (list) => write("RUST CRATES", list)) : Effect.succeed(""),
         target ? Effect.map(readRust, (text) => `RUST STANDARD LIBRARY\n\n${text}\n`) : Effect.succeed(""),
-        Effect.map(readBun, (text) => `BUN RUNTIME\n\n${text}`)
+        entry ? Effect.map(readBun, (text) => `BUN RUNTIME\n\n${text}`) : readBlood
       ],
       { concurrency: "unbounded" }
     )

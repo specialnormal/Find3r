@@ -1,0 +1,44 @@
+namespace service
+
+fn list_of(body: str) -> ObjectPage fails { XmlFault } {
+    object_page(read_xml("<?xml version=\"1.0\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">$body</ListBucketResult>")?)?
+}
+fn entry_of(key: str, etag: str) -> str {
+    "<Contents>\n <Key>$key</Key><LastModified>2026-01-02T03:04:05.678Z</LastModified><ETag>$etag</ETag><Size>7</Size></Contents>"
+}
+fn page_fault(body: str) -> str { try { let _ = list_of(body)?; "" } catch { XmlFault { detail } => detail } }
+fn xml_refusal(text: str) -> str { try { let _ = read_xml(text)?; "" } catch { XmlFault { detail } => detail } }
+
+test "a listing is read, and every spelling of a key gives one identity" {
+    let page = list_of("<EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>a&amp;b=</NextContinuationToken>${entry_of("a+b%2bc%2F%ff", "&quot;e&quot;")}${entry_of("caf%C3%A9", "bare")}<CommonPrefixes><Prefix>x%20y%2F</Prefix></CommonPrefixes>")?
+    assert page.object[0] == ObjectEntry { key: "a%20b%2Bc/%FF", size: 7, etag: "\"e\"", modified: 1767323045678i64 }
+    assert page.object[1].key == "caf%C3%A9" && page.object[1].etag == "\"bare\""
+    assert page.folder == ["x%20y/"] && page.cursor == Option.Some("a&b=")
+    let plain = list_of("<IsTruncated>false</IsTruncated>${entry_of("100%25 a+b", "e")}")?
+    assert plain.object[0].key == "100%2525%20a%2Bb" && plain.cursor.is_none()
+}
+
+test "a listing that would end early or lose an entry is refused" {
+    assert page_fault("<IsTruncated>true</IsTruncated>").contains("cursor")
+    assert page_fault("<IsTruncated>unknown</IsTruncated>").contains("IsTruncated") && page_fault("").contains("IsTruncated")
+    assert page_fault("<IsTruncated>false</IsTruncated><Contents><Key>a</Key></Contents>") == "unreadable Contents"
+    let size = entry_of("a", "e").replace("<Size>7", "<Size>-7")
+    assert page_fault("<IsTruncated>false</IsTruncated>$size") == "unreadable Contents"
+    for one in ["<a><b></a>", "", "<a>", "</a>", "<a/><b/>", "<a>&bad;</a>", "<a>&#xD800;</a>", "<!DOCTYPE a><a/>", "text<a/>", "<a", "<", "<a b='>", "<a>&", "<a><![CDATA[", "<!--"] { assert !xml_refusal(one).is_empty() }
+    assert xml_refusal("<a>".repeat(200)) == "malformed XML"
+}
+
+test "errors, results, buckets and parts are read" {
+    let slow = read_xml("\n  \n<?xml version=\"1.0\"?><Error><Code>SlowDown</Code><Region>eu-west-1</Region></Error>")?
+    assert slow.name == "Error" && slow.field("Code") == Option.Some("SlowDown") && slow.field("Message").is_none()
+    let copy = read_xml("<s3:CopyObjectResult xmlns:s3='x>'><s3:ETag><![CDATA[<e]]>&#x26;&#38;</s3:ETag><LastModified/></s3:CopyObjectResult>")?
+    assert success_text(copy, "CopyObjectResult", "ETag")? == "<e&&"
+    assert (try success_text(copy, "CopyPartResult", "ETag")) is .Err(_) && (try success_text(copy, "CopyObjectResult", "LastModified")) is .Err(_)
+    let bucket = bucket_list(read_xml("<ListAllMyBucketsResult><Buckets><Bucket><Name>one</Name><CreationDate>2026-01-01T00:00:00Z</CreationDate></Bucket><Bucket><Name>two</Name></Bucket></Buckets></ListAllMyBucketsResult>")?)?
+    assert bucket == [Bucket { name: "one", created: .Some(1767225600000i64) }, Bucket { name: "two", created: .None }]
+    let part = part_page(read_xml("<ListPartsResult><IsTruncated>true</IsTruncated><NextPartNumberMarker>2</NextPartNumberMarker><Part><PartNumber>2</PartNumber><ETag>b</ETag><Size>5</Size></Part></ListPartsResult>")?)?
+    assert part.part == [Part { number: 2, etag: "\"b\"", size: 5 }] && part.next == Option.Some(2u64)
+    assert (try part_page(read_xml("<ListPartsResult><IsTruncated>true</IsTruncated></ListPartsResult>")?)) is .Err(_)
+    let sent = read_xml(complete_document([Part { number: 1, etag: "\"a<&\"", size: 1 }]))?
+    assert sent.child[0].field("PartNumber") == Option.Some("1") && sent.child[0].field("ETag") == Option.Some("\"a<&\"")
+}
