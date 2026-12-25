@@ -1,0 +1,57 @@
+namespace service
+
+test "turns come in order, and one that is given up does not hold up the next" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Signal.Live, Turn.Live } {
+        let seen: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([])
+        assert Turn.take("a", false) && Turn.take("b", false)
+        scope {
+            let lost = fork { lose_turn() }
+            let _ = pause(30000000)
+            let next = fork { let ok = Turn.take("a", false); keep_number(seen, 1); Turn.leave("a"); ok }
+            let _ = pause(30000000)
+            std.tasks.Task.join_ok(move lost)
+            keep_number(seen, 0)
+            Turn.leave("a")
+            assert std.tasks.Task.join_ok(move next)
+        }
+        assert std.sync.Mutex.into_inner(move seen) == [0, 1]
+        assert Turn.take("a", false)
+    }
+}
+fn lose_turn() needs { Turn, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let waiting = fork { Turn.take("a", false) }
+        let _ = pause(80000000)
+        std.tasks.Task.cancel(move waiting)
+    }
+}
+fn keep_number(all: std.sync.Mutex<Vec<u64>>, one: u64) { all.with { mut held => held.push(one) } }
+
+test "nobody gets more bytes than are left" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Signal.Live, Turn.Live, Budget.Live(10) } {
+        assert !Budget.take(11, false) && Budget.take(6, false)
+        scope {
+            let large = fork { Budget.take(8, false) }
+            let small = fork { let _ = pause(20000000); Budget.take(2, false) }
+            let _ = pause(60000000)
+            let before = std.sys.Clock.now()
+            Budget.leave(6)
+            let first = std.tasks.Task.join_ok(move large)
+            let second = std.tasks.Task.join_ok(move small)
+            assert first && second
+            assert std.sys.Clock.now() - before < 200000000
+        }
+    }
+}
+
+test "a signal that came before the wait is not missed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Signal.Live } {
+        let seen = Signal.now("x")
+        Signal.bump("x")
+        Signal.after("x", seen, NEVER, false)
+        let now = Signal.now("x")
+        Signal.after("x", now, 1000000, false)
+        Signal.end("x")
+        assert Signal.now("x") == 0 && now > 0
+    }
+}

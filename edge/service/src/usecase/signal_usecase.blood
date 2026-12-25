@@ -1,0 +1,163 @@
+/// How calls and jobs wait for each other: `server/usecase/signal.usecase.ts` and `budget.usecase.ts`. Everything goes by
+/// name, and whoever waits looks a few times a second whether its call was given up.
+namespace service
+
+const SIGNAL_SLOT: u64 = 512
+const SIGNAL_GLANCE: u64 = 250000000
+const NEVER: u64 = 4000000000000000000
+
+/// Counters that say "something changed". Steps that a reader misses become one.
+pub shareable service Signal {
+    fn now(name: str) -> u64;
+    fn bump(name: str);
+    /// Waits until the counter is not `seen` any more, the time is over, or the call was given up. A `patient` one does not
+    /// mind that.
+    fn after(name: str, seen: u64, nano: u64, patient: bool);
+    /// Forgets the name, and wakes who waits for it.
+    fn end(name: str);
+    /// Wakes everybody for a look at their call.
+    fn ring();
+}
+struct SignalState { count: std.BTreeMap<str, u64>, serial: u64, waiting: Vec<str>, free: Vec<u64> }
+fn make_signal() -> SignalState {
+    let free: Vec<u64> = []
+    let waiting: Vec<str> = []
+    for i in 0..SIGNAL_SLOT { free.push(i); waiting.push("") }
+    SignalState { count: std.BTreeMap.new(), serial: 0, waiting, free }
+}
+fn make_signal_bell() -> Vec<std.sync.Semaphore> {
+    let all: Vec<std.sync.Semaphore> = []
+    for _ in 0..SIGNAL_SLOT { all.push(std.sync.Semaphore.new(0)) }
+    all
+}
+fn waiting_for(held: SignalState, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..held.waiting.len() { if held.waiting[i] == name { out.push(i) } }
+    out
+}
+
+pub layer Signal.Live: Signal needs { std.sys.Clock } {
+    let state: std.sync.Mutex<SignalState> = std.sync.Mutex.new(make_signal())
+    let bell: Vec<std.sync.Semaphore> = make_signal_bell()
+    fn now(name: str) -> u64 { state.with { held => held.count.get_cloned(name) ?? 0 } }
+    fn bump(name: str) {
+        let who = state.with { mut held =>
+            held.serial += 1
+            let serial = held.serial
+            let _ = held.count.insert(name.clone(), serial)
+            waiting_for(held, name)
+        }
+        for one in who { bell[one].release(1) }
+    }
+    fn after(name: str, seen: u64, nano: u64, patient: bool) {
+        let until = std.sys.Clock.now() + nano
+        // More at once than there are places only look less often.
+        let slot = state.with { mut held =>
+            let one = held.free.pop() ?? SIGNAL_SLOT
+            if one < SIGNAL_SLOT { held.waiting[one] = name.clone() }
+            one
+        }
+        while true {
+            if (state.with { held => held.count.get_cloned(name) ?? 0 }) != seen { break }
+            if !patient && std.tasks.scope_cancelled() { break }
+            let now = std.sys.Clock.now()
+            if now >= until { break }
+            let left = until - now
+            let rest = if left < SIGNAL_GLANCE { left } else { SIGNAL_GLANCE }
+            if slot < SIGNAL_SLOT { let _ = bell[slot].acquire_timeout(1, std.time.nanos(rest)) } else { std.sys.Clock.sleep(std.time.nanos(rest / 10)) }
+        }
+        if slot == SIGNAL_SLOT { return }
+        state.with { mut held => held.waiting[slot] = ""; held.free.push(slot) }
+        // A ring that came too late is not for the next one here.
+        while bell[slot].try_acquire(1) {}
+    }
+    fn end(name: str) {
+        let who = state.with { mut held =>
+            let _ = held.count.remove(name)
+            waiting_for(held, name)
+        }
+        for one in who { bell[one].release(1) }
+    }
+    fn ring() { for i in 0..bell.len() { bell[i].release(1) } }
+}
+
+/// Whoever takes the same name goes one after another, in the order of arrival.
+pub shareable service Turn {
+    /// False when the call was given up first. Then there is nothing to leave.
+    fn take(name: str, patient: bool) -> bool;
+    fn leave(name: str);
+}
+struct TurnState { queue: std.BTreeMap<str, Vec<u64>>, serial: u64 }
+/// Takes one out of a queue. True when the next one has to be told.
+fn leave_queue(mut held: TurnState, name: str, ticket: Option<u64>) {
+    let all = held.queue.get_cloned(name) ?? []
+    let rest: Vec<u64> = []
+    for i in 0..all.len() {
+        if ticket is .Some(own) { if all[i] == own { continue } } else if i == 0 { continue }
+        rest.push(all[i])
+    }
+    if rest.is_empty() { let _ = held.queue.remove(name) } else { let _ = held.queue.insert(name.clone(), rest) }
+}
+fn front_ticket(all: Option<Vec<u64>>) -> u64 { if all is .Some(one) { one[0] } else { 0 } }
+/// The new ticket.
+fn join_queue(mut held: TurnState, name: str) -> u64 {
+    held.serial += 1
+    let own = held.serial
+    let all = held.queue.get_cloned(name) ?? []
+    all.push(own)
+    let _ = held.queue.insert(name.clone(), all)
+    own
+}
+fn make_turn() -> TurnState { TurnState { queue: std.BTreeMap.new(), serial: 0 } }
+pub layer Turn.Live: Turn needs { Signal } {
+    let state: std.sync.Mutex<TurnState> = std.sync.Mutex.new(make_turn())
+    fn take(name: str, patient: bool) -> bool {
+        let ticket = state.with { mut held => join_queue(mut held, name) }
+        let signal = "turn $name"
+        while true {
+            let seen = Signal.now(signal)
+            if front_ticket(state.with { held => held.queue.get_cloned(name) }) == ticket { return true }
+            if !patient && std.tasks.scope_cancelled() {
+                state.with { mut held => leave_queue(mut held, name, .Some(ticket)) }
+                Signal.bump(signal)
+                return false
+            }
+            Signal.after(signal, seen, NEVER, patient)
+        }
+        false
+    }
+    fn leave(name: str) {
+        let left = state.with { mut held =>
+            leave_queue(mut held, name, .None)
+            held.queue.contains(name)
+        }
+        if left { Signal.bump("turn $name") } else { Signal.end("turn $name") }
+    }
+}
+
+/// The bytes that jobs may hold at once. Never take twice: a holder that waits for more could wait for itself.
+pub const BUDGET_BYTE: u64 = 268435456
+pub shareable service Budget {
+    fn take(size: u64, patient: bool) -> bool;
+    fn leave(size: u64);
+}
+pub layer Budget.Live(limit: u64): Budget needs { Signal, Turn } {
+    let used: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    fn take(size: u64, patient: bool) -> bool {
+        // One waits at a time, or small ones would overtake a large one for as long as they come.
+        if size > limit || !Turn.take("budget", patient) { return false }
+        defer Turn.leave("budget")
+        while true {
+            let seen = Signal.now("budget")
+            let taken = used.with { mut held => if held + size <= limit { held += size; true } else { false } }
+            if taken { return true }
+            if !patient && std.tasks.scope_cancelled() { return false }
+            Signal.after("budget", seen, NEVER, patient)
+        }
+        false
+    }
+    fn leave(size: u64) {
+        used.with { mut held => held -= size }
+        Signal.bump("budget")
+    }
+}
