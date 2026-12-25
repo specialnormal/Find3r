@@ -184,7 +184,7 @@ fn gather_folder(on: Connection, bucket: str, key: str, mut notice: Vec<str>, pi
         let page = steady_page(on, bucket, key, false, cursor)?
         for one in page.object {
             // A folder that is deleted or moved must never take along what lies elsewhere.
-            if !identity_on(on, one.key).starts_with(own) { fail refuse_provider("protocol", "The provider listed ${display_key(one.key)} inside ${display_key(key)}.", .None) }
+            if !one.key.starts_with(key) && !identity_on(on, one.key).starts_with(own) { fail refuse_provider("protocol", "The provider listed ${display_key(one.key)} inside ${display_key(key)}.", .None) }
             seen += 1
             if is_addressable(one.key) { out.push(one.clone()) } else { add_notice(mut notice, NOTICE_UNADDRESSABLE) }
             note(one.size)
