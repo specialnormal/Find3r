@@ -1,0 +1,183 @@
+/// In which order rows are shown, and under which headers: `server/usecase/group.usecase.ts` and the sorting half of
+/// `listing.usecase.ts`.
+namespace service
+
+/// Text as names are searched by.
+pub fn search_text(text: str) -> str needs { Text } { Text.lower(Text.normal(text, Form.Nfc)) }
+
+/// Row numbers by natural name. Every other order starts from it.
+pub fn name_order(entry: [RowEntry]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..entry.len() { out.push(i) }
+    // The order of names is total, so nothing is lost by a sort that is not stable.
+    out.sort_unstable_by { a, b => in_order(entry[a].order, entry[b].order) }
+    out
+}
+
+fn kind_value(entry: [RowEntry]) -> Vec<i64> {
+    let rank: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let label: Vec<str> = []
+    for i in 0..entry.len() {
+        let own = kind_label(entry[i].name)
+        if !rank.contains(own) { let _ = rank.insert(own.clone(), 0) }
+        label.push(own)
+    }
+    // Labels are plain ASCII, so the order of the map is that of JavaScript.
+    let all = rank.keys_cloned()
+    for i in 0..all.len() { let _ = rank.insert(all[i].clone(), i) }
+    let out: Vec<i64> = []
+    for one in label { out.push((rank.get_cloned(one) ?? 0).to_i64()) }
+    out
+}
+
+/// Row numbers of the entries that pass the filter, in the order asked for. Folders come first, and by name alone.
+pub fn arranged(entry: [RowEntry], by_name: [u64], arrangement: Arrangement) -> Vec<u64> needs { Text } {
+    let filter = search_text(arrangement.filter)
+    let folder: Vec<u64> = []
+    let object: Vec<u64> = []
+    for i in by_name {
+        if !filter.is_empty() && !search_text(entry[i].name).contains(filter) { continue }
+        if entry[i].folder { folder.push(i) } else { object.push(i) }
+    }
+    let down = arrangement.order == ORDER_DOWN
+    if arrangement.field == SORT_NAME {
+        if down { folder.reverse(); object.reverse() }
+        folder.append_copy(object)
+        return folder
+    }
+    // Rows start in the order of names and the sort is stable, so equal rows stay by name.
+    let value: Vec<i64> = if arrangement.field == SORT_KIND { kind_value(entry) } else { [] }
+    if value.is_empty() { for one in entry { value.push(if arrangement.field == SORT_SIZE { one.size.to_i64() } else { one.epoch }) } }
+    object.sort_by { a, b => if down { value[b].cmp(value[a]) } else { value[a].cmp(value[b]) } }
+    folder.append_copy(object)
+    folder
+}
+
+/// The first moment of a day of the calendar. `offset` tells how many seconds the zone is ahead of UTC at a moment. A
+/// midnight that a zone skips counts as the moment after the gap, and of two the first one counts.
+pub fn day_start(number: i64, offset: i64 -> i64) -> i64 {
+    let plain = number * 86400000i64
+    let before = offset(plain - 86400000i64)
+    let first = plain - before * 1000i64
+    if offset(first) == before { return first }
+    let after = offset(plain + 86400000i64)
+    let second = plain - after * 1000i64
+    if offset(second) == after { second } else { first }
+}
+
+/// Every header a listing may have, in its listed order.
+struct Shelf { label: Vec<str>, least: Vec<i64> }
+const GROUP_FOLDER: str = "Folders"
+/// Earlier years that get a group of their own.
+const GROUP_YEAR: i64 = 20
+const MONTH_LONG: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const THAI_SKIP: [u32; 2] = [0xe24u32, 0xe26u32]
+
+fn name_shelf() -> Shelf {
+    let label: Vec<str> = ["0-9"]
+    for i in 0..26 { let one = ""; one.push_scalar(0x41u32 + i.to_u32()); label.push(one) }
+    // Every letter from ko kai to ho nokhuk, without the two vowels that Unicode has among them.
+    for i in 0..46 {
+        let code = 0xe01u32 + i.to_u32()
+        if code == THAI_SKIP[0] || code == THAI_SKIP[1] { continue }
+        let one = ""
+        one.push_scalar(code)
+        label.push(one)
+    }
+    label.push("Other")
+    Shelf { label, least: [] }
+}
+/// `natural_key` has folded case and accents, put Thai vowels after their consonant, and begins every number with "0".
+fn name_place(order: str) -> u64 {
+    if order.is_empty() { return 71 }
+    let code = 0u32
+    for one in order.chars() { let first: u32 = one; code = first; break }
+    if code == 0x30u32 { return 0 }
+    if code >= 0x61u32 && code <= 0x7au32 { return (code - 0x61u32).to_u64() + 1 }
+    if code < 0xe01u32 || code > 0xe2eu32 || code == THAI_SKIP[0] || code == THAI_SKIP[1] { return 71 }
+    let place = (code - 0xe01u32).to_u64() + 27
+    if code > THAI_SKIP[1] { place - 2 } else if code > THAI_SKIP[0] { place - 1 } else { place }
+}
+fn size_shelf() -> Shelf {
+    Shelf {
+        label: ["1 GB or more", "100 MB to 1 GB", "10 to 100 MB", "1 to 10 MB", "100 KB to 1 MB", "Under 100 KB", "Zero bytes"],
+        least: [1000000000i64, 100000000i64, 10000000i64, 1000000i64, 100000i64, 1i64, 0i64],
+    }
+}
+pub fn date_shelf(now: i64, offset: i64 -> i64) -> Shelf {
+    let today = std.i64.div_floor(std.i64.div_floor(now, 1000i64) + offset(now), 86400i64)
+    let day = day_of(today)
+    let label: Vec<str> = ["Future", "Today", "Yesterday", "Previous 7 Days", "Previous 30 Days"]
+    let least: Vec<i64> = []
+    for back in [0i64 - 1i64, 0i64, 1i64, 7i64, 30i64] { least.push(day_start(today - back, { at => offset(at) })) }
+    // The days before today reach into the month or year before. What they cover whole has no rows left.
+    let month = day.month
+    while month >= 1 {
+        let start = day_start(number_of(Day { year: day.year, month, day: 1 }), { at => offset(at) })
+        if start < least[4] { label.push(MONTH_LONG[month - 1].clone()); least.push(start) }
+        month -= 1
+    }
+    for i in 0i64..GROUP_YEAR {
+        let year = day.year - i - 1i64
+        let start = day_start(number_of(Day { year, month: 1, day: 1 }), { at => offset(at) })
+        if start < least[4] { label.push("$year"); least.push(start) }
+    }
+    label.push("Earlier")
+    least.push(0i64 - 9000000000000000i64)
+    Shelf { label, least }
+}
+fn range_place(shelf: Shelf, value: i64) -> u64 {
+    let at = 0u64
+    while at + 1 < shelf.least.len() && value < shelf.least[at] { at += 1 }
+    at
+}
+fn kind_place(name: str) -> u64 {
+    let own = kind_group(name)
+    for i in 0..MEDIA_GROUP.len() { if MEDIA_GROUP[i] == own { return i } }
+    MEDIA_GROUP.len() - 1
+}
+
+pub struct Grouped {
+    pub order: Vec<u64>,
+    pub group: Vec<ListingGroup>,
+    /// From this moment on the labels are those of another day.
+    pub until: i64,
+}
+pub const GROUP_FOREVER: i64 = 9000000000000000
+
+/// Puts sorted row numbers together by group without changing the order inside one, so the sort still holds there.
+/// Folders come first whatever the direction.
+pub fn grouped(move order: Vec<u64>, entry: [RowEntry], arrangement: Arrangement, now: i64, offset: i64 -> i64) -> Grouped {
+    let by = arrangement.group
+    if by == GROUP_NONE { return Grouped { order, group: [], until: GROUP_FOREVER } }
+    let shelf = if by == SORT_NAME { name_shelf() } else if by == SORT_SIZE { size_shelf() } else if by == SORT_MODIFIED { date_shelf(now, { at => offset(at) }) } else {
+        let label: Vec<str> = []
+        for one in MEDIA_GROUP { label.push(one.clone()) }
+        Shelf { label, least: [] }
+    }
+    // The listed order is the one that the field starts with. Sorting by that field the other way turns the groups round.
+    let first = if by == SORT_NAME || by == SORT_KIND { ORDER_UP } else { ORDER_DOWN }
+    let turned = arrangement.field == by && arrangement.order != first
+    let room: Vec<Vec<u64>> = []
+    for _ in 0..shelf.label.len() + 1 { room.push([]) }
+    for i in order {
+        let rank = 0u64
+        if !entry[i].folder {
+            let place = if by == SORT_NAME { name_place(entry[i].order) } else if by == SORT_KIND { kind_place(entry[i].name) } else if by == SORT_SIZE { range_place(shelf, entry[i].size.to_i64()) } else { range_place(shelf, entry[i].epoch) }
+            rank = if turned { shelf.label.len() - place } else { place + 1 }
+        }
+        room[rank].push(i)
+    }
+    let out = Grouped { order: [], group: [], until: GROUP_FOREVER }
+    for rank in 0..room.len() {
+        if room[rank].is_empty() { continue }
+        let label = if rank == 0 { GROUP_FOLDER.clone() } else if turned { shelf.label[shelf.label.len() - rank].clone() } else { shelf.label[rank - 1].clone() }
+        out.group.push(ListingGroup { label, count: room[rank].len() })
+        out.order.append_copy(room[rank])
+    }
+    if by == SORT_MODIFIED {
+        let today = std.i64.div_floor(std.i64.div_floor(now, 1000i64) + offset(now), 86400i64)
+        out.until = day_start(today + 1i64, { at => offset(at) })
+    }
+    out
+}

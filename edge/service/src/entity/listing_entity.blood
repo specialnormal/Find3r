@@ -1,0 +1,152 @@
+/// Folders and searches as the window sees them: `shared/dto/listing.dto.ts`.
+namespace service
+
+/// Keys per request to the provider.
+pub const LISTING_PAGE: u64 = 1000
+/// Reading pauses here until the user asks for more.
+pub const LISTING_PAUSE: u64 = 100000
+pub const LISTING_MOST: u64 = 250000
+/// Rows held across every listing.
+pub const LISTING_CACHE: u64 = 500000
+pub const LISTING_WINDOW: u64 = 500
+pub const LISTING_SELECTION: u64 = 1000
+pub const LISTING_FRESH: i64 = 30000
+
+pub const SORT_NAME: str = "name"
+pub const SORT_SIZE: str = "size"
+pub const SORT_MODIFIED: str = "modified"
+pub const SORT_KIND: str = "kind"
+const SORT_FIELD: [str; 4] = [SORT_NAME, SORT_SIZE, SORT_MODIFIED, SORT_KIND]
+pub const GROUP_NONE: str = "none"
+const GROUP_FIELD: [str; 5] = [GROUP_NONE, SORT_NAME, SORT_KIND, SORT_MODIFIED, SORT_SIZE]
+pub const ORDER_UP: str = "ascending"
+pub const ORDER_DOWN: str = "descending"
+const ORDER_KIND: [str; 2] = [ORDER_UP, ORDER_DOWN]
+
+pub const PHASE_LOADING: str = "loading"
+pub const PHASE_IDLE: str = "idle"
+pub const PHASE_PAUSED: str = "paused"
+pub const PHASE_FULL: str = "full"
+/// Stopped because only watched listings fill the cache.
+pub const PHASE_CROWDED: str = "crowded"
+pub const PHASE_COMPLETE: str = "complete"
+pub const PHASE_FAILED: str = "failed"
+
+@derive(Eq, Show)
+pub struct Arrangement {
+    pub field: str,
+    pub order: str,
+    /// Text that a name must contain, whatever the case. Empty shows every row.
+    pub filter: str,
+    /// Rows are put together by this first, then sorted inside each group.
+    pub group: str,
+}
+pub fn read_arrangement(at: std.json.Cursor) -> Arrangement fails { Broken } {
+    let filter = want_text(at, "filter")?
+    if wide_len(filter) > 200 { fail broken("filter is too long") }
+    let group = if may(at, "group").is_some() { want_known(at, "group", GROUP_FIELD)? } else { GROUP_NONE.clone() }
+    Arrangement { field: want_known(at, "field", SORT_FIELD)?, order: want_known(at, "order", ORDER_KIND)?, filter, group }
+}
+pub fn arrangement_json(it: Arrangement) -> str {
+    let out = Obj {}
+    out.text("field", it.field)
+    out.text("order", it.order)
+    out.text("filter", it.filter)
+    out.text("group", it.group)
+    out.done()
+}
+
+@derive(Eq, Show)
+pub struct ListingTarget {
+    pub location: Location,
+    /// None for the direct children of the folder. Otherwise every key of the bucket that starts with this, without
+    /// folders.
+    pub start: Option<str>,
+}
+pub fn ListingTarget.prefix(it: ListingTarget) -> str { if it.start is .Some(start) { start.clone() } else { it.location.prefix.clone() } }
+pub fn read_target(at: std.json.Cursor) -> ListingTarget fails { Broken } {
+    let location = read_location(want(at, "location")?)?
+    let tag = want_text(at, "_tag")?
+    if tag == "Folder" { return ListingTarget { location, start: .None } }
+    if tag != "Search" { fail broken("the target is unknown") }
+    let start = want_text(at, "start")?
+    if !is_key_prefix(start) { fail broken("start is no beginning of a key") }
+    ListingTarget { location, start: .Some(start) }
+}
+pub fn target_json(it: ListingTarget) -> str {
+    let out = Obj {}
+    out.tag(if it.start.is_some() { "Search" } else { "Folder" })
+    out.raw("location", location_json(it.location))
+    if it.start is .Some(start) { out.text("start", start) }
+    out.done()
+}
+
+/// Rows that follow each other under one header.
+@derive(Eq, Show)
+pub struct ListingGroup { pub label: str, pub count: u64 }
+
+pub struct Listing {
+    pub listing_id: str,
+    /// Grows whenever the offset of any row may have changed.
+    pub revision: u64,
+    pub target: ListingTarget,
+    pub arrangement: Arrangement,
+    pub phase: str,
+    pub row_count: u64,
+    pub loaded_count: u64,
+    pub complete: bool,
+    pub sorted: bool,
+    pub group: Vec<ListingGroup>,
+    pub failure: Option<Refusal>,
+    /// The rows are a copy from this moment, and nobody has asked the provider since. 0 for none.
+    pub seen: i64,
+}
+pub fn listing_json(it: Listing) -> str needs { std.sys.Clock } {
+    let out = Obj {}
+    out.text("listingId", it.listing_id)
+    out.count("revision", it.revision)
+    out.raw("target", target_json(it.target))
+    out.raw("arrangement", arrangement_json(it.arrangement))
+    out.text("phase", it.phase)
+    out.count("rowCount", it.row_count)
+    out.count("loadedCount", it.loaded_count)
+    out.flag("complete", it.complete)
+    out.flag("sorted", it.sorted)
+    let group: Vec<str> = []
+    for one in it.group { group.push("{\"label\":${q(one.label)},\"count\":${one.count}}") }
+    out.raw("group", array_json(group))
+    if it.failure is .Some(why) { out.raw("failure", refusal_json(why)) } else { out.raw("failure", "null") }
+    if it.seen > 0i64 { out.raw("seen", moment_json(it.seen)) }
+    out.done()
+}
+
+/// One loaded row. Its order is worked out once, when its page arrives.
+@derive(Eq, Show)
+pub struct RowEntry {
+    pub key: str,
+    pub name: str,
+    pub order: str,
+    pub folder: bool,
+    pub size: u64,
+    pub epoch: i64,
+    /// Empty for a folder.
+    pub etag: str,
+}
+pub fn row_entry(key: str, folder: bool, size: u64, epoch: i64, etag: str) -> RowEntry needs { Text } {
+    let name = display_name(key)
+    let order = natural_key(name)
+    RowEntry { key: key.clone(), name, order, folder, size, epoch, etag: etag.clone() }
+}
+pub fn row_json(it: RowEntry) -> str needs { std.sys.Clock } {
+    let out = Obj {}
+    out.text("kind", if it.folder { "folder" } else { "object" })
+    out.text("key", it.key)
+    out.text("name", it.name)
+    out.flag("addressable", is_addressable(it.key))
+    if !it.folder {
+        out.count("size", it.size)
+        out.raw("modified", moment_json(it.epoch))
+        out.text("label", kind_label(it.name))
+    }
+    out.done()
+}

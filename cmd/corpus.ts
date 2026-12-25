@@ -1,3 +1,6 @@
+import { DateTime, Effect } from "effect"
+
+import { GroupField, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ConflictChoice, ConflictPolicy } from "@/shared/config/transfer.config"
 import { ItemOutcome, JobKind, JobPhase, JobState, JournalStep } from "@/shared/config/job.config"
 import { JobId, JobRequest } from "@/shared/dto/job.dto"
@@ -14,6 +17,18 @@ import {
   ReservedBy,
   type JobFold
 } from "@/server/usecase/journal.usecase"
+import { GroupIndex } from "@/server/usecase/group.usecase"
+import {
+  AlternateName,
+  CompressionOf,
+  ContentTypeOf,
+  EncodingOf,
+  InlineTypeOf,
+  KindGroupOf,
+  KindLabel,
+  SafeName
+} from "@/server/usecase/media.usecase"
+import { NaturalKey } from "@/server/usecase/order.usecase"
 
 /**
  * Questions and their answers, for the service of Edge: what the helper of the main line makes of them is what the
@@ -196,5 +211,64 @@ export const JournalCase = () => {
   )
 }
 
+const word = ["a", "B", "é", "ก", "เก", "ฤ", "10", "2", "007", " ", "-", ".", "ß", "😀", "ส", "z", "\u0301", "\t", "(", "x:y"] as const
+const tail = ["", ".pdf", ".JPG", ".tar.gz", ".x", ".toolongext9", ".mp4", ".json", ".é", ".7z", ".Ts", "."] as const
+const nameOf = (dice: Dice) => `${many(dice.roll(5), () => dice.pick(word)).join("")}${dice.pick(tail)}`
+
+/** Names, and what they say about a file. */
+export const MediaCase = () => {
+  const dice = MakeDice(11)
+  return line(
+    many(300, () => {
+      const name = nameOf(dice)
+      const stored = dice.pick([undefined, "", "text/csv; charset=utf-8", "IMAGE/PNG", "application/octet-stream", "x/y"])
+      const encoding = dice.pick([undefined, "", "gzip", "GZIP, aws-chunked", "identity", "br,gzip", "x"])
+      const want = [
+        ContentTypeOf(name),
+        KindLabel(name),
+        KindGroupOf(name),
+        AlternateName(`a.b/${name}`, 2),
+        AlternateName(name, 12, (text) => text),
+        SafeName(name),
+        InlineTypeOf(name, stored) ?? "",
+        EncodingOf(encoding),
+        String(CompressionOf(encoding) !== undefined),
+        NaturalKey(name)
+      ]
+      return { name, stored: stored ?? null, encoding: encoding ?? null, want }
+    })
+  )
+}
+
+/** Rows by name, and how they are put together. Days are left out, since they depend on the zone of the computer. */
+export const GroupCase = Effect.gen(function* () {
+  const dice = MakeDice(13)
+  const zone = DateTime.zoneMakeOffset(0)
+  const all = []
+  for (let count = 0; count < 60; count++) {
+    const row = many(dice.roll(30), () => {
+      const name = nameOf(dice)
+      const size = dice.pick([0, 1, 99_999, 100_000, 1_000_000, 10_000_000, 999_999_999, 1_000_000_000])
+      return { name, order: NaturalKey(name), folder: dice.roll(6) === 0, size, epoch: 0 }
+    })
+    const field = dice.pick([SortField.NAME, SortField.KIND, SortField.SIZE])
+    const arrangement = {
+      field,
+      order: dice.pick([SortOrder.ASCENDING, SortOrder.DESCENDING]),
+      filter: "",
+      group: dice.pick([GroupField.NAME, GroupField.KIND, GroupField.SIZE, GroupField.NONE])
+    }
+    const index = Uint32Array.from(row.keys())
+    const { group, order } = yield* GroupIndex(index, row, arrangement, 0, zone)
+    const asked = row.map(({ name, folder, size }) => [name, folder, size])
+    all.push({ row: asked, arrangement, want: { order: Array.from(order), group } })
+  }
+  return line(all)
+})
+
 /** Every file in `edge/service/corpus`. */
-export const Corpus: Readonly<Record<string, () => string>> = { "journal.ndjson": JournalCase }
+export const Corpus: Readonly<Record<string, Effect.Effect<string>>> = {
+  "journal.ndjson": Effect.sync(JournalCase),
+  "media.ndjson": Effect.sync(MediaCase),
+  "group.ndjson": GroupCase
+}

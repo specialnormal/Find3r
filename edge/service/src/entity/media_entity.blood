@@ -99,7 +99,7 @@ fn extension_at(name: str) -> u64 {
 }
 fn extension_of(name: str) -> str {
     let at = extension_at(name)
-    if at == name.len() { "" } else { std.text.ascii_lower_str(name[at + 1..]) }
+    if at == name.len() { "" } else { std.text.ascii_lower_str(name[at + 1..].clone()) }
 }
 
 const MEDIA_ANY: str = "application/octet-stream"
@@ -199,7 +199,7 @@ pub fn alternate_name(path: str, serial: u64, wire: bool) -> str {
     let start = path.len() - name.len()
     let at = extension_at(name)
     // `.tar.gz` is one extension, if something other than a dot stands before it.
-    if at < name.len() && at >= 5 && name[at - 4..at] == ".tar" && name.byte(at - 5) != '.' { at -= 4 }
+    if at < name.len() && at >= 5 && name.byte(at - 4) == '.' && name.byte(at - 3) == 't' && name.byte(at - 2) == 'a' && name.byte(at - 1) == 'r' && name.byte(at - 5) != '.' { at -= 4 }
     let mark = if wire { "%20%28$serial%29" } else { " ($serial)" }
     "${path[0..start + at]}$mark${path[start + at..]}"
 }

@@ -12,7 +12,7 @@ const program = Effect.gen(function* () {
   const system = yield* FileSystem.FileSystem
   yield* system.makeDirectory(Place.FOLDER, { recursive: true })
   yield* Effect.forEach(Object.entries(Corpus), ([name, make]) =>
-    system.writeFileString(join(Place.FOLDER, name), make())
+    Effect.flatMap(make, (text) => system.writeFileString(join(Place.FOLDER, name), text))
   )
 })
 

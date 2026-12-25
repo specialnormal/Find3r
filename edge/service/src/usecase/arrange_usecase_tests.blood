@@ -1,0 +1,90 @@
+namespace service
+
+fn maybe_text(at: std.json.Cursor, name: str) -> Option<str> fails { Broken } { want_maybe(at, name)? }
+test "a name says what it says to the main line" {
+    provide { std.sys.Host, TextNative, Text.Live } {
+        let count = 0u64
+        for line in corpus("media.ndjson")? {
+            let at = std.json.Cursor.new(line)
+            let name = want_text(at, "name")?
+            let encoding = maybe_text(at, "encoding")?
+            let said = [
+                content_type_of(name), kind_label(name), kind_group(name), alternate_name("a.b/$name", 2, true), alternate_name(name, 12, false), safe_name(name),
+                inline_type(name, maybe_text(at, "stored")?) ?? "", encoding_of(encoding), "${is_compressed(encoding)}", natural_key(name),
+            ]
+            let wanted = want_texts(at, "want", 20)?
+            for i in 0..said.len() { if said[i] != wanted[i] { std.sys.Stdio.eprintln("$name $i ${q(said[i])} ${q(wanted[i])}") } }
+            assert said == wanted
+            count += 1
+        }
+        assert count == 300
+    }
+}
+
+test "rows are put together as on the main line" {
+    provide { std.sys.Host, TextNative, Text.Live } {
+        let count = 0u64
+        for line in corpus("group.ndjson")? {
+            let at = std.json.Cursor.new(line)
+            let entry: Vec<RowEntry> = []
+            for one in elements(want(at, "row")?)? {
+                let cell = elements(std.json.Cursor.new(one))?
+                let name = as_text(std.json.Cursor.new(cell[0]))?
+                entry.push(RowEntry { key: "", name: name.clone(), order: natural_key(name), folder: cell[1] == "true", size: as_count(std.json.Cursor.new(cell[2]))?, epoch: 0i64, etag: "" })
+            }
+            let order: Vec<u64> = []
+            for i in 0..entry.len() { order.push(i) }
+            let found = grouped(move order, entry, read_arrangement(want(at, "arrangement")?)?, 0i64, { _ => 0i64 })
+            let number: Vec<str> = []
+            for one in found.order { number.push("$one") }
+            let group: Vec<str> = []
+            for one in found.group { group.push("{\"label\":${q(one.label)},\"count\":${one.count}}") }
+            let said = "{\"order\":${array_json(number)},\"group\":${array_json(group)}}"
+            let wanted = std.text.from_utf8_slice(want(at, "want")?.raw()?)?
+            if said != wanted { std.sys.Stdio.eprintln("$count\n$said\n$wanted") }
+            assert said == wanted
+            count += 1
+        }
+        assert count == 60
+    }
+}
+
+/// New York: 5 hours behind, and 4 from 8 March 2026 07:00 UTC to 1 November 06:00 UTC.
+fn new_york(at: i64) -> i64 { if at >= 1772953200000i64 && at < 1793512800000i64 { 0i64 - 14400i64 } else { 0i64 - 18000i64 } }
+/// 4 hours behind. The clocks jump from midnight to one, as in Chile, and 200 days later from half past midnight back.
+fn jumps_at_midnight(at: i64) -> i64 { if at >= 1000i64 * 86400000i64 + 14400000i64 && at < 1200i64 * 86400000i64 + 12600000i64 { 0i64 - 10800i64 } else { 0i64 - 14400i64 } }
+
+test "days begin at midnight, whatever the clocks do" {
+    assert day_start(number_of(Day { year: 2026, month: 3, day: 8 }), { at => new_york(at) }) == 1772946000000i64
+    assert day_start(number_of(Day { year: 2026, month: 3, day: 9 }), { at => new_york(at) }) == 1773028800000i64
+    // The midnight that does not exist is the moment after it, and of two the first one counts.
+    assert day_start(1000i64, { at => jumps_at_midnight(at) }) == 1000i64 * 86400000i64 + 14400000i64
+    assert day_start(1200i64, { at => jumps_at_midnight(at) }) == 1200i64 * 86400000i64 + 10800000i64
+    // 15 March 2026, noon in New York.
+    let shelf = date_shelf(1773590400000i64, { at => new_york(at) })
+    assert shelf.label.len() == 28 && shelf.label[4..7] == ["Previous 30 Days", "February", "January"] && shelf.label[7] == "2025" && shelf.label[26] == "2006" && shelf.label[27] == "Earlier"
+    assert range_place(shelf, 1773590400000i64) == 1 && range_place(shelf, 1773028800000i64) == 3 && range_place(shelf, 0i64 - 5i64) == shelf.label.len() - 1
+}
+
+fn sample_rows() -> Vec<RowEntry> needs { Text } {
+    [
+        row_entry("b10.txt", false, 5, 100i64, "e"), row_entry("B2.pdf", false, 5, 300i64, "e"), row_entry("z/", true, 0, 0i64, ""), row_entry("a/", true, 0, 0i64, ""),
+        row_entry("%C3%89t%C3%A9.png", false, 9, 200i64, "e"),
+    ]
+}
+fn shown_order(field: str, order: str, filter: str) -> str needs { Text } {
+    let entry = sample_rows()
+    let out: Vec<str> = []
+    for i in arranged(entry, name_order(entry), Arrangement { field: field.clone(), order: order.clone(), filter: filter.clone(), group: GROUP_NONE.clone() }) { out.push(entry[i].name.clone()) }
+    join_text(out, " ")
+}
+test "folders come first, and equal rows stay by name" {
+    provide { TextNative, Text.Live } {
+        assert shown_order(SORT_NAME, ORDER_UP, "") == "a z B2.pdf b10.txt Été.png"
+        assert shown_order(SORT_NAME, ORDER_DOWN, "") == "z a Été.png b10.txt B2.pdf"
+        assert shown_order(SORT_SIZE, ORDER_DOWN, "") == "a z Été.png B2.pdf b10.txt"
+        assert shown_order(SORT_MODIFIED, ORDER_UP, "") == "a z b10.txt Été.png B2.pdf"
+        assert shown_order(SORT_KIND, ORDER_UP, "") == "a z B2.pdf Été.png b10.txt"
+        assert shown_order(SORT_NAME, ORDER_UP, "ÉT") == "Été.png"
+    }
+}
