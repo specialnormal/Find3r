@@ -1,0 +1,56 @@
+namespace service
+
+fn kept_owner(scope: str) -> CacheOwner { CacheOwner { remote_id: NAS_ID, endpoint: "http://nas.local:9000", scope: scope.clone() } }
+fn kept_copy(count: u64, seen: i64) -> ListingCopy {
+    let row: Vec<CopyRow> = [CopyRow { key: "a/", folder: true, size: 0, epoch: 0i64, etag: "" }]
+    for i in 0..count { row.push(CopyRow { key: "%C3%A9$i", folder: false, size: i, epoch: i.to_i64(), etag: "\"e$i\"" }) }
+    ListingCopy { seen, read: count + 2, row }
+}
+fn held_rows(owner: CacheOwner) -> u64 needs { Copies } { if Copies.listing(owner, "bb", "a/") is .Some(copy) { copy.row.len() } else { 0 } }
+
+test "copies come back whole, and only for the credential that saw them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, Crypto.Live, Signal.Live } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { Cache.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            provide { Copies.Sealed } {
+                scope {
+                    let writer = fork { Copies.drive() }
+                    let one = kept_owner("s1")
+                    let two = kept_owner("s2")
+                    let before = Signal.now("copied")
+                    Copies.keep_listing(one, "bb", "a/", kept_copy(5000, now_epoch()))
+                    Copies.keep_bucket(one, [Bucket { name: "bb", created: .Some(5i64) }, Bucket { name: "cc", created: .None }])
+                    Copies.keep_preview(one, "bb", "k", 3, PreviewCopy { version: "v \"1\"", byte: [10u8, 0u8, 255u8] })
+                    // Nothing is kept for one that is only being tried out.
+                    Copies.keep_bucket(kept_owner(""), [])
+                    for _ in 0..200 { if Copies.preview(one, "bb", "k", 3).is_some() { break }; let _ = pause(5000000) }
+                    let .Some(copy) = Copies.listing(one, "bb", "a/") else { assert false; return }
+                    assert copy.row == kept_copy(5000, 0i64).row && copy.read == 5002
+                    assert Copies.bucket(one) == .Some([Bucket { name: "bb", created: .Some(5i64) }, Bucket { name: "cc", created: .None }])
+                    let .Some(shown) = Copies.preview(one, "bb", "k", 3) else { assert false; return }
+                    assert shown.version == "v \"1\"" && shown.byte == [10u8, 0u8, 255u8]
+                    assert held_rows(two) == 0 && Copies.preview(one, "bb", "k", 4).is_none() && Copies.bucket(kept_owner("")).is_none()
+                    assert (Copies.size() ?? 0i64) > 0i64 && before < Signal.now("copied")
+                    Copies.drop_listing(one, "bb", "a/")
+                    assert held_rows(one) == 0 && Copies.bucket(one).is_some()
+                    // Another credential from now on: nothing that is still under way for the old one is kept.
+                    Copies.clear(NAS_ID, "s1")
+                    Copies.keep_bucket(one, [])
+                    assert Copies.bucket(one).is_none() && Copies.size() == .Some(0i64)
+                    Copies.keep_bucket(two, [])
+                    for _ in 0..200 { if Copies.bucket(two).is_some() { break }; let _ = pause(5000000) }
+                    assert Copies.bucket(two) == .Some([])
+                    assert Copies.renew() && Copies.bucket(two).is_none()
+                    // It was read before everything was thrown away.
+                    Copies.keep_listing(two, "bb", "a/", kept_copy(1, 5i64))
+                    let _ = pause(50000000)
+                    assert held_rows(two) == 0
+                    Copies.stop()
+                    std.tasks.Task.join_ok(move writer)
+                }
+            }
+        }
+    }
+}

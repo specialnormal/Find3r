@@ -1,0 +1,193 @@
+/// What was seen last, sealed in `cache.db`: `server/repository/cache.repository.ts`. It never fails: whatever goes wrong
+/// only means that something is not there. Nothing in it is proof of what the provider has now.
+namespace service
+
+/// Raise it with every change of what an entry holds, in both helpers. Older entries are then never found.
+const COPY_FORMAT: u64 = 1
+/// Work that may wait to be written. Beyond that the oldest is given up.
+const COPY_WAITING: u64 = 32
+/// What one entry may take once it is unpacked.
+const COPY_UNPACKED: u64 = 134217728
+const COPY_TEXT_ROOM: i64 = 67108864
+const COPY_PREVIEW_ROOM: i64 = 268435456
+/// The largest preview that is kept. A longer one is read again each time.
+pub const COPY_PREVIEW: u64 = 8388608
+
+/// Whose copies these are. For a connection without a scope nothing is kept, since it is only being tried out.
+@derive(Eq, Show)
+pub struct CacheOwner { pub remote_id: str, pub endpoint: str, pub scope: str }
+pub fn owner_of(on: Connection) -> CacheOwner { CacheOwner { remote_id: on.remote_id.clone(), endpoint: on.endpoint.clone(), scope: on.scope.clone() } }
+
+pub shareable service Copies {
+    fn listing(owner: CacheOwner, bucket: str, prefix: str) -> Option<ListingCopy>;
+    /// Returns at once. The copy is written later, or given up when too much is waiting.
+    fn keep_listing(owner: CacheOwner, bucket: str, prefix: str, copy: ListingCopy);
+    /// Also stops a copy that still waits to be written.
+    fn drop_listing(owner: CacheOwner, bucket: str, prefix: str);
+    fn bucket(owner: CacheOwner) -> Option<Vec<Bucket>>;
+    fn keep_bucket(owner: CacheOwner, all: [Bucket]);
+    /// By size too, since the start of a long text is another preview than more of it.
+    fn preview(owner: CacheOwner, bucket: str, key: str, size: u64) -> Option<PreviewCopy>;
+    fn keep_preview(owner: CacheOwner, bucket: str, key: str, size: u64, copy: PreviewCopy);
+    /// Wipes all that was kept for a remote whose connection had this scope. Nothing is kept for that one any more, because
+    /// something that was asked before may be answered only later.
+    fn clear(remote_id: str, scope: str);
+    /// Wipes what was kept for every other remote.
+    fn retain(remote_id: Vec<str>);
+    /// The bytes of all copies. None when there is no cache.
+    fn size() -> Option<i64>;
+    /// Throws everything away, with what still waits to be written. False when no new cache could be made.
+    fn renew() -> bool;
+    /// Writes what waits, until `stop`.
+    fn drive();
+    fn stop();
+}
+
+struct CopyTask { name: str, remote_id: str, kind: str, byte: Vec<u8> }
+struct CopyState {
+    waiting: Vec<CopyTask>,
+    /// The name and the remote of what is being written, empty for none, and whether nobody wants it any more.
+    running: str,
+    running_remote: str,
+    gone: bool,
+    ended: std.BTreeMap<str, bool>,
+    /// When everything was thrown away.
+    renewed: i64,
+    stopped: bool,
+}
+fn make_copies() -> CopyState { CopyState { waiting: [], running: "", running_remote: "", gone: false, ended: std.BTreeMap.new(), renewed: 0i64, stopped: false } }
+
+/// Everything that decides whether a copy fits. It names the place, and the seal is bound to it as well.
+fn copy_name(held: CopyState, owner: CacheOwner, kind: str, address: [str]) -> Option<str> {
+    if owner.scope.is_empty() || held.ended.contains(owner.scope) { return .None }
+    let out = "[$COPY_FORMAT,${q(kind)},${q(owner.remote_id)},${q(owner.scope)},${q(owner.endpoint)}"
+    for one in address { out.push(",${q(one)}") }
+    out.push("]")
+    .Some(out)
+}
+fn queue_copy(mut held: CopyState, owner: CacheOwner, kind: str, address: [str], move byte: Vec<u8>) {
+    let .Some(name) = copy_name(held, owner, kind, address) else { return }
+    cancel_name(mut held, name, false)
+    held.waiting.push(CopyTask { name, remote_id: owner.remote_id.clone(), kind: kind.clone(), byte })
+    if held.waiting.len() > COPY_WAITING { let _ = held.waiting.remove(0) ?? return }
+}
+/// A newer copy takes the place of one that still waits. `also` stops the one that is being written.
+fn cancel_name(mut held: CopyState, name: str, also: bool) {
+    for i in 0..held.waiting.len() { if held.waiting[i].name == name { let _ = held.waiting.remove(i) ?? return; break } }
+    if also && held.running == name { held.gone = true }
+}
+fn cancel_remote(mut held: CopyState, remote_id: str) {
+    let i = 0u64
+    while i < held.waiting.len() { if held.waiting[i].remote_id == remote_id { let _ = held.waiting.remove(i) ?? return } else { i += 1 } }
+    if held.running_remote == remote_id { held.gone = true }
+}
+fn next_copy(mut held: CopyState) -> Option<CopyTask> {
+    if held.waiting.is_empty() { return .None }
+    let task = held.waiting.remove(0) ?? return Option.None
+    held.running = task.name.clone()
+    held.running_remote = task.remote_id.clone()
+    held.gone = false
+    .Some(task)
+}
+
+/// A place that nothing can be found under, when even the library fails.
+fn copy_place(name: str) -> Vec<u8> needs { Vault } { try { Vault.name(name)? } catch { VaultRejected { .. } => [] } }
+fn find_copy(name: Option<str>) -> Option<Vec<u8>> needs { Cache, Vault } {
+    let .Some(own) = name else { return .None }
+    let .Some(sealed) = Cache.read(copy_place(own)) else { return .None }
+    let packed = try { Vault.unwrap(sealed, own)? } catch { VaultRejected { .. } => return Option.None }
+    try { Option.Some(std.compress.zstd.decompress(packed, COPY_UNPACKED)?) } catch { _ => .None }
+}
+fn sealed_copy(task: CopyTask) -> Option<Vec<u8>> needs { Vault } {
+    try { Option.Some(Vault.wrap(std.compress.zstd.compress(task.byte), task.name)?) } catch { VaultRejected { .. } => .None }
+}
+fn trim_copies() needs { Cache } {
+    while Cache.trim([CACHE_LISTING.clone(), CACHE_BUCKET.clone()], COPY_TEXT_ROOM) {}
+    while Cache.trim([CACHE_PREVIEW.clone()], COPY_PREVIEW_ROOM) {}
+}
+
+pub layer Copies.Sealed: Copies needs { Cache, Vault, Signal, std.sys.Clock } {
+    let state: std.sync.Mutex<CopyState> = std.sync.Mutex.new(make_copies())
+    fn listing(owner: CacheOwner, bucket: str, prefix: str) -> Option<ListingCopy> {
+        let name = state.with { held => copy_name(held, owner, CACHE_LISTING, [bucket.clone(), prefix.clone()]) }
+        let .Some(byte) = find_copy(name) else { return .None }
+        let copy = try { read_listing(byte)? } catch { Broken { .. } => return Option.None }
+        // Its scope may have ended meanwhile.
+        let .Some(own) = (state.with { held => copy_name(held, owner, CACHE_LISTING, [bucket.clone(), prefix.clone()]) }) else { return .None }
+        Cache.touch(copy_place(own), now_epoch())
+        .Some(copy)
+    }
+    fn keep_listing(owner: CacheOwner, bucket: str, prefix: str, copy: ListingCopy) {
+        if copy.seen < (state.with { held => held.renewed }) { return }
+        let byte = write_listing(copy)
+        state.with { mut held => queue_copy(mut held, owner, CACHE_LISTING, [bucket.clone(), prefix.clone()], move byte) }
+        Signal.bump("copy")
+    }
+    fn drop_listing(owner: CacheOwner, bucket: str, prefix: str) {
+        let .Some(name) = (state.with { held => copy_name(held, owner, CACHE_LISTING, [bucket.clone(), prefix.clone()]) }) else { return }
+        state.with { mut held => cancel_name(mut held, name, true) }
+        Cache.drop(copy_place(name))
+    }
+    fn bucket(owner: CacheOwner) -> Option<Vec<Bucket>> {
+        let .Some(byte) = find_copy(state.with { held => copy_name(held, owner, CACHE_BUCKET, []) }) else { return .None }
+        let all = try { read_bucket(byte)? } catch { Broken { .. } => return Option.None }
+        let .Some(own) = (state.with { held => copy_name(held, owner, CACHE_BUCKET, []) }) else { return .None }
+        Cache.touch(copy_place(own), now_epoch())
+        .Some(all)
+    }
+    fn keep_bucket(owner: CacheOwner, all: [Bucket]) {
+        let byte = write_bucket(all)
+        state.with { mut held => queue_copy(mut held, owner, CACHE_BUCKET, [], move byte) }
+        Signal.bump("copy")
+    }
+    fn preview(owner: CacheOwner, bucket: str, key: str, size: u64) -> Option<PreviewCopy> {
+        let address = [bucket.clone(), key.clone(), "$size"]
+        let .Some(byte) = find_copy(state.with { held => copy_name(held, owner, CACHE_PREVIEW, address) }) else { return .None }
+        let copy = try { read_preview(byte)? } catch { Broken { .. } => return Option.None }
+        let .Some(own) = (state.with { held => copy_name(held, owner, CACHE_PREVIEW, address) }) else { return .None }
+        Cache.touch(copy_place(own), now_epoch())
+        .Some(copy)
+    }
+    fn keep_preview(owner: CacheOwner, bucket: str, key: str, size: u64, copy: PreviewCopy) {
+        let byte = write_preview(copy)
+        state.with { mut held => queue_copy(mut held, owner, CACHE_PREVIEW, [bucket.clone(), key.clone(), "$size"], move byte) }
+        Signal.bump("copy")
+    }
+    fn clear(remote_id: str, scope: str) {
+        state.with { mut held =>
+            if !scope.is_empty() { let _ = held.ended.insert(scope.clone(), true) }
+            cancel_remote(mut held, remote_id)
+        }
+        Cache.clear(remote_id)
+    }
+    fn retain(remote_id: Vec<str>) { Cache.retain(remote_id) }
+    fn size() -> Option<i64> { Cache.size() }
+    fn renew() -> bool {
+        let now = now_epoch()
+        state.with { mut held =>
+            held.renewed = now
+            held.waiting.clear()
+            held.gone = true
+        }
+        Cache.renew()
+    }
+    fn drive() {
+        while true {
+            let seen = Signal.now("copy")
+            if state.with({ held => held.stopped }) { return }
+            let .Some(task) = (state.with { mut held => next_copy(mut held) }) else { Signal.after("copy", seen, NEVER, false); if std.tasks.scope_cancelled() { return }; continue }
+            if sealed_copy(task) is .Some(sealed) {
+                let row = CacheRow { place: copy_place(task.name), remote: task.remote_id.clone(), kind: task.kind.clone(), used: now_epoch(), sealed }
+                // What is dropped while this writes must not come back, so both take the same lock.
+                state.with { held => if !held.gone { Cache.write(row) } }
+                trim_copies()
+            }
+            state.with { mut held => held.running = ""; held.running_remote = "" }
+            Signal.bump("copied")
+        }
+    }
+    fn stop() {
+        state.with { mut held => held.stopped = true }
+        Signal.bump("copy")
+    }
+}
