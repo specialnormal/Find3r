@@ -86,6 +86,8 @@ pub enum JobNote {
     Dropped { item: u64 },
     Silent,
     Warned,
+    /// Nothing is worked on any more.
+    Idle,
     Working { on: bool },
     Stopping { on: bool },
 }
@@ -230,6 +232,7 @@ fn JobRecord.take(mut it: JobRecord, note: JobNote) {
         .Dropped { item } => it.fold.drop_upload(item),
         .Silent => it.silent += 1,
         .Warned => it.warned = true,
+        .Idle => { it.current = .None; it.moving = std.BTreeMap.new() },
         .Working { on } => {
             it.working = on
             if !on { it.current = .None; it.moving = std.BTreeMap.new(); it.question = .None }

@@ -1,0 +1,16 @@
+/// The same cases as `server/usecase/work.usecase.test.ts`.
+namespace service
+
+test "work compiles" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART), Store.Disk(root.clone()), File.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            provide { Listings.Live(LISTING_CACHE), Registry.Live } {
+                assert abort_job(JOB_ID).is_none()
+                run_job(JOB_ID, bind_job(JOB_ID)?)?
+            }
+        }
+    } }
+}

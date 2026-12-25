@@ -1,0 +1,873 @@
+/// Carries out started jobs: `server/usecase/work.usecase.ts`. The order of its steps is what protects data:
+///
+/// 1. An intent is on disk before the request that writes, so an unknown outcome is checked and never guessed.
+/// 2. A copy counts only after the destination was read back and matches.
+/// 3. The delete phase is on disk only when every copy counts. One failed copy means no delete at all.
+/// 4. Right before a delete the destination must still be that copy and the source still be what was copied.
+///
+/// A job can be given up at any point, and resuming works from there. A request in flight that changes something gets two
+/// more seconds from the S3 adapter. One without an answer by then is dropped, and its object stays reserved.
+namespace service
+
+/// Failures in a row that mean the provider is down, so trying the remaining items is pointless.
+const WORK_OUTAGE: u64 = 8
+/// Times one item may find its destination changed again before it gives up.
+const WORK_ROUND: u64 = 10
+/// Names tried for Keep Both.
+const WORK_ALTERNATE: u64 = 1000
+/// Shortest time between two refreshes of the listings a job changes, in milliseconds.
+const WORK_REFRESH: i64 = 1000
+/// How long a cancel waits until the parts of an upload are gone.
+const WORK_GRACE: u64 = 2000000000
+const HALTED: str = "Halted"
+
+/// The job cannot go on: its journal cannot be written, or the provider is gone. Nothing more is attempted.
+fn halted(detail: str) -> Refusal { Refusal { tag: HALTED.clone(), detail: detail.clone() } }
+/// What ends the job, and not only one item.
+fn is_ending(it: Refusal) -> bool { it.is(HALTED) || it.is("Quit") }
+
+/// What occupies a destination. Only an object has headers.
+struct Found { version: Version, folder: bool, header: Option<ObjectHeader> }
+fn is_match(expected: Option<Version>, found: Found) -> bool {
+    if expected is .Some(version) { !found.folder && is_version(version, found.version) } else { false }
+}
+fn is_old(old: Option<Found>, found: Found) -> bool { if old is .Some(one) { is_match(.Some(one.version.clone()), found) } else { false } }
+
+/// What one attempt at a destination came to. `now` is what a remote has there. It was seen before anybody else here had a
+/// turn.
+struct Landing { etag: Option<str>, now: Option<Found> }
+/// The way in which an item goes to its destination.
+enum Shipment {
+    /// One request inside one remote.
+    Copy { source: ObjectRef },
+    Body { source: Rest, header: ObjectHeader },
+    Finish { upload: UploadAddress, part: Vec<Part> },
+    Save { source: Rest },
+}
+
+/// The servers of one run. A remote that cannot be used fails each item that needs it.
+struct Linked { remote_id: str, on: Option<Connection>, error: Refusal }
+pub struct Binding { link: Vec<Linked>, pub moved: bool }
+
+struct RunState {
+    /// Destinations that belong to this job, so that Keep Both never picks one of them.
+    claimed: std.BTreeMap<str, bool>,
+    /// What the user has agreed to replace while the job ran, by destination.
+    agreed: std.BTreeMap<str, Found>,
+    /// Listings to refresh, by location.
+    dirty: std.BTreeMap<str, Location>,
+    refreshed: i64,
+    outage: u64,
+    /// The items of this sweep that nobody has taken yet, and what ended it.
+    queue: Vec<u64>,
+    ended: Option<Refusal>,
+}
+struct Run { id: str, kind: str, link: Vec<Linked>, state: std.sync.Mutex<RunState> }
+fn make_run(id: str, move link: Vec<Linked>) -> Run needs { Registry, Text } fails { Refusal } {
+    let kind = if Registry.fact(id)? is .Some(fact) { fact.kind.clone() } else { KIND_COPY.clone() }
+    let claimed: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let from = 0u64
+    while true {
+        let some = Registry.entries(id, from, 1000)
+        if some.is_empty() { break }
+        for one in some { if one.target is .Some(spot) { let _ = claimed.insert(free_claim(spot), true) } }
+        from += some.len()
+    }
+    Run { id: id.clone(), kind, link: move link, state: std.sync.Mutex.new(RunState { claimed, agreed: std.BTreeMap.new(), dirty: std.BTreeMap.new(), refreshed: 0i64, outage: 0, queue: [], ended: .None }) }
+}
+fn end_run(move run: Run) {
+    let Run { id: _, kind: _, link: _, state } = move run
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+fn claim_of(spot: Spot) -> str needs { Text } {
+    match spot { .Remote { at } => at.key.clone(), .Disk { name, .. } => Text.lower(Text.normal(name, Form.Nfc)) }
+}
+/// The same for a name that must be free on every server, also on one that takes two spellings for one object.
+fn free_claim(spot: Spot) -> str needs { Text } { if spot is .Remote { at } { normal_key(at.key) } else { claim_of(spot) } }
+
+/// Looks up every remote of a job, once. A run works with these connections to its end and never asks again, so a remote
+/// that is edited meanwhile cannot send any part of the job to another server.
+pub fn bind_job(id: str) -> Binding needs { Registry, Store, Vault } fails { Refusal } {
+    let out = Binding { link: [], moved: false }
+    let .Some(fact) = Registry.fact(id)? else { return out }
+    let .Some(header) = fact.header else { return out }
+    for remote_id in header.request.remote() {
+        try {
+            let on = connect_remote(remote_id)?
+            let planned = false
+            if header.address is .Some(all) { for one in all { if one.remote_id == remote_id && one.server == on.server() { planned = true } } }
+            if !planned { out.moved = true }
+            out.link.push(Linked { remote_id: remote_id.clone(), on: .Some(on), error: refuse_quit() })
+        } catch { error => {
+            if error.is("StateError") { fail error }
+            out.link.push(Linked { remote_id: remote_id.clone(), on: .None, error: as_step(error) })
+        } }
+    }
+    out
+}
+fn link_of(run: Run, remote_id: str) -> Connection fails { Refusal } {
+    for one in run.link { if one.remote_id == remote_id { if one.on is .Some(on) { return on.clone() } else { fail one.error.clone() } } }
+    fail step_failed("The remote does not belong to this job.")
+}
+
+fn write_run(run: Run, entry: [JournalEntry]) needs { Registry } fails { Refusal } {
+    try { Registry.write(run.id, entry)? } catch { error => fail as_halted(error) }
+}
+fn as_halted(it: Refusal) -> Refusal { if it.is("StateError") { halted("The job's record cannot be written. ${it.detail}") } else { it.clone() } }
+fn item_in(run: Run, item: u64) -> ItemState needs { Registry } fails { Refusal } {
+    let .Some(own) = Registry.item(run.id, item) else { fail halted("The job's record is missing.") }
+    own
+}
+/// Why nobody but the owner of an earlier request without an answer may use this object now.
+fn reserved_for(run: Run, at: ObjectRef) -> Option<str> needs { Registry } fails { Refusal } {
+    try { Registry.reserved([at.clone()], run.id)? } catch { error => fail halted("The records of other jobs cannot be read. ${error.detail}") }
+}
+fn claim_object(run: Run, at: ObjectRef) needs { Registry } fails { Refusal } { if reserved_for(run, at)? is .Some(busy) { fail step_failed(busy) } }
+
+/// One change of an object at a time, whoever makes it here: the last look and the change behind it are one step, also on a
+/// provider that ignores conditions. Name every object that the change relies on. Never nest it, and never ask for it while
+/// holding bytes of the budget. False when the call was given up first.
+fn take_object(all: [str]) -> bool needs { Turn } {
+    for i in 0..all.len() {
+        if !Turn.take("object ${all[i]}", false) {
+            for one in 0..i { Turn.leave("object ${all[one]}") }
+            return false
+        }
+    }
+    true
+}
+fn leave_object(all: [str]) needs { Turn } { for one in all { Turn.leave("object $one") } }
+/// In one order, so that two callers cannot wait for each other.
+fn turn_names(all: [ObjectRef]) -> Vec<str> needs { Text } {
+    let out: Vec<str> = []
+    for one in all {
+        let name = object_name(one.bucket, one.key)
+        if !out.contains(name) { out.push(name) }
+    }
+    out.sort_by { a, b => a.cmp(b) }
+    out
+}
+
+fn touch_location(run: Run, at: ObjectRef) {
+    let prefix = parent_prefix(at.key)
+    let name = "${at.remote_id}/${at.bucket}/$prefix"
+    let place = Location { remote_id: at.remote_id.clone(), bucket: at.bucket.clone(), prefix }
+    run.state.with { mut held => let _ = held.dirty.insert(name, place) }
+}
+fn take_dirty(mut held: RunState, now: i64, force: bool) -> Vec<Location> {
+    let out: Vec<Location> = []
+    if !force && now - held.refreshed < WORK_REFRESH { return out }
+    held.refreshed = now
+    for one in held.dirty.entries_cloned() { out.push(one.1.clone()) }
+    held.dirty = std.BTreeMap.new()
+    out
+}
+fn refresh_location(run: Run, force: bool) needs { Listings, std.sys.Clock } {
+    let now = now_epoch()
+    for one in (run.state.with { mut held => take_dirty(mut held, now, force) }) { Listings.invalidate(one) }
+}
+
+fn found_object(head: ObjectHead) -> Found { Found { version: head.entry.version(), folder: false, header: .Some(head.header.clone()) } }
+fn steady_head(on: Connection, at: ObjectRef) -> Option<ObjectHead> needs { S3, std.sys.Clock } fails { Refusal } {
+    or_step(try steady({ => try head_object(on, at.bucket, at.key) }))?
+}
+fn look_at(run: Run, spot: Spot) -> Option<Found> needs { S3, OsNative, std.sys.Clock } fails { Refusal } {
+    match spot {
+        .Remote { at } => if steady_head(link_of(run, at.remote_id)?, at)? is .Some(head) { .Some(found_object(head)) } else { .None },
+        .Disk { directory, name } => {
+            let all = try { exist_file(directory, [name.clone()])? } catch { error => fail as_step(disk_cause(error)) }
+            if all.is_empty() { return .None }
+            .Some(Found { version: Version { etag: .None, size: all[0].size, modified: all[0].epoch }, folder: all[0].folder, header: .None })
+        },
+    }
+}
+
+/// The planned source. Reading it fails when it is no longer the version that was planned.
+fn source_rest(run: Run, entry: ItemEntry) -> Rest fails { Refusal } {
+    let .Some(spot) = entry.source else { fail step_failed("The item has no source.") }
+    match spot {
+        .Remote { at } => Rest.Remote { on: link_of(run, at.remote_id)?, at: at.clone(), version: entry.version() },
+        .Disk { directory, name } => Rest.Disk { file: DiskFile { path: join_path(directory, name), name: name.clone(), folder: entry.marker, size: entry.size, epoch: entry.modified } },
+    }
+}
+fn target_rest(run: Run, spot: Spot, found: Version) -> Rest fails { Refusal } {
+    match spot {
+        .Remote { at } => Rest.Remote { on: link_of(run, at.remote_id)?, at: at.clone(), version: found.clone() },
+        .Disk { directory, name } => Rest.Disk { file: DiskFile { path: join_path(directory, name), name: name.clone(), folder: false, size: found.size, epoch: found.modified } },
+    }
+}
+fn is_inside(entry: ItemEntry) -> bool {
+    let .Some(from) = object_of(entry, STEP_DELETE) else { return false }
+    if object_of(entry, STEP_TRANSFER) is .Some(to) { from.remote_id == to.remote_id } else { false }
+}
+fn head_source(run: Run, entry: ItemEntry) -> ObjectHead needs { S3, std.sys.Clock } fails { Refusal } {
+    let .Some(at) = object_of(entry, STEP_DELETE) else { fail step_failed("The item has no source object.") }
+    let .Some(head) = steady_head(link_of(run, at.remote_id)?, at)? else { fail step_failed("The source no longer exists.") }
+    if !is_version(entry.version(), head.entry.version()) { fail step_failed("The source changed after you confirmed.") }
+    head
+}
+/// The metadata that a copy must end up with.
+fn header_for(run: Run, entry: ItemEntry) -> ObjectHeader needs { S3, std.sys.Clock } fails { Refusal } {
+    if object_of(entry, STEP_DELETE).is_some() { return head_source(run, entry)?.header.clone() }
+    let name = if entry.source is .Some(spot) { spot.show() } else { "" }
+    ObjectHeader { content_type: .Some(content_type_of(name)) }
+}
+
+/// Whether an object that appeared after an unknown outcome is our copy: the same bytes with the same metadata. That can be
+/// told only while nobody else may write there, so in the turn of the request or while it is reserved.
+fn is_our_copy(run: Run, entry: ItemEntry, spot: Spot, found: Found) -> bool needs { S3, OsNative, Crypto, Budget, Cutting, std.sys.Clock } fails { Refusal } {
+    if found.folder || found.version.size != entry.size { return false }
+    if found.header is .Some(header) { if !is_same_header(header_for(run, entry)?, header) { return false } }
+    if entry.size == 0 { return true }
+    if is_inside(entry) && found.version.etag == entry.etag { return true }
+    is_same_byte(source_rest(run, entry)?, target_rest(run, spot, found.version)?, entry.size, Cutting.part(), std.BTreeMap.new())?
+}
+
+/// Goes on record as soon as a copy cannot be verified, since no Done follows that would say so. After a restart the request
+/// would look like one without an answer, and an equal object that somebody puts there later like our copy.
+fn write_answered(run: Run, item: u64, at: ObjectRef) needs { Registry } fails { Refusal } {
+    write_run(run, [JournalEntry.Answered { item, target: at.clone() }])?
+}
+
+/// What is told around each request that puts this item in place, or deletes its source. From the Intent to the outcome no
+/// copy of a listing is made.
+fn tell_work(run: Run, item: u64, mut held: Recording, told: Sending) -> Option<Refusal> needs { Registry, Listings, std.sys.Clock } {
+    try { tell_step(run, item, mut held, told)? } catch { error => .Some(as_halted(error)) }
+}
+fn tell_step(run: Run, item: u64, mut held: Recording, told: Sending) -> Option<Refusal> needs { Registry, Listings, std.sys.Clock } fails { Refusal } {
+    let own = item_in(run, item)?
+    let .Some(at) = object_of(own.entry, held.step) else { fail step_failed("The item has no destination.") }
+    match told {
+        .Before => {
+            claim_object(run, at)?
+            let owner = owner_of(link_of(run, at.remote_id)?)
+            Listings.begin(owner, at.bucket, at.key)
+            let stopped = record_before(run.id, own, mut held)
+            if stopped is .Some(error) {
+                Listings.end(owner, at.bucket, at.key)
+                fail error.clone()
+            }
+            .None
+        },
+        .After { fault } => {
+            let after = record_after(run.id, own, held, fault)
+            Listings.end(owner_of(link_of(run, at.remote_id)?), at.bucket, at.key)
+            if after is .Some(error) { fail error.clone() }
+            .None
+        },
+    }
+}
+
+/// The one request that puts the item in place. Failures are as the provider gave them.
+fn send_shipment(run: Run, entry: ItemEntry, at: ObjectRef, old: Option<Found>, way: Shipment, mut held: Recording, mut known: std.BTreeMap<u64, str>) -> str
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, std.sys.Clock } fails { Refusal } {
+    let on = link_of(run, at.remote_id)?
+    let item = entry.item
+    let expect: Option<Version> = if old is .Some(one) { .Some(one.version.clone()) } else { .None }
+    match way {
+        .Copy { source } => clone_object(on, CloneInput {
+            source_bucket: source.bucket.clone(), source_key: source.key.clone(), version: entry.version(), bucket: at.bucket.clone(), key: at.key.clone(), expect,
+        }, { told => tell_work(run, item, mut held, told) })?,
+        .Body { source, header } => {
+            // The object first and its bytes second: whoever holds bytes waits for nobody.
+            if !Budget.take(entry.size, false) { fail refuse_quit() }
+            defer Budget.leave(entry.size)
+            let byte: Vec<u8> = []
+            if entry.size > 0 { byte = read_range(source, ByteRange { start: 0, end: entry.size - 1 })? } else if source is .Disk { file } {
+                // An empty file is read as well, because reading is what finds out that it is no longer empty.
+                if !entry.marker { let _ = or_step(try read_disk(file, 0, 0))? }
+            }
+            if source is .Remote { .. } { let _ = known.insert(0, digest_byte(byte)?) }
+            write_object(on, WriteInput { bucket: at.bucket.clone(), key: at.key.clone(), header: header.clone(), expect }, byte, { told => tell_work(run, item, mut held, told) })?
+        },
+        .Finish { upload, part } => complete_upload(on, upload, part, expect, { told => tell_work(run, item, mut held, told) })?,
+        .Save { .. } => fail step_failed("The item has no destination."),
+    }
+}
+/// Holds these objects for one write and for the look at what it left, so that what is found there is ours. After an unclear
+/// answer that needs more: this very request was sent, right after a look that found the name free, or the name has been
+/// reserved for us since. An equal object found otherwise may be anyone's.
+fn ship_under(run: Run, entry: ItemEntry, at: ObjectRef, old: Option<Found>, way: Shipment, mut known: std.BTreeMap<u64, str>) -> Landing
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Text, std.sys.Clock } fails { Refusal } {
+    let relied: Vec<ObjectRef> = [at.clone()]
+    if way is .Copy { source } { relied.push(source.clone()) }
+    let turn = turn_names(relied)
+    if !take_object(turn) { fail refuse_quit() }
+    defer leave_object(turn)
+    let item = entry.item
+    let held = Recording { step: STEP_TRANSFER.clone() }
+    let spot = Spot.Remote { at: at.clone() }
+    match try send_shipment(run, entry, at, old, way, mut held, mut known) {
+        .Ok(etag) => {
+            let seen = try look_at(run, spot)
+            let same = false
+            if seen is .Ok(now) { if now is .Some(one) { same = one.version.etag == Option.Some(etag.clone()) && one.version.size == entry.size } }
+            if !same { write_answered(run, item, at)? }
+            Landing { etag: .Some(etag.clone()), now: seen? }
+        },
+        .Err(error) => {
+            if is_ending(error) || error.is(STEP_FAILED) { fail error }
+            let kept = Registry.holds(run.id, item, at, now_epoch())
+            if !item_in(run, item)?.attempted || !(kept || (held.sent && !is_certain(error))) { fail error }
+            let .Some(now) = look_at(run, spot)? else { fail error }
+            if is_old(old, now) || !is_our_copy(run, entry, spot, now)? { fail error }
+            Landing { etag: now.version.etag.clone(), now: .Some(now) }
+        },
+    }
+}
+
+/// Fills the file from the object. Only the disk itself can fail after the file is in place. A body that breaks off never
+/// gets that far.
+fn pour_file(run: Run, entry: ItemEntry, source: Rest, directory: str, name: str, old: Option<Found>) needs { Registry, S3, OsNative, Crypto } fails { Refusal } {
+    let Rest.Remote { on, at, version } = source else { fail step_failed("The item has no source object.") }
+    let body = open_object(on, ReadInput { bucket: at.bucket.clone(), key: at.key.clone(), version: .Some(version.clone()) })?
+    defer S3.close_object(body)
+    let replace: Option<DiskVersion> = if old is .Some(one) { .Some(DiskVersion { size: one.version.size, epoch: one.version.modified }) } else { .None }
+    // The disk checks the count, syncs and renames, so a cut download never shows up as a file.
+    let saving = try { open_save(DiskSaveInput { directory: directory.clone(), name: name.clone(), size: entry.size, replace })? } catch { error => fail disk_cause(error) }
+    let done = 0u64
+    try {
+        while true {
+            let byte = next_byte(mut body, STEP_CHUNK)?
+            if byte.is_empty() { break }
+            done += byte.len()
+            Registry.note(run.id, JobNote.Moving { item: entry.item, size: done })
+            try { write_save(mut saving, byte)? } catch { error => fail disk_cause(error) }
+        }
+    } catch { error => { drop_save(saving); fail error } }
+    let _ = try { finish_save(saving)? } catch { error => fail disk_cause(error) }
+}
+fn save_shipment(run: Run, item: u64, source: Rest, directory: str, name: str, old: Option<Found>) -> Landing
+needs { Registry, S3, OsNative, Crypto, std.sys.Clock } fails { Refusal } {
+    let own = item_in(run, item)?
+    let held = Recording { step: STEP_TRANSFER.clone() }
+    if record_before(run.id, own, mut held) is .Some(error) { fail as_halted(error) }
+    try { pour_file(run, own.entry, source, directory, name, old)? } catch { error => {
+        // What the disk refused may be in place all the same.
+        if !error.is(STEP_DISK) || error.reason == "exists" { if record_after(run.id, own, held, .Some(error.clone())) is .Some(failure) { fail as_halted(failure) } }
+        fail error
+    } }
+    Landing { etag: .None, now: .None }
+}
+
+/// However it ended, the provider may have changed something that a listing has to show. When the job was given up after the
+/// answer had come, nobody else is left to say so, and after a restart it would look as if none had.
+fn settle_request(run: Run, item: u64, at: ObjectRef, quit: bool) needs { Registry } {
+    touch_location(run, at)
+    if quit && Registry.pends(run.id, item, at) { try { write_answered(run, item, at)? } catch { Refusal { .. } => {} } }
+}
+fn ship_once(run: Run, item: u64, spot: Spot, old: Option<Found>, way: Shipment, mut known: std.BTreeMap<u64, str>) -> Landing
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Text, std.sys.Clock } fails { Refusal } {
+    match spot {
+        .Disk { directory, name } => {
+            let Shipment.Save { source } = way else { fail step_failed("The item has no source object.") }
+            save_shipment(run, item, source, directory, name, old)?
+        },
+        .Remote { at } => {
+            let landing = try ship_under(run, item_in(run, item)?.entry, at, old, way, mut known)
+            settle_request(run, item, at, if landing is .Err(error) { error.is("Quit") } else { false })
+            landing?
+        },
+    }
+}
+/// Sends one write until its outcome is known. When a request that left us got no clear answer, now or in an earlier run,
+/// the destination is read: our copy means done, nothing or the old object means send again, and anything else belongs to
+/// someone else. A failed look before the request leaves no such doubt. None means that something else is there now: look
+/// again.
+fn deliver_item(run: Run, item: u64, spot: Spot, old: Option<Found>, way: Shipment, mut known: std.BTreeMap<u64, str>) -> Option<Landing>
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Text, std.sys.Clock } fails { Refusal } {
+    let attempt = 0u64
+    while true {
+        let error = match try ship_once(run, item, spot, old, way, mut known) { .Ok(landing) => return .Some(landing), .Err(error) => error }
+        // Also a look that failed in the turn of the write. It has been tried again there, and now that the turn is over, an
+        // equal object may be anyone's.
+        if is_ending(error) || error.is(STEP_FAILED) { fail error }
+        let own = item_in(run, item)?
+        if own.attempted {
+            if look_at(run, spot)? is .Some(found) {
+                if !is_old(old, found) {
+                    // For a remote `ship_under` has looked already, when nobody else could have come in between.
+                    if !(spot is .Disk { .. }) || !is_our_copy(run, own.entry, spot, found)? { return .None }
+                    return .Some(Landing { etag: found.version.etag.clone(), now: .None })
+                }
+            }
+        }
+        if error.is("ObjectConflict") || error.is("ObjectChanged") || (error.is(STEP_DISK) && error.reason == "exists") {
+            // Source and destination may have the same key in two buckets, so only a look tells which one changed.
+            if object_of(own.entry, STEP_DELETE).is_some() { let _ = head_source(run, own.entry)? }
+            return .None
+        }
+        if !is_transient(error) || attempt >= STEP_RETRY { fail as_step(error) }
+        if !pause_step(attempt) { fail refuse_quit() }
+        attempt += 1
+    }
+    .None
+}
+
+/// Ends an unfinished multipart upload, so that its parts stop using space.
+fn abort_part(run: Run, own: ItemState) needs { Registry, S3, std.sys.Clock } fails { Refusal } {
+    let .Some(upload) = own.upload else { return }
+    let on = link_of(run, upload.target.remote_id)?
+    let address = UploadAddress { bucket: upload.target.bucket.clone(), key: upload.target.key.clone(), upload_id: upload.upload_id.clone() }
+    or_step(try steady({ => try abort_upload(on, address) }))?
+    Registry.note(run.id, JobNote.Dropped { item: own.entry.item })
+}
+
+/// One of the requests that change something but put no object in place. It is not begun once nobody waits.
+fn begin_part() needs { std.tasks.Tasks } fails { Refusal } { if std.tasks.scope_cancelled() { fail refuse_quit() } }
+fn part_ended<T>(run: Run, move it: Result<T, Refusal>) -> T needs { Registry } fails { Refusal } {
+    match move it {
+        .Ok(value) => value,
+        .Err(error) => {
+            if error.is("Quit") { Registry.note(run.id, JobNote.Silent) }
+            fail error
+        },
+    }
+}
+/// Losing the id between its two steps would leave parts nobody can find again.
+fn create_part(run: Run, item: u64, on: Connection, at: ObjectRef, header: ObjectHeader, part_size: u64) -> UploadAddress needs { Registry, S3, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    begin_part()?
+    let address = part_ended(run, try create_upload(on, at.bucket, at.key, header))?
+    try { write_run(run, [JournalEntry.Multipart { item, upload_id: address.upload_id.clone(), target: at.clone(), part_size }])? } catch { error => {
+        try { steady({ => try abort_upload(on, address) })? } catch { Refusal { .. } => {} }
+        fail error
+    } }
+    address
+}
+struct OpenPart { address: UploadAddress, part: std.BTreeMap<u64, Part>, size: u64 }
+/// The upload to continue, with the parts that both the journal and the provider know.
+fn open_part(run: Run, own: ItemState, on: Connection, at: ObjectRef, header: ObjectHeader, size: u64) -> OpenPart needs { Registry, S3, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    if own.upload is .Some(upload) {
+        // Parts belong to the one object they were sent for.
+        if upload.target == at {
+            let address = UploadAddress { bucket: at.bucket.clone(), key: at.key.clone(), upload_id: upload.upload_id.clone() }
+            match try steady({ => try list_part(on, address) }) {
+                .Ok(listed) => {
+                    let part: std.BTreeMap<u64, Part> = std.BTreeMap.new()
+                    // A part without its journal line may hold bytes nobody checked.
+                    for one in listed { if own.part.get_cloned(one.number) == Option.Some(one.clone()) { let _ = part.insert(one.number, one.clone()) } }
+                    return OpenPart { address, part, size: upload.part_size }
+                },
+                .Err(error) => if !error.says("no-such-upload") { fail as_step(error) },
+            }
+        } else { abort_part(run, own)? }
+    }
+    let address = or_step(try steady({ => try create_part(run, own.entry.item, on, at, header, size) }))?
+    OpenPart { address, part: std.BTreeMap.new(), size }
+}
+fn send_part(run: Run, on: Connection, address: UploadAddress, number: u64, byte: [u8]) -> Part needs { Registry, S3, std.tasks.Tasks } fails { Refusal } {
+    begin_part()?
+    part_ended(run, try upload_part(on, address, number, byte))?
+}
+fn move_part(run: Run, on: Connection, address: UploadAddress, number: u64, source: ObjectRef, version: Version, range: ByteRange) -> Part needs { Registry, S3, Guards, std.tasks.Tasks } fails { Refusal } {
+    begin_part()?
+    // Its destination is the upload, so nothing is expected there.
+    let input = CloneInput { source_bucket: source.bucket.clone(), source_key: source.key.clone(), version: version.clone(), bucket: address.bucket.clone(), key: address.key.clone() }
+    part_ended(run, try copy_part(on, input, address, number, range))?
+}
+/// Sends one part, whichever way it goes.
+fn ship_part(run: Run, inside: bool, source: Rest, on: Connection, address: UploadAddress, number: u64, range: ByteRange, mut known: std.BTreeMap<u64, str>) -> Part
+needs { Registry, S3, Guards, OsNative, Crypto, Budget, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    if inside {
+        let Rest.Remote { at, version, .. } = source else { fail step_failed("The item has no source object.") }
+        return or_step(try steady({ => try move_part(run, on, address, number, at, version, range) }))?
+    }
+    let size = range.size()
+    if !Budget.take(size, false) { fail refuse_quit() }
+    defer Budget.leave(size)
+    let byte = read_range(source, range)?
+    if source is .Remote { .. } { let _ = known.insert(range.start, digest_byte(byte)?) }
+    or_step(try steady({ => try send_part(run, on, address, number, byte) }))?
+}
+
+/// Where a copy went, and with what it still has to be compared: ETags of two remotes say nothing.
+struct Shipped { landing: Option<Landing>, source: Option<Rest>, known: std.BTreeMap<u64, str>, part: u64 }
+/// Sends an item to a remote in the way its size and source ask for.
+fn upload_item(run: Run, own: ItemState, at: ObjectRef, old: Option<Found>) -> Shipped
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let entry = own.entry.clone()
+    let size = entry.size
+    let spot = Spot.Remote { at: at.clone() }
+    let on = link_of(run, at.remote_id)?
+    let source = source_rest(run, entry)?
+    let inside = is_inside(entry)
+    let known: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    if inside && size <= Cutting.copy_single() {
+        let .Some(from) = object_of(entry, STEP_DELETE) else { fail step_failed("The item has no source object.") }
+        let landing = deliver_item(run, entry.item, spot, old, Shipment.Copy { source: from }, mut known)?
+        return Shipped { landing, source: .None, known, part: 0 }
+    }
+    let header = header_for(run, entry)?
+    let again: Option<Rest> = if !inside && source is .Remote { .. } { .Some(source.clone()) } else { .None }
+    if !inside && size <= Cutting.part() {
+        let landing = deliver_item(run, entry.item, spot, old, Shipment.Body { source: source.clone(), header }, mut known)?
+        return Shipped { landing, source: again, known, part: Cutting.part() }
+    }
+    let wanted = part_size(size, if inside { Cutting.copy_part() } else { Cutting.part() })
+    if !inside && wanted > BUDGET_BYTE { fail step_failed("The object is too large to pass through this server.") }
+    let opened = open_part(run, own, on, at, header, wanted)?
+    let done = 0u64
+    let number = 0u64
+    for range in cut_range(size, opened.size) {
+        number += 1
+        let there = if opened.part.get_cloned(number) is .Some(one) { one.size == range.size() } else { false }
+        if !there {
+            let part = ship_part(run, inside, source, on, opened.address, number, range, mut known)?
+            if part.size != range.size() { fail step_failed("The provider stored a part of the wrong size.") }
+            write_run(run, [JournalEntry.Part { item: entry.item, part: part.clone(), digest: .None }])?
+            let _ = opened.part.insert(number, part)
+        }
+        done += range.size()
+        Registry.note(run.id, JobNote.Moving { item: entry.item, size: done })
+    }
+    let ordered: Vec<Part> = []
+    for one in opened.part.entries_cloned() { ordered.push(one.1.clone()) }
+    let landing = deliver_item(run, entry.item, spot, old, Shipment.Finish { upload: opened.address.clone(), part: ordered }, mut known)?
+    Shipped { landing, source: again, known, part: opened.size }
+}
+
+fn finish_item(run: Run, item: u64, step: str, outcome: str, version: Option<Version>, detail: str) needs { Registry } fails { Refusal } {
+    Registry.note(run.id, JobNote.Still { item })
+    write_run(run, [JournalEntry.Done { item, step: step.clone(), outcome: outcome.clone(), version: version.clone(), detail: detail.clone() }])?
+}
+fn land_item(run: Run, item: u64, spot: Spot, copy: Option<Version>) needs { Registry } fails { Refusal } {
+    if spot is .Remote { at } { touch_location(run, at) }
+    finish_item(run, item, STEP_TRANSFER, OUTCOME_DONE, copy, "")?
+}
+
+fn blanket_of(run: Run) -> Option<str> needs { Registry } fails { Refusal } { if Registry.fact(run.id)? is .Some(fact) { fact.blanket.clone() } else { .None } }
+/// Shows one conflict and waits for its answer. Other items go on meanwhile.
+fn ask_user(run: Run, entry: ItemEntry, spot: Spot, found: Found) needs { Registry, Signal, Turn, Crypto, Text } fails { Refusal } {
+    let before = blanket_of(run)?
+    if !Turn.take("ask ${run.id}", false) { fail refuse_quit() }
+    defer Turn.leave("ask ${run.id}")
+    // An answer for every item was given while this one waited its turn.
+    if blanket_of(run)? != before { return }
+    let own = uuid()?
+    let signal = "job ${run.id}"
+    Registry.note(run.id, JobNote.Asking { question: JobQuestion {
+        question_id: own.clone(), item: entry.item, name: spot.show(), source_size: entry.size, target_size: found.version.size, target_modified: found.version.modified,
+    } })
+    while true {
+        let seen = Signal.now(signal)
+        let open = false
+        if Registry.fact(run.id)? is .Some(fact) { if fact.question is .Some(one) { open = one.question_id == own } }
+        if !open { break }
+        if std.tasks.scope_cancelled() {
+            Registry.note(run.id, JobNote.Asked)
+            fail refuse_quit()
+        }
+        Signal.after(signal, seen, NEVER, false)
+    }
+    let name = claim_of(spot)
+    run.state.with { mut held => let _ = held.agreed.insert(name, found.clone()) }
+}
+
+fn next_spot(spot: Spot, serial: u64) -> Spot fails { Refusal } {
+    match spot {
+        .Disk { directory, name } => Spot.Disk { directory: directory.clone(), name: alternate_name(name, serial, false) },
+        .Remote { at } => {
+            let key = alternate_name(at.key, serial, true)
+            if !is_key(key) { fail step_failed("The new name would be too long.") }
+            Spot.Remote { at: ObjectRef { remote_id: at.remote_id.clone(), bucket: at.bucket.clone(), key } }
+        },
+    }
+}
+/// Gives an item a free name beside the occupied one, on disk before it is used.
+fn rename_item(run: Run, entry: ItemEntry, spot: Spot) needs { Registry, S3, OsNative, Text, std.sys.Clock } fails { Refusal } {
+    for serial in 2..WORK_ALTERNATE {
+        let next = next_spot(spot, serial)?
+        let name = free_claim(next)
+        // Claimed before looking, because another item may be choosing at the same moment.
+        let free = run.state.with { mut held => if held.claimed.contains(name) { false } else { let _ = held.claimed.insert(name, true); true } }
+        if !free { continue }
+        // A name that looks free may still get its object from a request that was never answered.
+        if next is .Remote { at } { if reserved_for(run, at)?.is_some() { continue } }
+        if look_at(run, next)?.is_none() {
+            write_run(run, [JournalEntry.Item { entry: ItemEntry { target: .Some(next), existing: .None, ..entry.clone() } }])?
+            return
+        }
+    }
+    fail step_failed("No free name was found.")
+}
+
+fn transfer_item(run: Run, item: u64)
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let turn = 0u64
+    while turn < WORK_ROUND {
+        let own = item_in(run, item)?
+        let entry = own.entry.clone()
+        let .Some(spot) = entry.target else { fail step_failed("The item has no destination.") }
+        // What a look shows now, somebody else's late write may still replace.
+        if spot is .Remote { at } { claim_object(run, at)? }
+        let seen = look_at(run, spot)?
+        if seen is .Some(found) {
+            // The provider may have finished what an earlier attempt could not confirm. Once the name was free for others, an
+            // equal object may be theirs, and only the user can tell.
+            let old = is_match(entry.existing, found)
+            let held = if spot is .Remote { at } { Registry.holds(run.id, item, at, now_epoch()) } else { true }
+            if own.attempted && held && !old && is_our_copy(run, entry, spot, found)? {
+                abort_part(run, own)?
+                land_item(run, item, spot, .Some(found.version.clone()))?
+                return
+            }
+            // Two folders of one name become one, so an existing marker is as good as ours.
+            if entry.marker && (found.folder || (spot is .Remote { .. } && found.version.size == 0)) {
+                land_item(run, item, spot, .Some(found.version.clone()))?
+                return
+            }
+            let .Some(fact) = Registry.fact(run.id)? else { fail halted("The job's record is missing.") }
+            let choice = own.choice ?? fact.blanket ?? fact.conflict ?? CONFLICT_ASK.clone()
+            if choice == CONFLICT_SKIP {
+                // Its result line ends the item, and nobody would look for the parts afterwards.
+                abort_part(run, own)?
+                finish_item(run, item, STEP_TRANSFER, OUTCOME_SKIPPED, .None, "The destination already exists.")?
+                return
+            }
+            if choice == CONFLICT_BOTH {
+                if entry.marker { fail step_failed("Something else has the name of this folder.") }
+                rename_item(run, entry, spot)?
+                turn += 1
+                continue
+            }
+            // Asked or not, a folder is never replaced by a file.
+            if found.folder && choice == CONFLICT_REPLACE { fail step_failed("A folder has this name.") }
+            // Replace covers what the user saw. An object that came or changed later is a new question.
+            let name = claim_of(spot)
+            let agreed = run.state.with { held => held.agreed.get_cloned(name) }
+            if choice == CONFLICT_ASK || !(old || is_old(agreed, found)) {
+                ask_user(run, entry, spot, found)?
+                continue
+            }
+        }
+        turn += 1
+        match spot {
+            .Disk { directory, name } => {
+                if entry.marker { try { make_folder(directory, name, false)? } catch { error => fail as_step(disk_cause(error)) } } else {
+                    let known: std.BTreeMap<u64, str> = std.BTreeMap.new()
+                    if deliver_item(run, item, spot, seen, Shipment.Save { source: source_rest(run, entry)? }, mut known)?.is_none() { continue }
+                }
+                land_item(run, item, spot, .None)?
+                return
+            },
+            .Remote { at } => {
+                let shipped = upload_item(run, own, at, seen)?
+                let .Some(landing) = shipped.landing else { continue }
+                let .Some(now) = landing.now else { fail step_failed("The copy could not be verified.") }
+                if now.version.etag != landing.etag || now.version.size != entry.size { fail step_failed("The copy could not be verified.") }
+                if shipped.source is .Some(source) {
+                    // Has a copy from another remote read back and compared.
+                    try {
+                        if !is_same_byte(source, target_rest(run, spot, now.version)?, entry.size, shipped.part, shipped.known)? { fail step_failed("The copy does not match its source.") }
+                    } catch { error => {
+                        write_answered(run, item, at)?
+                        fail error
+                    } }
+                }
+                land_item(run, item, spot, .Some(now.version.clone()))?
+                return
+            },
+        }
+    }
+    fail step_failed("The destination kept changing.")
+}
+
+/// The copy that makes a source needless. Fails when it is not there exactly as it was verified.
+fn safe_copy(run: Run, own: ItemState, source: ObjectRef) -> ObjectHead needs { Registry, S3, Text, std.sys.Clock } fails { Refusal } {
+    let version: Option<Version> = .None
+    if own.transfer is .Some(one) { if one.outcome == OUTCOME_DONE { version = one.version.clone() } }
+    let .Some(target) = object_of(own.entry, STEP_TRANSFER) else { fail step_failed("The copy was not verified.") }
+    let .Some(verified) = version else { fail step_failed("The copy was not verified.") }
+    let from = link_of(run, source.remote_id)?
+    let to = link_of(run, target.remote_id)?
+    if locate_object(from, source.bucket, source.key) == locate_object(to, target.bucket, target.key) { fail step_failed("Source and destination are the same.") }
+    let .Some(copy) = steady_head(to, target)? else { fail step_failed("The copy is no longer there.") }
+    // Also when it looks like our own copy, written once more by a request that was late. Nobody can tell.
+    if !is_version(verified, copy.entry.version()) { fail step_failed("The copy has changed since it was verified, so the original stays.") }
+    claim_object(run, target)?
+    copy
+}
+/// Compares both ends with the source seen by the very look that its delete relies on.
+fn accept_copy(entry: ItemEntry, copy: ObjectHead, own: ObjectHead) -> Option<Refusal> needs { Text } {
+    let .Some(from) = object_of(entry, STEP_DELETE) else { return .Some(step_failed("The copy was not verified.")) }
+    let .Some(to) = object_of(entry, STEP_TRANSFER) else { return .Some(step_failed("The copy was not verified.")) }
+    // Two remotes may be two names of one bucket, and two spellings two names of one object on a server that nobody told to
+    // be R2. Deleting the source would then delete the copy.
+    let apart = from.remote_id == to.remote_id && from.bucket != to.bucket
+    if !apart && normal_key(from.key) == normal_key(to.key) && is_version(own.entry.version(), copy.entry.version()) {
+        return .Some(step_failed("Source and destination look like the same object."))
+    }
+    // Someone may have written the same bytes with other metadata within the same second, which no version shows. Providers
+    // give a new folder different types, which mean nothing.
+    let wanted = own.header.clone()
+    if entry.marker { wanted.content_type = .None }
+    if !carries(wanted, copy.header) { return .Some(step_failed("The copy does not have all the metadata of its source.")) }
+    .None
+}
+/// Nobody here can replace either end between the checks and the delete. Both are checked again for every try, because
+/// minutes may have passed since the last one.
+fn remove_once(run: Run, own: ItemState, at: ObjectRef) needs { Registry, Listings, S3, Guards, Turn, Text, std.sys.Clock } fails { Refusal } {
+    let entry = own.entry.clone()
+    let on = link_of(run, at.remote_id)?
+    let held = Recording { step: STEP_DELETE.clone() }
+    let both: Vec<ObjectRef> = [at.clone()]
+    if run.kind != KIND_DELETE { if object_of(entry, STEP_TRANSFER) is .Some(target) { both.push(target.clone()) } }
+    let turn = turn_names(both)
+    if !take_object(turn) { fail refuse_quit() }
+    defer leave_object(turn)
+    let copy: Option<ObjectHead> = if run.kind == KIND_DELETE { .None } else { .Some(safe_copy(run, own, at)?) }
+    erase_object(on, at.bucket, at.key, entry.version(),
+        { seen => if copy is .Some(one) { accept_copy(entry, one, seen) } else { Option.None } },
+        { told => tell_work(run, entry.item, mut held, told) })?
+}
+fn remove_item(run: Run, item: u64) needs { Registry, Listings, S3, Guards, Turn, Text, std.sys.Clock } fails { Refusal } {
+    let own = item_in(run, item)?
+    let .Some(at) = object_of(own.entry, STEP_DELETE) else { fail step_failed("The item has no source object.") }
+    let on = link_of(run, at.remote_id)?
+    // Asked here already, because a request without an answer may hold its turn for minutes.
+    claim_object(run, at)?
+    if run.kind != KIND_DELETE { if object_of(own.entry, STEP_TRANSFER) is .Some(target) { claim_object(run, target)? } }
+    let attempt = 0u64
+    while true {
+        let removed = try remove_once(run, own, at)
+        settle_request(run, item, at, if removed is .Err(error) { error.is("Quit") } else { false })
+        let .Err(error) = removed else { break }
+        if is_ending(error) { fail error }
+        if error.is(STEP_FAILED) {
+            // An earlier try may have deleted it although its answer was lost.
+            if steady_head(on, at)?.is_none() { break }
+            fail error
+        }
+        if !is_transient(error) || attempt >= STEP_RETRY { fail as_step(error) }
+        if !pause_step(attempt) { fail refuse_quit() }
+        attempt += 1
+    }
+    // A missing object is no answer to an earlier delete, which may still remove what comes there next.
+    finish_item(run, item, STEP_DELETE, OUTCOME_DONE, .None, "")?
+}
+
+/// Runs one step of one item and records its failure, so that the others go on.
+fn guard_item(run: Run, item: u64, step: str)
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    Registry.note(run.id, JobNote.Current { name: .Some(item_in(run, item)?.entry.name()) })
+    let result = if step == STEP_TRANSFER { try transfer_item(run, item) } else { try remove_item(run, item) }
+    if result is .Err(error) {
+        if is_ending(error) { fail error.clone() }
+        let row = run.state.with { mut held => held.outage = if error.reason == OUTAGE { held.outage + 1 } else { 0 }; held.outage }
+        if row >= WORK_OUTAGE { fail halted(error.detail) }
+        // The copy of a move is safe by now; only its source is left over.
+        let kept = step == STEP_DELETE && run.kind != KIND_DELETE
+        finish_item(run, item, step, if kept { OUTCOME_KEPT } else { OUTCOME_FAILED }, .None, error.detail)?
+    } else { run.state.with { mut held => held.outage = 0 } }
+    refresh_location(run, false)
+}
+/// Takes one item after another. What ends the job ends the others too.
+fn work_queue(run: Run, step: str, token: std.tasks.CancelToken)
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } {
+    while !std.tasks.scope_cancelled() {
+        let left: Option<u64> = run.state.with { mut held => if held.queue.is_empty() { Option.None } else { Option.Some(held.queue.pop() ?? 0) } }
+        let .Some(item) = left else { return }
+        try { guard_item(run, item, step)? } catch { error => {
+            run.state.with { mut held => if held.ended.is_none() { held.ended = .Some(error.clone()) } }
+            token.cancel()
+            Signal.ring()
+            return
+        } }
+    }
+}
+fn sweep_item(run: Run, step: str, marker: bool)
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let all = Registry.waiting(run.id, step, marker)
+    all.reverse()
+    run.state.with { mut held => held.queue = all }
+    scope {
+        let token = std.tasks.scope_token()
+        let a = fork { work_queue(run, step, token) }
+        let b = fork { work_queue(run, step, token) }
+        let c = fork { work_queue(run, step, token) }
+        work_queue(run, step, token)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move c)
+    }
+    if (run.state.with { held => held.ended.clone() }) is .Some(error) { fail error.clone() }
+    if std.tasks.scope_cancelled() { fail refuse_quit() }
+}
+fn work_job(run: Run)
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let .Some(fact) = Registry.fact(run.id)? else { fail halted("The job's record is missing.") }
+    if fact.phase == STEP_TRANSFER {
+        sweep_item(run, STEP_TRANSFER, false)?
+        sweep_item(run, STEP_TRANSFER, true)?
+        let .Some(now) = Registry.fact(run.id)? else { fail halted("The job's record is missing.") }
+        if !is_moving(run.kind) || now.tally.failed > 0 { return }
+        if now.tally.done + now.tally.skipped != (now.count ?? 0) { fail halted("Some copies were not verified, so nothing was deleted.") }
+        write_run(run, [JournalEntry.Phase { phase: STEP_DELETE.clone() }])?
+    }
+    // A folder's marker goes after everything in it, so a stop half way leaves the folder visible.
+    sweep_item(run, STEP_DELETE, false)?
+    sweep_item(run, STEP_DELETE, true)?
+}
+fn count_text(count: u64) -> str { if count == 1 { "1 item" } else { "$count items" } }
+fn summary_of(run: Run) -> Option<str> needs { Registry } fails { Refusal } {
+    let .Some(fact) = Registry.fact(run.id)? else { return .None }
+    if fact.tally.failed > 0 { return .Some("${count_text(fact.tally.failed)} failed.${if is_moving(run.kind) { " Nothing was deleted." } else { "" }}") }
+    if fact.tally.kept > 0 { .Some("${count_text(fact.tally.kept)} copied, but the original stayed.") } else { .None }
+}
+
+fn work_whole(run: Run) -> Option<str>
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    try { Registry.enter(run.id, STATE_RUNNING, .None)? } catch { error => fail as_halted(error) }
+    work_job(run)?
+    summary_of(run)?
+}
+/// Works until the job is settled. One that is given up stays as it is, for `abort_job` or the next start.
+pub fn run_job(id: str, move binding: Binding)
+needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn, Signal, Text, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let run = make_run(id, move binding.link)?
+    defer end_run(move run)
+    let result = try work_whole(run)
+    Registry.note(id, JobNote.Idle)
+    refresh_location(run, true)
+    let detail: Option<str> = match result {
+        .Ok(text) => text,
+        .Err(error) => {
+            if error.is("Quit") { return }
+            .Some(error.detail)
+        },
+    }
+    let state = if detail.is_none() { STATE_SUCCEEDED } else { STATE_FAILED }
+    // When the disk refuses even this, the job is over all the same, and after a restart it is interrupted.
+    try { Registry.enter(id, state, detail)? } catch {
+        Refusal { .. } => Registry.note(id, JobNote.Turned { state: STATE_FAILED.clone(), detail: .Some(detail ?? "The job's record cannot be written.") }),
+    }
+}
+
+/// Aborts every unfinished multipart upload of a job that is not running. Tries all of them and returns the first failure as
+/// text.
+pub fn abort_job(id: str) -> Option<str> needs { Registry, Store, Vault, S3, Text, std.sys.Clock, std.tasks.Tasks } {
+    let open = Registry.uploading(id)
+    if open.is_empty() { return .None }
+    let binding = try { bind_job(id)? } catch { error => return .Some(error.detail) }
+    if binding.moved { return .Some("The remote leads to another server than when this job was planned.") }
+    let run = try { make_run(id, move binding.link)? } catch { error => return .Some(error.detail) }
+    defer end_run(move run)
+    let left: Option<str> = .None
+    for item in open {
+        let .Some(error) = abort_soon(run, item) else { continue }
+        // The others would wait just as long. The journal keeps them for the next try.
+        if error.is("Quit") { return .Some("The provider did not answer.") }
+        if left.is_none() { left = .Some(error.detail.clone()) }
+    }
+    left
+}
+fn abort_one(run: Run, item: u64) -> Option<Refusal> needs { Registry, S3, std.sys.Clock } {
+    try { abort_part(run, item_in(run, item)?)?; .None } catch { error => .Some(error) }
+}
+fn abort_soon(run: Run, item: u64) -> Option<Refusal> needs { Registry, S3, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        let ended: Option<Refusal> = with_timeout(std.time.nanos(WORK_GRACE)) { abort_one(run, item) }
+        ended
+    } catch { std.tasks.Timeout => Option.Some(refuse_quit()) }
+}

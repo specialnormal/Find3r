@@ -1,0 +1,63 @@
+/// The same cases as `server/usecase/step.usecase.test.ts`.
+namespace service
+
+test "any size is cut into parts that S3 accepts and that add up" {
+    for size in [0u64, 1, CUT_PART, CUT_PART + 1, 5497558138880] {
+        let part = part_size(size, CUT_PART)
+        let all = cut_range(size, part)
+        assert all.len() <= PART_COUNT && part % MEBIBYTE == 0 && part >= CUT_PART
+        let total = 0u64
+        for one in all { assert one.start == total && one.size() <= part; total += one.size() }
+        assert total == size
+    }
+}
+
+test "only an unclear outcome is worth another try" {
+    for reason in ["timeout", "throttled", "internal", "byte-count"] {
+        let error = refuse_provider(reason, "No.", .None)
+        assert is_transient(error) && !is_certain(error)
+    }
+    let gone = refuse_provider("unreachable", "No.", .None)
+    assert is_transient(gone) && is_certain(gone)
+    let odd = refuse_provider("protocol", "No.", .None)
+    assert !is_transient(odd) && !is_certain(odd)
+    assert is_certain(refuse_provider("access-denied", "No.", .None)) && is_certain(refuse_named("ObjectChanged", "a")) && !is_certain(refuse_quit())
+}
+
+test "every failure is told in words, and an outage is no refusal" {
+    let down = as_step(refuse_provider("internal", "It broke.", .None))
+    assert down.is(STEP_FAILED) && down.reason == OUTAGE && down.detail == "It broke."
+    assert as_step(refuse_named("RemoteNotFound", "x")).reason == OUTAGE
+    assert as_step(refuse_named("ObjectNotFound", "x")) == step_failed("The source no longer exists.")
+    assert as_step(refuse_named("ObjectConflict", "x")) == step_failed("Something else took the destination.")
+    assert as_step(disk_cause(disk_changed("/a"))) == step_failed("The file changed after you confirmed.")
+    assert as_step(disk_cause(disk_error(DiskReason.Full, "/a", "ENOSPC"))) == step_failed("This computer: ENOSPC")
+    assert as_step(refuse_quit()).is("Quit")
+}
+
+test "metadata is the same whatever the provider adds by itself" {
+    let mine = ObjectHeader { metadata: [("Title", "x")] }
+    let theirs = ObjectHeader { content_type: .Some("binary/octet-stream"), metadata: [("title", "x")] }
+    assert is_same_header(mine, theirs) && carries(mine, theirs)
+    assert !is_same_header(ObjectHeader { content_type: .Some("text/plain"), ..mine.clone() }, theirs)
+    assert !is_same_header(ObjectHeader {}, theirs) && carries(ObjectHeader {}, theirs)
+}
+
+test "a read is repeated a few times, and never longer than somebody waits" {
+    provide { std.sys.Host, std.tasks.PoolTasks, OsNative } {
+        let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+        let ended: Result<u64, Refusal> = try steady({ =>
+            count.with { mut held => held += 1 }
+            let out: Result<u64, Refusal> = .Err(refuse_provider("access-denied", "No.", .None))
+            out
+        })
+        assert ended.is_err() && (count.with { held => held }) == 1
+        let after: Result<u64, Refusal> = try steady({ =>
+            let seen = count.with { mut held => held += 1; held }
+            let out: Result<u64, Refusal> = if seen < 3 { .Err(refuse_provider("timeout", "No.", .None)) } else { .Ok(seen) }
+            out
+        })
+        assert after is .Ok(3)
+        let _ = std.sync.Mutex.into_inner(move count)
+    }
+}
