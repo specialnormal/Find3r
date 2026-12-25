@@ -605,3 +605,6 @@ int32_t os_foreign(const char *path) {
     CloseHandle(handle);
     return code;
 }
+void os_nap(uint32_t millis) {
+    Sleep(millis);
+}

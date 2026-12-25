@@ -1,0 +1,56 @@
+namespace service
+
+test "a store takes one record with its rows, keeps them, and replaces rows" {
+    provide { std.sys.Host, OsNative, DbNative } {
+        let root = stage()?
+        defer unstage(root)
+        provide { Store.Disk(root.clone()) } {
+            assert Store.record()?.is_none() && Store.list()?.is_empty()
+            Store.begin("one", [StoreRow { id: "b", sealed: "2" }, StoreRow { id: "a", sealed: "ลับ" }])?
+            let .Err(error) = try Store.begin("two", [StoreRow { id: "c", sealed: "3" }]) else { assert false; return }
+            assert error.reason == StoreReason.Exists
+        }
+        assert OsNative.is_private(join_path(root, DATA_STORE)) == 1i32
+        provide { Store.Disk(root.clone()) } {
+            assert Store.record()? == .Some("one") && Store.list()? == ["a", "b"]
+            assert Store.read("a")? == .Some("ลับ")
+            Store.write("a", "1")?
+            Store.write("a", "2")?
+            assert Store.read("a")? == .Some("2")
+            Store.remove("a")?
+            Store.remove("a")?
+            assert Store.read("a")?.is_none() && Store.list()? == ["b"]
+        }
+    }
+}
+
+fn opens(root: str) -> Option<StoreReason> needs { OsNative, DbNative } {
+    match try open_store(root) {
+        .Ok(db) => { close_db(db); .None },
+        .Err(error) => .Some(error.reason),
+    }
+}
+
+test "what is not ours, or of a newer version, stays as it is" {
+    provide { std.sys.Host, OsNative, DbNative } {
+        let root = stage()?
+        defer unstage(root)
+        let path = join_path(root, DATA_STORE)
+        fill_new(path, "no database, but a note that somebody left here")?
+        assert opens(root) == .Some(StoreReason.Corrupt)
+        assert std.text.from_utf8(read_file(path, 100)?)? == "no database, but a note that somebody left here"
+        remove_shared(path)?
+        assert opens(root).is_none()
+        let db = open_db(path, 1i32)?
+        run_db(db, "PRAGMA user_version = 2")?
+        close_db(db)
+        let before = read_file(path, 1000000)?
+        assert opens(root) == .Some(StoreReason.Newer)
+        assert read_file(path, 1000000)? == before
+    }
+}
+
+fn fill_new(path: str, text: str) needs { OsNative } fails { OsError } {
+    sure_done(OsNative.create_private(path, 0i32))?
+    fill_file(path, text)?
+}

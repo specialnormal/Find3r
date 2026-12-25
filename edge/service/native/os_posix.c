@@ -253,3 +253,6 @@ int32_t os_foreign(const char *path) {
     (void)path;
     return 0;
 }
+void os_nap(uint32_t millis) {
+    usleep((useconds_t)millis * 1000);
+}

@@ -70,3 +70,4 @@ int32_t f3_os_sync(int64_t handle) { return os_sync(handle); }
 int32_t f3_os_look_open(int64_t handle, int64_t *out, size_t room) { return os_look_open(handle, out, room); }
 int64_t f3_os_temporary(uint8_t *out, size_t room) { return os_temporary(out, room); }
 int64_t f3_os_user(uint8_t *out, size_t room) { return os_user(out, room); }
+void f3_os_nap(uint32_t millis) { os_nap(millis); }

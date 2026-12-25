@@ -1,0 +1,171 @@
+/// `find3r.db`: one vault record, and one sealed text per remote. The main line reads and writes the same file:
+/// `server/adapter/store.bun.adapter.ts`. It knows nothing of what the texts mean.
+namespace service
+
+/// Raise `STORE_VERSION` with every change of a table in both helpers, and add the step that leads from the last one.
+const STORE_APPLICATION: i64 = 1181627250
+const STORE_VERSION: i64 = 1
+
+const STORE_TABLE: str = """
+    CREATE TABLE vault  (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL) STRICT;
+    CREATE TABLE remote (id TEXT NOT NULL PRIMARY KEY, sealed TEXT NOT NULL) STRICT, WITHOUT ROWID;
+    PRAGMA application_id = 1181627250;
+    PRAGMA user_version = 1;
+    """
+
+/// One process holds the directory, so nobody waits for a lock. `EXTRA` also makes the end of the journal durable, and
+/// macOS needs `fullfsync`, or the drive's cache would still hold the write.
+const STORE_SETTING: str = "PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 0; PRAGMA journal_mode = DELETE; PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON; PRAGMA secure_delete = ON"
+
+@derive(Copy, Eq, Show)
+pub enum StoreReason {
+    Read,
+    Write,
+    /// What is there may not be replaced.
+    Exists,
+    /// Not a database, or another program's. It is left as it is.
+    Corrupt,
+    /// One of a newer version, which is left as it is too.
+    Newer,
+}
+
+@derive(Eq, Show)
+pub struct StoreError {
+    pub reason: StoreReason,
+    /// Never quotes content or an absolute path.
+    pub detail: str,
+}
+
+pub struct StoreRow { pub id: str, pub sealed: str }
+
+/// A write that returned survives a power cut, and one that failed changed nothing.
+pub shareable service Store {
+    fn record() -> Option<str> fails { StoreError };
+    /// The ids of every row, sorted.
+    fn list() -> Vec<str> fails { StoreError };
+    fn read(id: str) -> Option<str> fails { StoreError };
+    fn write(id: str, sealed: str) fails { StoreError };
+    /// Succeeds for an absent row.
+    fn remove(id: str) fails { StoreError };
+    /// The first record with every row that comes with it, all or nothing. Fails with `Exists` when there is a record.
+    fn begin(record: str, row: Vec<StoreRow>) fails { StoreError };
+}
+
+fn corrupt(detail: str) -> StoreError { StoreError { reason: StoreReason.Corrupt, detail: detail.clone() } }
+
+/// Codes only, since a message of SQLite may quote what it read.
+fn store_error(writing: bool, error: DbError) -> StoreError {
+    let code = error.name()
+    if error.is_damage() { return corrupt("$DATA_STORE is damaged: $code") }
+    let word = if writing { "write" } else { "read" }
+    StoreError { reason: if writing { StoreReason.Write } else { StoreReason.Read }, detail: "Cannot $word $DATA_STORE: $code" }
+}
+
+/// Opens no database, because closing one that another program left half way would finish its work.
+fn inspect(path: str) needs { OsNative } fails { StoreError } {
+    let head = try { read_file(path, 100)? } catch {
+        OsError { code } => fail StoreError { reason: StoreReason.Read, detail: "Cannot read $DATA_STORE: $code" }
+    }
+    // Empty is what a first start leaves that stopped here.
+    if head.is_empty() { return }
+    if head.len() == 100 {
+        // Where the header keeps whose it is, and whether it has a log beside it, which none of ours has.
+        let owner = head[68].to_i64() * 16777216i64 + head[69].to_i64() * 65536i64 + head[70].to_i64() * 256i64 + head[71].to_i64()
+        if owner == STORE_APPLICATION && head[18] == 1u8 { return }
+    }
+    fail corrupt("$DATA_STORE is not a database of this version of Find3r.")
+}
+
+fn prepare_store(db: u64) needs { DbNative } fails { DbError, StoreError } {
+    // Asked first: the settings below would already change a database of a newer version.
+    let found = identity_of(db)?
+    let fresh = found.application == 0i64 && found.version == 0i64 && found.count == 0i64
+    if !fresh && found.application != STORE_APPLICATION { fail corrupt("$DATA_STORE is not a database of Find3r.") }
+    if !fresh && found.version != STORE_VERSION {
+        fail StoreError { reason: StoreReason.Newer, detail: "$DATA_STORE was written by a newer version of Find3r." }
+    }
+    run_db(db, STORE_SETTING)?
+    if fresh {
+        begin_db(db)?
+        errdefer undo_db(db)
+        run_db(db, STORE_TABLE)?
+        run_db(db, "COMMIT")?
+    }
+}
+
+/// Never deletes or replaces a database that it cannot read. SQLite would make it as open as the umask says, so it is
+/// made here.
+fn open_store(directory: str) -> u64 needs { OsNative, DbNative } fails { StoreError } {
+    let path = join_path(directory, DATA_STORE)
+    let made = OsNative.create_private(path, 0i32)
+    if made < 0i32 && os_code(made.to_i64()) != "EEXIST" {
+        fail StoreError { reason: StoreReason.Write, detail: "Cannot write $DATA_STORE: ${os_code(made.to_i64())}" }
+    }
+    inspect(path)?
+    let db = try { open_db(path, 1i32)? } catch { DbError { code } => fail store_error(false, DbError { code }) }
+    errdefer close_db(db)
+    try { prepare_store(db)? } catch {
+        DbError { code } => fail store_error(true, DbError { code }),
+        StoreError { reason, detail } => fail StoreError { reason, detail },
+    }
+    db
+}
+
+fn text_rows(db: u64, text: str, with: [Cell]) -> Vec<str> needs { DbNative } fails { StoreError } {
+    let row = try { ask_db(db, text, with, 1)? } catch { DbError { code } => fail store_error(false, DbError { code }) }
+    let out: Vec<str> = []
+    for one in row { out.push(one[0].text_or("")) }
+    out
+}
+fn first_of(all: Vec<str>) -> Option<str> { if all.is_empty() { .None } else { .Some(all[0].clone()) } }
+
+fn put_remote(db: u64, id: str, sealed: str) needs { DbNative } fails { DbError } {
+    let text = "INSERT INTO remote (id, sealed) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET sealed = excluded.sealed"
+    let _ = ask_db(db, text, [text_cell(id), text_cell(sealed)], 0)?
+}
+
+fn begin_store(db: u64, record: str, row: Vec<StoreRow>) needs { DbNative } fails { DbError } {
+    begin_db(db)?
+    errdefer undo_db(db)
+    let _ = ask_db(db, "INSERT INTO vault (id, record) VALUES (1, ?1)", [text_cell(record)], 0)?
+    for one in row { put_remote(db, one.id, one.sealed)? }
+    run_db(db, "COMMIT")?
+}
+
+const RECORD: str = "SELECT record FROM vault"
+
+/// Needs the data directory held by `File`.
+pub layer Store.Disk(move directory: str): Store needs { OsNative, DbNative } fails { StoreError } {
+    let raw: u64 = open_store(directory)?
+    defer close_db(raw)
+    // A question is several calls, and another task must not come between them.
+    let gate: std.sync.Mutex<u64> = std.sync.Mutex.new(raw)
+
+    fn record() -> Option<str> fails { StoreError } {
+        gate.with { db => first_of(text_rows(db, RECORD, [])?) }
+    }
+    fn list() -> Vec<str> fails { StoreError } {
+        gate.with { db => text_rows(db, "SELECT id FROM remote ORDER BY id", [])? }
+    }
+    fn read(id: str) -> Option<str> fails { StoreError } {
+        gate.with { db => first_of(text_rows(db, "SELECT sealed FROM remote WHERE id = ?1", [text_cell(id)])?) }
+    }
+    fn write(id: str, sealed: str) fails { StoreError } {
+        gate.with { db => try { put_remote(db, id, sealed)? } catch { DbError { code } => fail store_error(true, DbError { code }) } }
+    }
+    fn remove(id: str) fails { StoreError } {
+        gate.with { db =>
+            try { let _ = ask_db(db, "DELETE FROM remote WHERE id = ?1", [text_cell(id)], 0)? } catch {
+                DbError { code } => fail store_error(true, DbError { code })
+            }
+        }
+    }
+    fn begin(record: str, row: Vec<StoreRow>) fails { StoreError } {
+        gate.with { db =>
+            if !text_rows(db, RECORD, [])?.is_empty() {
+                fail StoreError { reason: StoreReason.Exists, detail: "A vault record exists." }
+            }
+            try { begin_store(db, record, row)? } catch { DbError { code } => fail store_error(true, DbError { code }) }
+        }
+    }
+}

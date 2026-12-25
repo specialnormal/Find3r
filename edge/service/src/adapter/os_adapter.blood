@@ -28,6 +28,7 @@ pub shareable extern service OsNative {
     fn take_mark(path: [u8], mut id: [i64]) -> i32 = "f3_os_take_mark";
     fn restore_mark(path: [u8], id: [i64]) -> i32 = "f3_os_restore_mark";
     fn foreign(path: [u8]) -> i32 = "f3_os_foreign";
+    fn nap(millis: u32) = "f3_os_nap";
 }
 
 const CODE: [str; 19] = [
@@ -155,6 +156,25 @@ pub fn fill_file(path: str, byte: [u8]) needs { OsNative } fails { OsError } {
     defer shut_quiet(handle)
     sure_done(OsNative.write(handle, 0, byte))?
     sure_done(OsNative.sync(handle))?
+}
+
+/// The whole file, or as much of it as `most` allows.
+pub fn read_file(path: str, most: u64) -> Vec<u8> needs { OsNative } fails { OsError } {
+    let handle = sure_of(OsNative.open(path, 0i32))?.to_i64()
+    defer shut_quiet(handle)
+    let size = look_open(handle)?.size
+    let room = if size + 1 < most { size + 1 } else { most }
+    let out = std.Vec.filled(room, 0u8)
+    let used = 0u64
+    while used < most {
+        // It grew while it was read.
+        if used == out.len() { out.append_copy(std.Vec.filled(if used * 2 + 4096 < most { used + 4096 } else { most - used }, 0u8)) }
+        let count = sure_of(OsNative.read(handle, used, mut out.items.slice_mut(used, out.len())))?
+        if count == 0 { break }
+        used += count
+    }
+    out.truncate(used)
+    out
 }
 
 pub fn shut_quiet(handle: i64) needs { OsNative } {

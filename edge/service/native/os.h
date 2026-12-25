@@ -62,4 +62,5 @@ int32_t os_take_mark(const char *path, int64_t *id, size_t room);
 int32_t os_restore_mark(const char *path, const int64_t *id, size_t room);
 /* Tells Windows that a file came from elsewhere, so that it asks before it runs it. */
 int32_t os_foreign(const char *path);
+void os_nap(uint32_t millis);
 #endif

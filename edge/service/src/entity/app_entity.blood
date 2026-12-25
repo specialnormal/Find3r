@@ -1,0 +1,34 @@
+/// Files below the data directory: `shared/config/app.config.ts`. Folder names carry no slash.
+namespace service
+
+/// The key's record and the remotes, each remote sealed as a whole.
+pub const DATA_STORE: str = "find3r.db"
+/// What was seen last, sealed. It may be deleted at any time, and is made anew when anything is wrong with it.
+pub const DATA_CACHE: str = "cache.db"
+pub const DATA_JOB: str = "job"
+/// What the window last showed.
+pub const DATA_DESK: str = "desk.json"
+/// Whether to look for new versions, and what was found.
+pub const DATA_UPDATE: str = "update.json"
+/// Files that other apps were given, until the program ends. Each is whole and has a note.
+pub const DATA_OPEN: str = "open"
+/// The notes: what each of them was when it was given. No app is ever told of this folder or the next.
+pub const DATA_GIFT: str = "gift"
+/// Downloads for other apps that are not whole yet.
+pub const DATA_PARTIAL: str = "partial"
+/// Those of them that an app changed. They belong to the user, and nothing here touches them again.
+pub const DATA_KEPT: str = "kept"
+pub const DATA_MASTER_KEY: str = "master.key"
+pub const DATA_LOCK: str = "find3r.lock"
+/// Keeps the default folder, with the key in it, out of a repository of somebody's settings.
+pub const DATA_IGNORE: str = ".gitignore"
+
+/// Everything of ours, and whether it is a folder. Nobody but the user may look into it. The names that no version of
+/// Edge has made are here too, because a data directory may come from the main line.
+pub const DATA_ALL: [(str, bool); 14] = [
+    (DATA_STORE, false), (DATA_CACHE, false), ("remote", true), (DATA_JOB, true), ("vault.json", false),
+    (DATA_DESK, false), (DATA_UPDATE, false), (DATA_OPEN, true), (DATA_GIFT, true), (DATA_PARTIAL, true),
+    (DATA_KEPT, true), (DATA_MASTER_KEY, false), (DATA_LOCK, false), (DATA_IGNORE, false),
+]
+/// Where a process that was killed may have left a file that is not whole.
+pub const DATA_SWEPT: [str; 4] = ["", "remote", DATA_JOB, DATA_GIFT]

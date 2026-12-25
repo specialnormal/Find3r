@@ -1,0 +1,112 @@
+/// Names as the usual disk of a host holds and compares them: `server/adapter/disk-name.adapter.ts`.
+namespace service
+
+fn scalars(text: str) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for one in text.chars() { all.push(one) }
+    all
+}
+
+/// Lower, upper, lower is full case folding, which APFS uses: `ß` equals `SS` and both sigmas are one letter. Going
+/// letter by letter keeps a sigma's form from depending on its neighbours. APFS keeps the dotless i apart.
+fn push_full(mut out: str, letter: u32) needs { Text } {
+    if letter == 0x131u32 { out.push_scalar(letter); return }
+    for low in Text.letter(letter, false) {
+        for high in Text.letter(low, true) {
+            for end in Text.letter(high, false) { out.push_scalar(end) }
+        }
+    }
+}
+
+/// NTFS maps single letters to upper case by a table of its own. Every letter in it leads back when it is lowered,
+/// which `ß`, the dotless i and the final sigma do not.
+fn push_pair(mut out: str, letter: u32) needs { Text } {
+    let upper = Text.letter(letter, true)
+    // As long as before in UTF-16, and the same after the way back.
+    if upper.len() == 1 && (upper[0] > 0xffffu32) == (letter > 0xffffu32) {
+        let back = Text.letter(upper[0], false)
+        if back.len() == 1 && back[0] == letter { out.push_scalar(upper[0]); return }
+    }
+    out.push_scalar(letter)
+}
+
+/// The same text for names that one folder on this host's usual disk treats as one.
+pub fn fold_name(name: str, windows: bool) -> str needs { Text } {
+    let out = ""
+    if windows {
+        for one in name.chars() { push_pair(mut out, one) }
+        return out
+    }
+    for one in Text.normal(name, Form.Nfd).chars() { push_full(mut out, one) }
+    Text.normal(out, Form.Nfd)
+}
+
+/// Names that one folder on this host's usual disk cannot hold together, in the order in which they came.
+pub fn collide_name(name: Vec<str>, windows: bool) -> Vec<Vec<str>> needs { Text } {
+    let place: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let group: Vec<Vec<str>> = []
+    for one in name {
+        let folded = fold_name(one, windows)
+        let at = place.get_cloned(folded) ?? group.len()
+        if at == group.len() {
+            group.push([])
+            place.insert(folded, at)
+        }
+        group[at].push(one.clone())
+    }
+    let out: Vec<Vec<str>> = []
+    for one in group { if one.len() > 1 { out.push(one.clone()) } }
+    out
+}
+
+const DEVICE: [str; 6] = ["con", "prn", "aux", "nul", "conin$$", "conout$$"]
+
+/// Windows opens the device for these, also with an extension and in every folder. The digits may be raised ones.
+fn is_device(part: str) -> bool {
+    let low = std.text.ascii_lower_str(part)
+    let end = 0u64
+    for name in DEVICE { if low.starts_with(name) { end = name.len() } }
+    if low.starts_with("com") || low.starts_with("lpt") {
+        for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u{b9}", "\u{b2}", "\u{b3}"] {
+            if low.matches_at(3, digit) { end = 3 + digit.len() }
+        }
+    }
+    if end == 0 { return false }
+    while end < low.len() && low.byte(end) == ' ' { end += 1 }
+    end == low.len() || low.byte(end) == '.'
+}
+
+fn fit_part(part: str) -> str {
+    if part == "." || part == ".." { return part.clone() }
+    let held = ""
+    for one in part.chars() {
+        let bad = (one >= 1u32 && one < 0x20u32) || one == '<' || one == '>' || one == ':' || one == '"' || one == '|' || one == '?' || one == '*' || one == '\\'
+        held.push_scalar(if bad { '_' } else { one })
+    }
+    // Windows drops these at the end, so that the file would have another name than it was given.
+    let end = held.len()
+    while end > 0 && (held.byte(end - 1) == '.' || held.byte(end - 1) == ' ') { end -= 1 }
+    let whole = "${held[0..end].clone()}${"_".repeat(held.len() - end)}"
+    if is_device(whole) { "_$whole" } else { whole }
+}
+
+/// The nearest name that this host can hold, part by part. It leaves alone what fits, and also what fits nowhere, such
+/// as an empty part. Two names may become one, so look for collisions afterwards.
+pub fn fit_name(name: str, windows: bool) -> str {
+    if !windows { return name.clone() }
+    let out = ""
+    let first = true
+    for part in std.text.split_views(name, "/") {
+        if !first { out.push("/") }
+        first = false
+        out.push(fit_part(part.to_owned()))
+    }
+    out
+}
+
+/// True for a relative path with `/` separators that has no way up, no empty part, no NUL and nothing to fit.
+pub fn is_plain_name(name: str, windows: bool) -> bool {
+    if name.contains("\0") { return false }
+    for part in std.text.split_views(name, "/") { if part == "" || part == "." || part == ".." { return false } }
+    fit_name(name, windows) == name
+}

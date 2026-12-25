@@ -1,0 +1,264 @@
+/// Small private files below the data directory, which one process holds: `server/adapter/file.adapter.ts`.
+namespace service
+
+@derive(Copy, Eq, Show)
+pub enum FileReason { Read, Write, Exists, Locked, Name }
+
+@derive(Eq, Show)
+pub struct FileError {
+    pub reason: FileReason,
+    /// Relative to the data directory.
+    pub name: str,
+    /// Codes only. It never quotes an absolute path.
+    pub detail: str,
+}
+
+/// The most that a small file may have. A journal of a job of 100,000 items stays below.
+const FILE_BYTE: u64 = 1073741824
+/// Bytes that a file with a secret may have at most. Any key in text form is far shorter.
+const SECRET_BYTE: u64 = 4096
+
+/// Names are relative, such as `job/<id>.ndjson`; absolute names and `..` fail with `Name`. Everything is private. A
+/// write that returned survives a power cut.
+pub shareable service File {
+    fn read(name: str) -> Option<str> fails { FileError };
+    /// When the content last changed, as an epoch in milliseconds.
+    fn modified(name: str) -> Option<i64> fails { FileError };
+    /// Replaces the whole file or leaves the old one.
+    fn write(name: str, content: str) fails { FileError };
+    /// Like `write`, but fails with `Exists` rather than replace.
+    fn create(name: str, content: str) fails { FileError };
+    /// Adds to the end, creating the file if needed. A crash may leave only a part of `content`.
+    fn append(name: str, content: str) fails { FileError };
+    /// The files directly in a folder, sorted. Empty when there is no folder.
+    fn list(folder: str) -> Vec<str> fails { FileError };
+    /// Succeeds for a file that is gone.
+    fn remove(name: str) fails { FileError };
+}
+
+fn file_error(reading: bool, name: str, code: str) -> FileError {
+    let word = if reading { "read" } else { "write" }
+    let reason = if code == "EEXIST" { FileReason.Exists } else if reading { FileReason.Read } else { FileReason.Write }
+    FileError { reason, name: name.clone(), detail: "Cannot $word $name: $code" }
+}
+
+/// Creates missing folders and makes their entries durable, from the first new one down.
+fn ensure_folder(folder: str) needs { OsNative } fails { OsError } {
+    let missing: Vec<str> = []
+    let path = folder.clone()
+    // The top is its own parent. On Windows it may be a drive that is not there.
+    while is_missing(path)? {
+        missing.push(path.clone())
+        let above = folder_of(path)
+        if above == path { break }
+        path = above
+    }
+    missing.reverse()
+    for one in missing {
+        let given = OsNative.create_private(one, 1i32)
+        if given < 0i32 && os_code(given.to_i64()) != "EEXIST" { sure_done(given)? }
+        sure_done(OsNative.sync_folder(folder_of(one)))?
+    }
+}
+fn is_missing(path: str) -> bool needs { OsNative } fails { OsError } {
+    let out = std.Vec.filled(6, 0i64)
+    let given = OsNative.look(path, 1i32, mut out.items.slice_mut(0, 6))
+    if given >= 0i32 { return false }
+    if os_code(given.to_i64()) != "ENOENT" { sure_done(given)? }
+    true
+}
+
+/// Leaves the whole content under a temporary name first, so that the old file stays until the new one is whole.
+fn store_file(path: str, content: str, replace: bool) needs { OsNative, Crypto } fails { OsError } {
+    let folder = folder_of(path)
+    ensure_folder(folder)?
+    let temporary = temporary_in(folder)?
+    sure_done(OsNative.create_private(temporary, 0i32))?
+    errdefer remove_quiet(temporary)
+    fill_file(temporary, content)?
+    if replace { place_over(temporary, path, .None)? } else { place_new(temporary, path)? }
+    sure_done(OsNative.sync_folder(folder))?
+}
+
+fn open_end(path: str) -> i64 needs { OsNative } fails { OsError } {
+    let given = OsNative.open(path, 3i32)
+    if given >= 0i64 || os_code(given) != "ENOENT" { return sure_of(given)?.to_i64() }
+    // Windows cannot make it privately in the same step.
+    let made = OsNative.create_private(path, 0i32)
+    if made < 0i32 && os_code(made.to_i64()) != "EEXIST" { sure_done(made)? }
+    sure_of(OsNative.open(path, 3i32))?.to_i64()
+}
+
+fn append_file(path: str, content: str) needs { OsNative } fails { OsError } {
+    ensure_folder(folder_of(path))?
+    let handle = open_end(path)?
+    defer shut_quiet(handle)
+    let size = look_open(handle)?.size
+    sure_done(OsNative.write(handle, size, content))?
+    sure_done(OsNative.sync(handle))?
+    if size == 0 { sure_done(OsNative.sync_folder(folder_of(path)))? }
+}
+
+/// Makes everything of ours private that somebody or something, such as a restored backup, has opened to others. The
+/// data directory itself stays as the user made it. It shows our names only. True when the key is still open.
+fn close_all(directory: str) -> bool needs { OsNative } {
+    let key_is_open = false
+    for one in DATA_ALL {
+        let path = join_path(directory, one.0)
+        let .Ok(found) = try look(path) else { continue }
+        if one.0 == DATA_MASTER_KEY && found.kind is .Link {
+            // Whoever made the link looks after what it leads to, but shall know when others can read that.
+            let real = real_path(path) ?? ""
+            if !real.is_empty() && OsNative.is_private(real) != 1i32 { key_is_open = true }
+        }
+        if !(if one.1 { found.kind is .Folder } else { found.kind is .File }) { continue }
+        if OsNative.is_private(path) == 1i32 { continue }
+        // Whoever may use the directory without owning it can only leave that to its owner.
+        if OsNative.close_private(path, if one.1 { 1i32 } else { 0i32 }) != 0i32 && one.0 == DATA_MASTER_KEY { key_is_open = true }
+    }
+    key_is_open
+}
+
+/// The commands that give this file to the user alone, for a shell of that host. `user` is a number on both.
+pub fn repair_text(path: str, user: str, windows: bool) -> str {
+    if !windows {
+        let quoted = "'${path.replace("'", "'\\''")}'"
+        return "chown $user $quoted && chmod 600 $quoted"
+    }
+    // No name on Windows holds a quote. Accounts go by number, because their names depend on the language.
+    let quoted = "\"$path\""
+    let grant = "/grant:r \"*$user:F\" \"*S-1-5-18:F\""
+    // `takeown` gives it to whoever types this, which may be another account.
+    "takeown /F $quoted && icacls $quoted /reset && icacls $quoted /inheritance:r $grant && icacls $quoted /setowner \"*$user\""
+}
+
+/// Refusing to start would lock out everybody whose key was restored by another user, so they are told how to repair
+/// it. The path is for the log of the machine alone.
+fn warn_of_key(directory: str) needs { OsNative, std.sys.Stdio } {
+    let out = std.Vec.filled(256, 0u8)
+    let size = OsNative.user(mut out.items.slice_mut(0, 256))
+    let user = if size > 0i64 && size <= 256i64 { std.text.from_utf8_lossy(out.view_of()[0..size.to_u64()]) } else { "<user>" }
+    let text = repair_text(join_path(directory, DATA_MASTER_KEY), user, on_windows())
+    std.sys.Stdio.eprintln("The master key is open to other users or groups, and Find3r could not close it, usually because another user owns the file. Run this as an administrator: $text")
+}
+
+/// Never judges another file than the one it reads.
+fn read_key(directory: str) -> Option<str> needs { OsNative, std.sys.Stdio } fails { FileError } {
+    let name = DATA_MASTER_KEY
+    // A file of the systems with modes may be a link that the user made, and may be longer.
+    let room = if on_windows() { SECRET_BYTE + 1 } else { 1048576 }
+    let out = std.Vec.filled(room, 0u8)
+    let size = OsNative.read_private(join_path(directory, name), mut out.items.slice_mut(0, room))
+    if size >= 0i64 { return .Some(std.text.from_utf8_lossy(out.view_of()[0..size.to_u64()])) }
+    let code = os_code(size)
+    if code == "ENOENT" { return .None }
+    if code == "OPEN" {
+        warn_of_key(directory)
+        fail FileError { reason: FileReason.Read, name: name.clone(), detail: "$name is open to other users or groups, so Find3r does not use it. The log says how to close it." }
+    }
+    if code == "LINK" {
+        fail FileError { reason: FileReason.Read, name: name.clone(), detail: "$name only leads to another file, so Find3r does not use it. Put the file itself there." }
+    }
+    fail file_error(true, name, code)
+}
+
+/// Removes what a killed process left. Such files can hold a master key or sealed credentials. Only the holder may do
+/// this: elsewhere a temporary file can be a write in progress.
+fn sweep(directory: str) needs { OsNative } {
+    for folder in DATA_SWEPT {
+        let path = if folder.is_empty() { directory.clone() } else { join_path(directory, folder) }
+        let .Ok(all) = try names_in(path) else { continue }
+        for one in all { if one.name.starts_with(PARTIAL_PREFIX) { remove_quiet(join_path(path, one.name)) } }
+    }
+}
+
+fn lock_error(code: str) -> FileError { file_error(false, DATA_LOCK, code) }
+
+/// The kernel drops the lock with the process, however it ends, so there is no stale lock to judge. SQLite is used only
+/// for its portable lock call. The file stays empty. Fails with `Locked` at once, no waiting. Every version of Find3r
+/// takes the same lock, so none of them works beside another.
+pub fn lock_data(directory: str) -> u64 needs { OsNative, DbNative, std.sys.Stdio } fails { FileError } {
+    let real = try {
+        ensure_folder(directory)?
+        real_path(directory)?
+    } catch { OsError { code } => fail lock_error(code) }
+    let path = join_path(real, DATA_LOCK)
+    let made = OsNative.create_private(path, 0i32)
+    if made < 0i32 && os_code(made.to_i64()) != "EEXIST" { fail lock_error(os_code(made.to_i64())) }
+    if close_all(real) { warn_of_key(real) }
+    // SQLite would be content to read a file it may not write, and then its lock keeps nobody out.
+    let handle = OsNative.open(path, 2i32)
+    if handle < 0i64 { fail lock_error(os_code(handle)) }
+    shut_quiet(handle)
+    let db = try { open_db(path, 1i32)? } catch { DbError { code } => fail lock_error(DbError { code }.name()) }
+    errdefer close_db(db)
+    try {
+        run_db(db, "PRAGMA busy_timeout = 0; PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE")?
+    } catch {
+        DbError { code } => {
+            let error = DbError { code }
+            if error.is_busy() {
+                fail FileError { reason: FileReason.Locked, name: "", detail: "Another Find3r process uses this data directory." }
+            }
+            fail lock_error(error.name())
+        }
+    }
+    sweep(real)
+    db
+}
+
+fn path_in(root: str, name: str) -> str fails { FileError } {
+    if !is_plain_name(name, on_windows()) {
+        fail FileError { reason: FileReason.Name, name: name.clone(), detail: "The name leaves the data directory." }
+    }
+    join_path(root, name)
+}
+
+/// Holds the data directory for as long as it is provided.
+pub layer File.Disk(move directory: str): File needs { OsNative, DbNative, Crypto, std.sys.Stdio } fails { FileError } {
+    let lock: u64 = lock_data(directory)?
+    defer close_db(lock)
+
+    fn read(name: str) -> Option<str> fails { FileError } {
+        if name == DATA_MASTER_KEY { return read_key(directory)? }
+        let path = path_in(directory, name)?
+        try { .Some(std.text.from_utf8_lossy(read_file(path, FILE_BYTE)?)) } catch {
+            OsError { code } => { if code == "ENOENT" { .None } else { fail file_error(true, name, code) } }
+        }
+    }
+    fn modified(name: str) -> Option<i64> fails { FileError } {
+        let path = path_in(directory, name)?
+        try { .Some(look(path)?.epoch()) } catch {
+            OsError { code } => { if code == "ENOENT" { .None } else { fail file_error(true, name, code) } }
+        }
+    }
+    fn write(name: str, content: str) fails { FileError } {
+        let path = path_in(directory, name)?
+        try { store_file(path, content, true)? } catch { OsError { code } => fail file_error(false, name, code) }
+    }
+    fn create(name: str, content: str) fails { FileError } {
+        let path = path_in(directory, name)?
+        try { store_file(path, content, false)? } catch { OsError { code } => fail file_error(false, name, code) }
+    }
+    fn append(name: str, content: str) fails { FileError } {
+        let path = path_in(directory, name)?
+        try { append_file(path, content)? } catch { OsError { code } => fail file_error(false, name, code) }
+    }
+    fn list(folder: str) -> Vec<str> fails { FileError } {
+        let path = path_in(directory, folder)?
+        let out: Vec<str> = []
+        try {
+            for one in names_in(path)? {
+                if !(one.kind is .Folder) && !one.name.starts_with(PARTIAL_PREFIX) { out.push(one.name.clone()) }
+            }
+        } catch { OsError { code } => { if code != "ENOENT" { fail file_error(true, folder, code) } } }
+        out
+    }
+    fn remove(name: str) fails { FileError } {
+        let path = path_in(directory, name)?
+        try {
+            remove_shared(path)?
+            sure_done(OsNative.sync_folder(folder_of(path)))?
+        } catch { OsError { code } => { if code != "ENOENT" { fail file_error(false, name, code) } } }
+    }
+}

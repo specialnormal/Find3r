@@ -1,0 +1,193 @@
+/// `cache.db`: sealed entries that may vanish at any time. The main line reads and writes the same file:
+/// `server/adapter/cache.bun.adapter.ts`. Nothing here fails: what cannot be read is not there, what cannot be written
+/// is given up, and a database with any damage is made anew.
+namespace service
+
+/// Raise `CACHE_VERSION` with every change of the table in both helpers. The old cache is then thrown away.
+const CACHE_APPLICATION: i64 = 1177764657
+const CACHE_VERSION: i64 = 1
+
+const CACHE_TABLE: str = """
+    CREATE TABLE entry (
+      place  BLOB    NOT NULL PRIMARY KEY CHECK (length(place) = 32),
+      remote TEXT    NOT NULL,
+      kind   TEXT    NOT NULL CHECK (kind IN ('listing', 'bucket', 'preview')),
+      used   INTEGER NOT NULL CHECK (used >= 0),
+      size   INTEGER NOT NULL CHECK (size = length(sealed)),
+      sealed BLOB    NOT NULL
+    ) STRICT;
+    CREATE INDEX entry_used ON entry (kind, used, size);
+    PRAGMA application_id = 1177764657;
+    PRAGMA user_version = 1;
+    """
+
+/// Nothing waits for the disk: a process that dies loses nothing by it, and after a power cut the seal of each entry
+/// tells what is whole. 98,304 pages of 4 KiB are 384 MiB, which the limits of the usecases stay below.
+const CACHE_SETTING: str = "PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 0; PRAGMA journal_mode = DELETE; PRAGMA synchronous = OFF; PRAGMA secure_delete = OFF; PRAGMA max_page_count = 98304"
+
+pub const CACHE_LISTING: str = "listing"
+pub const CACHE_BUCKET: str = "bucket"
+pub const CACHE_PREVIEW: str = "preview"
+
+pub struct CacheRow {
+    /// 32 bytes that stand for what the entry is about.
+    pub place: Vec<u8>,
+    /// The id of the remote, in plain text, so that its entries can be found when it goes.
+    pub remote: str,
+    pub kind: str,
+    /// When it was last of use, in milliseconds.
+    pub used: i64,
+    pub sealed: Vec<u8>,
+}
+
+pub shareable service Cache {
+    fn read(place: [u8]) -> Option<Vec<u8>>;
+    /// Replaces the entry of the same place.
+    fn write(row: CacheRow);
+    fn touch(place: [u8], used: i64);
+    fn drop(place: [u8]);
+    /// Drops the least recently used entry when those of these kinds take more than `size` bytes. False when they do not.
+    fn trim(kind: Vec<str>, size: i64) -> bool;
+    /// Wipes the entries of a remote off the disk.
+    fn clear(remote: str);
+    /// Wipes those of every other remote.
+    fn retain(remote: Vec<str>);
+    /// The bytes of all entries. None when there is no cache to write to.
+    fn size() -> Option<i64>;
+    /// Throws the whole cache away and begins another. False when that failed, and then there is none.
+    fn renew() -> bool;
+}
+
+/// The database, or 0 when there is none.
+struct Held { db: u64 }
+
+fn prepare_cache(db: u64) needs { DbNative } fails { DbError } {
+    let found = identity_of(db)?
+    let fresh = found.application == 0i64 && found.version == 0i64 && found.count == 0i64
+    if !fresh && (found.application != CACHE_APPLICATION || found.version != CACHE_VERSION) { fail DbError { code: 26i32 } }
+    run_db(db, CACHE_SETTING)?
+    if fresh {
+        begin_db(db)?
+        errdefer undo_db(db)
+        run_db(db, CACHE_TABLE)?
+        run_db(db, "COMMIT")?
+    }
+}
+
+/// SQLite would make it as open as the umask says, so it is made here.
+fn open_cache(directory: str) -> u64 needs { OsNative, DbNative } fails { DbError } {
+    let path = join_path(directory, DATA_CACHE)
+    let _ = OsNative.create_private(path, 0i32)
+    let db = open_db(path, 1i32)?
+    errdefer close_db(db)
+    prepare_cache(db)?
+    db
+}
+
+/// Without a cache everything still works, so a failure only leaves it out until the next start.
+fn renew_cache(mut held: Held, directory: str) -> bool needs { OsNative, DbNative, std.sys.Stdio } {
+    if held.db != 0 { close_db(held.db) }
+    held.db = 0
+    for name in ["$DATA_CACHE-journal", DATA_CACHE.clone()] { remove_quiet(join_path(directory, name)) }
+    held.db = open_cache(directory) ?? 0
+    if held.db == 0 { std.sys.Stdio.eprintln("Find3r runs without a cache.") }
+    held.db != 0
+}
+
+fn rebuild(mut held: Held, directory: str, code: str) needs { OsNative, DbNative, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("The cache is made anew: $code")
+    let _ = renew_cache(mut held, directory)
+}
+
+fn start_cache(directory: str) -> std.sync.Mutex<Held> needs { OsNative, DbNative, std.sys.Stdio } {
+    let held = Held { db: 0 }
+    match try open_cache(directory) {
+        .Ok(db) => { held.db = db },
+        .Err(error) => rebuild(mut held, directory, error.name()),
+    }
+    std.sync.Mutex.new(move held)
+}
+
+/// One question. No rows when there is no cache, or when it could not answer.
+fn ask_cache(mut held: Held, directory: str, text: str, with: [Cell], wide: u64) -> Vec<Vec<Cell>> needs { OsNative, DbNative, std.sys.Stdio } {
+    if held.db == 0 { return [] }
+    match try ask_db(held.db, text, with, wide) {
+        .Ok(row) => row,
+        .Err(error) => {
+            if error.is_whole() { std.sys.Stdio.eprintln("The cache was not changed: ${error.name()}") } else { rebuild(mut held, directory, error.name()) }
+            []
+        },
+    }
+}
+
+/// What is removed for good leaves no trace in the file.
+fn wipe(mut held: Held, directory: str, text: str, with: [Cell]) needs { OsNative, DbNative, std.sys.Stdio } {
+    if held.db == 0 { return }
+    let _ = DbNative.run(held.db, "PRAGMA secure_delete = ON")
+    let _ = ask_cache(mut held, directory, text, with, 0)
+    if held.db != 0 { let _ = DbNative.run(held.db, "PRAGMA secure_delete = OFF") }
+}
+
+fn list_json(all: Vec<str>) -> str {
+    let out = "["
+    for i in 0..all.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(all[i]))
+    }
+    out.push("]")
+    out
+}
+
+fn total_of(row: Vec<Vec<Cell>>) -> Option<i64> { if row.is_empty() { .None } else { .Some(row[0][0].number_or(0i64)) } }
+
+fn trim_cache(mut held: Held, directory: str, kind: Vec<str>, size: i64) -> bool needs { OsNative, DbNative, std.sys.Stdio } {
+    let own = text_cell(list_json(kind))
+    let all = "FROM entry WHERE kind IN (SELECT value FROM json_each(?1))"
+    let taken = total_of(ask_cache(mut held, directory, "SELECT total(size) $all", [own], 1)) ?? 0i64
+    if taken <= size { return false }
+    let text = "DELETE FROM entry WHERE rowid = (SELECT rowid $all ORDER BY used LIMIT 1) RETURNING 1"
+    !ask_cache(mut held, directory, text, [text_cell(list_json(kind))], 1).is_empty()
+}
+
+fn close_held(move gate: std.sync.Mutex<Held>) needs { DbNative } {
+    let held = std.sync.Mutex.into_inner(move gate)
+    if held.db != 0 { close_db(held.db) }
+}
+
+/// Needs the data directory held by `File`.
+pub layer Cache.Disk(move directory: str): Cache needs { OsNative, DbNative, std.sys.Stdio } {
+    // One at a time: two would each open a file, and one of them would be removed below the other.
+    let gate: std.sync.Mutex<Held> = start_cache(directory)
+    defer close_held(move gate)
+
+    fn read(place: [u8]) -> Option<Vec<u8>> {
+        let row = gate.with { mut held => ask_cache(mut held, directory, "SELECT sealed FROM entry WHERE place = ?1", [byte_cell(place)], 1) }
+        if row.is_empty() { .None } else { row[0][0].byte_or_none() }
+    }
+    fn write(row: CacheRow) {
+        let text = "INSERT INTO entry (place, remote, kind, used, size, sealed) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (place) DO UPDATE SET used = excluded.used, size = excluded.size, sealed = excluded.sealed"
+        let with = [byte_cell(row.place), text_cell(row.remote), text_cell(row.kind), Cell.Number { number: row.used }, Cell.Number { number: row.sealed.len().to_i64() }, byte_cell(row.sealed)]
+        gate.with { mut held => let _ = ask_cache(mut held, directory, text, with, 0) }
+    }
+    fn touch(place: [u8], used: i64) {
+        gate.with { mut held => let _ = ask_cache(mut held, directory, "UPDATE entry SET used = ?2 WHERE place = ?1", [byte_cell(place), Cell.Number { number: used }], 0) }
+    }
+    fn drop(place: [u8]) {
+        gate.with { mut held => let _ = ask_cache(mut held, directory, "DELETE FROM entry WHERE place = ?1", [byte_cell(place)], 0) }
+    }
+    fn trim(kind: Vec<str>, size: i64) -> bool {
+        gate.with { mut held => trim_cache(mut held, directory, kind, size) }
+    }
+    fn clear(remote: str) {
+        gate.with { mut held => wipe(mut held, directory, "DELETE FROM entry WHERE remote = ?1", [text_cell(remote)]) }
+    }
+    fn retain(remote: Vec<str>) {
+        gate.with { mut held => wipe(mut held, directory, "DELETE FROM entry WHERE remote NOT IN (SELECT value FROM json_each(?1))", [text_cell(list_json(remote))]) }
+    }
+    fn size() -> Option<i64> {
+        gate.with { mut held => total_of(ask_cache(mut held, directory, "SELECT total(size) FROM entry", [], 1)) }
+    }
+    fn renew() -> bool {
+        gate.with { mut held => renew_cache(mut held, directory) }
+    }
+}

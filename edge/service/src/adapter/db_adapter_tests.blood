@@ -1,0 +1,37 @@
+namespace service
+
+test "rows go in and come out, whatever they hold" {
+    provide { DbNative } {
+        let db = open_db(":memory:", 2i32)?
+        defer close_db(db)
+        run_db(db, "CREATE TABLE t (a TEXT, b BLOB, c INTEGER) STRICT")?
+        let put = "INSERT INTO t VALUES (?1, ?2, ?3)"
+        let _ = ask_db(db, put, [text_cell("ลับ\0x"), byte_cell(b"\x00\xff"), Cell.Number { number: -9007199254740993i64 }], 0)?
+        let _ = ask_db(db, put, [text_cell(""), byte_cell([]), Cell.Nothing], 0)?
+        let row = ask_db(db, "SELECT a, b, c FROM t ORDER BY rowid", [], 3)?
+        assert row.len() == 2
+        assert row[0][0].text_or("-") == "ลับ\0x"
+        assert row[0][1].byte_or_none() == .Some([0u8, 255u8])
+        assert row[0][2].number_or(0i64) == -9007199254740993i64
+        assert row[1][0].text_or("-") == ""
+        assert row[1][1].byte_or_none() == .Some([])
+        assert row[1][2].number_or(7i64) == 7i64
+        assert identity_of(db)?.count == 1i64
+    }
+}
+
+test "a refusal is named, and a transaction undone" {
+    provide { DbNative } {
+        let db = open_db(":memory:", 2i32)?
+        defer close_db(db)
+        run_db(db, "CREATE TABLE t (a INTEGER PRIMARY KEY) STRICT")?
+        begin_db(db)?
+        run_db(db, "INSERT INTO t VALUES (1)")?
+        let .Err(error) = try run_db(db, "INSERT INTO t VALUES (1)") else { assert false; return }
+        assert error.name() == "SQLITE_CONSTRAINT" && error.is_whole() && !error.is_damage()
+        undo_db(db)
+        assert ask_db(db, "SELECT a FROM t", [], 1)?.is_empty()
+        let .Err(absent) = try open_db("/nowhere/at/all.db", 1i32) else { assert false; return }
+        assert absent.name() == "SQLITE_CANTOPEN"
+    }
+}
