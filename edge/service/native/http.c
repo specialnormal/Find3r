@@ -407,10 +407,11 @@ int32_t f3_http_poll(int32_t millis, int32_t *ready, size_t ready_size) {
         TAKE();
         if (own->life == ASKED) begin(own);
         int ending = own->life == ENDING;
-        int resume = own->life == RUNNING && own->resume;
+        /* Only the driver lets go of a handle, so this one stays good without the lock. The slot may not. */
+        CURL *resume = own->life == RUNNING && own->resume ? own->easy : NULL;
         if (resume) own->resume = own->paused = 0;
         GIVE();
-        if (resume && own->easy) curl_easy_pause(own->easy, CURLPAUSE_CONT);
+        if (resume) curl_easy_pause(resume, CURLPAUSE_CONT);
         if (!ending) continue;
         release(own);
         TAKE();

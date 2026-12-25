@@ -39,7 +39,9 @@ kill -0 $window 2>/dev/null || fail "The window ended by itself."
 [[ -e $work/data/find3r.lock ]] || fail "The service never opened its data folder."
 pgrep -f "$work/a folder/find3r-service" >/dev/null || fail "The service does not run."
 
-xdotool windowfocus "$id" key --window "$id" ctrl+q
+# The window may be gone before xdotool lets go of the keys, which it calls an error. What counts is looked at below.
+xdotool windowfocus "$id"
+xdotool key --window "$id" ctrl+q || true
 for _ in {1..20}; do kill -0 $window 2>/dev/null || break; sleep 0.5; done
 kill -0 $window 2>/dev/null && fail "Ctrl+Q did not end the app."
 wait $window || fail "The app ended with $?."
