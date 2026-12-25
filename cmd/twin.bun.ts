@@ -26,8 +26,12 @@ export const StartService = (command: ReadonlyArray<string>, directory: string, 
   let serial = 0
   const send = (frame: unknown) => {
     if (child.killed || child.exitCode !== null || child.signalCode !== null) return
-    child.stdin.write(`${JSON.stringify(frame)}\n`)
-    void child.stdin.flush()
+    try {
+      child.stdin.write(`${JSON.stringify(frame)}\n`)
+      Promise.resolve(child.stdin.flush()).catch(() => {})
+    } catch {
+      // It has just died, and the end of its output says so.
+    }
   }
   void (async () => {
     const decoder = new TextDecoder()
@@ -98,7 +102,9 @@ export const SettingOf = (id: string, endpoint: string, own: object = {}) => ({
 export const Credential = { accessKeyId: "find3r-local-test", secretAccessKey: "find3r-local-test-secret" }
 
 /** Where a scenario plays. */
-export interface Stage extends Service {
+export interface Stage extends Pick<Service, "ask"> {
+  /** Ends the service as the window does, or as a power cut, and starts one over what it left. */
+  readonly again: (command: ReadonlyArray<string>, kill?: boolean) => Promise<unknown>
   readonly shop: Shop
   readonly other: Shop
   readonly directory: string
@@ -128,6 +134,8 @@ export const Plain = (value: unknown, folder: ReadonlyArray<readonly [string, st
   return JSON.parse(text)
 }
 
+type Strike = (serial: number, line: string) => ShopFault | undefined
+
 export interface Told {
   readonly note: unknown
   readonly content: unknown
@@ -140,25 +148,31 @@ export interface Told {
 export const Play = async (
   command: ReadonlyArray<string>,
   scenario: (stage: Stage) => Promise<void>,
-  option: { readonly seed?: (shop: Shop, other: Shop) => void; readonly fault?: (serial: number, line: string) => ShopFault | undefined } = {}
+  option: { readonly seed?: (shop: Shop, other: Shop) => void; readonly fault?: Strike; readonly otherFault?: Strike } = {}
 ): Promise<Told> => {
   const directory = await fs.mkdtemp(join(await fs.realpath(tmpdir()), "find3r-twin-"))
   const shop = await MakeShop(option.fault ? { fault: option.fault } : {})
-  const other = await MakeShop()
+  const other = await MakeShop(option.otherFault ? { fault: option.otherFault } : {})
   option.seed?.(shop, other)
-  const service = StartService(command, directory)
+  let service = StartService(command, directory)
+  const ask: Service["ask"] = (tag, payload, until) => service.ask(tag, payload, until)
   const all: unknown[] = []
   let dead: unknown = null
   const note = (name: string, value: unknown) => void all.push([name, value])
   try {
     await scenario({
-      ...service,
+      ask,
+      again: async (next, kill) => {
+        const code = kill ? await service.kill() : await service.close()
+        service = StartService(next, directory)
+        return code
+      },
       shop,
       other,
       directory,
       note,
       tell: async (tag, payload, until) => {
-        const said = await service.ask(tag, payload, until)
+        const said = await ask(tag, payload, until)
         note(`${tag} ${JSON.stringify(payload ?? null)}`.slice(0, 200), said)
         return said
       }

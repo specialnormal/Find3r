@@ -13,7 +13,9 @@ export const ShopFault = {
   /** Nothing is done, and the provider says that it failed. */
   FAILED: "failed",
   /** It is done, and the provider says that it failed. */
-  LIED: "lied"
+  LIED: "lied",
+  /** The line is cut, and only later it is done all the same. */
+  LATE: "late"
 } as const
 export type ShopFault = (typeof ShopFault)[keyof typeof ShopFault]
 
@@ -32,6 +34,8 @@ interface Coming {
   readonly part: Map<number, { readonly byte: Uint8Array<ArrayBuffer>; readonly etag: string }>
 }
 
+/** Longer than a service tries again by itself. */
+const LATE = 5_000
 const START = Date.UTC(2026, 7, 14, 1)
 const md5 = (byte: Uint8Array) => new Bun.CryptoHasher("md5").update(byte).digest("hex")
 const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -49,6 +53,7 @@ export const MakeShop = async (
   const bucket = new Map<string, Map<string, Held>>()
   const coming = new Map<string, Coming>()
   const line: string[] = []
+  const late: Promise<void>[] = []
   let tick = 0
   let serial = 0
 
@@ -250,6 +255,11 @@ export const MakeShop = async (
     ].join(" ")
     line.push(text)
     const fault = option.fault?.(serial++, text)
+    if (fault === ShopFault.LATE) {
+      ask.socket.destroy()
+      late.push(Bun.sleep(LATE).then(() => void answer(request, url, body)))
+      return
+    }
     const done = fault === ShopFault.LOST || fault === ShopFault.FAILED ? undefined : answer(request, url, body)
     if (fault === ShopFault.LOST || fault === ShopFault.SILENT) {
       ask.socket.destroy()
@@ -271,6 +281,8 @@ export const MakeShop = async (
     content: (name: string) =>
       Array.from(bucket.get(name) ?? [], ([key, one]) => `${key}=${one.byte.length > 64 ? md5(one.byte) : new TextDecoder().decode(one.byte)}`).sort(),
     line,
+    /** Until everything late is done. */
+    rest: async () => void (await Promise.all(late)),
     open: coming,
     stop: () => {
       server.closeAllConnections()
