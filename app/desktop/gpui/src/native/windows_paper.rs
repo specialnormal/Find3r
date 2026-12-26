@@ -12,7 +12,7 @@ use windows::{
     },
     Win32::{
         Foundation::ERROR_WRONG_PASSWORD,
-        Graphics::Imaging::GUID_ContainerFormatBmp,
+        Graphics::Imaging::CLSID_WICBmpEncoder,
         System::{
             Com::{COINIT_MULTITHREADED, CoInitializeEx},
             WinRT::CreateRandomAccessStreamOnFile,
@@ -32,7 +32,8 @@ fn draw(page: &PdfPage, width: u32, height: u32) -> Result<Vec<u8>> {
     let option = PdfPageRenderOptions::new()?;
     option.SetDestinationWidth(width)?;
     option.SetDestinationHeight(height)?;
-    option.SetBitmapEncoderId(GUID_ContainerFormatBmp)?;
+    // The encoder itself, not the format it writes: Windows takes either and then draws nothing.
+    option.SetBitmapEncoderId(CLSID_WICBmpEncoder)?;
     let to = InMemoryRandomAccessStream::new()?;
     page.RenderWithOptionsToStreamAsync(&to, &option)?.get()?;
     let size = u32::try_from(to.Size()?).unwrap_or(u32::MAX);
