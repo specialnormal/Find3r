@@ -18,8 +18,7 @@ import {
   ShardFile,
   TraceImport,
   VerifyCoverageMap,
-  VerifyShardUnion,
-  VersionChange
+  VerifyShardUnion
 } from "./ci"
 
 const readRepoFile = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined)
@@ -523,15 +522,11 @@ it.effect("refuses any version decrease or non-generated version edit in package
   })
 )
 
-it.effect("accepts the version Edge merged even when main has since moved on", () =>
+it.effect("lets Edge restore the merged main version and rejects both a copied and a stale number", () =>
   Effect.gen(function* () {
-    const sync = { version: "0.8.0", mergedVersion: "0.8.0", change: VersionChange.INCREASE, imported: true }
-    yield* CheckEdgeVersion(sync)
-    yield* CheckEdgeVersion({ ...sync, change: VersionChange.UNCHANGED, imported: false })
-    expect(yield* Effect.flip(CheckEdgeVersion({ ...sync, imported: false }))).toBeInstanceOf(CiError)
-    expect(yield* Effect.flip(CheckEdgeVersion({ ...sync, version: "0.8.1" }))).toBeInstanceOf(CiError)
-    const stale = { ...sync, version: "0.7.0", change: VersionChange.UNCHANGED }
-    expect(yield* Effect.flip(CheckEdgeVersion(stale))).toBeInstanceOf(CiError)
+    yield* CheckEdgeVersion("0.8.0", "0.8.0")
+    expect(yield* Effect.flip(CheckEdgeVersion("0.8.0", "0.7.0"))).toBeInstanceOf(CiError)
+    expect(yield* Effect.flip(CheckEdgeVersion("0.7.0", "0.8.0"))).toBeInstanceOf(CiError)
   })
 )
 

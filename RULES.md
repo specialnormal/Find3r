@@ -851,9 +851,9 @@ only call them and the scripts in `deploy/`.
   notes of the new version (`SortNote`); older versions keep their published order. Enforced by
   [`release.test.ts`](cmd/release.test.ts) and [`ci.test.ts`](cmd/ci.test.ts).
 - **Edge inherits the version it merged.** For a pull request to `edge`, `plan` checks the version at the merge base of
-  `HEAD` and `origin/main`. A version increase must also bring in history from `main` missing from the PR base.
-  Comparing only version strings would accept a copied number and reject a valid merge if `main` released again during
-  review. Newer commits on `main` trigger a warning even if the version stayed the same. The next sync brings them in.
+  `HEAD` and `origin/main`. Copying a newer version number without its history fails. If Edge already has the history
+  but still shows the older number, a pull request can correct it. Later commits on `main` trigger a warning even if
+  the version stayed the same. The next sync brings them in.
   [`edge.test.ts`](cmd/edge.test.ts) checks the service version and archive label against `package.json`.
 - **Skipped versions never lose their notes.** Both the GitHub release notes (`NOTES.md`) and the version pull request's
   body (`NoteOf` in [`release.ts`](cmd/release.ts)) include every `CHANGELOG.md` section above the newest published

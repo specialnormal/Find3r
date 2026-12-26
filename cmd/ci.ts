@@ -402,15 +402,10 @@ export const VerifyCoverageMap = Effect.fn("Ci.verifyCoverageMap")(function* (ma
 })
 
 /** Edge takes its version from the main commit it merged. The tip can move again while the PR is open. */
-export const CheckEdgeVersion = Effect.fn("Ci.checkEdgeVersion")(function* (input: {
-  readonly version: string
-  readonly mergedVersion: string
-  readonly change: VersionChange
-  readonly imported: boolean
-}) {
-  if (input.version !== input.mergedVersion || (input.change === VersionChange.INCREASE && !input.imported)) {
+export const CheckEdgeVersion = Effect.fn("Ci.checkEdgeVersion")(function* (version: string, mergedVersion: string) {
+  if (version !== mergedVersion) {
     return yield* new CiError({
-      message: `Edge has v${input.version}. Merge main to bring its version across (currently merged v${input.mergedVersion}).`
+      message: `Edge has v${version}. Merge main or use v${mergedVersion} from the main commit already merged.`
     })
   }
 })

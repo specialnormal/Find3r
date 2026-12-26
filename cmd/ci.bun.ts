@@ -107,7 +107,7 @@ const verifyGroupVersionPurity = (baseSha: string, headVersion: string) =>
   })
 
 /** Missing commits may be newer than this PR. Report them even when the version did not change. */
-const checkEdge = Effect.fn("Ci.checkEdge")(function* (base: string, version: string, change: VersionChange) {
+const checkEdge = Effect.fn("Ci.checkEdge")(function* (version: string) {
   const main = yield* Git("rev-parse", "origin/main")
   const behind = yield* Git("rev-list", "--count", `HEAD..${main}`)
   if (behind !== "0") {
@@ -115,8 +115,7 @@ const checkEdge = Effect.fn("Ci.checkEdge")(function* (base: string, version: st
   }
   const merged = yield* Git("merge-base", "HEAD", main)
   const pkg = yield* Schema.decodeEffect(PackageSchema)(yield* Git("show", `${merged}:package.json`))
-  const incoming = yield* Git("rev-list", "--count", "--max-count=1", `${base}..${merged}`)
-  yield* CheckEdgeVersion({ version, mergedVersion: pkg.version, change, imported: incoming !== "0" })
+  yield* CheckEdgeVersion(version, pkg.version)
 })
 
 const plan = Effect.gen(function* () {
@@ -154,7 +153,7 @@ const plan = Effect.gen(function* () {
       versionPull = true
       yield* Console.log(`Verified exact changeset version pull request for v${headVersion}.`)
     } else {
-      if (edge) yield* checkEdge(diffBase, headVersion, change)
+      if (edge) yield* checkEdge(headVersion)
       yield* RunInherit("bun", "./node_modules/.bin/changeset", "status", `--since=${diffBase}`)
     }
   } else if (event === "merge_group") {
