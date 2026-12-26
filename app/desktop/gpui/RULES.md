@@ -17,7 +17,7 @@ stand beside the button that was pressed, not in the message bar behind the shee
 Helpers are started one at a time (`SPAWN` in `service.rs`). macOS opens a pipe and closes it to other children in two
 steps, so a helper started in between would hold the first one's output open, and its death would go unnoticed.
 
-**The notice about reports** counts as seen when a frame was drawn with the sidebar open and no question over it (`tell_shown` in `setting.rs`), once
+**The notice about reports** counts as seen when a frame was drawn with the sidebar open and nothing over it (`tell_shown` in `setting.rs`), once
 for each helper. The helper keeps the time, so telling it again does no harm.
 
 **Host.** One window for macOS and Windows. What differs is asked of `Host` (`host.rs`), and the finder asks the one in

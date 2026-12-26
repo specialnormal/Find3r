@@ -5,7 +5,7 @@ use find3r_gpui::{
     action,
     contract::{
         ConflictChoice, JobRequest, JobSource, JobState, ListingPhase, Location, PathRequest,
-        Picked, ReportState, Row, SortField, SortOrder, ViewMode,
+        Picked, Report, ReportState, Row, SortField, SortOrder, ViewMode,
     },
     finder::{Catalog, Finder},
     host::Host,
@@ -1268,6 +1268,25 @@ fn tells_that_reports_are_sent_before_it_asks_anything(cx: &mut TestAppContext) 
         report.is_some_and(|report| report.state == ReportState::Off && !report.notice)
     });
     assert!(!stage.has("no-reports") && stage.has("look-updates"));
+}
+
+#[gpui::test]
+fn a_notice_behind_a_form_is_not_a_seen_one(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.press("add-remote");
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.setting.report = Some(Report {
+            state: ReportState::On,
+            notice: true,
+        });
+        cx.notify();
+    });
+    stage.cx.run_until_parked();
+    assert!(stage.has("agree-reports"));
+    assert!(!stage.read(|finder| finder.setting.shown));
+    stage.press("cancel");
+    stage.cx.run_until_parked();
+    assert!(stage.read(|finder| finder.setting.shown));
 }
 
 #[gpui::test]
