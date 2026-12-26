@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Schedule, Schema } from "effect"
 import { Mount } from "effect/ui"
 import { Html } from "effect/ui/html"
 
@@ -33,20 +33,30 @@ const download = (h: H, look: "button" | "link") =>
 const notice = `${SettingText.NOTICE} ${SettingText.PROMISE}`
 const promise = `${SettingText.PROMISE} ${SettingPlaceText.SENT.web}`
 
-/** The server notes nothing until the notice was on somebody's screen. A long list of buckets may push it out of sight. */
-export const TellShown = Mount.make("TellShown", {}, (node: HTMLElement) =>
-  Effect.callback<void>((resume) => {
-    const observer = new IntersectionObserver(
-      (entry) => {
-        if (!entry.some(({ isIntersecting }) => isIntersecting)) return
-        observer.disconnect()
-        resume(Effect.void)
-      },
-      { threshold: 0.9 }
+type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">
+
+/** Whether nothing hides any of the boxes: `isOwn` tells if what is on top at a point belongs to the notice. */
+export const IsReadable = (box: ReadonlyArray<Box>, isOwn: (x: number, y: number) => boolean) =>
+  box.length > 0 &&
+  box.every(({ left, right, top, bottom }) =>
+    [left + 1, (left + right) / 2, right - 1].every((x) =>
+      [top + 1, (top + bottom) / 2, bottom - 1].every((y) => isOwn(x, y))
     )
-    observer.observe(node)
-    return Effect.sync(() => observer.disconnect())
-  })
+  )
+
+/**
+ * The server notes nothing until the notice could be read and answered. A long list of buckets may push it out of
+ * sight and any panel or dialog may lie over it, and no event tells when that ends, so it is looked at until then.
+ */
+export const TellShown = Mount.make("TellShown", {}, (node: HTMLElement) =>
+  Effect.sync(
+    () =>
+      document.visibilityState === "visible" &&
+      IsReadable(
+        Array.from(node.children, (child) => child.getBoundingClientRect()),
+        (x, y) => node.contains(document.elementFromPoint(x, y))
+      )
+  ).pipe(Effect.repeat({ until: (isReadable) => isReadable, schedule: Schedule.spaced("500 millis") }), Effect.asVoid)
 )
 
 /** At the foot of the sidebar: that reports are sent, whether to look for new versions, and later the one found. */
@@ -59,22 +69,22 @@ export const SideOffer = Html.component({
   init: () => null,
   update: ($, message) => $.send(Finder, message),
   view: (h) => {
-    const { remote, setting, sheet } = h.reads.finder
+    const { remote, setting } = h.reads.finder
     const offer = OfferOf(setting, (remote?.length ?? 0) > 0)
     if (offer === null) return h.div.children()
     if (offer === Offer.REPORT) {
-      const card = h.div.class("side-offer").attrs({ role: "group", "aria-label": SettingText.REPORT })
-      // Nobody can read or answer it behind a dialog. Another key, so that it is looked at anew once that closes.
-      const seen =
-        sheet === null
-          ? card.key(offer).onMount(TellShown().pipe(Mount.map(() => FinderMessage.SawReport())))
-          : card.key("covered")
-      return seen.children(
-        h.p(notice),
-        setting.reportProblem !== null && h.p.class("problem").attrs({ role: "alert" }).children(setting.reportProblem),
-        button(h, SettingText.AGREE, true, FinderMessage.ChoseReport({ enabled: true })),
-        button(h, SettingText.DECLINE, true, FinderMessage.ChoseReport({ enabled: false }))
-      )
+      return h.div
+        .key(offer)
+        .class("side-offer")
+        .attrs({ role: "group", "aria-label": SettingText.REPORT })
+        .onMount(TellShown().pipe(Mount.map(() => FinderMessage.SawReport())))
+        .children(
+          h.p(notice),
+          setting.reportProblem !== null &&
+            h.p.class("problem").attrs({ role: "alert" }).children(setting.reportProblem),
+          button(h, SettingText.AGREE, true, FinderMessage.ChoseReport({ enabled: true })),
+          button(h, SettingText.DECLINE, true, FinderMessage.ChoseReport({ enabled: false }))
+        )
     }
     if (offer === Offer.AVAILABLE) {
       return h.div

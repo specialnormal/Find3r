@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Context, Effect, Exit, Layer, Ref, Schema, Stream, SubscriptionRef, type Duration } from "effect"
+import { Context, Effect, Layer, Ref, Schema, Stream, SubscriptionRef, type Duration } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { RpcTest } from "effect/rpc"
@@ -54,7 +54,7 @@ import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { DragType } from "./config/view.config"
 import { WatchSize } from "./controller/pane.controller"
-import { TellShown } from "./controller/setting.controller"
+import { IsReadable, TellShown } from "./controller/setting.controller"
 import { WatchCopy } from "./controller/workspace.controller"
 import { Assemble } from "./main"
 
@@ -508,17 +508,14 @@ test("the web window", (it) => {
     })
   )
 
-  it.effect("does not take the notice for seen behind a dialog", () =>
-    Effect.gen(function* () {
-      const { memory, play } = yield* open({ change: unseen })
-      yield* play.click(role("button", { name: "Settings" }))
-      expect(Exit.isFailure(yield* Effect.exit(play.mounted(TellShown, undefined)))).toBe(true)
-      expect(yield* memory.call).not.toContain("ReportShow")
-      yield* play.click(role("button", { name: "Done" }))
-      yield* play.mounted(TellShown, undefined)
-      expect(yield* memory.call).toContain("ReportShow")
-    })
-  )
+  it("takes the notice for seen only when all of it can be read", () => {
+    const text = { left: 0, right: 200, top: 0, bottom: 60 }
+    const answer = { left: 0, right: 80, top: 70, bottom: 90 }
+    expect(IsReadable([text, answer], () => true)).toBe(true)
+    expect(IsReadable([text, answer], (_, y) => y < 80)).toBe(false)
+    expect(IsReadable([text, answer], (x) => x < 150)).toBe(false)
+    expect(IsReadable([], () => true)).toBe(false)
+  })
 
   it.effect("turns reports off from the notice, and on again in Settings", () =>
     Effect.gen(function* () {
