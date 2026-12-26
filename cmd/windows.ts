@@ -193,6 +193,7 @@ const Key = {
   up: 0x26,
   down: 0x28,
   delete: 0x2e,
+  end: 0x23,
   o: 0x4f,
   s: 0x53,
   y: 0x59,
@@ -242,6 +243,8 @@ export const Scene: ReadonlyArray<Scene> = [
     width: Width.SMALLEST,
     key: [["escape"], ["up"], ["up"], ["up"], ["up"], ["up"], ["ctrl", "y"]]
   },
+  // The last row is a PDF, which Windows itself draws.
+  { name: "paper", width: Width.SMALLEST, key: [["escape"], ["end"], ["ctrl", "y"]] },
   { name: "setting", width: Width.SMALLEST, key: [["escape"], ["ctrl", "comma"]] }
 ]
 

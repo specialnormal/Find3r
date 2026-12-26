@@ -238,6 +238,23 @@ impl Helper {
     }
 }
 
+/// Opens as a document of a thousand pages, and then does not draw them.
+fn view(how: &str) {
+    for line in stdin().lines().map_while(Result::ok) {
+        if line.contains("Paper") && how != "mute" {
+            let page = vec![[300, 400]; 500];
+            write(json!({"Paper":{"page":page,"count":1_000}}));
+            continue;
+        }
+        match how {
+            // More than it was asked for, and without the pixels.
+            "lie" => write(json!({"Picture":{"width":60_000,"height":60_000}})),
+            "crash" => std::process::exit(1),
+            _ => std::thread::sleep(Duration::from_secs(3_600)),
+        }
+    }
+}
+
 fn main() {
     // A test names this binary `<case>.replay`.
     let own = std::env::args().next().unwrap_or_default();
@@ -249,6 +266,10 @@ fn main() {
     // One that cannot start, `<code>.exit`.
     if let Some(code) = name.strip_suffix(".exit") {
         std::process::exit(code.parse().unwrap_or(1));
+    }
+    // A viewer that fails, `<how>.viewer`.
+    if let Some(how) = name.strip_suffix(".viewer") {
+        return view(how);
     }
     // The parity check names it `<case>.stage`, and the picture for the README `<any>.healthy`.
     let demo = if name.ends_with(".stage") {

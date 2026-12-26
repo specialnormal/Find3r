@@ -7,7 +7,7 @@ use find3r_gpui::{
     finder::Finder,
     host::Host,
     state::place::Place,
-    view::{sheet::Sheet, tone},
+    view::{look::Scene, sheet::Sheet, tone},
 };
 use gpui::{
     Bounds, Entity, Pixels, TestAppContext, VisualTestContext, Window, div, prelude::*, px,
@@ -20,6 +20,9 @@ use std::{
 };
 
 pub const NAS: &str = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11";
+
+/// The app itself, which starts again to read a file.
+pub const VIEWER: &str = env!("CARGO_BIN_EXE_find3r-gpui");
 
 /// Holds the window's content and can move all of it.
 pub struct Stand {
@@ -86,12 +89,28 @@ impl Stage {
         // Fields report that the keyboard left them only in an active window.
         cx.update(|window, _| window.activate_window());
         let (finder, stand) = made.unwrap();
+        // The program that runs now is the test.
+        finder.update(cx, |finder, _| finder.outside.viewer = Some(VIEWER.into()));
         Self {
             finder,
             stand,
             look: 0,
             cx,
         }
+    }
+    /// Moves the test clock, except while another process reads a file: that takes real time, and may not take forever.
+    /// Says whether one does.
+    pub fn pass(&mut self, time: Duration) -> bool {
+        let reading = self.read(
+            |finder| matches!(&finder.look, Some(look) if matches!(look.scene, Scene::Fetching(_))),
+        );
+        if reading {
+            std::thread::sleep(Duration::from_millis(5));
+        } else {
+            self.cx.executor().advance_clock(time);
+        }
+        self.cx.run_until_parked();
+        reading
     }
     /// The helper is another process, so replies arrive in real time.
     #[track_caller]
@@ -104,8 +123,7 @@ impl Stage {
             let _ = wait(call);
             self.cx.run_until_parked();
             // Pauses before a request run on the test clock.
-            self.cx.executor().advance_clock(Duration::from_millis(200));
-            self.cx.run_until_parked();
+            self.pass(Duration::from_millis(200));
             if self.finder.read_with(self.cx, |finder, _| done(finder)) {
                 return;
             }

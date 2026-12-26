@@ -112,6 +112,8 @@ pub struct Outside {
     pub dropped: Box<Dropped>,
     /// Moves the window with the current press.
     pub drag: Rc<dyn Fn()>,
+    /// This program, to be started again as a viewer. None where the system has nothing to read a file with.
+    pub viewer: Option<PathBuf>,
 }
 type Choose = dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>;
 type OpenFile = dyn Fn(&Path, &mut App);
@@ -129,6 +131,7 @@ impl Default for Outside {
             link: Box::new(|address, cx| cx.open_url(address)),
             dropped: Box::new(|drop| drop.paths().to_vec()),
             drag: Rc::new(native::drag_window),
+            viewer: std::env::current_exe().ok(),
         }
     }
 }

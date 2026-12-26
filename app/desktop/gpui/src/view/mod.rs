@@ -9,6 +9,7 @@ pub mod look;
 pub mod menu;
 pub mod option;
 pub mod panel;
+pub mod paper;
 pub mod setting;
 pub mod sheet;
 pub mod sidebar;
@@ -174,8 +175,8 @@ impl Render for Finder {
             ExtendRight => |this, window, cx| this.sideways(Step::Right, true, cx),
             First => |this, window, cx| this.step(Step::First, false, cx),
             Last => |this, window, cx| this.step(Step::Last, false, cx),
-            PageUp => |this, window, cx| this.step(Step::PageUp, false, cx),
-            PageDown => |this, window, cx| this.step(Step::PageDown, false, cx),
+            PageUp => |this, window, cx| this.page(false, cx),
+            PageDown => |this, window, cx| this.page(true, cx),
             JobPanel => |this, window, cx| { this.panel = !this.panel; cx.notify() },
         );
         let side = self.sidebar.then(|| self.view_sidebar(window, tone, cx));
