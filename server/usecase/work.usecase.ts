@@ -23,6 +23,7 @@ import {
   type UploadedPart,
   type Version
 } from "../entity/object.entity"
+import { FaultSource, Watched } from "../entity/report.entity"
 import { Expectation, ObjectRepository, type Attempt } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -246,7 +247,7 @@ export const MakeWorker = Effect.gen(function* () {
               change ? listing.invalidate({ ...change.ref, prefix: ParentPrefix(change.ref.key) }) : Effect.void
             )
           )
-          yield* Effect.forkDetach(settle)
+          yield* Effect.forkDetach(Watched(FaultSource.JOB)(settle))
         })
         return yield* restore(Fiber.join(fiber)).pipe(
           Effect.onInterrupt(() => leave),

@@ -32,7 +32,7 @@ run=drive-$(date +%H%M%S)
 [[ $app == *Edge* ]] && offer=no-offer || offer=
 bun cmd/drive.bun.ts seed "$run" "$out" $offer >"$work/script"
 chmod 600 "$work/script"
-open -W -n --env FIND3R_DATA_DIR="$work/data" --env FIND3R_DRIVE="$work/script" \
+open -W -n --env FIND3R_REPORT=false --env FIND3R_DATA_DIR="$work/data" --env FIND3R_DRIVE="$work/script" \
   --stdout "$out/drive.log" --stderr "$work/error.log" "$work/Find3r.app"
 cat "$out/drive.log"
 cat "$work/error.log" >&2
@@ -49,7 +49,7 @@ fi
 # Without the key of its database the helper ends with a code, and the window has to say what that means.
 rm "$work/data/master.key"
 bun cmd/drive.bun.ts dead "$out" >"$work/script"
-open -W -n --env FIND3R_DATA_DIR="$work/data" --env FIND3R_DRIVE="$work/script" \
+open -W -n --env FIND3R_REPORT=false --env FIND3R_DATA_DIR="$work/data" --env FIND3R_DRIVE="$work/script" \
   --stdout "$out/dead.log" --stderr "$work/error.log" "$work/Find3r.app"
 grep -q '^drive: Key$' "$out/dead.log" || { cat "$out/dead.log" "$work/error.log" >&2; exit 1; }
 echo "The key is private, and no secret is in the data directory or the log."

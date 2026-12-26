@@ -59,6 +59,8 @@ const inherited = ["PATH", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "LOCALAPP
 /** For a process that shall see little of ours. Without the later ones a program on Windows has no network. */
 export const Environment = (own: Readonly<Record<string, string>>) => ({
   ...Object.fromEntries(inherited.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))),
+  // The program under test may be one that is about to be released.
+  FIND3R_REPORT: "false",
   ...own
 })
 

@@ -125,6 +125,13 @@ const textual = new Set([
 /** Stored types that carry no information, because an uploader did not know better. */
 const vague = new Set(["", "application/octet-stream", "binary/octet-stream"])
 
+/** Other names of types on the allow-list. Browsers and `file` write the first one for a `.m4a`. */
+const alias: ReadonlyMap<string, string> = new Map([
+  ["audio/x-m4a", "audio/mp4"],
+  ["audio/m4a", "audio/mp4"],
+  ["audio/mp3", "audio/mpeg"]
+])
+
 const generic = "application/octet-stream"
 
 const extensionOf = (name: string) => /[^.]\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase()
@@ -148,7 +155,7 @@ export const KindGroupOf = (name: string): KindGroup => {
 /** The allow-listed type an object may be shown as. Undefined means it can only be downloaded. */
 export const InlineTypeOf = (name: string, stored: string | undefined): string | undefined => {
   const base = (stored ?? "").split(";")[0]?.trim().toLowerCase() ?? ""
-  const type = vague.has(base) ? ContentTypeOf(name) : base
+  const type = vague.has(base) ? ContentTypeOf(name) : (alias.get(base) ?? base)
   if (inline.has(type)) return type
   return textual.has(type) ? "text/plain" : undefined
 }

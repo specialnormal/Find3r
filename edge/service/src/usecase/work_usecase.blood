@@ -539,9 +539,9 @@ fn land_item(run: Run, item: u64, spot: Spot, copy: Option<Version>) needs { Reg
 }
 
 fn blanket_of(run: Run) -> Option<str> needs { Registry } fails { Refusal } { if Registry.fact(run.id)? is .Some(fact) { fact.blanket.clone() } else { .None } }
-/// Shows one conflict and waits for its answer. Other items go on meanwhile.
-fn ask_user(run: Run, entry: ItemEntry, spot: Spot, found: Found) needs { Registry, Signal, Turn, Crypto, Text } fails { Refusal } {
-    let before = blanket_of(run)?
+/// Shows one conflict and waits for its answer. Other items go on meanwhile. `before` is the answer for every item that
+/// was known when this one decided to ask. Read here instead, it could be one that came right after that.
+fn ask_user(run: Run, entry: ItemEntry, spot: Spot, found: Found, before: Option<str>) needs { Registry, Signal, Turn, Crypto, Text } fails { Refusal } {
     if !Turn.take("ask ${run.id}", false) { fail refuse_quit() }
     defer Turn.leave("ask ${run.id}")
     // An answer for every item was given while this one waited its turn.
@@ -639,7 +639,7 @@ needs { Registry, Listings, S3, Guards, OsNative, Crypto, Budget, Cutting, Turn,
             let name = claim_of(spot)
             let agreed = run.state.with { held => held.agreed.get_cloned(name) }
             if choice == CONFLICT_ASK || !(old || is_old(agreed, found)) {
-                ask_user(run, entry, spot, found)?
+                ask_user(run, entry, spot, found, fact.blanket)?
                 continue
             }
         }

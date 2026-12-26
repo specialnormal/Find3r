@@ -20,13 +20,15 @@ mkdir -p "$next/MacOS" "$next/Resources" .build/gpui
 # Cargo waits by itself while another build holds the target directory.
 cargo build --release --locked --quiet --manifest-path app/desktop/gpui/Cargo.toml --bin find3r-gpui &
 window=$!
+# Only a release knows to whom it reports: RULES.md, "Reports".
+report=$(bun --no-env-file cmd/report.bun.ts)
 # Neither the working directory's .env nor its bunfig.toml may reach an installed app.
 build_service() {
   if [[ -n ${SERVICE:-} ]]; then
     cp "$SERVICE" "$next/Resources/find3r-service"
   else
     bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
-      "$helper" --outfile "$next/Resources/find3r-service"
+      ${report:+--define "$report"} "$helper" --outfile "$next/Resources/find3r-service"
   fi
 }
 build_service >"$work/helper.log" 2>&1 &
@@ -85,7 +87,7 @@ codesign --force --sign - --identifier dev.snco.find3r "$work/Find3r.app"
 codesign --verify --deep --strict "$work/Find3r.app"
 
 # The packaged helper must answer over stdio, and with frames only.
-answer=$(FIND3R_DATA_DIR="$work/data" FIND3R_MASTER_KEY=$(printf '0%.0s' {1..64}) "$next/Resources/find3r-service" \
+answer=$(FIND3R_REPORT=false FIND3R_DATA_DIR="$work/data" FIND3R_MASTER_KEY=$(printf '0%.0s' {1..64}) "$next/Resources/find3r-service" \
   <app/desktop/frame/app-status.in.ndjson 2>"$work/service.log" | head -n 1) || true
 [[ $answer == '{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success"'* ]] || {
   echo "The packaged helper did not answer: $answer" >&2

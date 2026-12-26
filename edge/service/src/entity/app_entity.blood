@@ -3,7 +3,7 @@ namespace service
 
 pub const APP_NAME: str = "Find3r"
 /// As in `package.json`. `cmd/edge.test.ts` compares them, and `changeset version` leaves it to a person.
-pub const APP_VERSION: str = "0.6.0"
+pub const APP_VERSION: str = "0.7.0"
 
 /// The key's record and the remotes, each remote sealed as a whole.
 pub const DATA_STORE: str = "find3r.db"

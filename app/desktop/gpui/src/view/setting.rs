@@ -1,10 +1,10 @@
-//! Settings, which also tell the version, and what the sidebar says about newer ones.
+//! Settings, which also tell the version, and what the sidebar says about newer ones and about reports.
 use super::{
     tone::Tone,
     widget::{SMALL, Weight, button, col, row, sheet},
 };
 use crate::{
-    contract::UpdateState,
+    contract::{ReportState, UpdateState},
     finder::Finder,
     state::setting::{self, Offer},
 };
@@ -24,22 +24,42 @@ fn link(id: &'static str, tone: Tone, cx: &mut Context<Finder>) -> Stateful<Div>
 }
 
 impl Finder {
-    pub(super) fn view_setting(&self, tone: Tone, cx: &mut Context<Self>) -> Div {
+    pub(super) fn view_setting(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Div {
         let word = setting::word();
         let now = &self.setting;
         let update = now.update.as_ref();
         let on = update.is_none_or(|update| update.enabled);
         let head = |text: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(text);
-        let note = |text: &'static str| div().text_color(tone.dim).child(text);
+        let note = |text: SharedString| div().text_color(tone.dim).child(text);
         let said = |text: Option<String>, bad: bool| {
             let color = if bad { tone.danger } else { tone.text };
-            text.map(|text| div().flex_1().min_w_0().text_color(color).child(text))
+            text.map(|text| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_right()
+                    .text_color(color)
+                    .child(text)
+            })
+        };
+        // What a section can do stands beside its name, so that all of them fit the smallest window.
+        let top = |text: &'static str| {
+            row()
+                .min_h(px(26.))
+                .gap(px(10.))
+                .justify_between()
+                .child(head(text).flex_none())
         };
         let daily = Checkbox::new("daily")
             .label(word.daily.as_str())
             .checked(update.and_then(|update| update.automatic) == Some(true))
             .disabled(update.is_none())
             .on_click(cx.listener(|this, on: &bool, _, cx| this.choose_update(*on, cx)));
+        let send = Checkbox::new("send")
+            .label(word.send.as_str())
+            .checked(now.report.as_ref().map(|report| report.state) == Some(ReportState::On))
+            .disabled(now.report.is_none())
+            .on_click(cx.listener(|this, on: &bool, _, cx| this.choose_report(*on, cx)));
         let check = button(
             "check-update",
             if now.checking {
@@ -65,45 +85,66 @@ impl Finder {
             cx.listener(|this, _, _, cx| this.clear_cache(cx)),
         );
         let found = update.and_then(|update| update.state) == Some(UpdateState::Available);
-        sheet(460., tone)
+        let title = row()
+            .justify_between()
             .child(head(word.title.as_str()).text_size(px(14.)))
             .children(self.status.as_ref().map(|status| {
                 div()
                     .text_color(tone.dim)
                     .child(setting::version(&status.version))
-            }))
+            }));
+        let body = col()
+            .gap(px(12.))
             .child(
                 col()
                     .gap(px(8.))
-                    .child(head(word.update.as_str()))
-                    .when(on, |d| {
-                        d.child(div().debug_selector(|| "daily".into()).child(daily))
-                            .child(note(setting::privacy()))
-                    })
                     .child(
-                        row()
-                            .gap(px(10.))
-                            .when(on, |d| d.child(check))
+                        top(word.update.as_str())
                             .children(said(now.update_text(), now.update_fault.is_some()))
                             .when(found && !now.checking, |d| {
                                 d.child(link("setting-download", tone, cx))
-                            }),
-                    ),
+                            })
+                            .when(on, |d| d.child(check)),
+                    )
+                    .when(on, |d| {
+                        d.child(div().debug_selector(|| "daily".into()).child(daily))
+                            .child(note(setting::privacy().into()))
+                    }),
             )
             .child(
                 col()
-                    .pt(px(6.))
                     .gap(px(8.))
-                    .child(head(word.cache.as_str()))
-                    .child(note(setting::kept()))
                     .child(
-                        row()
-                            .gap(px(10.))
-                            .child(clear)
-                            .children(said(now.cache_text(), now.cache_fault.is_some())),
-                    ),
+                        top(word.report.as_str())
+                            .children(said(now.report_text(), now.report_fault.is_some())),
+                    )
+                    .when(now.may_report(), |d| {
+                        d.child(div().debug_selector(|| "send".into()).child(send))
+                            .child(note(setting::promise().into()))
+                    }),
             )
-            .child(row().pt(px(6.)).justify_end().child(button(
+            .child(
+                col()
+                    .gap(px(8.))
+                    .child(
+                        top(word.cache.as_str())
+                            .children(said(now.cache_text(), now.cache_fault.is_some()))
+                            .child(clear),
+                    )
+                    .child(note(setting::kept().into())),
+            );
+        // A long message must not push the button out of the smallest window.
+        sheet(560., tone)
+            .max_h(window.viewport_size().height - px(24.))
+            .child(title)
+            .child(
+                div()
+                    .id("setting-body")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .child(row().flex_none().pt(px(6.)).justify_end().child(button(
                 "done",
                 word.done.as_str(),
                 Weight::Main,
@@ -113,7 +154,7 @@ impl Finder {
             )))
     }
 
-    /// Whether to look for new versions, and later the one that was found.
+    /// That reports are sent, whether to look for new versions, and later the one that was found.
     pub(super) fn view_offer(&self, tone: Tone, cx: &mut Context<Self>) -> Option<Div> {
         let offer = self
             .setting
@@ -127,7 +168,27 @@ impl Finder {
             .border_t_1()
             .border_color(tone.line)
             .text_size(SMALL);
+        let fault = |text: &Option<String>| {
+            text.clone()
+                .map(|fault| div().text_color(tone.danger).child(fault))
+        };
         Some(match offer {
+            Offer::Report => {
+                let choose = |id, text: &'static str, on, cx: &mut Context<Self>| {
+                    button(
+                        id,
+                        text,
+                        Weight::Plain,
+                        true,
+                        tone,
+                        cx.listener(move |this, _, _, cx| this.choose_report(on, cx)),
+                    )
+                };
+                card.child(setting::notice())
+                    .children(fault(&self.setting.report_fault))
+                    .child(choose("agree-reports", word.agree.as_str(), true, cx))
+                    .child(choose("no-reports", word.decline.as_str(), false, cx))
+            }
             Offer::Available(text) => card.child(text).child(link("download-page", tone, cx)),
             Offer::Ask => {
                 let choose = |id, text: &'static str, on, cx: &mut Context<Self>| {
@@ -141,12 +202,7 @@ impl Finder {
                     )
                 };
                 card.child(format!("{} {}", word.ask, setting::privacy()))
-                    .children(
-                        self.setting
-                            .update_fault
-                            .clone()
-                            .map(|fault| div().text_color(tone.danger).child(fault)),
-                    )
+                    .children(fault(&self.setting.update_fault))
                     .child(choose("look-updates", word.yes.as_str(), true, cx))
                     .child(choose("no-updates", word.no.as_str(), false, cx))
             }

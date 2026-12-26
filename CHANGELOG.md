@@ -1,5 +1,20 @@
 # @homelab/find3r
 
+## 0.7.0
+
+### Minor Changes
+
+- 122983d: Send error reports and usage counts to the developer, after saying so and never with a name, an address or a key. Turn it off in the notice, in Settings or with `FIND3R_REPORT=false`
+- 1280083: Quick Look plays MP4 videos and M4A and MP3 sounds in the desktop app
+- e2c11ce: Quick Look plays animated GIFs in the desktop app
+- f177c9b: Quick Look shows PDFs in the desktop app
+
+## 0.6.1
+
+### Patch Changes
+
+- c3e4cd5: Never delete, move or copy anything outside the chosen folder, even when a provider lists it there by mistake
+
 ## 0.6.0
 
 ### Minor Changes

@@ -95,6 +95,7 @@ enum Command {
     Setting,
     UpdateCheck,
     UpdateDaily,
+    ReportSend,
     CacheClear,
     SignIn,
     Quit,
@@ -239,7 +240,7 @@ struct Chooser {
 }
 
 /// The parts of the window with a fixed name.
-const PART: [&str; 20] = [
+const PART: [&str; 23] = [
     "strip",
     "pane-0",
     "title-0",
@@ -255,6 +256,9 @@ const PART: [&str; 20] = [
     "close-job",
     "look-image",
     "look-text",
+    "look-pdf",
+    "look-audio",
+    "look-video",
     "look-icon",
     "large-image",
     "large-text",
@@ -469,11 +473,7 @@ impl Player {
         let (mut last, mut quiet) = (Value::Null, 0);
         while quiet < 4 {
             assert!(Instant::now() < end, "it does not settle");
-            self.stage
-                .cx
-                .executor()
-                .advance_clock(Duration::from_millis(150));
-            self.stage.cx.run_until_parked();
+            let reading = self.stage.pass(Duration::from_millis(150));
             if self.stage.read(|finder| finder.dead) {
                 return;
             }
@@ -481,7 +481,11 @@ impl Player {
                 .stage
                 .read(|finder| finder.client.service().call("Heard", Value::Null));
             let heard = wait(call).unwrap_or(Value::Null);
-            quiet = if heard == last { quiet + 1 } else { 0 };
+            quiet = if heard == last && !reading {
+                quiet + 1
+            } else {
+                0
+            };
             last = heard;
         }
         self.stage.cx.run_until_parked();
@@ -754,8 +758,13 @@ impl Player {
             Command::JobDetail => return self.on_job(on, "Details"),
             Command::Reselect => return self.on_job(on, "Reselect"),
             Command::SignIn => return self.press("sign-in"),
-            Command::UpdateDaily => {
-                let seen = self.find("daily").ok_or(Missing)?;
+            Command::UpdateDaily | Command::ReportSend => {
+                let name = if command == Command::ReportSend {
+                    "send"
+                } else {
+                    "daily"
+                };
+                let seen = self.find(name).ok_or(Missing)?;
                 let at = seen.origin + point(px(8.), seen.size.height / 2.);
                 self.click(at, 1, Modifiers::default());
                 return Ok(());
@@ -1082,14 +1091,14 @@ impl Player {
     fn preview(&mut self, part: &HashSet<&str>) -> Value {
         let text = |line: &[gpui::SharedString]| json!(line.join("\n"));
         let kind = |place: &str| {
-            ["image", "text"]
+            ["image", "text", "pdf", "audio", "video"]
                 .into_iter()
                 .find(|kind| part.contains(format!("{place}-{kind}").as_str()))
                 .unwrap_or("none")
         };
-        if ["look-image", "look-text", "look-icon"]
+        if part
             .iter()
-            .any(|name| part.contains(name))
+            .any(|name| name.starts_with("look-") && *name != "look-open")
         {
             let (name, text) = self.stage.read(|finder| {
                 let look = finder.look.as_ref().unwrap();
@@ -1218,6 +1227,9 @@ impl Player {
                 ("save", "remote"),
                 ("look-image", "look"),
                 ("look-text", "look"),
+                ("look-pdf", "look"),
+                ("look-audio", "look"),
+                ("look-video", "look"),
                 ("look-icon", "look"),
                 ("view-option", "view-option"),
             ]

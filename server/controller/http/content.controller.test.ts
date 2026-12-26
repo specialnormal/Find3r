@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Layer, Option, Stream } from "effect"
+import { Cause, Effect, ErrorReporter, Layer, Option, Stream } from "effect"
 import { HttpRouter } from "effect/http"
 
 import { RuntimeConfig } from "@/server/config/runtime.config"
@@ -22,7 +22,7 @@ import {
 import { ObjectKey } from "@/shared/dto/key.dto"
 
 import { ContentControllerLayer } from "./content.controller"
-import { HeaderLayer, HttpSetting } from "./guard.controller"
+import { HeaderLayer, HttpSetting, ToFailure } from "./guard.controller"
 
 const uuid = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
 const host = "127.0.0.1:8080"
@@ -213,6 +213,19 @@ it.effect("maps failures so the client knows whether to try again", () =>
       expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: error._tag })
     }
   }).pipe(Effect.scoped)
+)
+
+it.effect("lets the reporter hear of a failure that ends in an answer", () =>
+  Effect.gen(function* () {
+    const heard: unknown[] = []
+    const reporter: ErrorReporter.ErrorReporter = {
+      [ErrorReporter.TypeId]: ErrorReporter.TypeId,
+      report: ({ cause }) => heard.push(Cause.squash(cause))
+    }
+    const error = failure(ProviderReason.UNREACHABLE)
+    yield* ToFailure(error).pipe(Effect.provideService(ErrorReporter.CurrentErrorReporters, new Set([reporter])))
+    expect(heard).toEqual([error])
+  })
 )
 
 it.effect("forwards one bounded part with its declared length", () =>

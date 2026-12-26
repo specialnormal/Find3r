@@ -25,9 +25,11 @@ trap finish EXIT
 
 mkdir -p "$work/$name" .build/release
 bun run build:web
+# Only a release knows to whom it reports: RULES.md, "Reports".
+report=$(bun --no-env-file cmd/report.bun.ts)
 # As in the Docker image, no .env or bunfig.toml of the working directory may reach the server.
-bun build --compile --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
-  app/api/main.bun.ts --outfile "$work/$name/find3r-server"
+bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+  ${report:+--define "$report"} app/api/main.bun.ts --outfile "$work/$name/find3r-server"
 cp -r .build/web "$work/$name/web"
 cp LICENSE "$work/$name/LICENSE"
 bun --no-env-file cmd/notice.bun.ts server "$work/$name/THIRD-PARTY-NOTICES.txt"
@@ -41,7 +43,7 @@ for part in "JAVASCRIPT PACKAGES" "BUN RUNTIME"; do
   grep -qx "$part" "$work/run/$name/THIRD-PARTY-NOTICES.txt" || { echo "The archive has no notices for: $part" >&2; exit 1; }
 done
 port=$(bun --print 'const server = Bun.serve({ port: 0, fetch: () => new Response() }); const { port } = server; server.stop(true); port')
-(cd / && FIND3R_DATA_DIR=$work/data FIND3R_PORT=$port exec "$work/run/$name/find3r-server") >"$work/server.log" 2>&1 &
+(cd / && FIND3R_DATA_DIR=$work/data FIND3R_PORT=$port FIND3R_REPORT=false exec "$work/run/$name/find3r-server") >"$work/server.log" 2>&1 &
 server=$!
 get() { curl --silent --show-error --fail --max-time 5 "http://127.0.0.1:$port$1"; }
 for _ in $(seq 100); do

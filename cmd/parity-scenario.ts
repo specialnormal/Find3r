@@ -944,6 +944,16 @@ export const MakeScenario = (world: World): ReadonlyArray<Scenario> => {
       then([press(Command.UPDATE_DAILY)], one(Act.UPDATE_CHOOSE, [], "off"))
     ),
     scene(
+      Feature.REPORT,
+      "stops the reports and allows them again",
+      startIn(""),
+      then([press(Command.SETTING), press(Command.REPORT_SEND)], {
+        dialog: Dialog.SETTING,
+        ...one(Act.REPORT_CHOOSE, [], "off")
+      }),
+      then([press(Command.REPORT_SEND)], one(Act.REPORT_CHOOSE, [], "on"))
+    ),
+    scene(
       Feature.CACHE_CLEAR,
       "clears the cache",
       startIn(""),

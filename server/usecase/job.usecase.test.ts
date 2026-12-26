@@ -16,6 +16,7 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import { JournalEntry, ToLine, type Journal } from "../entity/job.entity"
+import { CurrentCounter } from "../entity/report.entity"
 import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { JobMemoryFrom, type JobMemory } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
@@ -146,6 +147,23 @@ within("starting twice runs once, at the same moment and afterwards", (store) =>
     expect(store.get(jobId)?.entry.filter(({ _tag }) => _tag === "Started")).toHaveLength(1)
   })
 )
+
+check("counts each job once, when it ends", (store) => {
+  const heard: unknown[] = []
+  return Effect.gen(function* () {
+    yield* seed("a")
+    const { reached, release } = yield* hold("copyObject")
+    yield* start(copy("a", "to/"))
+    yield* reached
+    expect(heard).toEqual([])
+    yield* release
+    yield* until(jobId, JobState.SUCCEEDED)
+    expect(heard).toEqual([["job.end", { kind: "copy", state: "succeeded" }]])
+  }).pipe(
+    Effect.provide(program(store)),
+    Effect.provideService(CurrentCounter, (...one) => void heard.push(one))
+  )
+})
 
 within("a job outlives the client that started it", () =>
   Effect.gen(function* () {

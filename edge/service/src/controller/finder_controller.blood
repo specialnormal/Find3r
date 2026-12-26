@@ -151,6 +151,7 @@ fn answer_call(call: Call) -> str needs { Finder } fails { Refusal, Broken } {
     match call.tag {
         "AppStatus" => status_json(Status.get()),
         "UpdateRecall" | "UpdateCheck" | "UpdateChoose" => UPDATE_OFF.clone(),
+        "ReportRecall" | "ReportShow" | "ReportChoose" => REPORT_ABSENT.clone(),
         "CacheStat" => cache_json(Copies.size()),
         "CacheClear" => cache_json(clear_cache()),
         "DeskRecall" => desk_json(recall_desk()),

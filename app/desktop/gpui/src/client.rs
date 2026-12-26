@@ -73,6 +73,16 @@ impl Client {
     pub fn update_choose(&self, automatic: bool) -> Ask<Update> {
         self.ask("UpdateChoose", json!({"automatic":automatic}))
     }
+    pub fn report_recall(&self) -> Ask<Report> {
+        self.ask("ReportRecall", Value::Null)
+    }
+    /// Says that the notice about reports is on the screen. Before that nothing is even noted.
+    pub fn report_show(&self) -> Ask<Report> {
+        self.ask("ReportShow", Value::Null)
+    }
+    pub fn report_choose(&self, enabled: bool) -> Ask<Report> {
+        self.ask("ReportChoose", json!({"enabled":enabled}))
+    }
     pub fn cache_stat(&self) -> Ask<CacheStat> {
         self.ask("CacheStat", Value::Null)
     }

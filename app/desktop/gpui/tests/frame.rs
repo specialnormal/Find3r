@@ -139,6 +139,10 @@ fn settings_ask_as_recorded() {
     assert!(play("update-check", |client| client.update_check(false)).is_ok());
     let chosen = play("update-choose", |client| client.update_choose(true)).unwrap();
     assert_eq!(chosen.automatic, Some(true));
+    assert!(play("report-recall", |client| client.report_recall()).is_ok());
+    assert!(play("report-show", |client| client.report_show()).is_ok());
+    let silent = play("report-choose", |client| client.report_choose(false)).unwrap();
+    assert_eq!(silent.state, ReportState::Off);
     let kept = play("cache-stat", |client| client.cache_stat()).unwrap();
     assert!(kept.size.is_some_and(|size| size > 0));
     let cleared = play("cache-clear", |client| client.cache_clear()).unwrap();
@@ -345,6 +349,7 @@ fn every_recorded_reply_can_be_read() {
                     "AppStatus" => read::<AppStatus>(value),
                     "DeskRecall" => read::<Desk>(value),
                     "UpdateRecall" | "UpdateCheck" | "UpdateChoose" => read::<Update>(value),
+                    "ReportRecall" | "ReportShow" | "ReportChoose" => read::<Report>(value),
                     "CacheStat" | "CacheClear" => read::<CacheStat>(value),
                     "JobReport" => read::<JobReport>(value),
                     "RemoteList" => read::<Vec<Remote>>(value),

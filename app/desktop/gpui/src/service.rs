@@ -48,6 +48,17 @@ const LAST: Duration = Duration::from_secs(1);
 
 static SPAWN: Mutex<()> = Mutex::new(());
 
+/// Starts another process of this app.
+///
+/// macOS cannot open a pipe and close it to other children in one step. Without the lock, one that starts at the same
+/// moment could inherit this one's pipes, and its end would go unnoticed.
+pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    let _alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
+}
+
 type Event = Result<Vec<Value>, Result<Value, Failure>>;
 
 /// The request that takes back what an unwanted answer made.
@@ -100,19 +111,13 @@ impl Service {
             line,
             next: AtomicU64::new(1),
         });
-        // macOS cannot open a pipe and close it to other children in one step. Without the lock, a helper started at
-        // the same moment could inherit this one's output, and its end would go unnoticed.
-        let alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut command = Command::new(&program);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
-        let child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // Diagnostics go where the app's own go, never into the window.
-            .stderr(Stdio::inherit())
-            .spawn();
-        drop(alone);
+        let child = spawn(
+            Command::new(&program)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                // Diagnostics go where the app's own go, never into the window.
+                .stderr(Stdio::inherit()),
+        );
         match child {
             Ok(mut child) => {
                 if let Some(mut stdin) = child.stdin.take() {

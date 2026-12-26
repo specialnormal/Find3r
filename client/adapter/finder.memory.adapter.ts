@@ -8,6 +8,7 @@ import { FinishedPhase, GroupField, ListingPhase, RowKind, SortField, SortOrder 
 import { DefaultOrder } from "@/shared/config/look.config"
 import { PreviewKind, PreviewLimit } from "@/shared/config/preview.config"
 import { Addressing, GuardState, Provider, RemoteState } from "@/shared/config/remote.config"
+import { ReportState } from "@/shared/config/report.config"
 import { ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
 import { UpdateState } from "@/shared/config/update.config"
 import {
@@ -38,6 +39,7 @@ import { ObjectDetail, type Location, type Row, type Selection } from "@/shared/
 import type { Preview } from "@/shared/dto/preview.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId, type Remote, type RemoteDraft } from "@/shared/dto/remote.dto"
+import type { Report } from "@/shared/dto/report.dto"
 import type { Update } from "@/shared/dto/update.dto"
 import type { UploadRequest } from "@/shared/dto/upload.dto"
 
@@ -134,6 +136,8 @@ export interface FinderMemoryInterface {
   readonly follow: (recorded: Recorded) => Effect.Effect<void>
   /** What the server answers about newer versions once it has asked. */
   readonly release: (update: Update) => Effect.Effect<void>
+  /** Whether anything is reported, and whether the user has to be told so. */
+  readonly announce: (report: Report) => Effect.Effect<void>
   /** How much the server keeps of folders and previews. Null when it has no cache. */
   readonly keep: (size: number | null) => Effect.Effect<void>
   /** The provider sends the rest of every recorded listing that still loads. */
@@ -277,6 +281,7 @@ const makeHandler = Effect.gen(function* () {
   let serial = 0
   // The user has already said no, so that nothing asks in the pictures of everything else.
   let update: Update = { enabled: true, automatic: false, state: null, latest: null, checked: null }
+  let usage: Report = { state: ReportState.ON, notice: false }
   let latest: Update = { ...update, state: UpdateState.NEWEST, checked: moment }
   let kept: number | null = 48_000_000
 
@@ -419,6 +424,13 @@ const makeHandler = Effect.gen(function* () {
       Effect.map(note("UpdateChoose"), () => {
         update = { ...update, automatic }
         return update
+      }),
+    ReportRecall: () => Effect.map(note("ReportRecall"), () => usage),
+    ReportShow: () => Effect.map(note("ReportShow"), () => usage),
+    ReportChoose: ({ enabled }) =>
+      Effect.map(note("ReportChoose"), () => {
+        usage = { state: enabled ? ReportState.ON : ReportState.OFF, notice: false }
+        return usage
       }),
     CacheStat: () => Effect.map(note("CacheStat"), () => ({ size: kept })),
     CacheClear: () =>
@@ -766,6 +778,10 @@ const makeHandler = Effect.gen(function* () {
       Effect.sync(() => {
         latest = next
         update = { ...next, state: null, latest: null, checked: null }
+      }),
+    announce: (next) =>
+      Effect.sync(() => {
+        usage = next
       }),
     keep: (size) =>
       Effect.sync(() => {

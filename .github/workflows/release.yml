@@ -65,6 +65,8 @@ jobs:
       windows: ${{ needs.plan.outputs.windows == 'true' }}
       windows_archive: ${{ needs.plan.outputs.windows == 'true' }}
       collect: true
+      # Not a secret: every program that is downloaded contains it. Without the variable a release reports nothing.
+      report_dsn: ${{ vars.FIND3R_REPORT_DSN }}
       save_cache: true
 
   publish:

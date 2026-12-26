@@ -26,7 +26,7 @@ pub fn capture(_: &std::path::Path) -> Result<(), String> {
 }
 
 /// Only X11 needs it.
-pub fn wake(_: &gpui::Window, _: &gpui::App) {}
+pub fn rouse(_: &gpui::Window, _: &gpui::App) {}
 
 pub fn framed(_: &gpui::Window) -> bool {
     false

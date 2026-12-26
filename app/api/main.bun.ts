@@ -15,10 +15,12 @@ import { LinkLayer } from "@/server/adapter/link.adapter"
 import { LinkHttpLayer } from "@/server/adapter/link.bun.adapter"
 import { S3Layer } from "@/server/adapter/s3.adapter"
 import { S3HttpLayer } from "@/server/adapter/s3.bun.adapter"
+import { SentryLayer } from "@/server/adapter/sentry.adapter"
 import { StopBunLayer } from "@/server/adapter/stop.bun.adapter"
 import { StoreBunFrom } from "@/server/adapter/store.bun.adapter"
 import { VaultLayer } from "@/server/adapter/vault.adapter"
 import { EnvConfig } from "@/server/config/env.config"
+import { ReportBuild } from "@/server/config/report.config"
 import { RuntimeConfig } from "@/server/config/runtime.config"
 import { AssetControllerFrom } from "@/server/controller/http/asset.controller"
 import { ContentControllerLayer } from "@/server/controller/http/content.controller"
@@ -27,6 +29,7 @@ import { SessionControllerLayer } from "@/server/controller/http/session.control
 import { SocketControllerLayer } from "@/server/controller/http/socket.controller"
 import { FinderControllerLayer } from "@/server/controller/rpc/finder.controller"
 import { SessionGuardLayer } from "@/server/controller/rpc/session.controller"
+import { TargetOf } from "@/server/entity/report.entity"
 import { CacheRepositoryLayer } from "@/server/repository/cache.repository"
 import { GiftAbsentLayer } from "@/server/repository/gift.repository"
 import { JobLayer } from "@/server/repository/job.repository"
@@ -34,7 +37,9 @@ import { ObjectLayer } from "@/server/repository/object.repository"
 import { PathAbsentLayer } from "@/server/repository/path.repository"
 import { ReleaseLayer } from "@/server/repository/release.repository"
 import { RemoteLayer } from "@/server/repository/remote.repository"
+import { ReportRepositoryLayer } from "@/server/repository/report.repository"
 import { SessionLayer } from "@/server/repository/session.repository"
+import { SignalRepositoryFrom } from "@/server/repository/signal.repository"
 import { UpdateLayer } from "@/server/repository/update.repository"
 import { VaultRepositoryLayer } from "@/server/repository/vault.repository"
 import { CacheUsecaseLayer } from "@/server/usecase/cache.usecase"
@@ -43,6 +48,7 @@ import { ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { ObjectUsecaseLayer } from "@/server/usecase/object.usecase"
 import { PreviewUsecaseLayer } from "@/server/usecase/preview.usecase"
 import { RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
+import { ReporterLayer, ReportUsecaseFrom } from "@/server/usecase/report.usecase"
 import { SessionUsecaseLayer } from "@/server/usecase/session.usecase"
 import { StatusUsecaseLayer } from "@/server/usecase/status.usecase"
 import { TransferUsecaseLayer } from "@/server/usecase/transfer.usecase"
@@ -53,6 +59,7 @@ import { IsLoopback } from "@/shared/config/host.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
 import { Archive } from "@/shared/config/update.config"
 import { WebRpc } from "@/shared/dto/finder.dto"
+import { version } from "package.json"
 
 class StartError extends Schema.TaggedError<StartError>()("StartError", { message: Schema.String }) {}
 
@@ -136,6 +143,20 @@ const MainLayer = Layer.unwrap(
       PathAbsentLayer,
       GiftAbsentLayer
     )
+    const target = TargetOf(ReportBuild)
+    const origin = {
+      version,
+      host: AppHost.WEB,
+      system: process.platform,
+      processor: process.arch
+    }
+    const report = ReportUsecaseFrom({ enabled: env.report, target }).pipe(
+      Layer.provide(ReportRepositoryLayer),
+      Layer.provide(
+        SignalRepositoryFrom(target, origin).pipe(Layer.provide(SentryLayer), Layer.provide(LinkHttpLayer))
+      ),
+      Layer.provide(unlocked)
+    )
     const usecase = Layer.mergeAll(
       StatusUsecaseLayer,
       CacheUsecaseLayer,
@@ -146,7 +167,13 @@ const MainLayer = Layer.unwrap(
       PreviewUsecaseLayer,
       JobUsecaseLayer,
       TransferUsecaseLayer
-    ).pipe(Layer.provideMerge(ListingUsecaseLayer), Layer.provide(repository), Layer.provide(unlocked))
+    ).pipe(
+      Layer.provideMerge(ListingUsecaseLayer),
+      Layer.provide(repository),
+      Layer.provide(unlocked),
+      Layer.provide(ReporterLayer),
+      Layer.provideMerge(report)
+    )
 
     const rpc = RpcServer.layer(WebRpc, { disableFatalDefects: true }).pipe(
       Layer.provide(SocketControllerLayer),
@@ -171,6 +198,7 @@ const MainLayer = Layer.unwrap(
           websocket: { maxPayloadLength: ServerConfig.MESSAGE, highWaterMark: ServerConfig.BACKLOG }
         })
       ),
+      Layer.provide(ReporterLayer),
       Layer.provide(usecase),
       Layer.provide([
         BunCrypto.layer,

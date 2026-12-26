@@ -20,7 +20,7 @@ const WAKE: [Duration; 3] = [
 /// GPUI draws under X11 once it has read that its window is on the screen. That news often comes together with an answer
 /// it waits for, and then lies unread until the next event, such as a move of the mouse: until then the window is black.
 /// So the window is told, over a connection of its own, that it needs to be drawn. Wayland has no such trouble.
-pub fn wake(_: &gpui::Window, cx: &gpui::App) {
+pub fn rouse(_: &gpui::Window, cx: &gpui::App) {
     let timer = cx.background_executor().clone();
     cx.background_executor()
         .spawn(async move {

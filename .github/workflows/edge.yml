@@ -22,7 +22,7 @@ defaults:
     shell: bash
 
 env:
-  FIND3R_EDGE_VERSION: "0.6.0-edge.2"
+  FIND3R_EDGE_VERSION: "0.7.0-edge.1"
   RUST: 1.100.1
   CARGO_INCREMENTAL: "0"
 

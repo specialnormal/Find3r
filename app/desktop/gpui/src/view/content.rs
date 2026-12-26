@@ -400,6 +400,9 @@ impl Finder {
             return;
         }
         if self.look.is_some() && text != " " {
+            if key.key == "p" && self.play(cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if !self.typed(text, cx) {

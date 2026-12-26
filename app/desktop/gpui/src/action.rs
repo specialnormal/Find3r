@@ -73,6 +73,9 @@ command! {
 
 /// What a person does without a command: with the pointer, in a field, a menu of its own or by waiting.
 pub const GESTURE: &[Feature] = &[
+    Feature::LookPdf,
+    Feature::LookAudio,
+    Feature::LookVideo,
     Feature::OpenApp,
     Feature::PathBar,
     Feature::Sidebar,
@@ -99,16 +102,11 @@ pub const GESTURE: &[Feature] = &[
     Feature::RemoteEdit,
     Feature::RemoteRemove,
     Feature::Update,
+    Feature::Report,
     Feature::CacheClear,
 ];
 /// What this app cannot do. The shared list of features declares the same, with the reasons.
-pub const GAP: &[Feature] = &[
-    Feature::LookPdf,
-    Feature::LookAudio,
-    Feature::LookVideo,
-    Feature::UploadReselect,
-    Feature::SignIn,
-];
+pub const GAP: &[Feature] = &[Feature::UploadReselect, Feature::SignIn];
 
 /// The whole window while no question is open.
 pub const WINDOW: &str = "Finder";
@@ -303,7 +301,7 @@ pub fn upload(host: Host) -> Vec<(&'static str, Box<dyn Action>)> {
 
 #[cfg(test)]
 mod test {
-    use super::{Feature, GAP, GESTURE, Host, MAP};
+    use super::{Feature, GAP, GESTURE, MAP};
 
     /// The values of one object in `shared/config/feature.config.ts`, in order.
     fn shared(start: &str, end: &str) -> Vec<String> {
@@ -336,16 +334,10 @@ mod test {
             let count = way.iter().filter(|way| **way).count();
             assert_eq!(count, 1, "{feature:?}");
         }
-        // Each platform names the list of its gaps, because the two of this window share one.
+        // What nobody can do in this window on any system. `parity.test.ts` holds the list of each system against it: on
+        // Linux Quick Look also shows less, but it opens all the same.
         let text = include_str!("../../../../shared/config/feature.config.ts");
-        let own = Host::OWN.name(
-            "[Platform.MAC]: ",
-            "[Platform.WINDOWS]: ",
-            "[Platform.LINUX]: ",
-        );
-        let list = text.split_once(own).unwrap().1.lines().next().unwrap();
-        let start = format!("const {} = {{", list.trim_end_matches(','));
-        let gap = text.split_once(&start).unwrap().1;
+        let gap = text.split_once("const DesktopGap = {").unwrap().1;
         let gap = gap.split_once("\n}").unwrap().0;
         let gap: Vec<_> = gap
             .split("[Feature.")

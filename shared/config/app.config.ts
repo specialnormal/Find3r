@@ -23,6 +23,8 @@ export const EnvName = {
   UPDATE_CHECK: "FIND3R_UPDATE_CHECK",
   /** "false" where the key of a version before 0.4 must not be looked for, as in Find3r Edge. */
   KEYCHAIN: "FIND3R_KEYCHAIN",
+  /** "false" for no error reports and no usage counts, whatever anybody says in Settings. */
+  REPORT: "FIND3R_REPORT",
   /** Set by Windows. Versions before 0.4 kept their data below it. */
   LOCAL_DATA: "LOCALAPPDATA"
 } as const
@@ -73,6 +75,8 @@ export const DataPath = {
   DESK: "desk.json",
   /** Whether to look for new versions, and what was found. */
   UPDATE: "update.json",
+  /** Whether to report, and what was reported today. */
+  REPORT: "report.json",
   /** Files that other apps were given, until the program ends. Each is whole and has a note. */
   OPEN: "open",
   /** The notes: what each of them was when it was given. No app is ever told of this folder or the next. */

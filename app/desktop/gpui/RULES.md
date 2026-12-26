@@ -11,11 +11,14 @@ for the code before it reports the death. `Why` turns it into words and one butt
 something, the download page where only a newer Find3r helps, Restart for the rest. A helper file that is not there means
 an app that was not unpacked whole, which on Windows happens to everybody who opens a zip and starts the program in it.
 
-**Settings.** One sheet, which is also what About opens, so the version is in one place. Problems with a check or the cache
+**Settings.** One sheet, which is also what About opens, so the version is in one place. Problems with a check, the reports or the cache
 stand beside the button that was pressed, not in the message bar behind the sheet.
 
 Helpers are started one at a time (`SPAWN` in `service.rs`). macOS opens a pipe and closes it to other children in two
 steps, so a helper started in between would hold the first one's output open, and its death would go unnoticed.
+
+**The notice about reports** counts as seen when a frame was drawn with the sidebar open and nothing over it (`tell_shown` in `setting.rs`), once
+for each helper. The helper keeps the time, so telling it again does no harm.
 
 **Host.** One window for macOS and Windows. What differs is asked of `Host` (`host.rs`), and the finder asks the one in
 `Outside`, so `tests/host.rs` plays both systems on either machine. Only what is fixed when the program is built takes
@@ -91,6 +94,38 @@ Never give GPUI the path of an image: its loader decodes every frame of an anima
 `picture::read` asks the header first, refuses more than 50 million pixels, decodes the first frame alone and keeps at
 most 2,560 points a side. Decoding takes four bytes a pixel for a moment, so 200 MB at worst. A file that is not read says why and offers what works: Quick
 Look, Open in App or a download.
+
+**Moving pictures.** Quick Look plays an animated GIF; the gallery shows its first picture, because nobody asked it to
+move. `motion::play` decodes one picture at a time and reads the file again for each turn. GPUI's own animation needs
+every picture in memory, and a budget for that would leave ordinary GIFs still. It ends at the first damaged picture,
+since beginning again would spin. A canvas above 4 million pixels stays still. The decoder has a memory limit of its own:
+a small canvas can still claim a huge part. The thread ends when `look_task` goes, which holds its receiver.
+
+**Document.** Quick Look shows a PDF with PDFKit or `Windows.Data.Pdf`, so nothing is bundled. Both are large readers of
+untrusted bytes, so they run in a second process (`viewer.rs`): this same program started with `--viewer <path>`, before
+GPUI starts. One that crashes, hangs for 10 s or lies about a size is ended, and the window says that the page cannot be
+shown. This contains accidents. It is no sandbox, since the process keeps the user's rights. It ends when its input does,
+so also when the window crashes. The window asks for one picture at a time and only for what is near the view then;
+nothing is sent unasked. `Offer::of` decides from the description, before anything is fetched: above 64 MB the file is
+left to its app, because it is copied whole first. The gallery fetches no document and points to Quick Look. Moving on
+with Quick Look open rests for 250 ms before it fetches one. `Reader` holds only pages near the view, and their textures
+go with it. A document longer than 500 pages is cut and says so. A test must not move its clock while a viewer works
+(`Stage::pass`), or the 10 s pass at once.
+
+`Outside::viewer` names the program, since in a test the running program is the test. None means that this system reads
+nothing by itself.
+
+**Sound and video.** The same second process plays them, with AVPlayer or the media engine of Windows. The window asks 30
+times a second where it is, and gets the newest picture with the answer; what nobody asked for is never made, so a slow
+window loses pictures and no time. Whatever a person asks for goes through that same loop, and of each kind only the last
+wish counts: two loops would mix up their answers, and a dragged knob would queue. When nothing plays, the questions end after a moment. A file never starts by itself.
+Pictures are at most 1,280 points a side. On a Mac the file may refer to no other file or address; Windows is given bytes
+and no address. On both a file that lies elsewhere must not be fetched through a preview.
+Only `video/mp4`, `audio/mp4` and `audio/mpeg` are offered, because both systems play them without an addition. AVPlayer
+works through the run loop of its thread, so the viewer turns it between two questions (`native::listen`). The functions of
+Media Foundation are looked up while running: Windows N lacks the library, and an app that imports it would not start
+there. Windows opens a sound only where there is something to play it with, which a build machine lacks, so its tests
+accept that answer.
 
 **Preview bound.** Quick Look asks for `look`, the gallery for `gallery`, Open in App for `none`. A bounded text may end
 inside a character, and that end is dropped. Never open a bounded copy in an app. A bounded fetch names the version that
