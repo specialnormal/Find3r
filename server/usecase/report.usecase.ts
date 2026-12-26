@@ -8,7 +8,6 @@ import {
   Exit,
   Latch,
   Layer,
-  Metric,
   Option,
   Predicate,
   Queue,
@@ -23,6 +22,7 @@ import type { Report } from "@/shared/dto/report.dto"
 
 import type { Call } from "../entity/call.entity"
 import {
+  CurrentCounter,
   CurrentFaultSource,
   UsageName,
   type Crash,
@@ -45,6 +45,7 @@ export interface ReportUsecaseInterface {
   readonly choose: Call<"ReportChoose">
   /** Notes how a call or a piece of work failed. It takes no time and never fails itself. */
   readonly note: (cause: Cause.Cause<unknown>, source: FaultSource) => void
+  readonly count: (name: UsageName, attribute: Usage["attribute"]) => void
 }
 
 export class ReportUsecase extends Context.Service<ReportUsecase, ReportUsecaseInterface>()("find3r/ReportUsecase") {}
@@ -64,7 +65,6 @@ const isFailure = Schema.is(
     Schema.Struct({ _tag: Schema.Literal("RemoteInvalid"), reason: Schema.Enum(RemoteReason) })
   ])
 )
-const isUsage = Schema.is(Schema.Enum(UsageName))
 
 const [grace, rest] = [Duration.toMillis(ReportLimit.GRACE), Duration.toMillis(ReportLimit.REST)]
 
@@ -81,7 +81,7 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
       if (silent !== undefined || Option.isNone(target)) {
         const none: Report = { state: silent ?? ReportState.ABSENT, notice: false }
         const answer = () => Effect.succeed(none)
-        return ReportUsecase.of({ recall: answer, show: answer, choose: answer, note: () => {} })
+        return ReportUsecase.of({ recall: answer, show: answer, choose: answer, note: () => {}, count: () => {} })
       }
 
       const { source: own } = target.value
@@ -94,49 +94,29 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
       const wake = yield* Queue.sliding<void>(1)
 
       let heard = isHeard(yield* SynchronizedRef.get(known))
-      /** Counted before this process may tell anything, or already told. */
-      let told = new Map<string, number>()
-      let started = 0
+      /** Grows with each no, so that what was noted before it never leaves, not even after a new yes. */
+      let round = 0
       const crash = new Map<string, Crash>()
-      const failure = new Map<string, Usage>()
+      const usage = new Map<string, Usage>()
       const reported = new WeakSet<object>()
 
-      const counted = Effect.map(Metric.snapshot, (all) =>
-        all.flatMap(({ attributes, id, state, type }) =>
-          type === "Counter" && isUsage(id)
-            ? [{ name: id, count: Number(state.count), attribute: { ...attributes } }]
-            : []
-        )
-      )
-      const nameOf = ({ attribute, name }: Omit<Usage, "count">) => JSON.stringify([name, attribute])
+      const count: ReportUsecaseInterface["count"] = (name, attribute) => {
+        if (!heard) return
+        const key = JSON.stringify([name, attribute])
+        usage.set(key, { name, attribute, count: (usage.get(key)?.count ?? 0) + 1 })
+      }
 
-      /** Begins to note, with nothing from before. */
-      const begin = Effect.gen(function* () {
-        told = new Map((yield* counted).map((usage) => [nameOf(usage), usage.count]))
+      const begin = Effect.suspend(() => {
         heard = true
-        yield* stop.close
+        return stop.close
       })
       /** Forgets everything, and ends what is on its way. */
       const end = Effect.suspend(() => {
         heard = false
-        started = 0
+        round++
         crash.clear()
-        failure.clear()
+        usage.clear()
         return stop.open
-      })
-
-      const takeUsage = Effect.map(counted, (all) => {
-        const fresh = all.flatMap((usage) => {
-          const name = nameOf(usage)
-          const count = usage.count - (told.get(name) ?? 0)
-          told.set(name, usage.count)
-          return count > 0 ? [{ ...usage, count }] : []
-        })
-        if (started > 0) fresh.unshift({ name: UsageName.START, count: started, attribute: {} })
-        fresh.push(...failure.values())
-        started = 0
-        failure.clear()
-        return fresh
       })
 
       const tell = ({ choice }: ReportRecord): Report =>
@@ -149,9 +129,9 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
         DateTime.formatIsoDate(DateTime.makeZonedUnsafe(now, { timeZone: zone }))
       )
       /** True when the change is on the disk. What is not cannot be counted on after a restart, so it does not happen. */
-      const reserve = (change: (record: ReportRecord) => ReportRecord | undefined) =>
+      const reserve = (from: number, change: (record: ReportRecord) => ReportRecord | undefined) =>
         SynchronizedRef.modifyEffect(known, (old) => {
-          const next = heard ? change(old) : undefined
+          const next = round === from ? change(old) : undefined
           return next === undefined
             ? Effect.succeed([false, old] as const)
             : repository.save(next).pipe(
@@ -159,33 +139,37 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
                 Effect.orElseSucceed(() => [false, old] as const)
               )
         })
-      const leave = (send: Effect.Effect<void>) =>
-        Effect.suspend(() => (heard ? Effect.raceFirst(send, stop.await) : Effect.void))
+      const leave = (from: number, send: Effect.Effect<void>) =>
+        Effect.suspend(() => (round === from ? Effect.raceFirst(send, stop.await) : Effect.void))
 
       const flush = Effect.gen(function* () {
+        const from = round
         if (!heard || !isOpen(yield* SynchronizedRef.get(known), yield* Clock.currentTimeMillis)) return
         const day = yield* today
-        const isNewDay = yield* reserve((old) => (old.used === day ? undefined : { ...old, used: day }))
-        const usage = yield* takeUsage
-        if (isNewDay) usage.push({ name: UsageName.DAY, count: 1, attribute: {} })
-        yield* leave(signal.usage(usage))
+        const isNewDay = yield* reserve(from, (old) => (old.used === day ? undefined : { ...old, used: day }))
+        if (round !== from) return
+        if (isNewDay) count(UsageName.DAY, {})
+        const batch = Array.from(usage.values())
+        usage.clear()
+        yield* leave(from, signal.usage(batch))
 
         for (const [mark, one] of Array.from(crash)) {
+          if (round !== from) return
           crash.delete(mark)
           // Counted before it leaves, so that a Find3r that fails at each start cannot use up what all others share.
-          const isAllowed = yield* reserve((old) => {
+          const isAllowed = yield* reserve(from, (old) => {
             const before = old.day === day ? old.crash : []
             return before.length >= ReportLimit.CRASH || before.includes(mark)
               ? undefined
               : { ...old, day, crash: [...before, mark] }
           })
-          if (isAllowed) yield* leave(signal.crash(one))
+          if (isAllowed) yield* leave(from, signal.crash(one))
         }
       })
 
       if (heard) {
         yield* begin
-        started = 1
+        count(UsageName.START, {})
         yield* Queue.offer(wake, undefined)
       }
       yield* Queue.take(wake).pipe(
@@ -238,6 +222,7 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
           yield* saved
           return yield* recall
         }, Effect.uninterruptible),
+        count,
         note: (cause, source) => {
           if (!heard || reported.has(cause)) return
           reported.add(cause)
@@ -255,12 +240,7 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
           if (defect.length > 0) return
           for (const reason of cause.reasons) {
             if (reason._tag !== "Fail" || !isFailure(reason.error)) continue
-            const usage = {
-              name: UsageName.FAILURE,
-              attribute: { type: reason.error._tag, reason: reason.error.reason }
-            }
-            const name = nameOf(usage)
-            failure.set(name, { ...usage, count: (failure.get(name)?.count ?? 0) + 1 })
+            count(UsageName.FAILURE, { type: reason.error._tag, reason: reason.error.reason })
           }
         }
       })
@@ -268,20 +248,23 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
   )
 
 /**
- * Effect hands every failed call, and every defect in `Watched` work, to this. Provide it to the usecases and to the
+ * Effect hands every failed call, and every defect in `Watched` work, to this, and `Count` each count. Provide it to the usecases and to the
  * server, because work that a call starts belongs to the call.
  */
-export const ReporterLayer = Layer.effect(
-  ErrorReporter.CurrentErrorReporters,
-  Effect.map(
-    ReportUsecase,
-    ({ note }) =>
-      new Set([
-        {
-          [ErrorReporter.TypeId]: ErrorReporter.TypeId,
-          // Not `ErrorReporter.make`, which first turns each failure into a text.
-          report: ({ cause, fiber }) => note(cause, Context.get(fiber.context, CurrentFaultSource))
-        } satisfies ErrorReporter.ErrorReporter
-      ])
+export const ReporterLayer = Layer.unwrap(
+  Effect.map(ReportUsecase, ({ count, note }) =>
+    Layer.merge(
+      Layer.succeed(CurrentCounter, count),
+      Layer.succeed(
+        ErrorReporter.CurrentErrorReporters,
+        new Set([
+          {
+            [ErrorReporter.TypeId]: ErrorReporter.TypeId,
+            // Not `ErrorReporter.make`, which first turns each failure into a text.
+            report: ({ cause, fiber }) => note(cause, Context.get(fiber.context, CurrentFaultSource))
+          } satisfies ErrorReporter.ErrorReporter
+        ])
+      )
+    )
   )
 )

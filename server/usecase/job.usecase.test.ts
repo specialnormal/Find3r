@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { DateTime, Deferred, Effect, Fiber, Layer, Metric, Redacted, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
 import { Digest, SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
@@ -16,7 +16,7 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import { JournalEntry, ToLine, type Journal } from "../entity/job.entity"
-import { UsageName } from "../entity/report.entity"
+import { CurrentCounter } from "../entity/report.entity"
 import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { JobMemoryFrom, type JobMemory } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
@@ -148,29 +148,22 @@ within("starting twice runs once, at the same moment and afterwards", (store) =>
   })
 )
 
-/** How often each of these was counted in all tests so far. */
-const counted = (name: UsageName) =>
-  Effect.map(Metric.snapshot, (all) =>
-    Object.fromEntries(
-      all.flatMap(({ attributes, id, state, type }) =>
-        type === "Counter" && id === name ? [[Object.values(attributes ?? {}).join(" "), Number(state.count)]] : []
-      )
-    )
-  )
-
-within("counts each job once, when it ends", () =>
-  Effect.gen(function* () {
+check("counts each job once, when it ends", (store) => {
+  const heard: unknown[] = []
+  return Effect.gen(function* () {
     yield* seed("a")
-    const before = (yield* counted(UsageName.JOB))["copy succeeded"] ?? 0
     const { reached, release } = yield* hold("copyObject")
     yield* start(copy("a", "to/"))
     yield* reached
-    expect((yield* counted(UsageName.JOB))["copy succeeded"] ?? 0).toBe(before)
+    expect(heard).toEqual([])
     yield* release
     yield* until(jobId, JobState.SUCCEEDED)
-    expect((yield* counted(UsageName.JOB))["copy succeeded"]).toBe(before + 1)
-  })
-)
+    expect(heard).toEqual([["job.end", { kind: "copy", state: "succeeded" }]])
+  }).pipe(
+    Effect.provide(program(store)),
+    Effect.provideService(CurrentCounter, (...one) => void heard.push(one))
+  )
+})
 
 within("a job outlives the client that started it", () =>
   Effect.gen(function* () {

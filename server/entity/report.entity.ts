@@ -1,4 +1,4 @@
-import { Context, Effect, Metric, Option, Schema } from "effect"
+import { Context, Effect, Option, Schema } from "effect"
 
 import type { ValueOf } from "@/shared/config/value.config"
 
@@ -76,14 +76,15 @@ export interface Usage {
   readonly attribute: Readonly<Record<string, string>>
 }
 
-const counter = {
-  [UsageName.JOB]: Metric.counter(UsageName.JOB),
-  [UsageName.REMOTE]: Metric.counter(UsageName.REMOTE)
-} as const
+/** Who hears of each count. Nobody, unless `ReporterLayer` is there. */
+export const CurrentCounter = Context.Reference<(name: UsageName, attribute: Usage["attribute"]) => void>(
+  "find3r/CurrentCounter",
+  { defaultValue: () => () => {} }
+)
 
-/** Counts in memory. Whether it is ever told to anybody is for `ReportUsecase` to say. */
-export const Count = (name: keyof typeof counter, attribute: Readonly<Record<string, string>>) =>
-  Metric.update(Metric.withAttributes(counter[name], attribute), 1)
+/** Not one of Effect's own metrics: those would count whatever the user said, and carry attributes from elsewhere. */
+export const Count = (name: UsageName, attribute: Usage["attribute"]): Effect.Effect<void> =>
+  Effect.map(CurrentCounter, (count) => count(name, attribute))
 
 /** To whom a build reports, and which files it was made of. */
 export interface ReportTarget {

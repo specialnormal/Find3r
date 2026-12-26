@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { DateTime, Deferred, Effect, Fiber, Layer, Metric, Option, Redacted, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Stream } from "effect"
 
 import { ProviderReason, RemoteReason } from "@/shared/config/error.config"
 import { JobKind, JobPhase, JobState } from "@/shared/config/job.config"
@@ -12,7 +12,7 @@ import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { S3Memory } from "../adapter/s3.memory.adapter"
 import { JournalEntry } from "../entity/job.entity"
-import { UsageName } from "../entity/report.entity"
+import { CurrentCounter } from "../entity/report.entity"
 import {
   CacheMemoryRepositoryFrom,
   CacheMemoryRepositoryLayer,
@@ -60,16 +60,6 @@ const refusal = (draft: Partial<RemoteSetting>, secret: Partial<typeof credentia
     expect(JSON.stringify(error)).not.toContain("SUPER")
     return error._tag === "RemoteInvalid" ? error.reason : error._tag
   })
-
-/** How often each of these was counted in all tests so far. */
-const counted = (name: UsageName) =>
-  Effect.map(Metric.snapshot, (all) =>
-    Object.fromEntries(
-      all.flatMap(({ attributes, id, state, type }) =>
-        type === "Counter" && id === name ? [[Object.values(attributes ?? {}).join(" "), Number(state.count)]] : []
-      )
-    )
-  )
 
 it.effect("saves, lists and removes without ever returning a secret", () =>
   Effect.gen(function* () {
@@ -235,16 +225,17 @@ it.effect("counts how a provider was reached, and nothing when nobody was asked"
   Effect.gen(function* () {
     const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
     yield* s3.seed(setting.endpoint, photo, [])
-    const before = yield* counted(UsageName.REMOTE)
-    const more = Effect.map(counted(UsageName.REMOTE), (now) =>
-      ["minio ok", "minio unreachable"].map((name) => (now[name] ?? 0) - (before[name] ?? 0))
-    )
-    yield* remote.connect({ setting, credential })
-    yield* remote.connect({ setting: { ...setting, name: "Attic" } })
-    expect(yield* more).toEqual([1, 0])
-    yield* s3.fail({ after: 0, reason: ProviderReason.UNREACHABLE })
-    yield* Effect.flip(remote.connect({ setting, credential }))
-    expect(yield* more).toEqual([1, 1])
+    const heard: unknown[] = []
+    yield* Effect.gen(function* () {
+      yield* remote.connect({ setting, credential })
+      yield* remote.connect({ setting: { ...setting, name: "Attic" } })
+      yield* s3.fail({ after: 0, reason: ProviderReason.UNREACHABLE })
+      yield* Effect.flip(remote.connect({ setting, credential }))
+    }).pipe(Effect.provideService(CurrentCounter, (...one) => void heard.push(one)))
+    expect(heard).toEqual([
+      ["remote.connect", { provider: "minio", outcome: "ok" }],
+      ["remote.connect", { provider: "minio", outcome: "unreachable" }]
+    ])
   }).pipe(Effect.provide(layer))
 )
 

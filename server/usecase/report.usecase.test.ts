@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Cause, DateTime, Effect, Fiber, Layer, Metric, Option, Schema, Stream } from "effect"
+import { Cause, DateTime, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Rpc, RpcGroup, RpcTest } from "effect/rpc"
 import { TestClock } from "effect/testing"
@@ -50,8 +50,7 @@ const world = (option: Partial<ReportSetting> = {}, disk = new Map<string, strin
       })
       .sort()
   }
-  const run = <A, E>(effect: Effect.Effect<A, E, ReportUsecase | FileMemory>) =>
-    effect.pipe(Effect.provide(layer), Effect.provideService(Metric.MetricRegistry, new Map()))
+  const run = <A, E>(effect: Effect.Effect<A, E, ReportUsecase | FileMemory>) => effect.pipe(Effect.provide(layer))
   return { sentry, disk, left, run }
 }
 
@@ -146,6 +145,28 @@ it.effect("a no counts at once, for what is noted and for what is on its way", (
       yield* report.choose({ enabled: true })
       yield* TestClock.adjust("5 seconds")
       expect(left()).toEqual(["app.day 1"])
+    })
+  )
+})
+
+it.effect("a no holds for what was already picked up, also when a yes follows at once", () => {
+  const { left, run, sentry } = world({}, agreed())
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      yield* TestClock.adjust("5 seconds")
+      left()
+      sentry.answer = "never"
+      yield* fail(new TypeError("old"))
+      yield* fail(new SyntaxError("old"))
+      // The first is on its way, and the second waits behind it.
+      yield* TestClock.adjust("5 seconds")
+      expect(left()).toEqual(["TypeError"])
+      yield* Effect.all([report.choose({ enabled: false }), report.choose({ enabled: true })])
+      sentry.answer = SentryFine
+      yield* fail(new RangeError("new"))
+      yield* TestClock.adjust("5 minutes")
+      expect(left()).toEqual(["RangeError"])
     })
   )
 })

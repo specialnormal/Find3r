@@ -33,8 +33,21 @@ const download = (h: H, look: "button" | "link") =>
 const notice = `${SettingText.NOTICE} ${SettingText.PROMISE}`
 const promise = `${SettingText.PROMISE} ${SettingPlaceText.SENT.web}`
 
-/** The server notes nothing until the notice was on somebody's screen. */
-export const TellShown = Mount.make("TellShown", {}, () => Effect.void)
+/** The server notes nothing until the notice was on somebody's screen. A long list of buckets may push it out of sight. */
+export const TellShown = Mount.make("TellShown", {}, (node: HTMLElement) =>
+  Effect.callback<void>((resume) => {
+    const observer = new IntersectionObserver(
+      (entry) => {
+        if (!entry.some(({ isIntersecting }) => isIntersecting)) return
+        observer.disconnect()
+        resume(Effect.void)
+      },
+      { threshold: 0.9 }
+    )
+    observer.observe(node)
+    return Effect.sync(() => observer.disconnect())
+  })
+)
 
 /** At the foot of the sidebar: that reports are sent, whether to look for new versions, and later the one found. */
 export const SideOffer = Html.component({

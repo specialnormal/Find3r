@@ -530,16 +530,18 @@ system and a second program that survives the exchange. Until there are both, a 
 anybody turns such a thing on, and then a bug stays unknown. In exchange it says so first, and sends little.
 
 - **Seen before noted, agreed or an hour old before sent.** `ReportShow` comes from the page or the window once the notice
-  is really on the screen, so a hidden sidebar does not count. Until then nothing is even kept in memory. A clock that was
+  is really on the screen, so neither a hidden sidebar counts nor a notice that a long list pushed out of sight. Until then nothing is even kept in memory. A clock that was
   set back makes the hour longer, never shorter. The notice stands at the foot of the sidebar and before the question about
   updates: two questions at once get no answer to either. Enforced by
   [`report.usecase.test.ts`](server/usecase/report.usecase.test.ts).
 - **A no counts before it is saved.** [`report.usecase.ts`](server/usecase/report.usecase.ts) first drops what it holds and ends the request that is on its way.
+  What a report had already picked up is dropped too, even when a yes follows at once.
   When the disk refuses the no, reports stay off, the file with the old yes is removed if that works, and the user is told.
   A file that cannot be read is a no.
 - **Only defects become error reports.** A typed failure is an answer, such as a wrong key, and is at most counted. Both
   reach us through Effect's `ErrorReporter`, which sees each call by itself. Work that nobody waits for has to be `Watched`,
   or its defects reach nobody.
+- **Counts are our own** (`Count`) and not Effect's metrics, which would count whatever the user said.
 - **No text of an error ever leaves**, because it may name a file, a bucket or a key. The kind comes from a closed list in
   [`crash.usecase.ts`](server/usecase/crash.usecase.ts). A place in the stack counts only if its file is among those the build was made of, and the message
   is cut off before the stack is read, so that a file named like a line of a stack cannot get in.
