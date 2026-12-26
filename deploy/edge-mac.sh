@@ -34,17 +34,17 @@ set_plist() { plutil -replace "$1" -string "$2" "$plist"; }
 set_plist CFBundleIdentifier dev.snco.find3r.edge
 set_plist CFBundleName "Find3r Edge"
 set_plist CFBundleDisplayName "Find3r Edge"
-set_plist CFBundleShortVersionString "$FIND3R_EDGE_VERSION"
-set_plist CFBundleVersion "$FIND3R_EDGE_VERSION"
+# The two macOS version fields stay numeric. The archive also names its Edge build.
+plutil -insert Find3rEdgeVersion -string "$FIND3R_EDGE_VERSION" "$plist"
 set_plist LSMinimumSystemVersion "$MACOSX_DEPLOYMENT_TARGET"
 plutil -lint -s "$plist"
 
-codesign --force --sign - --identifier dev.snco.find3r.edge.service "$resource/find3r-service"
-codesign --force --sign - --identifier dev.snco.find3r.edge "$next"
+codesign --force --sign - --options runtime --identifier dev.snco.find3r.edge.service "$next/Contents/MacOS/find3r-service"
+codesign --force --sign - --options runtime --identifier dev.snco.find3r.edge "$next"
 
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$next" "$work/$name"
 unzip -q "$work/$name" -d "$work/run"
-codesign --verify --deep --strict "$work/run/Find3r-Edge.app"
+bash deploy/check-mac.sh "$work/run/Find3r-Edge.app" dev.snco.find3r.edge
 bun --no-env-file cmd/edge.bun.ts check mac "$work/run"
 
 rm -rf "$app"

@@ -30,6 +30,13 @@ const scopeOf = (chosen: (job: SlowJob) => boolean): SlowScope => ({
 const only = (...job: ReadonlyArray<SlowJob>) => scopeOf((one) => job.includes(one))
 const AllSlow = scopeOf(() => true)
 const NoSlow = only()
+const MacScript: ReadonlySet<string> = new Set([
+  "deploy/gpui.sh",
+  "deploy/mac.sh",
+  "deploy/check-mac.sh",
+  "deploy/notarize.sh",
+  "deploy/staple-mac.sh"
+])
 
 const InertExact: ReadonlySet<string> = new Set([
   "README.md",
@@ -148,7 +155,7 @@ const scopeOfPath = (path: string, graph: ImportGraph): SlowScope => {
     return only("smoke")
   }
   if (path === "deploy/server.sh") return only("server")
-  if (path === "deploy/gpui.sh" || path === "deploy/mac.sh") return only("mac")
+  if (MacScript.has(path)) return only("mac")
   if (path === "deploy/icon.png") return only("test", "mac")
   if (path === "deploy/window.ps1") return only("windows")
   if (path === "deploy/icon.ico") return only("test", "windows")
@@ -227,8 +234,7 @@ export const IsReleaseInput = (changed: ReadonlyArray<string>): boolean =>
       path.startsWith(".github/actions/") ||
       /^cmd\/(?:ci|git|notice|release|windows)(?:\.bun)?\.ts$/.test(path) ||
       path === "deploy/server.sh" ||
-      path === "deploy/gpui.sh" ||
-      path === "deploy/mac.sh" ||
+      MacScript.has(path) ||
       path === "deploy/window.ps1" ||
       path === "deploy/release.json" ||
       path === ".cargo/config.toml" ||

@@ -9,8 +9,9 @@ On Linux, Quick Look shows file details for PDFs, video and audio. Use Open in A
 | Windows, x86-64   | `Find3r-Edge-…-windows-x64.zip`  | Windows 10 version 1903               |
 
 - It keeps your remotes. They stay in `~/.config/find3r-edge`, on Windows in `%USERPROFILE%\.config\find3r-edge`.
-- It is not signed by Apple or Microsoft. On a Mac run `xattr -dr com.apple.quarantine /Applications/Find3r-Edge.app` after
-  a download in a browser. Windows asks once: choose "More info" and "Run anyway".
+- The Mac app is signed with Developer ID and notarized by Apple. Unpack the ZIP, move Find3r-Edge.app to Applications,
+  then open it. macOS may confirm the first launch and ask about access to a local server, a folder or a drive.
+- The Windows download is unsigned. Windows asks once. Choose "More info" and "Run anyway".
 - On Linux run `./install.sh` in the unpacked folder to put it into your menu, or start `./find3r-edge` as it is.
 - Check the download with `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 - Blood is an alpha. Use Find3r itself for what you cannot lose.

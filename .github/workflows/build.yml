@@ -4,6 +4,11 @@ name: Build
 
 on:
   workflow_call:
+    secrets:
+      APPLE_CERTIFICATE: { required: false }
+      APPLE_CERTIFICATE_PASSWORD: { required: false }
+      APPLE_ID: { required: false }
+      APPLE_APP_PASSWORD: { required: false }
     inputs:
       ref:
         description: Optional git ref or commit SHA to check out (defaults to the triggering commit)
@@ -29,6 +34,10 @@ on:
         description: Run Rust checks, build and verify the macOS arm64 app archive
         type: boolean
         default: true
+      sign_mac:
+        description: Require a notarized Mac archive for publication on main
+        type: boolean
+        default: false
       windows:
         description: Run the live suites and Rust checks, build, verify and photograph the Windows x64 app
         type: boolean
@@ -280,7 +289,7 @@ jobs:
       - if: inputs.collect
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: archive-mac
+          name: mac-candidate
           path: .build/release/*.zip
           include-hidden-files: true
           if-no-files-found: error
@@ -317,6 +326,22 @@ jobs:
         with:
           path: ~/.rustup/toolchains/${{ env.RUST }}-aarch64-apple-darwin
           key: ${{ steps.rust_cache.outputs.cache-primary-key }}
+
+  # No build or test process shares the signing machine. The candidate is outside collect's archive-* pattern.
+  notarize:
+    needs: mac
+    if: >-
+      inputs.sign_mac && !inputs.trial_version &&
+      inputs.collect && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    uses: ./.github/workflows/notarize.yml
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    with:
+      ref: ${{ inputs.ref }}
 
   windows:
     if: inputs.windows
@@ -457,7 +482,7 @@ jobs:
 
   # Fails unless every check and every archive succeeded. Publishing takes what this job leaves and builds nothing itself.
   collect:
-    needs: [lint, coverage, smoke, server, mac, windows]
+    needs: [lint, coverage, smoke, server, mac, notarize, windows]
     if: >-
       always() &&
       inputs.collect &&
@@ -466,6 +491,8 @@ jobs:
       needs.smoke.result == 'success' &&
       needs.server.result == 'success' &&
       needs.mac.result == 'success' &&
+      (needs.notarize.result == 'success' ||
+        ((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.notarize.result == 'skipped')) &&
       (needs.windows.result == 'success' || !inputs.windows_archive)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -484,6 +511,11 @@ jobs:
         with:
           pattern: archive-*
           merge-multiple: true
+          path: .build/release
+      - if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-candidate
           path: .build/release
       - env:
           GH_TOKEN: ${{ github.token }}

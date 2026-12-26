@@ -145,7 +145,13 @@ it("skips both desktop jobs for web/client/api changes and skips server/smoke fo
 
 it("runs a desktop job alone for the packaging of that system", () => {
   const graph = buildRepoGraph()
-  for (const path of ["deploy/gpui.sh", "deploy/mac.sh"]) {
+  for (const path of [
+    "deploy/gpui.sh",
+    "deploy/mac.sh",
+    "deploy/check-mac.sh",
+    "deploy/notarize.sh",
+    "deploy/staple-mac.sh"
+  ]) {
     expect(PlanScope({ changed: [path], baseVerified: true, graph }), path).toEqual({ ...noSlow, mac: true })
   }
   expect(PlanScope({ changed: ["deploy/window.ps1"], baseVerified: true, graph })).toEqual({ ...noSlow, windows: true })
@@ -300,6 +306,93 @@ it("lets no pull request from a fork ask for our own Mac", () => {
     ">- ${{ (github.event_name != 'pull_request' || " +
       "github.event.pull_request.head.repo.full_name == github.repository) && vars.FIND3R_MAC_RUNNER || 'macos-15' }}"
   )
+})
+
+it("publishes only the notarized Mac ZIP with the other two Edge archives", () => {
+  const mac = jobOf("edge", "mac")
+  const notarize = jobOf("edge", "notarize")
+  const release = jobOf("edge", "release")
+  expect(mac).toContain("name: mac-candidate")
+  expect(mac).not.toContain("name: edge-mac")
+  expect(notarize).toContain("github.ref == 'refs/heads/edge'")
+  expect(notarize).toContain("needs: mac")
+  expect(notarize).toContain("uses: ./.github/workflows/notarize.yml")
+  expect(notarize).toContain("ref: ${{ github.sha }}")
+  expect(release).toMatch(/needs: \[.*\bnotarize\b/)
+  expect(release).toContain('pattern: "edge-@(mac|linux|windows)"')
+  expect(release).not.toContain("mac-candidate")
+})
+
+it("gives Apple credentials only to the signing step, away from builds and the packaged helper", () => {
+  const job = jobOf("notarize", "sign")
+  expect(job).toContain("environment: mac-release")
+  expect(job).toContain("github.ref == 'refs/heads/main'")
+  expect(job).toContain("github.ref == 'refs/heads/edge'")
+  expect(job).toContain("github.event_name == 'push' || github.event_name == 'workflow_dispatch'")
+  expect(job).toContain("ref: ${{ inputs.ref }}")
+  expect(job).toContain("name: mac-candidate")
+  expect(job).not.toMatch(/cache@|prepare|contents: write|continue-on-error|FIND3R_REPORT_DSN/)
+  const steps = job.split(/\n {6}- /)
+  const privateSteps = steps.filter((step) => step.includes("secrets."))
+  expect(privateSteps).toHaveLength(1)
+  expect(privateSteps[0]).toContain("bash deploy/notarize.sh sign")
+  expect(job).not.toContain("deploy/notarize.sh verify")
+  expect(steps.at(-1)).toContain("name: mac-stapled")
+  expect(steps.at(-1)).toContain("path: .build/stapled/*.zip")
+  for (const name of ["build", "ci", "release", "cache", "edge"]) {
+    expect(readRepoFile(`.github/workflows/${name}.yml`)).not.toMatch(/secrets: inherit|environment: mac-release/)
+  }
+})
+
+it("starts the packaged helper only on a fresh Mac without the signing environment", () => {
+  const verify = jobOf("notarize", "verify")
+  expect(verify).toContain("needs: sign")
+  expect(verify).not.toMatch(/environment:|secrets\.|continue-on-error|if: always/)
+  expect(verify).toContain("name: mac-stapled")
+  expect(verify).toContain("APPLE_TEAM_ID: ${{ needs.sign.outputs.team }}")
+  const steps = verify.split(/\n {6}- /)
+  expect(steps.at(-2)).toContain("run: bash deploy/notarize.sh verify")
+  expect(steps.at(-1)).toContain("github.ref == 'refs/heads/edge' && 'edge-mac' || 'archive-mac'")
+  expect(steps.at(-1)).toContain("path: .build/verified/*.zip")
+})
+
+it("passes the four environment secret names at every release call and keeps them out of every other job", () => {
+  const names = ["APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "APPLE_APP_PASSWORD"]
+  const calls = [
+    ["release", "build"],
+    ["build", "notarize"],
+    ["edge", "notarize"]
+  ] as const
+  for (const [workflow, job] of calls) {
+    const source = readRepoFile(`.github/workflows/${workflow}.yml`) ?? ""
+    const caller = jobOf(workflow, job)
+    expect(source.replace(caller, "")).not.toContain("secrets.APPLE_")
+    for (const name of names) expect(caller).toContain(`${name}: \${{ secrets.${name} }}`)
+  }
+  for (const name of ["ci", "cache"])
+    expect(readRepoFile(`.github/workflows/${name}.yml`)).not.toContain("secrets.APPLE_")
+})
+
+it("collects a Mac trial on a pull request but requires Apple's result on main", () => {
+  const mac = jobOf("build", "mac")
+  const notarize = jobOf("build", "notarize")
+  const collect = jobOf("build", "collect")
+  expect(mac).toContain("name: mac-candidate")
+  expect(mac).not.toContain("name: archive-mac")
+  expect(notarize).toContain("needs: mac")
+  expect(notarize).toContain("inputs.collect && github.ref == 'refs/heads/main'")
+  expect(notarize).toContain("inputs.sign_mac && !inputs.trial_version")
+  expect(jobOf("release", "build")).toContain("sign_mac: true")
+  expect(jobOf("ci", "build")).toContain("sign_mac: false")
+  expect(notarize).toContain("uses: ./.github/workflows/notarize.yml")
+  expect(notarize).toContain("ref: ${{ inputs.ref }}")
+  expect(collect).toMatch(/needs: \[.*\bnotarize\b/)
+  expect(collect).toContain("needs.notarize.result == 'success'")
+  const trial = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+  expect(collect).toContain(`((${trial}) && needs.notarize.result == 'skipped')`)
+  const candidate = collect.split(/\n {6}- /).find((step) => step.includes("name: mac-candidate"))
+  expect(candidate?.split("\n")[0]).toBe(`if: ${trial}`)
+  expect(collect).toContain("pattern: archive-*")
 })
 
 it("classifies every file imported or read by real tests and scripts as affecting that job", () => {
@@ -457,6 +550,9 @@ it("flags release inputs so PRs trial versioning and archive collection", () => 
     "deploy/server.sh",
     "deploy/gpui.sh",
     "deploy/mac.sh",
+    "deploy/check-mac.sh",
+    "deploy/notarize.sh",
+    "deploy/staple-mac.sh",
     "deploy/release.json",
     "deploy/window.ps1",
     "cmd/windows.ts",

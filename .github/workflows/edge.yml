@@ -22,7 +22,7 @@ defaults:
     shell: bash
 
 env:
-  FIND3R_EDGE_VERSION: "0.8.0-edge.1"
+  FIND3R_EDGE_VERSION: "0.8.0-edge.2"
   RUST: 1.100.1
   CARGO_INCREMENTAL: "0"
 
@@ -79,12 +79,24 @@ jobs:
           BLOOD_TEST_TIMEOUT_MS: "600000"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: edge-mac
+          name: mac-candidate
           path: .build/release/Find3r-Edge-*.zip
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
           overwrite: true
+
+  notarize:
+    needs: mac
+    if: github.ref == 'refs/heads/edge' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    uses: ./.github/workflows/notarize.yml
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    with:
+      ref: ${{ github.sha }}
 
   linux:
     # The oldest there is, because the app needs a C library at least as new as here.
@@ -230,7 +242,7 @@ jobs:
           overwrite: true
 
   release:
-    needs: [test, mac, linux, look, windows]
+    needs: [test, mac, notarize, linux, look, windows]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/edge'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -256,7 +268,9 @@ jobs:
             "Find3r-Edge-$FIND3R_EDGE_VERSION-windows-x64.zip"; do
             [[ -s $name ]] || { echo "$name is missing." >&2; exit 1; }
           done
-          [[ $(ls | wc -l) == 3 ]] || { echo "There are other files as well." >&2; ls >&2; exit 1; }
+          shopt -s dotglob
+          files=(*)
+          [[ ${#files[@]} == 3 ]] || { echo "Unexpected release files: ${files[*]}" >&2; exit 1; }
           sha256sum -- * >SHA256SUMS
           tag="edge-$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}"
           # A draft until every file is there, so that nobody finds half of a release.
