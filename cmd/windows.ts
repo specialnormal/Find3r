@@ -209,6 +209,8 @@ export interface Scene {
   readonly click?: readonly [x: number, y: number]
   /** Leaves out the frame, which the window does not draw and which is black in a picture. */
   readonly bare?: boolean
+  /** How long the window may take to draw it, in milliseconds. */
+  readonly wait?: number
   readonly key: ReadonlyArray<ReadonlyArray<keyof typeof Key>>
 }
 
@@ -245,18 +247,20 @@ export const Scene: ReadonlyArray<Scene> = [
   },
   // The last row is a PDF, which Windows itself draws.
   { name: "paper", width: Width.SMALLEST, key: [["escape"], ["end"], ["ctrl", "y"]] },
-  // Three rows above it is a video, which waits for a person to start it.
-  { name: "film", width: Width.SMALLEST, key: [["escape"], ["up"], ["up"], ["up"], ["ctrl", "y"]] },
+  // Three rows above it is a video, which waits for a person to start it. A server without a graphics card needs 3 seconds
+  // to open one.
+  { name: "film", width: Width.SMALLEST, wait: 8_000, key: [["escape"], ["up"], ["up"], ["up"], ["ctrl", "y"]] },
   { name: "setting", width: Width.SMALLEST, key: [["escape"], ["ctrl", "comma"]] }
 ]
 
 /** The same for `deploy/window.ps1`, which knows numbers only. */
 export const ScenePlay = (scene: ReadonlyArray<Scene>) =>
-  scene.map(({ bare = false, click = [], key, name, width }) => ({
+  scene.map(({ bare = false, click = [], key, name, wait = 1_500, width }) => ({
     name,
     width,
     click,
     bare,
+    wait,
     key: key.map((chord) => chord.map((one) => Key[one]))
   }))
 
