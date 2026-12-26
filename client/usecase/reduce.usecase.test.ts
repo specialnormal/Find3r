@@ -208,7 +208,10 @@ const makeRace = Effect.gen(function* () {
     page: Effect.suspend(() => {
       heard = Math.min(heard + step, total)
       const listing = ActivePane(model)?.listing
-      return listing ? send(M.ChangedListing({ listing: { ...listing, rowCount: heard } })) : Effect.void
+      if (!listing) return Effect.void
+      // A filtered folder has fewer rows than the server has read, and it never tells of one that is not there.
+      const rowCount = Math.min(heard, listed.get(nameOfList(listing))?.size ?? 0)
+      return send(M.ChangedListing({ listing: { ...listing, rowCount } }))
     }),
     send,
     settle,

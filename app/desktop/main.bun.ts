@@ -32,6 +32,7 @@ import { DeskLayer } from "@/server/repository/desk.repository"
 import { GiftFrom } from "@/server/repository/gift.repository"
 import { JobLayer } from "@/server/repository/job.repository"
 import { ObjectLayer } from "@/server/repository/object.repository"
+import { PageAbsentLayer } from "@/server/repository/page.repository"
 import { PathLayer } from "@/server/repository/path.repository"
 import { PlaceLayer } from "@/server/repository/place.repository"
 import { ReleaseLayer } from "@/server/repository/release.repository"
@@ -114,7 +115,7 @@ const MainLayer = Layer.unwrap(
       processor: process.arch
     }
     const report = ReportUsecaseFrom({ enabled: env.report, target }).pipe(
-      Layer.provide(ReportRepositoryLayer),
+      Layer.provide([ReportRepositoryLayer, PageAbsentLayer]),
       Layer.provide(
         SignalRepositoryFrom(target, origin).pipe(Layer.provide(SentryLayer), Layer.provide(LinkHttpLayer))
       ),

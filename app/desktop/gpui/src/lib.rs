@@ -8,6 +8,7 @@ pub mod column;
 pub mod contract;
 #[cfg(feature = "drive")]
 pub mod drive;
+pub mod fault;
 pub mod finder;
 pub mod flow;
 pub mod gallery;

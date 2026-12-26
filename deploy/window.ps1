@@ -137,7 +137,7 @@ try {
           [Hand]::Press([byte[]]$chord)
           Start-Sleep -Milliseconds 400
         }
-        Start-Sleep -Milliseconds 1500
+        Start-Sleep -Milliseconds $step.wait
         $one = [Camera]::Take($window, (Join-Path (Split-Path -Parent $Picture) "$($step.name).png"), $step.bare)
         $seenScene += [ordered]@{
           name = $step.name; client = $one.Client; width = $one.Width; height = $one.Height

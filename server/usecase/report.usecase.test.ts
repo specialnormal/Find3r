@@ -6,18 +6,31 @@ import { TestClock } from "effect/testing"
 
 import { DataPath } from "@/shared/config/app.config"
 import { ProviderReason, StateReason } from "@/shared/config/error.config"
-import { ReportState } from "@/shared/config/report.config"
+import { CrashName, ReportState } from "@/shared/config/report.config"
 import { ProviderError, RevisionStale } from "@/shared/dto/error.dto"
 
 import { FileMemory, FileMemoryFrom } from "../adapter/file.memory.adapter"
 import { MakeSentryMemory, SentryFine, SentryMemoryFrom } from "../adapter/sentry.memory.adapter"
 import { Count, FaultSource, UsageName, Watched } from "../entity/report.entity"
+import { PageRepository } from "../repository/page.repository"
 import { ReportRepositoryLayer } from "../repository/report.repository"
 import { SignalRepositoryFrom } from "../repository/signal.repository"
 import { ReporterLayer, ReportUsecase, ReportUsecaseFrom, type ReportSetting } from "./report.usecase"
 
 const target = { address: "https://a.test/", key: "abc", source: ["server/a.ts"] }
 const origin = { version: "1.0.0", host: "web", system: "linux", processor: "x64" }
+
+/** Each place of the bundle is the same one in a file of ours. */
+const looked = { count: 0 }
+const bundle = Layer.succeed(PageRepository, {
+  find: ({ place }) =>
+    Effect.sync(() => {
+      looked.count++
+      return place.map((one) => ({ path: "server/a.ts", ...one }))
+    })
+})
+const pageFault = (line: number) => ({ build: "0123456789abcdef", type: CrashName.TYPE, place: [{ line, column: 1 }] })
+const panicAt = (line: number) => ({ place: { path: "src/finder.rs", line, column: 5 } })
 
 /** Worlds that share a `disk` are one data directory after a restart. */
 const world = (option: Partial<ReportSetting> = {}, disk = new Map<string, string>(), zone = "UTC") => {
@@ -27,6 +40,7 @@ const world = (option: Partial<ReportSetting> = {}, disk = new Map<string, strin
     Layer.provideMerge(ReportUsecaseFrom(setting)),
     Layer.provide([
       ReportRepositoryLayer,
+      bundle,
       SignalRepositoryFrom(setting.target, origin).pipe(
         Layer.provide([SentryMemoryFrom(sentry), SecureRandom.layerWebCrypto])
       )
@@ -361,6 +375,86 @@ it.effect("takes a defect for one when a failure came with it, and an interrupti
       note(Cause.die("only a text"), FaultSource.CALL)
       yield* TestClock.adjust("5 seconds")
       expect(left()).toEqual(["Error", "TypeError", "app.day 1", "app.start 1"])
+    })
+  )
+})
+
+it.effect("sends a panic of the window before it answers, because the helper ends with the window", () => {
+  const { left, run, sentry } = world(
+    { target: Option.some({ ...target, source: ["app/desktop/gpui/src/finder.rs"] }) },
+    agreed()
+  )
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      yield* report.panic(panicAt(7))
+      const [letter] = sentry.letter
+      expect(letter?.body).toContain('"filename":"app/desktop/gpui/src/finder.rs","lineno":7,"colno":5')
+      expect(letter?.body).toContain('"platform":"other"')
+      expect(left()).toEqual(["Panic"])
+      yield* report.panic(panicAt(7))
+      expect(left()).toEqual([])
+    })
+  )
+})
+
+it.effect("asks for a panic and a defect of the page what it asks for every other", () => {
+  const { left, run } = world()
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      const both = (line: number) => Effect.andThen(report.panic(panicAt(line)), report.page(pageFault(line)))
+      yield* both(1)
+      yield* TestClock.adjust("5 hours")
+      expect(left()).toEqual([])
+      yield* report.show(undefined)
+      yield* both(2)
+      yield* lookAway
+      expect(left()).toEqual([])
+      yield* report.choose({ enabled: false })
+      yield* both(3)
+      yield* report.choose({ enabled: true })
+      yield* TestClock.adjust("5 hours")
+      expect(left().filter((one) => !one.startsWith("app"))).toEqual([])
+      yield* both(4)
+      yield* lookAway
+      expect(left()).toEqual(["Panic", "TypeError"])
+    })
+  )
+})
+
+it.effect("shares the five of a day among all, and looks nothing up once they are spent", () => {
+  const { left, run } = world({}, agreed())
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      yield* lookAway
+      left()
+      yield* report.panic(panicAt(1))
+      looked.count = 0
+      for (let line = 1; line < 50; line++) yield* report.page(pageFault(line))
+      expect(looked.count).toBe(5)
+      yield* lookAway
+      expect(left()).toEqual(["Panic", "TypeError", "TypeError", "TypeError", "TypeError"])
+      yield* report.page(pageFault(99))
+      yield* report.panic(panicAt(2))
+      yield* fail(new RangeError("a"))
+      yield* lookAway
+      expect(looked.count).toBe(5)
+      expect(left()).toEqual([])
+    })
+  )
+})
+
+it.effect("reports neither where nobody may", () => {
+  const { left, run } = world({ enabled: false })
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      yield* report.panic(panicAt(1))
+      yield* report.page(pageFault(1))
+      yield* TestClock.adjust("5 hours")
+      expect(left()).toEqual([])
     })
   )
 })

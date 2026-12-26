@@ -4,6 +4,7 @@ use common::{helper_at, wait};
 use find3r_gpui::{
     client::Client,
     contract::*,
+    fault,
     service::{Death, Service},
     state::place::Place,
     wire::{self, Failure, Reply},
@@ -143,6 +144,13 @@ fn settings_ask_as_recorded() {
     assert!(play("report-show", |client| client.report_show()).is_ok());
     let silent = play("report-choose", |client| client.report_choose(false)).unwrap();
     assert_eq!(silent.state, ReportState::Off);
+    assert!(
+        play("report-panic", |client| {
+            let place = fault::word("src/finder.rs", 12, 5);
+            Box::pin(client.service().call("ReportPanic", place))
+        })
+        .is_ok()
+    );
     let kept = play("cache-stat", |client| client.cache_stat()).unwrap();
     assert!(kept.size.is_some_and(|size| size > 0));
     let cleared = play("cache-clear", |client| client.cache_clear()).unwrap();

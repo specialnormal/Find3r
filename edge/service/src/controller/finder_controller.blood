@@ -152,6 +152,8 @@ fn answer_call(call: Call) -> str needs { Finder } fails { Refusal, Broken } {
         "AppStatus" => status_json(Status.get()),
         "UpdateRecall" | "UpdateCheck" | "UpdateChoose" => UPDATE_OFF.clone(),
         "ReportRecall" | "ReportShow" | "ReportChoose" => REPORT_ABSENT.clone(),
+        // A window that fails waits for this answer before it ends.
+        "ReportPanic" => "null",
         "CacheStat" => cache_json(Copies.size()),
         "CacheClear" => cache_json(clear_cache()),
         "DeskRecall" => desk_json(recall_desk()),

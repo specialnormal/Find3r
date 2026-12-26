@@ -41,7 +41,7 @@ import { Count } from "./number.dto"
 import { Location, ObjectDetail, ObjectRef } from "./object.dto"
 import { Preview, PreviewFile, PreviewRequest } from "./preview.dto"
 import { BucketCatalog, Guard, Remote, RemoteDraft, RemoteId } from "./remote.dto"
-import { Report } from "./report.dto"
+import { PageFault, Report, WindowFault } from "./report.dto"
 import { AppStatus, CacheStat } from "./status.dto"
 import { Update } from "./update.dto"
 import { UploadId, UploadRequest, UploadTicket } from "./upload.dto"
@@ -339,7 +339,15 @@ export const NativeRpc = RpcGroup.make(
   /** Where the window was and how it looked. Never fails: what cannot be read is left at its default. */
   Rpc.make("DeskRecall", { success: Desk }),
   /** Remembers the window durably before replying. The last call wins. */
-  Rpc.make("DeskSave", { payload: Desk, error: StateError })
+  Rpc.make("DeskSave", { payload: Desk, error: StateError }),
+  /** The last word of a window that panicked. When reports may leave, it is answered once this one has. */
+  Rpc.make("ReportPanic", { payload: WindowFault })
+)
+
+/** Calls that only the web page makes. */
+export const PageRpc = RpcGroup.make(
+  /** Tells of a defect of the page. Answered at once, whatever becomes of it. */
+  Rpc.make("ReportPage", { payload: PageFault })
 )
 
 /** Rejects a call whose session has ended. The server checks it on every call, not only on the upgrade. */
@@ -347,8 +355,11 @@ export class SessionGuard extends RpcMiddleware.Service<SessionGuard>()("find3r/
   error: SessionExpired
 }) {}
 
-/** What the web server serves over WebSocket. Handlers built from `FinderRpc` satisfy it. */
-export const WebRpc = FinderRpc.middleware(SessionGuard)
+/**
+ * What the web server serves over WebSocket. Handlers built from `FinderRpc` and `PageRpc` satisfy it. The guard covers
+ * only the calls that are there when it is added, so it comes last.
+ */
+export const WebRpc = FinderRpc.merge(PageRpc).middleware(SessionGuard)
 
 /** What the Mac helper serves over stdio. */
 export const HelperRpc = FinderRpc.merge(NativeRpc)
