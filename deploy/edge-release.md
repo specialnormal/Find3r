@@ -1,5 +1,5 @@
-Find3r Edge now uses the desktop window from Find3r 0.8.0. Its service, written in Blood 0.0.22 and C, discards panic
-reports from the window. Edge sends no error reports or usage counts and does not check for updates.
+Find3r Edge uses the same desktop window as Find3r. Its service, written in Blood 0.0.22 and C, discards panic reports
+from the window. Edge sends no error reports or usage counts and does not check for updates.
 On Linux, Quick Look shows file details for PDFs, video and audio. Use Open in App to view or play them.
 
 | System            | File                       | Needs                                       |

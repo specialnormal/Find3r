@@ -731,7 +731,9 @@ to `edge`, even if it changes only tests or documentation. Squashing or cherry-p
 `git log origin/edge..origin/main` checks. If more changes land during review, bring those over in the next merge.
 Keep the differences below, update the Blood service when a desktop call changes and compare both helpers in
 [`twin.scenario.bun.ts`](cmd/twin.scenario.bun.ts). When `package.json` changes version, match it in `APP_VERSION` and
-start a new `-edge.1` series in [`edge.yml`](.github/workflows/edge.yml).
+start a new `-edge.1` series in [`edge.yml`](.github/workflows/edge.yml). If both branches added the same changeset
+independently, Git can leave a copy on Edge after `main` has added the note to its changelog. Check that entry in review
+and remove that duplicate so the next version trial does not count it twice. Keep changesets specific to Edge.
 
 ```text
 window (Rust) ── stdio frames ──> find3r-service: controller -> usecase -> repository, mapper -> adapter -> native C
