@@ -24,5 +24,52 @@ export const ReportLimit = {
   PAUSE: "60 seconds",
   /** Defects of one day. Sentry's free plan takes 5,000 a month from everybody together. */
   CRASH: 5,
+  /** Largest line or column that is believed. The page is one long line. */
+  POSITION: 9_999_999,
+  PATH: 256,
   FRAME: 30
 } as const
+
+/** Every name a report may give a defect. Any other could be a text of the user, so it becomes `Error`. */
+export const CrashName = {
+  ERROR: "Error",
+  AGGREGATE: "AggregateError",
+  EVAL: "EvalError",
+  RANGE: "RangeError",
+  REFERENCE: "ReferenceError",
+  SYNTAX: "SyntaxError",
+  TYPE: "TypeError",
+  URI: "URIError",
+  DOM: "DOMException",
+  SQLITE: "SQLiteError",
+
+  SCHEMA: "SchemaError",
+  NO_ELEMENT: "NoSuchElementError",
+  ILLEGAL_ARGUMENT: "IllegalArgumentError",
+  TIMEOUT: "TimeoutError",
+  UNKNOWN: "UnknownError",
+  PLATFORM: "PlatformError",
+  CRYPTO: "CryptoError",
+  HTTP_BODY: "HttpBodyError",
+  HTTP_CLIENT: "HttpClientError",
+  HTTP_SERVER: "HttpServerError",
+  COOKIE: "CookiesError",
+
+  COMPRESS: "CompressError",
+  DISK: "DiskError",
+  FILE: "FileError",
+  KEY: "KeyError",
+  LINK: "LinkError",
+  PLACE: "PlaceError",
+  PRIVACY: "PrivacyError",
+  PROVIDER: "ProviderError",
+  S3: "S3Error",
+  STATE: "StateError",
+  STORE: "StoreError",
+  VAULT: "VaultError",
+  XML: "XmlFault",
+
+  /** In the window, which is written in Rust. */
+  PANIC: "Panic"
+} as const
+export type CrashName = ValueOf<typeof CrashName>

@@ -31,6 +31,8 @@ report=$(bun --no-env-file cmd/report.bun.ts)
 bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
   ${report:+--define "$report"} app/api/main.bun.ts --outfile "$work/$name/find3r-server"
 cp -r .build/web "$work/$name/web"
+# Beside the folder that is served. The server alone reads it, to tell where in the source the page failed.
+cp .build/web.map "$work/$name/web.map"
 cp LICENSE "$work/$name/LICENSE"
 bun --no-env-file cmd/notice.bun.ts server "$work/$name/THIRD-PARTY-NOTICES.txt"
 tar --create --gzip --owner=0 --group=0 --numeric-owner --file "$work/$name.tar.gz" --directory "$work" "$name"
@@ -57,6 +59,12 @@ if ! get /health >/dev/null || ! get / >"$work/index.html" || ! get /main.js >"$
 fi
 cmp "$work/index.html" .build/web/index.html
 cmp "$work/main.js" .build/web/main.js
+for path in /web.map /main.js.map /../web.map; do
+  if curl --silent --path-as-is --max-time 5 "http://127.0.0.1:$port$path" | grep -q '"mappings"'; then
+    echo "The packed server gives its map away at $path." >&2
+    exit 1
+  fi
+done
 
 mv "$work/$name.tar.gz" .build/release/
 echo ".build/release/$name.tar.gz $(du -h ".build/release/$name.tar.gz" | cut -f1)"

@@ -11,7 +11,7 @@ import { ReportUsecase } from "@/server/usecase/report.usecase"
 import { StatusUsecase } from "@/server/usecase/status.usecase"
 import { TransferUsecase } from "@/server/usecase/transfer.usecase"
 import { UpdateUsecase } from "@/server/usecase/update.usecase"
-import { FinderRpc, NativeRpc } from "@/shared/dto/finder.dto"
+import { FinderRpc, NativeRpc, PageRpc } from "@/shared/dto/finder.dto"
 
 /** Handlers for `FinderRpc`. They also satisfy `WebRpc`, where `SessionGuard` runs before each of them. */
 export const FinderControllerLayer = FinderRpc.toLayer(
@@ -87,11 +87,18 @@ export const NativeControllerLayer = NativeRpc.toLayer(
     const job = yield* JobUsecase
     const preview = yield* PreviewUsecase
     const desk = yield* DeskUsecase
+    const report = yield* ReportUsecase
     return NativeRpc.of({
       PathPlan: (payload) => job.planPath(payload),
       PreviewFetch: (payload) => preview.fetch(payload),
       DeskRecall: (payload) => desk.recall(payload),
-      DeskSave: (payload) => desk.save(payload)
+      DeskSave: (payload) => desk.save(payload),
+      ReportPanic: (payload) => report.panic(payload)
     })
   })
+)
+
+/** The extra handler of the web server. */
+export const PageControllerLayer = PageRpc.toLayer(
+  Effect.map(ReportUsecase, (report) => PageRpc.of({ ReportPage: (payload) => report.page(payload) }))
 )

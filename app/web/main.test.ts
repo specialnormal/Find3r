@@ -11,6 +11,7 @@ import { vi } from "vitest"
 import { Connection, ConnectionLayer } from "@/client/adapter/connection.adapter"
 import { Content, ContentError, ContentReason } from "@/client/adapter/content.adapter"
 import { ContentMemoryFrom } from "@/client/adapter/content.memory.adapter"
+import { Fault, FaultFrom } from "@/client/adapter/fault.adapter"
 import { FinderClient } from "@/client/adapter/finder.adapter"
 import {
   FinderMemory,
@@ -22,6 +23,8 @@ import {
   SampleLocation
 } from "@/client/adapter/finder.memory.adapter"
 import { StoreName } from "@/client/config/finder.config"
+import { FaultRepositoryFrom } from "@/client/repository/fault.repository"
+import { WatchFaultLayer } from "@/client/usecase/fault.usecase"
 import { JobReason, ProviderReason, StateReason, UploadReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobAction, JobKind, JobNotice, JobPhase, JobState } from "@/shared/config/job.config"
 import { GroupField, ListingPhase } from "@/shared/config/listing.config"
@@ -1863,3 +1866,65 @@ test("a file that changes while it is shown", (it) => {
     })
   )
 })
+
+const page = { build: "0123456789abcdef", script: "http://nas.local:8080/main.js" }
+const at = (column: number) =>
+  Object.assign(new RangeError("a"), { stack: `RangeError: a\n    at a (${page.script}:1:${column})` })
+
+/** The page, and a server that hears it unless `mute`. */
+const watched = Effect.gen(function* () {
+  const context = yield* Layer.build(FinderMemoryLayer)
+  const socket = { open: 0, opened: 0, mute: false }
+  const own = Layer.effect(
+    FinderClient,
+    Effect.acquireRelease(
+      Effect.suspend(() => {
+        socket.open++
+        socket.opened++
+        return socket.mute ? Effect.never : Effect.succeed(Context.get(context, FinderClient))
+      }),
+      () => Effect.sync(() => socket.open--),
+      { interruptible: true }
+    )
+  )
+  const { note } = yield* Layer.build(
+    WatchFaultLayer.pipe(Layer.provide(FaultRepositoryFrom(own)), Layer.provideMerge(FaultFrom(page)))
+  ).pipe(Effect.map(Context.get(Fault)))
+  const settle = Effect.forEach(Array.from({ length: 50 }), () => Effect.yieldNow, { discard: true })
+  return { memory: Context.get(context, FinderMemory), note, settle, socket }
+})
+
+it.effect("tells of each defect once, over a connection of its own, and never too often", () =>
+  Effect.gen(function* () {
+    const { memory, note, settle, socket } = yield* watched
+    yield* settle
+    expect(socket.opened).toBe(0)
+    note("nothing")
+    for (let turn = 0; turn < 3; turn++) note(at(20))
+    yield* settle
+    expect(yield* memory.fault).toEqual([{ build: page.build, type: "RangeError", place: [{ line: 1, column: 20 }] }])
+    expect(socket).toMatchObject({ open: 0, opened: 1 })
+    for (let column = 100; column < 120; column++) {
+      note(at(column))
+      yield* settle
+    }
+    expect(yield* memory.fault).toHaveLength(5)
+    expect(socket).toMatchObject({ open: 0, opened: 5 })
+  })
+)
+
+it.effect("gives up on a server that does not answer, and tells the next", () =>
+  Effect.gen(function* () {
+    const { memory, note, settle, socket } = yield* watched
+    socket.mute = true
+    note(at(1))
+    yield* settle
+    socket.mute = false
+    note(at(2))
+    yield* settle
+    expect(yield* memory.fault).toEqual([])
+    yield* TestClock.adjust("11 seconds")
+    yield* settle
+    expect(yield* memory.fault).toMatchObject([{ place: [{ line: 1, column: 2 }] }])
+  })
+)

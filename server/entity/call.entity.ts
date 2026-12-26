@@ -1,9 +1,9 @@
 import type { Effect, Stream } from "effect"
 import type { Rpc, RpcGroup, RpcSchema } from "effect/rpc"
 
-import type { HelperRpc } from "@/shared/dto/finder.dto"
+import type { HelperRpc, PageRpc } from "@/shared/dto/finder.dto"
 
-type Every = RpcGroup.Rpcs<typeof HelperRpc>
+type Every = RpcGroup.Rpcs<typeof HelperRpc> | RpcGroup.Rpcs<typeof PageRpc>
 
 /**
  * The function that answers one RPC. Usecases type their public methods with it, so a controller only forwards

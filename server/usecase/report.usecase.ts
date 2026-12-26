@@ -31,9 +31,10 @@ import {
   type ReportTarget,
   type Usage
 } from "../entity/report.entity"
+import { PageRepository } from "../repository/page.repository"
 import { ReportRepository } from "../repository/report.repository"
 import { SignalRepository } from "../repository/signal.repository"
-import { CrashMark, ToCrash } from "./crash.usecase"
+import { CrashMark, PageToCrash, PanicToCrash, ToCrash } from "./crash.usecase"
 
 /**
  * Reports defects and counts to the developer of Find3r, unless the user says no. Nothing is noted before the user could
@@ -43,6 +44,9 @@ export interface ReportUsecaseInterface {
   readonly recall: Call<"ReportRecall">
   readonly show: Call<"ReportShow">
   readonly choose: Call<"ReportChoose">
+  /** A panic of the window. The helper ends right after the window, so what may leave does so before this answers. */
+  readonly panic: Call<"ReportPanic">
+  readonly page: Call<"ReportPage">
   /** Notes how a call or a piece of work failed. It takes no time and never fails itself. */
   readonly note: (cause: Cause.Cause<unknown>, source: FaultSource) => void
   readonly count: (name: UsageName, attribute: Usage["attribute"]) => void
@@ -81,11 +85,19 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
       if (silent !== undefined || Option.isNone(target)) {
         const none: Report = { state: silent ?? ReportState.ABSENT, notice: false }
         const answer = () => Effect.succeed(none)
-        return ReportUsecase.of({ recall: answer, show: answer, choose: answer, note: () => {}, count: () => {} })
+        return ReportUsecase.of({
+          recall: answer,
+          show: answer,
+          choose: answer,
+          panic: () => Effect.void,
+          page: () => Effect.void,
+          note: () => {},
+          count: () => {}
+        })
       }
 
       const { source: own } = target.value
-      const [repository, signal] = [yield* ReportRepository, yield* SignalRepository]
+      const [repository, signal, bundle] = [yield* ReportRepository, yield* SignalRepository, yield* PageRepository]
       const zone = yield* DateTime.CurrentTimeZone
       const known = yield* SynchronizedRef.make(yield* repository.recall)
       /** Open while nothing may leave. A request on its way ends when it opens. */
@@ -142,6 +154,23 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
       const leave = (from: number, send: Effect.Effect<void>) =>
         Effect.suspend(() => (round === from ? Effect.raceFirst(send, stop.await) : Effect.void))
 
+      const keep = (one: Crash) => {
+        if (crash.size < ReportLimit.CRASH) crash.set(CrashMark(one), one)
+        Queue.offerUnsafe(wake, undefined)
+      }
+      const crashOf = (record: ReportRecord, day: string) => (record.day === day ? record.crash : [])
+      /** Counted before it leaves, so that a Find3r that fails at each start cannot use up what all others share. */
+      const tellOf = Effect.fnUntraced(function* (from: number, one: Crash) {
+        const [day, mark] = [yield* today, CrashMark(one)]
+        const isAllowed = yield* reserve(from, (old) => {
+          const before = crashOf(old, day)
+          return before.length >= ReportLimit.CRASH || before.includes(mark)
+            ? undefined
+            : { ...old, day, crash: [...before, mark] }
+        })
+        if (isAllowed) yield* leave(from, signal.crash(one))
+      })
+
       const flush = Effect.gen(function* () {
         const from = round
         if (!heard || !isOpen(yield* SynchronizedRef.get(known), yield* Clock.currentTimeMillis)) return
@@ -156,14 +185,7 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
         for (const [mark, one] of Array.from(crash)) {
           if (round !== from) return
           crash.delete(mark)
-          // Counted before it leaves, so that a Find3r that fails at each start cannot use up what all others share.
-          const isAllowed = yield* reserve(from, (old) => {
-            const before = old.day === day ? old.crash : []
-            return before.length >= ReportLimit.CRASH || before.includes(mark)
-              ? undefined
-              : { ...old, day, crash: [...before, mark] }
-          })
-          if (isAllowed) yield* leave(from, signal.crash(one))
+          yield* tellOf(from, one)
         }
       })
 
@@ -222,6 +244,22 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
           yield* saved
           return yield* recall
         }, Effect.uninterruptible),
+        panic: Effect.fn("ReportUsecase.panic")(function* (fault) {
+          const from = round
+          if (!heard) return
+          const found = PanicToCrash(fault, own)
+          if (isOpen(yield* SynchronizedRef.get(known), yield* Clock.currentTimeMillis)) yield* tellOf(from, found)
+          // A window goes on after a panic beside its main thread. One that ends takes this with it.
+          else if (round === from) keep(found)
+        }),
+        page: Effect.fn("ReportUsecase.page")(function* (fault) {
+          const from = round
+          // Whoever is signed in can call this as often as they like, so nothing is looked up that would not be told.
+          if (!heard || crash.size >= ReportLimit.CRASH) return
+          if (crashOf(yield* SynchronizedRef.get(known), yield* today).length >= ReportLimit.CRASH) return
+          const found = PageToCrash(fault, yield* bundle.find(fault), own)
+          if (found && round === from) keep(found)
+        }),
         count,
         note: (cause, source) => {
           if (!heard || reported.has(cause)) return
@@ -233,9 +271,7 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
               if (reported.has(one)) continue
               reported.add(one)
             }
-            const found = ToCrash(one, source, own)
-            if (crash.size < ReportLimit.CRASH) crash.set(CrashMark(found), found)
-            Queue.offerUnsafe(wake, undefined)
+            keep(ToCrash(one, source, own))
           }
           if (defect.length > 0) return
           for (const reason of cause.reasons) {

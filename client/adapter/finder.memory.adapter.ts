@@ -23,7 +23,7 @@ import {
   RevisionStale,
   UploadNotFound
 } from "@/shared/dto/error.dto"
-import { FinderRpc, SessionGuard, WebRpc } from "@/shared/dto/finder.dto"
+import { FinderRpc, PageRpc, SessionGuard, WebRpc } from "@/shared/dto/finder.dto"
 import { PlanEvent, type Job, type JobId, type JobPlan, type JobRequest } from "@/shared/dto/job.dto"
 import { BucketName, DisplayName, EncodeKey, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import {
@@ -39,7 +39,7 @@ import { ObjectDetail, type Location, type Row, type Selection } from "@/shared/
 import type { Preview } from "@/shared/dto/preview.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId, type Remote, type RemoteDraft } from "@/shared/dto/remote.dto"
-import type { Report } from "@/shared/dto/report.dto"
+import type { PageFault, Report } from "@/shared/dto/report.dto"
 import type { Update } from "@/shared/dto/update.dto"
 import type { UploadRequest } from "@/shared/dto/upload.dto"
 
@@ -138,6 +138,8 @@ export interface FinderMemoryInterface {
   readonly release: (update: Update) => Effect.Effect<void>
   /** Whether anything is reported, and whether the user has to be told so. */
   readonly announce: (report: Report) => Effect.Effect<void>
+  /** The defects that the page told of. */
+  readonly fault: Effect.Effect<ReadonlyArray<PageFault>>
   /** How much the server keeps of folders and previews. Null when it has no cache. */
   readonly keep: (size: number | null) => Effect.Effect<void>
   /** The provider sends the rest of every recorded listing that still loads. */
@@ -760,7 +762,9 @@ const makeHandler = Effect.gen(function* () {
     UploadAbort: ({ uploadId }) => Effect.map(note("UploadAbort"), () => void upload.delete(uploadId))
   })
 
+  const fault: PageFault[] = []
   const memory = FinderMemory.of({
+    fault: Effect.sync(() => [...fault]),
     call: Effect.sync(() => [...call]),
     fill: (row) =>
       Effect.sync(() => {
@@ -803,13 +807,14 @@ const makeHandler = Effect.gen(function* () {
       }),
     arrive: advance(ListingPhase.LOADING)
   })
-  return { handler, memory }
+  const page = PageRpc.of({ ReportPage: (one) => Effect.sync(() => void fault.push(one)) })
+  return { handler, memory, page }
 })
 
 /** Handlers for every shared call plus the switches behind them. The golden frame script serves these too. */
 export const FinderMemoryHandlerLayer = Layer.unwrap(
-  Effect.map(makeHandler, ({ handler, memory }) =>
-    Layer.merge(FinderRpc.toLayer(handler), Layer.succeed(FinderMemory, memory))
+  Effect.map(makeHandler, ({ handler, memory, page }) =>
+    Layer.mergeAll(FinderRpc.toLayer(handler), PageRpc.toLayer(page), Layer.succeed(FinderMemory, memory))
   )
 )
 

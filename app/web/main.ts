@@ -7,8 +7,10 @@ import { Toaster } from "effect/ui/kit"
 
 import { ConnectionLayer, type Connection } from "@/client/adapter/connection.adapter"
 import { ContentLayer, type Content } from "@/client/adapter/content.adapter"
+import { FaultLayer, FaultLoggerLayer } from "@/client/adapter/fault.adapter"
 import { FinderClientLayer, type FinderClient } from "@/client/adapter/finder.adapter"
 import { StoreFrom } from "@/client/adapter/store.adapter"
+import { FaultRepositoryFrom } from "@/client/repository/fault.repository"
 import { JobRepositoryLayer } from "@/client/repository/job.repository"
 import { ListingRepositoryLayer } from "@/client/repository/listing.repository"
 import { LookRepositoryLayer } from "@/client/repository/look.repository"
@@ -18,6 +20,7 @@ import { RemoteRepositoryLayer } from "@/client/repository/remote.repository"
 import { ConnectionRepositoryLayer, SessionRepositoryLayer } from "@/client/repository/session.repository"
 import { SettingRepositoryLayer } from "@/client/repository/setting.repository"
 import { DescribeUpload, UploadRepositoryLayer } from "@/client/repository/upload.repository"
+import { WatchFaultLayer } from "@/client/usecase/fault.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { Notify, RecallDesk, Reconnect, SaveLook, SaveObject, SavePlace } from "@/client/usecase/order.usecase"
 import { CheckSession, Login, Logout, Session } from "@/client/usecase/session.usecase"
@@ -72,13 +75,19 @@ export const Assemble = ({ content, look, place, socket }: Outside) => {
 const MainLayer = Layer.suspend(() => {
   const container = document.getElementById("app")
   if (!container) return Layer.empty
+  const socket = FinderClientLayer.pipe(Layer.provideMerge(ConnectionLayer))
   const App = Assemble({
     content: ContentLayer.pipe(Layer.provideMerge(FetchHttpClient.layer)),
-    socket: FinderClientLayer.pipe(Layer.provideMerge(ConnectionLayer)),
+    socket,
     look: StoreFrom(() => localStorage),
     place: StoreFrom(() => sessionStorage)
   })
-  return BrowserHost.mount(App, {}, container)
+  return BrowserHost.mount(App, {}, container).pipe(
+    Layer.provide(FaultLoggerLayer),
+    // First, so that it hears a defect of the first drawing.
+    Layer.provide(WatchFaultLayer.pipe(Layer.provide(FaultRepositoryFrom(socket)))),
+    Layer.provide(FaultLayer)
+  )
 })
 
 // The tests take the assembly from here and have no page to start it in.
