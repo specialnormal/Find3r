@@ -491,9 +491,17 @@ impl Demo {
                 "Rename" => vec![text(&request["source"]["key"])],
                 _ => self.chosen(&request["source"]["selection"]),
             };
+            // All matches for a prefix are adjacent. Scanning every pair for every root
+            // makes the 30,000-row selection outlast the window's wait for the helper.
+            let sources: BTreeSet<_> = pair.iter().map(|(key, _)| key.as_str()).collect();
             let name = root
                 .iter()
-                .filter(|key| pair.iter().any(|(found, _)| found.starts_with(*key)))
+                .filter(|key| {
+                    sources
+                        .range(key.as_str()..)
+                        .next()
+                        .is_some_and(|found| found.starts_with(*key))
+                })
                 .map(|key| {
                     let key = key.trim_end_matches('/');
                     decode(key.rsplit('/').next().unwrap_or_default())
