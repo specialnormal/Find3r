@@ -20,6 +20,12 @@ steps, so a helper started in between would hold the first one's output open, an
 **The notice about reports** counts as seen when a frame was drawn with the sidebar open and nothing over it (`tell_shown` in `setting.rs`), once
 for each helper. The helper keeps the time, so telling it again does no harm.
 
+**A panic** is told to the helper started last, by file, line and column (`fault.rs`). Its message goes to stderr as ever and
+nowhere else, because it can name a file. The thread that panics may hold any lock, so `farewell` in `service.rs` waits for
+none, and the reader lets go whoever waits there before it touches the table of requests. The hook holds the helper weakly:
+a strong handle would keep its stdin open after the window is gone. A viewer has no hook, since what it chokes on is the
+user's file. Enforced by `tests/panic.rs`.
+
 **Host.** One window for macOS and Windows. What differs is asked of `Host` (`host.rs`), and the finder asks the one in
 `Outside`, so `tests/host.rs` plays both systems on either machine. Only what is fixed when the program is built takes
 `Host::OWN`: texts, fonts, colors. A key is written `secondary-…`, which GPUI turns into Command or Control. A key that

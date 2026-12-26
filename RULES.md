@@ -550,7 +550,18 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 - **Our own envelopes and not Sentry's package** ([`signal.mapper.ts`](server/repository/signal.mapper.ts)). That one adds the name of the computer, what was
   requested before and more by itself, and turning each off is a list that grows with its versions. Two kinds of envelope
   are all we need.
-- **The core sends, never the page or the window**, for the reason under Updates.
+- **The core sends, never the page or the window**, for the reason under Updates. Those two only tell it what broke
+  (`ReportPage`, `ReportPanic`), and the core asks and limits as for its own defects. What they say is not trusted: the kind
+  is one of the list, and a place counts only if the core finds it in our own source.
+- **A panic of the window is sent before the core answers.** The helper ends with its window, so
+  [`fault.rs`](app/desktop/gpui/src/fault.rs) waits for the answer, for two seconds at most. Rejected: a file with what is to
+  be sent at the next start, a second place where reports are kept and have to be deleted after a no.
+- **The page knows only lines and columns of the bundle.** The core looks them up in `web.map`, which lies beside the served
+  folder and never in it. Bundle and map carry the same number, made of their content by [`page.ts`](cmd/page.ts), so a tab
+  that is older than the server is not blamed on the wrong lines. `node:module` cannot read the map: it gives a place that is
+  not mapped to the one before it. A page tells five defects at most, and the server listens to none before login, which would be a door
+  for strangers. It opens a socket for each and is watched from beside the app, because a defect in our own code takes the
+  window down, and the window's socket with it: seen in a real browser, where the worst defects were the ones not told.
 - **Bounded for everybody.** Sentry's plan is shared by all copies. So a defect is reported once a day and five are at
   most, and that is saved before the report leaves, or a Find3r that fails at each start would use up the plan. Nothing is
   tried again. Sentry's rate limits are obeyed.
@@ -558,7 +569,8 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   [`cmd/report.ts`](cmd/report.ts) puts into the program. `collect` would not do as a sign, since pull requests try it too. The server is
   compiled with `--aot` as the helper is, and without a source map, because then the stack already has our own files, lines and
   columns. Every script that starts a packed program sets `FIND3R_REPORT=false`.
-- **What we accept not to know:** a crash of the window (Rust) or of the page, a defect while Find3r starts or stops, and
+- **What we accept not to know:** a panic of the window before anything may be sent or while it is offline, the place of one
+  inside a library, a crash that is no panic, an error of the page before login, a defect while Find3r starts or stops, and
   the counts of the last minute before it is closed. So `job.end` is a little too low.
 
 ## A start that fails

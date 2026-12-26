@@ -298,7 +298,7 @@ the first start, with a button for each answer. Nothing is noted before that not
 before you press OK or an hour has passed since. You can change your mind in Settings at any time; a no also throws away
 what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and nothing else:
 
-- **When Find3r has a bug:** the kind of error, such as `TypeError`, and the places in Find3r's own code that led to it.
+- **When Find3r, its window or its web page has a bug:** the kind of error, such as `TypeError`, and the places in Find3r's own code that led to it.
   Never its message. Five a day at most, and each one once a day.
 - **Counts:** starts, days on which Find3r ran, jobs that ended by kind and result, new connections by provider and result,
   and failed requests by reason.

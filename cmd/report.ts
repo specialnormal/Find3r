@@ -4,8 +4,9 @@ import { TargetOf } from "@/server/entity/report.entity"
 
 export class ReportError extends Data.TaggedError("ReportError")<{ readonly message: string }> {}
 
-/** Everything a packed program is compiled from. The page runs in a browser, which reports nothing. */
-const SourceFolder = ["app/api", "app/desktop", "server", "shared"] as const
+/** Everything a packed program, the page and the window are compiled from. */
+const SourceFolder = ["app/api", "app/desktop", "app/web", "client", "server", "shared"] as const
+const isSource = (path: string) => /(?<!\.test)\.ts$/.test(path) || /^app\/desktop\/gpui\/src\/.+\.rs$/.test(path)
 
 /**
  * The value `ReportBuild` gets in a release: to whom it reports, and which files are Find3r's own, because a report names
@@ -19,10 +20,7 @@ export const ReportDefine = Effect.fnUntraced(function* (dsn: string | undefined
       name.map((one) => `${folder}/${one.replaceAll("\\", "/")}`)
     )
   )
-  const source = found
-    .flat()
-    .filter((one) => /(?<!\.test)\.ts$/.test(one))
-    .sort()
+  const source = found.flat().filter(isSource).sort()
   const build = JSON.stringify({ dsn, source })
   // A release that silently reports to nobody would look like one without any fault.
   if (Option.isNone(TargetOf(build))) return yield* new ReportError({ message: "FIND3R_REPORT_DSN is no Sentry DSN." })

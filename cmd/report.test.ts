@@ -7,7 +7,13 @@ import { ReportDefine } from "./report"
 
 const disk = FileSystem.layerNoop({
   readDirectory: (folder) =>
-    Effect.succeed(folder === "server" ? ["usecase\\job.usecase.ts", "usecase/job.usecase.test.ts", "usecase"] : [])
+    Effect.succeed(
+      folder === "server"
+        ? ["usecase\\job.usecase.ts", "usecase/job.usecase.test.ts", "usecase"]
+        : folder === "app/desktop"
+          ? ["gpui\\src\\view\\mod.rs", "gpui/tests/window.rs", "gpui/fake/main.rs"]
+          : []
+    )
 })
 
 it.effect("tells a release to whom it reports, and which files are its own", () =>
@@ -20,7 +26,7 @@ it.effect("tells a release to whom it reports, and which files are its own", () 
       Option.some({
         address: "https://sentry.test/api/7/envelope/",
         key: "abc",
-        source: ["server/usecase/job.usecase.ts"]
+        source: ["app/desktop/gpui/src/view/mod.rs", "server/usecase/job.usecase.ts"]
       })
     )
   }).pipe(Effect.provide(disk))
