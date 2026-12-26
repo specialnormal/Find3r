@@ -45,6 +45,19 @@ it("wants every file of a package and no other", () => {
   ])
 })
 
+it("ships the Mac service beside the window, outside Resources", () => {
+  const file = [
+    "MacOS/Find3r",
+    "MacOS/find3r-service",
+    "Info.plist",
+    "_CodeSignature/CodeResources",
+    "Resources/Find3r.icns",
+    "Resources/LICENSE",
+    "Resources/THIRD-PARTY-NOTICES.txt"
+  ].map((name) => `Find3r-Edge.app/Contents/${name}`)
+  expect(EdgeFileProblem(EdgeHost.MAC, file)).toEqual([])
+})
+
 it("refuses a service with a JavaScript runtime in it", () => {
   expect(ServiceProblem(EdgeHost.LINUX, byte("f3_http_start"))).toEqual([])
   expect(ServiceProblem(EdgeHost.LINUX, byte("..JavaScriptCore.."))[0]).toContain("JavaScriptCore")

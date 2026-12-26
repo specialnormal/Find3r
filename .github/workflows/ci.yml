@@ -63,6 +63,7 @@ jobs:
       smoke: ${{ needs.plan.outputs.smoke == 'true' }}
       server: ${{ needs.plan.outputs.server == 'true' }}
       mac: ${{ needs.plan.outputs.mac == 'true' }}
+      sign_mac: false
       windows: ${{ needs.plan.outputs.windows == 'true' }}
       windows_archive: ${{ needs.plan.outputs.windows_archive == 'true' }}
       collect: ${{ needs.plan.outputs.collect == 'true' }}

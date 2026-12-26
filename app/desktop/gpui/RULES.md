@@ -6,6 +6,9 @@ chunk is acknowledged when the window consumes it, so a slow window slows the he
 window then offers Restart and never retries a change by itself. The helper's stderr goes to ours, never to the UI.
 A call without a payload sends `null`; the server refuses `{}`.
 
+**The Mac helper sits beside the window in `Contents/MacOS`.** macOS recognizes it there as signed code inside the
+bundle. `tests/service.rs` checks where the window looks and the package check starts the helper from that folder.
+
 **A helper that cannot start.** Its output closes a moment before its code can be read, so `service.rs` waits up to a second
 for the code before it reports the death. `Why` turns it into words and one button: Try Again where the user can change
 something, the download page where only a newer Find3r helps, Restart for the rest. A helper file that is not there means

@@ -12,6 +12,15 @@ fn fake() -> (Service, async_channel::Receiver<Death>) {
     Service::start(env!("CARGO_BIN_EXE_find3r-fake").into())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_window_finds_its_helper_in_the_same_executable_folder() {
+    let expected = std::env::current_exe()
+        .unwrap()
+        .with_file_name("find3r-service");
+    assert_eq!(find3r_gpui::service::program(), expected);
+}
+
 /// The picture in the README is of a window with nothing to warn about. Every other one shows what a window warns of.
 #[test]
 fn the_healthy_sample_has_no_warning_and_no_broken_remote() {

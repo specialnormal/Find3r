@@ -28,6 +28,7 @@ jobs:
       smoke: false
       server: false
       mac: false
+      sign_mac: false
       windows: true
       windows_archive: false
       collect: false

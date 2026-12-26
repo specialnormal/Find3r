@@ -27,15 +27,12 @@ sums: `shasum -a 256 --check --ignore-missing SHA256SUMS`. On Windows, see below
 There is no Intel Mac build and no image in a registry. [Build the image](#run-in-docker) instead, also for Alpine,
 because the servers need glibc.
 
-**Open the Mac app.** It is not notarized by Apple, so macOS refuses a downloaded copy the first time.
+**Open the Mac app.** Unpack the latest release ZIP, move Find3r to Applications and open it. macOS may ask you
+to confirm the first launch. If it cannot verify the developer or the app, stop and check the download. Find3r
+through 0.8.0 used ad hoc signatures. Use a newer, signed and notarized release.
 
-1. Unpack the zip and move Find3r to Applications.
-2. Open Find3r. macOS says that it cannot verify the app. Choose Done, not Move to Trash.
-3. Open System Settings, then Privacy & Security, and scroll down to Security.
-4. Choose Open Anyway beside Find3r and enter your password. The button is there for about an hour after step 2.
-
-Or, in Terminal, remove the mark that the browser put on it: `xattr -dr com.apple.quarantine /Applications/Find3r.app`.
-A new version is a new app to macOS, so it needs these steps again.
+macOS may ask to connect to an S3 server on your local network or to read and write files in a folder or on a drive.
+Grant access only for transfers you expect. You can change it later in System Settings under Privacy & Security.
 
 **Open the Windows app.** This version was checked on GitHub's Windows runner and has not been tried on a physical PC yet.
 
@@ -172,6 +169,12 @@ Merge to `main`. If a changeset is waiting, [release.yml](.github/workflows/rele
 version, builds and checks every file from that commit, tags it, and publishes the release. Do not edit a version by
 hand.
 
+- **Mac signing** runs on a fresh Mac after the build. Limit the GitHub environment `mac-release` to the `main` and
+  `edge` branches. Set its variable `APPLE_TEAM_ID` and four environment secrets. `APPLE_CERTIFICATE` is the base64
+  encoding of an encrypted Developer ID Application .p12 including its private key. `APPLE_CERTIFICATE_PASSWORD` unlocks
+  it. `APPLE_ID` and a dedicated [app-specific password](https://support.apple.com/en-us/102654) in `APPLE_APP_PASSWORD`
+  are for Apple's notary service. Keep these out of the repository. Local builds and pull requests need none of them.
+  If signing or notarization fails, fix the credentials or inspect the submission in the signing log before retrying.
 - **Automatic version pull requests** require **Settings → Actions → General → Workflow permissions → Allow GitHub
   Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
   link to open the pull request).
@@ -211,6 +214,7 @@ how it is held against the main line. Blood is an alpha: use Find3r itself for w
 | Linux, x86-64      | `find3r-edge-<version>-linux-x64.tar.gz`  | glibc 2.35, libcurl, Vulkan, X11 or Wayland         |
 | Windows, x86-64    | `Find3r-Edge-<version>-windows-x64.zip`   | Windows 10 version 1903                             |
 
+On macOS follow the Mac instructions above with **Find3r-Edge.app**. macOS keeps its permissions separate from Find3r.
 On Linux, `./install.sh` in the unpacked folder puts the app into your menu, without root, and `./install.sh remove` takes
 it away again.
 

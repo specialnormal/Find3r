@@ -19,7 +19,7 @@ export const EdgeArchive = {
 export const EdgeFile = {
   [EdgeHost.MAC]: {
     WINDOW: "Find3r-Edge.app/Contents/MacOS/Find3r",
-    SERVICE: "Find3r-Edge.app/Contents/Resources/find3r-service",
+    SERVICE: "Find3r-Edge.app/Contents/MacOS/find3r-service",
     LICENSE: "Find3r-Edge.app/Contents/Resources/LICENSE",
     NOTICE: "Find3r-Edge.app/Contents/Resources/THIRD-PARTY-NOTICES.txt",
     MORE: [
