@@ -228,8 +228,9 @@ release is always one of Find3r itself.
 Keep `edge` in sync after changes land on `main`, even when the version stays the same. From a branch based on the latest
 `origin/edge`, merge `origin/main` and open a pull request to `edge`. Use a merge commit so Git can tell which changes
 have landed. After fetching, `git log --oneline origin/edge..origin/main` lists anything still missing. CI warns about
-those commits on pull requests to `edge`. When the main version changes, update the service and the `-edge.1` archive
-label together.
+those commits on pull requests to `edge`. When the main version changes, set `APP_VERSION` in
+[`app_entity.blood`](edge/service/src/entity/app_entity.blood) to that version. In the same PR, set `FIND3R_EDGE_VERSION`
+in [`edge.yml`](.github/workflows/edge.yml) to the same version with `-edge.1` appended.
 
 Every push to `edge` publishes a prerelease. To build it yourself, install the Blood that `workspace.blood` names, Clang
 16 or newer and what the window needs, then run the line for your system:
