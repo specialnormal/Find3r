@@ -436,6 +436,10 @@ impl Finder {
         if let Some(Scene::Paper(reader)) = self.look.as_ref().map(|look| &look.scene) {
             return reader.update(cx, |reader, cx| reader.turn(down, cx));
         }
+        // Pressed too early, it must not leave the document that is on its way.
+        if matches!(&self.look, Some(look) if matches!(look.scene, Scene::Fetching(_))) {
+            return;
+        }
         let step = if down { Step::PageDown } else { Step::PageUp };
         self.step(step, false, cx)
     }

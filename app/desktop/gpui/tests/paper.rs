@@ -10,7 +10,7 @@ use find3r_gpui::{
     view::look::Scene,
     viewer::{Ask, Lost, PATIENCE, Refusal, Tell, Viewer},
 };
-use gpui::{Modifiers, TestAppContext};
+use gpui::{Modifiers, TestAppContext, px, size};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -165,7 +165,13 @@ fn one_that_hangs_crashes_or_lies_is_lost(cx: &mut TestAppContext) {
         let viewer = view(broken(how), Path::new("any"));
         assert!(ask(&viewer, Ask::Paper, Duration::ZERO, cx).is_ok());
         let page = || Ask::Page { at: 0, width: 300 };
+        // One that waits behind the first is not forgotten.
+        let clock = cx.executor();
+        let behind = (viewer.ask(page(), &clock), viewer.ask(page(), &clock));
         assert_eq!(ask(&viewer, page(), skip, cx), Err(Lost), "{how}");
+        for behind in [behind.0, behind.1] {
+            assert_eq!(common::wait(behind), Err(Lost), "{how}");
+        }
         assert_eq!(ask(&viewer, page(), Duration::ZERO, cx), Err(Lost), "{how}");
     }
 }
@@ -251,7 +257,17 @@ fn a_viewer_that_fails_takes_neither_the_window_nor_the_next_file_with_it(cx: &m
     open(&mut stage);
     // It opened, so the pages say what became of them.
     stage.until("the document", paper);
-    until_drawn(&mut stage, 0);
+    let end = Instant::now() + Duration::from_secs(30);
+    while !stage.finder.read_with(stage.cx, |finder, cx| {
+        match &finder.look.as_ref().unwrap().scene {
+            Scene::Paper(reader) => reader.read(cx).lost(),
+            _ => false,
+        }
+    }) {
+        assert!(Instant::now() < end, "nobody heard of the end");
+        stage.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(stage.has("look-pdf"));
     stage.key("escape");
     start(&mut stage, Some("/none".into()));
@@ -301,4 +317,51 @@ fn a_document_that_is_too_large_is_not_fetched(cx: &mut TestAppContext) {
         matches!(&finder.look, Some(look) if matches!(&look.scene, Scene::Failed(why) if why.contains("2.15 GB")))
     });
     assert!(stage.has("look-open"), "its app may still show it");
+}
+
+#[gpui::test]
+fn another_size_of_the_window_keeps_the_page(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.cx.simulate_resize(size(px(1_300.), px(800.)));
+    open(&mut stage);
+    until_drawn_after(&mut stage);
+    stage.key("pagedown pagedown");
+    let place = |stage: &mut Stage| {
+        stage.has("look-pdf");
+        stage.finder.read_with(stage.cx, |finder, cx| {
+            match &finder.look.as_ref().unwrap().scene {
+                Scene::Paper(reader) => {
+                    let scroll = &reader.read(cx).scroll;
+                    let all = scroll.max_offset().height + scroll.bounds().size.height;
+                    -scroll.offset().y / all
+                }
+                _ => panic!("no document"),
+            }
+        })
+    };
+    let before = place(&mut stage);
+    stage.cx.simulate_resize(size(px(700.), px(800.)));
+    let after = place(&mut stage);
+    assert!(
+        before > 0.1 && (before - after).abs() < 0.03,
+        "{before} {after}"
+    );
+}
+
+#[gpui::test]
+fn a_page_key_pressed_too_early_does_not_leave_the_document(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    stage.finder.update(stage.cx, |finder, _| {
+        finder.outside.viewer = Some(broken("mute"))
+    });
+    open(&mut stage);
+    stage.until(
+        "it to be on its way",
+        |finder| matches!(&finder.look, Some(look) if matches!(look.scene, Scene::Fetching(_))),
+    );
+    let before = stage.chosen();
+    stage.key("pageup");
+    assert_eq!(stage.chosen(), before);
+    stage.key("up");
+    assert_ne!(stage.chosen(), before);
 }

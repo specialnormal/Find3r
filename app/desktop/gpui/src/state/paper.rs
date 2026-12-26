@@ -35,6 +35,16 @@ impl Paper {
             .last()
             .map_or(0., |(top, height)| top + height + GAP)
     }
+    /// Where the same place of the same page is, once pages have another width.
+    pub fn carry(&self, old: f32, new: f32, top: f32) -> f32 {
+        let place = self.place(old).zip(self.place(new));
+        place.take_while(|((at, _), _)| *at <= top).last().map_or(
+            top,
+            |((at, high), (next, wide))| {
+                next + (top - at).min(high) / high * wide + (top - at - high).max(0.)
+            },
+        )
+    }
     /// The pages in sight, and one more on each side.
     pub fn near(&self, width: f32, top: f32, view: f32) -> Range<usize> {
         let place = || self.place(width);
@@ -70,6 +80,24 @@ mod test {
         assert_eq!(paper.near(100., 1_160., 200.), 8..13);
         assert_eq!(paper.near(100., 1e9, 200.), 499..500);
         assert_eq!(Paper::new(&[[1., 1.]]).near(100., 0., 200.), 0..1);
+    }
+
+    #[test]
+    fn another_width_keeps_the_page_and_the_place_in_it() {
+        let paper = Paper::new(&[[100., 100.]; 500]);
+        let (old, new) = (200., 100.);
+        let at = |width: f32, page: usize| paper.place(width).nth(page).unwrap().0;
+        assert_eq!(
+            paper.carry(old, new, at(old, 250) + 100.),
+            at(new, 250) + 50.
+        );
+        assert_eq!(
+            paper.carry(new, old, at(new, 250) + 50.),
+            at(old, 250) + 100.
+        );
+        assert_eq!(paper.carry(old, new, 0.), 0.);
+        // Between two pages.
+        assert_eq!(paper.carry(old, new, at(old, 3) - 6.), at(new, 3) - 6.);
     }
 
     #[test]

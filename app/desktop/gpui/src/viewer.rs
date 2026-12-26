@@ -61,7 +61,7 @@ pub fn fit([wide, high]: [f32; 2], width: u32) -> (u32, u32) {
 }
 fn length(width: u32, height: u32) -> Option<usize> {
     let within = |side| (1..=EDGE).contains(&side);
-    (within(width) && within(height)).then_some(width as usize * height as usize * 4)
+    (within(width) && within(height)).then(|| width as usize * height as usize * 4)
 }
 
 // In the second process
@@ -172,6 +172,8 @@ impl Viewer {
                 talk(&from, to, BufReader::new(back));
             }
             from.close();
+            // Whoever still waits in the queue hears that nobody will answer.
+            while from.try_recv().is_ok() {}
             end(&own);
             // Out of the lock before the wait, so that nobody who ends it waits as well.
             let child = own.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -276,7 +278,7 @@ mod test {
         );
         assert_eq!(byte, b"12345678");
         assert_eq!(read(&format!("{line}1234")), Err(Lost));
-        for (width, height) in [(EDGE + 1, 1), (1, u32::MAX), (0, 1)] {
+        for (width, height) in [(EDGE + 1, 1), (u32::MAX, u32::MAX), (0, 1)] {
             let line = format!("{{\"Picture\":{{\"width\":{width},\"height\":{height}}}}}\n");
             assert_eq!(read(&line), Err(Lost), "{width} x {height}");
         }

@@ -19,14 +19,14 @@ const EDGE_LINE: f32 = 2.;
 
 pub fn reason(refusal: Refusal) -> &'static str {
     match refusal {
-        Refusal::Locked => "This PDF needs a password. Open it in its app.",
+        Refusal::Locked => "This PDF needs a password.",
         Refusal::Unreadable => "This PDF cannot be shown here.",
     }
 }
 
 pub fn large(size: u64) -> String {
     let size = widget::size(size);
-    format!("At {size}, this PDF is too large to show here. Open it in its app.")
+    format!("At {size}, this PDF is too large to show here.")
 }
 
 struct Page {
@@ -45,6 +45,8 @@ pub struct Reader {
     page: HashMap<usize, Page>,
     want: Range<usize>,
     width: u32,
+    /// The width of a page on the screen, as it was drawn last.
+    room: f32,
     task: Option<Task<()>>,
     lost: bool,
     pub scroll: ScrollHandle,
@@ -78,6 +80,7 @@ impl Reader {
                 page: HashMap::new(),
                 want: 0..0,
                 width: 0,
+                room: 0.,
                 task: None,
                 lost: false,
                 scroll: ScrollHandle::new(),
@@ -91,6 +94,11 @@ impl Reader {
             .values()
             .filter(|page| page.image.is_some())
             .count()
+    }
+
+    /// Its process is gone, so pages without a picture stay without one.
+    pub fn lost(&self) -> bool {
+        self.lost
     }
 
     fn keep(&mut self, want: Range<usize>, cx: &mut App) {
@@ -151,8 +159,16 @@ impl Render for Reader {
         let tone = Tone::of(cx);
         let sheet = look::sheet(self.host, window);
         let width = f32::from(sheet.width) - EDGE_LINE - 2. * paper::GAP;
-        let top = -f32::from(self.scroll.offset().y);
-        self.want = self.paper.near(width, top, sheet.height.into());
+        let view = f32::from(sheet.height);
+        let mut top = -f32::from(self.scroll.offset().y);
+        if self.room > 0. && self.room != width {
+            top = self.paper.carry(self.room, width, top);
+            self.scroll.set_offset(point(px(0.), px(-top)));
+        }
+        self.room = width;
+        // As GPUI will do once it has measured the pages.
+        top = top.clamp(0., (self.paper.height(width) - view).max(0.));
+        self.want = self.paper.near(width, top, view);
         self.width = ((width * window.scale_factor()).round() as u32).min(EDGE);
         self.keep(self.want.clone(), cx);
         self.fill(cx);
