@@ -1,0 +1,84 @@
+# Each job runs on a new Mac. The helper never starts on the signing machine.
+name: Notarize Mac app
+
+on:
+  workflow_call:
+    secrets:
+      APPLE_CERTIFICATE: { required: true }
+      APPLE_CERTIFICATE_PASSWORD: { required: true }
+      APPLE_ID: { required: true }
+      APPLE_APP_PASSWORD: { required: true }
+    inputs:
+      ref:
+        description: The commit that produced mac-candidate
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/edge')
+    environment: mac-release
+    runs-on: ${{ vars.FIND3R_MAC_RUNNER || 'macos-15' }}
+    timeout-minutes: 60
+    outputs:
+      team: ${{ steps.sign.outputs.team }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-candidate
+          path: .build/candidate
+      - name: Sign with Developer ID and staple Apple's ticket
+        id: sign
+        shell: bash
+        run: |
+          bash deploy/notarize.sh sign
+          echo "team=$APPLE_TEAM_ID" >>"$GITHUB_OUTPUT"
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-stapled
+          path: .build/stapled/*.zip
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  verify:
+    needs: sign
+    runs-on: ${{ vars.FIND3R_MAC_RUNNER || 'macos-15' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-stapled
+          path: .build/stapled
+      - name: Check Gatekeeper and start the unpacked helper without signing credentials
+        run: bash deploy/notarize.sh verify
+        env:
+          APPLE_TEAM_ID: ${{ needs.sign.outputs.team }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.ref == 'refs/heads/edge' && 'edge-mac' || 'archive-mac' }}
+          path: .build/verified/*.zip
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

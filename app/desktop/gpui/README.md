@@ -11,8 +11,8 @@ cargo build --release
 FIND3R_SERVICE=$CARGO_TARGET_DIR/release/find3r-fake $CARGO_TARGET_DIR/release/find3r-gpui
 ```
 
-Without `FIND3R_SERVICE` the app looks for `../Resources/find3r-service` next to its own executable, and on Windows for
-`find3r-service.exe` beside it. Building the Windows app needs Windows with the C++ tools of Visual Studio.
+Without `FIND3R_SERVICE` the app looks beside its own executable for `find3r-service` (`find3r-service.exe` on Windows).
+On macOS both live in `Contents/MacOS`. Building the Windows app needs Windows with the C++ tools of Visual Studio.
 
 | Path | Holds |
 |---|---|
