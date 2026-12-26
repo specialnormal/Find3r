@@ -1,5 +1,11 @@
 # @homelab/find3r
 
+## 0.6.1
+
+### Patch Changes
+
+- c3e4cd5: Never delete, move or copy anything outside the chosen folder, even when a provider lists it there by mistake
+
 ## 0.6.0
 
 ### Minor Changes

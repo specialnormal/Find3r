@@ -134,7 +134,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run build:windows` | On Windows, builds `.build/windows/Find3r`. Needs Rust and the Visual Studio C++ tools with a Windows SDK. |
 | `bun run pack:windows` | Packs that folder into `.build/release` and checks the unpacked copy, with a download by its helper. |
 | `bun run smoke:windows` | On Windows, opens the unpacked app and takes its picture. Evidence goes to `.eval/windows`. |
-| `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions, two previews and Settings. It moves the real pointer and presses real keys. |
+| `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions, four previews and Settings. It moves the real pointer and presses real keys. |
 | `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
 | `bun run build:docker` | Builds the image `find3r:local`. |
 | `bun run test:live` | Runs the shared suites against the real disk and password store, under Bun, on macOS, Linux and Windows. It also compiles the desktop helper and downloads with it; `FIND3R_HELPER` names a helper that is built already. |
@@ -175,6 +175,10 @@ hand.
 - **Automatic version pull requests** require **Settings → Actions → General → Workflow permissions → Allow GitHub
   Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
   link to open the pull request).
+- **Reports** go to the Sentry project whose DSN is in the repository variable `FIND3R_REPORT_DSN` (**Settings → Secrets
+  and variables → Actions → Variables**). It is no secret, since every download contains it. Without it a release reports
+  nothing and shows no notice. In Sentry, turn on **Settings → Security & Privacy → Prevent Storing of IP Addresses**, and
+  limit the rate of the key, since anybody can read it.
 - **Enforcing CI in the merge queue** is optional and controlled by the repository ruleset: under **Settings → Rules →
   Rulesets → `main` → Require status checks to pass**, add the check **`Gate`** (from workflow `CI`). Bot-made pull
   requests get workflow runs that wait for approval; the maintainer presses **"Approve workflows to run"**, waits for
@@ -195,7 +199,8 @@ hand.
 
 <img src="deploy/edge-icon.png" width="96" alt="The icon of Find3r Edge">
 
-The `edge` branch builds Find3r a second time, for macOS, Linux and Windows. It has the same window and the same features.
+The `edge` branch builds Find3r a second time, for macOS, Linux and Windows. It has the same window and the same features,
+except that Quick Look on Linux shows no PDF, video or sound, and that Edge never sends reports.
 Its service is written in [Blood](https://github.com/anomalyco/blood) and C, in [`edge/service`](edge/service), and there
 is no JavaScript runtime in it, so the app takes a quarter of the space. [RULES.md](RULES.md#edge) says how it works, and
 how it is held against the main line. Blood is an alpha: use Find3r itself for what you cannot lose.
@@ -257,6 +262,10 @@ names.
 
 ![The form for a new remote: a row of providers, the fields that one needs, and Connect](docs/screenshot/connect.png)
 
+Quick Look shows images, animated GIFs, texts, PDFs, MP4 videos, and M4A and MP3 sounds. The desktop app takes PDFs up to
+64 MB and media up to 256 MB, and reads both with what macOS and Windows bring along, so it carries no reader of its own.
+Page Up and Page Down turn the pages, and P plays and pauses.
+
 Gallery previews images up to 8 MB and the start of a text when the selection rests, so moving through it reads from
 your provider. The other views read a file only when you ask.
 
@@ -317,13 +326,29 @@ Drop files on the window or on a folder to upload them. The desktop apps also ta
 
 ### Settings
 
-Settings (⌘, on a Mac, Ctrl+, on Windows, or below the sidebar of the web app) show the version, look for a newer one, and
-clear the cache.
+Settings (⌘, on a Mac, Ctrl+, on Windows, or below the sidebar of the web app) show the version, look for a newer one,
+turn reports off and on, and clear the cache.
 
 **Find3r asks nobody about updates before you allow it.** After the first remote it asks once whether to look for a new
 version each day. If you agree, it asks github.com what the latest release is; github.com sees the address of your
 computer, or of your server for the web app, and nothing about you or your files. Find3r then shows a link to the download
 page. It never installs anything by itself.
+
+**Find3r sends error reports and usage counts to its developer, unless you turn it off.** It says so below the sidebar at
+the first start, with a button for each answer. Nothing is noted before that notice was on the screen, and nothing is sent
+before you press OK or an hour has passed since. You can change your mind in Settings at any time; a no also throws away
+what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and nothing else:
+
+- **When Find3r has a bug:** the kind of error, such as `TypeError`, and the places in Find3r's own code that led to it.
+  Never its message. Five a day at most, and each one once a day.
+- **Counts:** starts, days on which Find3r ran, jobs that ended by kind and result, new connections by provider and result,
+  and failed requests by reason.
+- **With both:** the version of Find3r, whether it is the web or a desktop app, the system (such as `darwin`) and the
+  processor (such as `arm64`).
+
+There are no names of files or buckets in it, no addresses of providers, no keys, and no number that stands for you or
+your computer. Whoever receives a request sees the IP address it comes from; Find3r asks sentry.io not to store it. Only
+the downloads of a release report anything. An app, a server or a Docker image that you build yourself never does.
 
 ![Settings with the version, a daily look for new ones, and the size of the cache](docs/screenshot/setting.png)
 
@@ -340,7 +365,8 @@ enough to read your credentials**. Back it up only to places you trust. The app 
 Credential Manager.
 
 `cache.db` holds the folders, bucket lists and small previews you looked at, encrypted with the same key, so that they show at once the next time. It
-may be deleted at any time, also in Settings, and need not be in a backup. `update.json` holds your answer about new versions.
+may be deleted at any time, also in Settings, and need not be in a backup. `update.json` holds your answer about new versions,
+and `report.json` the one about reports.
 
 On a Windows domain with roaming profiles this folder travels between computers. Set `FIND3R_DATA_DIR` to a folder below
 `%LOCALAPPDATA%` if you do not want that.
@@ -358,6 +384,7 @@ old key in the Keychain once, and never again. An older version does not open af
 | `FIND3R_PASSWORD_FILE` or `FIND3R_PASSWORD` | none | Operator password. Required unless the host is loopback. |
 | `FIND3R_MASTER_KEY_FILE` or `FIND3R_MASTER_KEY` | generated | 32-byte key, in base64 or hex, that seals S3 credentials. |
 | `FIND3R_UPDATE_CHECK` | `true` | `false` turns off every question to github.com about new versions, and Settings say so. The desktop apps read it too. |
+| `FIND3R_REPORT` | `true` | `false` sends no error reports and usage counts, whatever anybody chooses, and Settings say so. The desktop apps read it too. |
 | `TZ` | this machine's zone, `UTC` in Docker | The one time zone every date is shown in. |
 
 Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.

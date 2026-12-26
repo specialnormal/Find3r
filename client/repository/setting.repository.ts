@@ -21,6 +21,21 @@ export class ChooseUpdate extends UiRpc.CommandService<ChooseUpdate>()("find3r/C
   tag: "UpdateChoose"
 }) {}
 
+export class RecallReport extends UiRpc.CommandService<RecallReport>()("find3r/RecallReport", {
+  ...target,
+  tag: "ReportRecall"
+}) {}
+
+export class ShowReport extends UiRpc.CommandService<ShowReport>()("find3r/ShowReport", {
+  ...target,
+  tag: "ReportShow"
+}) {}
+
+export class ChooseReport extends UiRpc.CommandService<ChooseReport>()("find3r/ChooseReport", {
+  ...target,
+  tag: "ReportChoose"
+}) {}
+
 export class StatCache extends UiRpc.CommandService<StatCache>()("find3r/StatCache", {
   ...target,
   tag: "CacheStat"
@@ -35,6 +50,9 @@ export const SettingRepositoryLayer = Layer.mergeAll(
   RecallUpdate.layer,
   CheckUpdate.layer,
   ChooseUpdate.layer,
+  RecallReport.layer,
+  ShowReport.layer,
+  ChooseReport.layer,
   StatCache.layer,
   ClearCache.layer
 )

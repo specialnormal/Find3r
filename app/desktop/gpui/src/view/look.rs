@@ -1,9 +1,11 @@
 //! Quick Look: images and text here, everything else by its facts.
 use super::{
+    film::Player,
+    paper::Reader,
     tone::Tone,
     widget::{self, Weight, button, col, icon, picture, row, scrim},
 };
-use crate::{contract::Row, finder::Finder};
+use crate::{contract::Row, finder::Finder, host::Host};
 use gpui::{prelude::*, *};
 use std::{
     fs::File,
@@ -23,14 +25,35 @@ pub struct Look {
 pub enum Scene {
     #[default]
     Loading,
+    /// So many bytes are on their way.
+    Fetching(u64),
     Opening,
     Image(Arc<RenderImage>),
+    Paper(Entity<Reader>),
+    Film(Entity<Player>),
     Text {
         line: Arc<[SharedString]>,
         cut: bool,
     },
     Plain,
     Failed(String),
+}
+
+/// Why a file that could be shown is not.
+pub fn large(size: u64) -> String {
+    let size = widget::size(size);
+    format!("At {size}, this file is too large to show here.")
+}
+
+/// The whole sheet of Quick Look.
+pub fn sheet(host: Host, window: &Window) -> Size<Pixels> {
+    let view = window.viewport_size();
+    // On Windows it begins below the bar, whose buttons stay above it.
+    let margin = host.pick(px(96.), super::sidebar::BAR * 2.);
+    size(
+        (view.width - px(96.)).min(px(980.)).max(px(320.)),
+        (view.height - margin).max(px(240.)),
+    )
 }
 
 /// Longer lines continue below, so that one enormous line cannot stall drawing.
@@ -104,11 +127,7 @@ impl Finder {
     pub fn view_look(&self, window: &Window, tone: Tone, cx: &mut Context<Self>) -> Option<Div> {
         let look = self.look.as_ref()?;
         let row_ = look.row.as_ref()?;
-        let view = window.viewport_size();
-        let width = (view.width - px(96.)).min(px(980.)).max(px(320.));
-        // On Windows it begins below the bar, whose buttons stay above it.
-        let margin = self.outside.host.pick(px(96.), super::sidebar::BAR * 2.);
-        let height = (view.height - margin).max(px(240.));
+        let Size { width, height } = sheet(self.outside.host, window);
         let fact = |text: String| {
             col()
                 .debug_selector(|| "look-icon".into())
@@ -121,6 +140,7 @@ impl Finder {
         };
         let body = match &look.scene {
             Scene::Loading => fact("Loading…".into()),
+            Scene::Fetching(size) => fact(format!("Loading {}…", widget::size(*size))),
             Scene::Opening => fact("Downloading a copy to open…".into()),
             Scene::Failed(why) => fact(why.clone()),
             Scene::Plain => fact(match row_ {
@@ -140,6 +160,8 @@ impl Finder {
                         .object_fit(ObjectFit::ScaleDown),
                 )
             }
+            Scene::Paper(reader) => div().size_full().child(reader.clone()),
+            Scene::Film(player) => div().size_full().child(player.clone()),
             Scene::Text { line, cut } => {
                 let text = line.clone();
                 col()
@@ -169,9 +191,8 @@ impl Finder {
                     })
             }
         };
-        let can_open = !row_.is_folder()
-            && safe_to_open(row_.name())
-            && !matches!(look.scene, Scene::Opening | Scene::Loading);
+        let can_open =
+            !row_.is_folder() && safe_to_open(row_.name()) && !matches!(look.scene, Scene::Opening);
         let target = row_.clone();
         let title = widget::fitted(row_.name(), widget::TEXT, width - px(220.), window);
         Some(

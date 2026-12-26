@@ -1,4 +1,4 @@
-import { Context, Effect, Option, Redacted, Schema, UndefinedOr } from "effect"
+import { Cause, Context, Effect, ErrorReporter, Option, Redacted, Schema, UndefinedOr } from "effect"
 import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
 import { RuntimeConfig } from "@/server/config/runtime.config"
@@ -122,7 +122,11 @@ export const ToFailure = (error: Failure) =>
       "cache-control": "no-store",
       ...(error._tag === "LoginLimited" ? { "retry-after": String(Math.ceil(error.retryAfterMillis / 1_000)) } : {})
     }
-  }).pipe(Effect.orDie)
+  }).pipe(
+    // It ends here, so nobody else would hear of it.
+    Effect.tap(() => ErrorReporter.report(Cause.fail(error))),
+    Effect.orDie
+  )
 
 export const Refuse = (reason: RequestRefused["reason"]) => new RequestRefused({ reason })
 

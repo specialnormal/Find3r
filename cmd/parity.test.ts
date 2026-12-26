@@ -27,9 +27,9 @@ const sceneOf = (feature: Feature, command: Command, see: Observation): Scenario
 })
 const copy = sceneOf(Feature.COPY, Command.PASTE, { dialog: null })
 const openApp = sceneOf(Feature.OPEN_APP, Command.OPEN_APP, { dialog: null })
-const pdf = sceneOf(Feature.LOOK_PDF, Command.LOOK, {
+const guard = sceneOf(Feature.IMAGE_GUARD, Command.LOOK, {
   dialog: "look",
-  preview: { name: "a.pdf", kind: "pdf", text: null }
+  preview: { name: "a.png", kind: "none", text: null }
 })
 
 type Result = Report["result"][number]
@@ -59,7 +59,7 @@ it("fails for a difference, a part that was left out, a crash, and a scenario th
   expect(check(Platform.WEB, copy, saw(copy, { error: "timeout" }))[0]).toMatch(/broke off: timeout/)
   expect(check(Platform.WEB, copy)[0]).toMatch(/not played/)
   expect(check(Platform.WEB, copy, saw(copy), saw(copy))[0]).toMatch(/more than once/)
-  expect(check(Platform.WEB, copy, saw(copy), saw(pdf))[0]).toMatch(/nobody knows/)
+  expect(check(Platform.WEB, copy, saw(copy), saw(guard))[0]).toMatch(/nobody knows/)
 })
 
 it("refuses the report of another app or another run", () => {
@@ -90,31 +90,31 @@ it("allows a declared gap only for its own command", () => {
 })
 
 it("allows a declared gap only for its own part of the screen", () => {
-  const [first = {}] = saw(pdf).seen
-  const icon = { name: "a.pdf", kind: "none", text: null } as const
+  const [first = {}] = saw(guard).seen
+  const icon = { name: "a.png", kind: "image", text: null } as const
   const drawn: Observation = { dialog: "look", preview: icon }
-  expect(check(Platform.MAC, pdf, saw(pdf, { seen: [first, drawn] }))).toEqual([])
-  expect(check(Platform.WEB, pdf, saw(pdf, { seen: [first, drawn] }))[0]).toMatch(/preview/)
-  expect(check(Platform.MAC, pdf, saw(pdf, { seen: [first, { ...drawn, dialog: null }] }))[0]).toMatch(/dialog/)
-  expect(check(Platform.MAC, pdf, saw(pdf))[0]).toMatch(/It passes, although/)
+  expect(check(Platform.WEB, guard, saw(guard, { seen: [first, drawn] }))).toEqual([])
+  expect(check(Platform.MAC, guard, saw(guard, { seen: [first, drawn] }))[0]).toMatch(/preview/)
+  expect(check(Platform.WEB, guard, saw(guard, { seen: [first, { ...drawn, dialog: null }] }))[0]).toMatch(/dialog/)
+  expect(check(Platform.WEB, guard, saw(guard))[0]).toMatch(/It passes, although/)
 })
 
 it("wants the declared thing in the place of a gap, about the right file, and nothing less", () => {
-  const [first = {}] = saw(pdf).seen
+  const [first = {}] = saw(guard).seen
   const wrong = (preview: Observation["preview"]) =>
-    check(Platform.MAC, pdf, saw(pdf, { seen: [first, { dialog: "look", preview: preview ?? null }] }))[0]
-  expect(wrong({ name: "log.txt", kind: "none", text: null })).toMatch(/preview: expected .*a\.pdf.*log\.txt/)
+    check(Platform.WEB, guard, saw(guard, { seen: [first, { dialog: "look", preview: preview ?? null }] }))[0]
+  expect(wrong({ name: "log.txt", kind: "image", text: null })).toMatch(/preview: expected .*a\.png.*log\.txt/)
   expect(wrong({ name: "log.txt", kind: "text", text: "We went north." })).toMatch(/preview/)
-  expect(wrong({ name: "a.pdf", kind: "image", text: null })).toMatch(/preview/)
+  expect(wrong({ name: "a.png", kind: "none", text: null })).toMatch(/preview/)
   expect(wrong(null)).toMatch(/preview/)
   // A player that did not look at all proves nothing.
-  expect(check(Platform.MAC, pdf, saw(pdf, { seen: [first, { dialog: "look" }] }))[0]).toMatch(/preview/)
+  expect(check(Platform.WEB, guard, saw(guard, { seen: [first, { dialog: "look" }] }))[0]).toMatch(/preview/)
 })
 
 it("refuses a gap that says of nothing what is there instead", () => {
-  const none = { name: "a.pdf", kind: "none", text: null } as const
-  const same = { ...pdf, act: [{ do: [press(Command.LOOK)], see: { preview: none } }] } as const
-  expect(ScenarioProblem([same])).toContain('"plays look-pdf" never comes to "preview", which mac is said to lack.')
+  const none = { name: "a.png", kind: "image", text: null } as const
+  const same = { ...guard, act: [{ do: [press(Command.LOOK)], see: { preview: none } }] } as const
+  expect(ScenarioProblem([same])).toContain('"plays image-guard" never comes to "preview", which web is said to lack.')
 })
 
 it("finds features without a scenario, names used twice, idle acts and gaps that a scenario never comes to", () => {
@@ -143,10 +143,17 @@ it("plays one app when it is named, and otherwise the web app and the desktop ap
 
 it("lets the Windows and the Linux app lack what the Mac app lacks, and nothing else", () => {
   expect(FeatureGap[Platform.WINDOWS]).toEqual(FeatureGap[Platform.MAC])
-  expect(FeatureGap[Platform.LINUX]).toEqual(FeatureGap[Platform.MAC])
-  const [first = {}] = saw(pdf).seen
-  const drawn: Observation = { dialog: "look", preview: { name: "a.pdf", kind: "none", text: null } }
-  expect(check(Platform.WINDOWS, pdf, saw(pdf, { seen: [first, drawn] }))).toEqual([])
+  const { "look-audio": audio, "look-pdf": pdf, "look-video": video, ...rest } = FeatureGap[Platform.LINUX]
+  expect(rest).toEqual(FeatureGap[Platform.MAC])
+  // Nothing on every Linux reads these, and Find3r brings nothing along.
+  expect([audio, pdf, video].map(({ instead, miss }) => [miss, instead.kind])).toEqual([
+    ["preview", "none"],
+    ["preview", "none"],
+    ["preview", "none"]
+  ])
+  const [first = {}] = saw(guard).seen
+  const drawn: Observation = { dialog: "look", preview: { name: "a.png", kind: "none", text: null } }
+  expect(check(Platform.WINDOWS, guard, saw(guard, { seen: [first, drawn] }))).toEqual([])
   const lacking = saw(openApp, { seen: [first], missing: { act: 1, gesture: 1 } })
   expect(check(Platform.WINDOWS, openApp, lacking)[0]).toMatch(/nobody can do/)
 })

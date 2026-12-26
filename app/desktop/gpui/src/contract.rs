@@ -88,6 +88,7 @@ feature!(
     RemoteRemove,
     Setting,
     Update,
+    Report,
     CacheClear,
     SignIn,
     Window,
@@ -243,6 +244,21 @@ pub struct Update {
     /// `None` before the first look.
     pub state: Option<UpdateState>,
     pub latest: Option<String>,
+}
+choice!(ReportState {
+    On,
+    Off,
+    /// The operator turned it off, whatever the user says.
+    Operator,
+    /// This build knows nobody to report to.
+    Absent,
+});
+/// Error reports and usage counts.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Report {
+    pub state: ReportState,
+    /// The user has not said anything yet, so the notice stays.
+    pub notice: bool,
 }
 /// What is kept of folders and previews. `None` when there is no cache.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -704,6 +720,7 @@ pub struct Desk {
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub kind: PreviewKind,
+    pub content_type: String,
     pub size: u64,
     pub preview_size: u64,
     /// The gallery may load it without being asked.

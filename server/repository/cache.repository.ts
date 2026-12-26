@@ -7,6 +7,7 @@ import { Compress } from "../adapter/compress.adapter"
 import { Vault } from "../adapter/vault.adapter"
 import { CacheKind, CacheLimit, CacheRoom } from "../config/cache.config"
 import type { Connection } from "../entity/connection.entity"
+import { FaultSource, Watched } from "../entity/report.entity"
 import {
   DecodeBucket,
   DecodeListing,
@@ -123,7 +124,7 @@ export const CacheRepositoryLayer = Layer.effect(
       running = undefined
       yield* Effect.yieldNow
     })
-    yield* Effect.forkScoped(Effect.forever(writeNext))
+    yield* Effect.forkScoped(Watched(FaultSource.CACHE)(Effect.forever(writeNext)))
 
     const shelf = <A>(
       kind: CacheKind,

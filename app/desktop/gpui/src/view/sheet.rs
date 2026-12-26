@@ -142,7 +142,7 @@ impl Finder {
         };
         let card = match self.sheet.as_ref()? {
             Sheet::Plan(plan) => return Some(self.view_plan(plan, window, tone, cx)),
-            Sheet::Setting => self.view_setting(tone, cx),
+            Sheet::Setting => self.view_setting(window, tone, cx),
             Sheet::Folder { input, fault, .. } => sheet(380., tone)
                 .child(title("New folder".into()))
                 .child(

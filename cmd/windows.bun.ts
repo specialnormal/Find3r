@@ -10,6 +10,7 @@ import { Archive, ArchiveName } from "@/shared/config/update.config"
 
 import { EdgeArchive, EdgeHost } from "./edge"
 import { ReadVersion, RunIn, RunInherit } from "./git.bun"
+import { ReportDefine } from "./report"
 import {
   AnswerProblem,
   FileProblem,
@@ -91,13 +92,17 @@ const windowsOnly = Effect.suspend(() =>
     : Effect.fail(new WindowsError({ message: "The Windows app builds and runs on Windows only." }))
 )
 
-/** The environment without what would change a check: a developer's own settings, and PowerShell 7's modules. */
+/**
+ * The environment without what would change a check: a developer's own settings, and PowerShell 7's modules. A check
+ * reports nothing, also with a program that is about to be released.
+ */
 const plainEnv = (own: Readonly<Record<string, string>>) => ({
   ...Object.fromEntries(
     Object.entries(process.env).filter(
       (one): one is [string, string] => one[1] !== undefined && !/^(?:FIND3R_|PSModulePath$)/i.test(one[0])
     )
   ),
+  FIND3R_REPORT: "false",
   ...own
 })
 
@@ -143,6 +148,7 @@ const build = Effect.gen(function* () {
   yield* windowsOnly
   const file = yield* FileSystem.FileSystem
   const version = yield* ReadVersion(root)
+  const report = yield* ReportDefine(process.env["FIND3R_REPORT_DSN"])
   const output = join(Folder.WORK, Name.FOLDER)
   yield* file.remove(Folder.WORK, { recursive: true, force: true })
   yield* file.makeDirectory(output, { recursive: true })
@@ -156,6 +162,7 @@ const build = Effect.gen(function* () {
             "build",
             ...HelperFlag,
             `--windows-version=${FullVersion(version)}`,
+            ...(report === undefined ? [] : ["--define", report]),
             Source.HELPER,
             "--outfile",
             join(output, PackageFile.HELPER)

@@ -84,6 +84,7 @@ export const Feature = {
   REMOTE_REMOVE: "remote-remove",
   SETTING: "setting",
   UPDATE: "update",
+  REPORT: "report",
   CACHE_CLEAR: "cache-clear",
   SIGN_IN: "sign-in",
   WINDOW: "window"
@@ -103,23 +104,20 @@ interface Gap {
 
 /** The Mac and the Windows app are the same window, so they lack the same. */
 const DesktopGap = {
-  [Feature.LOOK_PDF]: {
-    miss: "preview",
-    instead: { kind: PreviewKind.NONE },
-    reason: "The window kit cannot draw a PDF."
-  },
-  [Feature.LOOK_AUDIO]: {
-    miss: "preview",
-    instead: { kind: PreviewKind.NONE },
-    reason: "The window kit cannot play sound."
-  },
-  [Feature.LOOK_VIDEO]: {
-    miss: "preview",
-    instead: { kind: PreviewKind.NONE },
-    reason: "The window kit cannot play a video."
-  },
   [Feature.UPLOAD_RESELECT]: { miss: "reselect", reason: "The desktop app reads the file again by itself." },
   [Feature.SIGN_IN]: { miss: "sign-in", reason: "Only the person at this computer can reach its helper." }
+} as const satisfies Partial<Record<Feature, Gap>>
+
+const LinuxViewer = {
+  miss: "preview",
+  instead: { kind: PreviewKind.NONE },
+  reason: "No reader for this comes with every Linux, and Find3r brings none along."
+} as const satisfies Gap
+const LinuxGap = {
+  ...DesktopGap,
+  [Feature.LOOK_PDF]: LinuxViewer,
+  [Feature.LOOK_AUDIO]: LinuxViewer,
+  [Feature.LOOK_VIDEO]: LinuxViewer
 } as const satisfies Partial<Record<Feature, Gap>>
 
 /** The only differences that are allowed between the apps. */
@@ -143,5 +141,5 @@ export const FeatureGap = {
   },
   [Platform.MAC]: DesktopGap,
   [Platform.WINDOWS]: DesktopGap,
-  [Platform.LINUX]: DesktopGap
+  [Platform.LINUX]: LinuxGap
 } as const satisfies Record<Platform, Partial<Record<Feature, Gap>>>

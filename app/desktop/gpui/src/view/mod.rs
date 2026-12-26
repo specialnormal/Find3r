@@ -3,12 +3,14 @@ pub mod caption;
 pub mod carry;
 pub mod column;
 pub mod content;
+pub mod film;
 pub mod form;
 pub mod gallery;
 pub mod look;
 pub mod menu;
 pub mod option;
 pub mod panel;
+pub mod paper;
 pub mod setting;
 pub mod sheet;
 pub mod sidebar;
@@ -30,6 +32,7 @@ use widget::{TEXT, col};
 impl Render for Finder {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tone = Tone::of(cx);
+        self.tell_shown(cx);
         // A form that closes takes its field along, and keys without a target would do nothing.
         let busy = self.busy();
         let closed = std::mem::replace(&mut self.asked, busy) && !busy;
@@ -174,8 +177,8 @@ impl Render for Finder {
             ExtendRight => |this, window, cx| this.sideways(Step::Right, true, cx),
             First => |this, window, cx| this.step(Step::First, false, cx),
             Last => |this, window, cx| this.step(Step::Last, false, cx),
-            PageUp => |this, window, cx| this.step(Step::PageUp, false, cx),
-            PageDown => |this, window, cx| this.step(Step::PageDown, false, cx),
+            PageUp => |this, window, cx| this.page(false, cx),
+            PageDown => |this, window, cx| this.page(true, cx),
             JobPanel => |this, window, cx| { this.panel = !this.panel; cx.notify() },
         );
         let side = self.sidebar.then(|| self.view_sidebar(window, tone, cx));

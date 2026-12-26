@@ -12,6 +12,7 @@ import type { Call } from "../entity/call.entity"
 import type { Connection } from "../entity/connection.entity"
 import type { Journal } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
+import { Count, UsageName } from "../entity/report.entity"
 import { CacheRepository } from "../repository/cache.repository"
 import { JobRepository } from "../repository/job.repository"
 import { ObjectRepository } from "../repository/object.repository"
@@ -262,7 +263,13 @@ export const RemoteUsecaseLayer = Layer.effect(
       const old = draft.credential ? Option.none() : yield* stored(remoteId)
       const known = !again && Option.exists(old, (one) => one._tag === "Ready" && isSameBucket(one.setting, setting))
       // Outside the gate, because a slow provider must not hold up another remote.
-      if (!known) yield* reach(connection, setting.bucket[0])
+      if (!known) {
+        const count = (outcome: string) => Count(UsageName.REMOTE, { provider, outcome })
+        yield* reach(connection, setting.bucket[0]).pipe(
+          Effect.tap(() => count("ok")),
+          Effect.tapError(({ reason }) => count(reason))
+        )
+      }
       const saved = yield* store(draft, known ? undefined : connection)
       // Another window replaced the key meanwhile, so the new one is tried.
       return Option.isSome(saved) ? saved.value : yield* attempt(draft, true)

@@ -103,6 +103,9 @@ between the two must leave the source. The [journal](server/entity/job.entity.ts
 changing request is sent, so an unknown outcome can be checked instead of guessed. Jobs live in the application's scope and
 outlast their client. After a restart they wait for the user.
 
+A folder's manifest holds only keys that lie in it. A provider that lists anything else is refused, because deleting or
+moving on its word would destroy what the user never chose.
+
 A frozen selection nobody uses for `JobLimit.PLAN_MILLIS` is let go
 ([`manifest.usecase.ts`](server/usecase/manifest.usecase.ts)). One whose caller left before the answer is released at
 once, because nobody else knows its name. One whose answer was lost with the connection cannot be told from one that a
@@ -521,6 +524,43 @@ system and a second program that survives the exchange. Until there are both, a 
   that the question is asked again. While the disk is full, the answer in memory counts.
 - `FIND3R_UPDATE_CHECK=false` is for operators whose servers may not reach the internet. It also hides the question.
 
+## Reports
+
+**Find3r reports its own bugs and a few counts to its developer, until the user says no.** On by default, because hardly
+anybody turns such a thing on, and then a bug stays unknown. In exchange it says so first, and sends little.
+
+- **Seen before noted, agreed or an hour old before sent.** `ReportShow` comes from the page or the window once the notice
+  is really on the screen, so no notice counts in a hidden sidebar, below a long list or behind anything that lies over it. Until then nothing is even kept in memory. A clock that was
+  set back makes the hour longer, never shorter. The notice stands at the foot of the sidebar and before the question about
+  updates: two questions at once get no answer to either. Enforced by
+  [`report.usecase.test.ts`](server/usecase/report.usecase.test.ts).
+- **A no counts before it is saved.** [`report.usecase.ts`](server/usecase/report.usecase.ts) first drops what it holds and ends the request that is on its way.
+  What a report had already picked up is dropped too, even when a yes follows at once.
+  When the disk refuses the no, reports stay off, the file with the old yes is removed if that works, and the user is told.
+  A file that cannot be read is a no.
+- **Only defects become error reports.** A typed failure is an answer, such as a wrong key, and is at most counted. Both
+  reach us through Effect's `ErrorReporter`, which sees each call by itself. Work that nobody waits for has to be `Watched`,
+  or its defects reach nobody.
+- **Counts are our own** (`Count`) and not Effect's metrics, which would count whatever the user said.
+- **No text of an error ever leaves**, because it may name a file, a bucket or a key. The kind comes from a closed list in
+  [`crash.usecase.ts`](server/usecase/crash.usecase.ts). A place in the stack counts only if its file is among those the build was made of, and the message
+  is cut off before the stack is read, so that a file named like a line of a stack cannot get in.
+- **No number for a user, a computer or a session.** `app.day` counts one for each day a copy runs, so their sum tells how
+  many are in use. Rejected: a random number for each installation, which counts better and follows a person for years.
+- **Our own envelopes and not Sentry's package** ([`signal.mapper.ts`](server/repository/signal.mapper.ts)). That one adds the name of the computer, what was
+  requested before and more by itself, and turning each off is a list that grows with its versions. Two kinds of envelope
+  are all we need.
+- **The core sends, never the page or the window**, for the reason under Updates.
+- **Bounded for everybody.** Sentry's plan is shared by all copies. So a defect is reported once a day and five are at
+  most, and that is saved before the report leaves, or a Find3r that fails at each start would use up the plan. Nothing is
+  tried again. Sentry's rate limits are obeyed.
+- **Only a release knows an address.** `release.yml` alone passes `FIND3R_REPORT_DSN` to the build, which
+  [`cmd/report.ts`](cmd/report.ts) puts into the program. `collect` would not do as a sign, since pull requests try it too. The server is
+  compiled with `--aot` as the helper is, and without a source map, because then the stack already has our own files, lines and
+  columns. Every script that starts a packed program sets `FIND3R_REPORT=false`.
+- **What we accept not to know:** a crash of the window (Rust) or of the page, a defect while Find3r starts or stops, and
+  the counts of the last minute before it is closed. So `job.end` is a little too low.
+
 ## A start that fails
 
 The window learns why its helper ended from the exit code alone ([`start.config.ts`](shared/config/start.config.ts)). There is a code only where the user can do
@@ -719,6 +759,10 @@ never an Edge build, so Edge never looks for one.
 - Of a multipart upload whose first request was given up, the id is lost, so it cannot be aborted. A provider's own rule
   for unfinished uploads removes it.
 - The words for a mistake in the program, which only a log shows, are other ones.
+- It never reports. `ReportRecall`, `ReportShow` and `ReportChoose` answer `absent`, as a build that knows no address does.
+- On Linux, Quick Look shows the facts of a PDF, a sound or a video and Open in App. Readers for these come with macOS and
+  Windows, but nothing comes with every Linux, and we ship none: a PDF engine alone is larger than all of Edge. The gap is
+  declared in [`feature.config.ts`](shared/config/feature.config.ts), so any other difference still fails.
 
 ### How Edge is judged
 
@@ -820,6 +864,10 @@ only call them and the scripts in `deploy/`.
   totals. `Gate` validates every plan output and allows a skipped `build` only when zero slow jobs were requested. Only
   `publish` and `version` in `release.yml` hold write permissions, and neither builds anything. Enforced by
   [`ci.test.ts`](cmd/ci.test.ts).
+- **Shallow clones never run `changeset version`.** It deepens a shallow clone until it finds the commit that added a
+  changeset. When the base branch moves, GitHub makes a new merge commit for the pull request, and no ref leads to the
+  old one: a job that runs on it then fetches for ever, and holds the Mac. So a job in `build.yml` that calls it checks
+  out with `fetch-depth: 0`, and the step ends after 5 minutes. Enforced by [`ci.test.ts`](cmd/ci.test.ts).
 - **The Mac job runs on our own Mac, except for forks.** GitHub cancels a Mac job that gets no runner within 15 minutes,
   which failed about four in ten of them in December 2026. The repository variable `FIND3R_MAC_RUNNER` names our runner:
   one new virtual machine for each job, with internet access only. A pull request from a fork uses `macos-15`, because

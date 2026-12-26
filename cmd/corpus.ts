@@ -252,7 +252,9 @@ export const MediaCase = () => {
         "text/csv; charset=utf-8",
         "IMAGE/PNG",
         "application/octet-stream",
-        "x/y"
+        "x/y",
+        "audio/x-m4a",
+        "Audio/MP3"
       ])
       const encoding = dice.pick([undefined, "", "gzip", "GZIP, aws-chunked", "identity", "br,gzip", "x"])
       const want = [

@@ -155,6 +155,10 @@ export const ScenarioAll: ReadonlyArray<Scenario> = [
     name: "the desk",
     play: async ({ directory, note, tell }) => {
       const save = (place: unknown, own: object = {}) => tell("DeskSave", { place, look: { ...look, ...own } })
+      // Neither was built with an address to report to.
+      await tell("ReportRecall")
+      await tell("ReportShow")
+      await tell("ReportChoose", { enabled: true })
       await tell("DeskRecall")
       await save(null)
       await save({ _tag: "Remote", remoteId: NAS })
@@ -342,7 +346,9 @@ export const ScenarioAll: ReadonlyArray<Scenario> = [
         "p.md": "binary/octet-stream",
         "p.pdf": "application/pdf",
         "p.mp4": "video/mp4",
-        "p.txt": "text/plain; charset=windows-874"
+        "p.txt": "text/plain; charset=windows-874",
+        "p.m4a": "audio/x-m4a",
+        "p.mp3": "audio/mp3"
       }
       for (const [key, one] of Object.entries(type)) shop.put("photo", key, `content of ${key}`, one)
       shop.put("photo", "long.txt", "0123456789".repeat(150_000))
@@ -363,6 +369,8 @@ export const ScenarioAll: ReadonlyArray<Scenario> = [
         "p.md",
         "p.pdf",
         "p.mp4",
+        "p.m4a",
+        "p.mp3",
         "p.txt",
         "long.txt",
         "large.bin",

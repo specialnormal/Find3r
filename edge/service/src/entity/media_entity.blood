@@ -138,11 +138,19 @@ fn trimmed(text: str) -> str {
     while end > from && (text.byte(end - 1) == ' ' || text.byte(end - 1) == '\t') { end -= 1 }
     text[from..end].clone()
 }
+/// Another name of a type that is shown. Browsers and `file` write the first one for a `.m4a`.
+fn usual_type(mime: str) -> str {
+    match mime {
+        "audio/x-m4a" | "audio/m4a" => "audio/mp4",
+        "audio/mp3" => "audio/mpeg",
+        _ => mime.clone(),
+    }
+}
 /// The type that an object may be shown as. None means that it can only be downloaded.
 pub fn inline_type(name: str, stored: Option<str>) -> Option<str> {
     let base = if stored is .Some(text) { std.text.ascii_lower_str(trimmed(text[0..text.find(";") ?? text.len()].clone())) } else { "" }
     // These carry no information, because an uploader did not know better.
-    let mime = if base.is_empty() || base == MEDIA_ANY || base == "binary/octet-stream" { content_type_of(name) } else { base }
+    let mime = if base.is_empty() || base == MEDIA_ANY || base == "binary/octet-stream" { content_type_of(name) } else { usual_type(base) }
     if preview_kind(mime).is_some() { return .Some(mime) }
     // Text to a reader, and harmless when it is served as nothing more.
     match mime {

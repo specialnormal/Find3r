@@ -7,6 +7,7 @@ import { ListingUsecase } from "@/server/usecase/listing.usecase"
 import { ObjectUsecase } from "@/server/usecase/object.usecase"
 import { PreviewUsecase } from "@/server/usecase/preview.usecase"
 import { RemoteUsecase } from "@/server/usecase/remote.usecase"
+import { ReportUsecase } from "@/server/usecase/report.usecase"
 import { StatusUsecase } from "@/server/usecase/status.usecase"
 import { TransferUsecase } from "@/server/usecase/transfer.usecase"
 import { UpdateUsecase } from "@/server/usecase/update.usecase"
@@ -17,6 +18,7 @@ export const FinderControllerLayer = FinderRpc.toLayer(
   Effect.gen(function* () {
     const status = yield* StatusUsecase
     const update = yield* UpdateUsecase
+    const report = yield* ReportUsecase
     const cache = yield* CacheUsecase
     const remote = yield* RemoteUsecase
     const listing = yield* ListingUsecase
@@ -29,6 +31,9 @@ export const FinderControllerLayer = FinderRpc.toLayer(
       UpdateRecall: (payload) => update.recall(payload),
       UpdateCheck: (payload) => update.check(payload),
       UpdateChoose: (payload) => update.choose(payload),
+      ReportRecall: (payload) => report.recall(payload),
+      ReportShow: (payload) => report.show(payload),
+      ReportChoose: (payload) => report.choose(payload),
       CacheStat: (payload) => cache.stat(payload),
       CacheClear: (payload) => cache.clear(payload),
       RemoteList: (payload) => remote.list(payload),

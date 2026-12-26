@@ -39,8 +39,8 @@ export const PreviewLimit = {
   AUTOMATIC_IMAGE_BYTE: 8 * 1024 * 1024,
   /** Temporary copies the Mac helper holds for previews. The least recently shown go first. */
   COPY_BYTE: 256 * 1024 * 1024,
-  /** Copies that stay whatever they weigh, because the app may still be about to read them. */
-  COPY_COUNT: 8,
+  /** Copies that stay whatever they weigh, because the app may still be about to read them. A few large ones fit any disk. */
+  COPY_COUNT: 3,
   /** What stays free on the disk when another app is given a file. */
   RESERVE_BYTE: 1_000_000_000
 } as const

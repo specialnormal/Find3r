@@ -27,6 +27,7 @@ export const EnvConfig = Config.all({
   masterKeyFile: Config.String(EnvName.MASTER_KEY_FILE).pipe(Config.option),
   keychain: Config.Boolean(EnvName.KEYCHAIN).pipe(Config.withDefault(true)),
   updateCheck: Config.Boolean(EnvName.UPDATE_CHECK).pipe(Config.withDefault(true)),
+  report: Config.Boolean(EnvName.REPORT).pipe(Config.withDefault(true)),
   /** The zone of this machine unless `TZ` names one. The Docker image sets `TZ`, since a container has no zone. */
   timeZone: Config.String(EnvName.TIME_ZONE).pipe(
     Config.withDefault(new Intl.DateTimeFormat().resolvedOptions().timeZone)

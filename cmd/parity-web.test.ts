@@ -444,6 +444,10 @@ const makeServer = Effect.fnUntraced(function* (world: World, { start }: Scenari
         note(Act.UPDATE_CHOOSE, [], request.automatic ? "on" : "off")
         return Effect.orDie(memory.UpdateChoose(request))
       }),
+      FinderRpc.toLayerHandler("ReportChoose", (request) => {
+        note(Act.REPORT_CHOOSE, [], request.enabled ? "on" : "off")
+        return Effect.orDie(memory.ReportChoose(request))
+      }),
       FinderRpc.toLayerHandler("CacheClear", () => {
         note(Act.CACHE_CLEAR, [])
         return Effect.orDie(memory.CacheClear())
@@ -587,6 +591,7 @@ const buttonOf: Partial<Record<Command, Locator.Locator>> = {
   [Command.SETTING]: button(SettingText.TITLE),
   [Command.UPDATE_CHECK]: inside(sheet, button(SettingText.CHECK)),
   [Command.UPDATE_DAILY]: inside(sheet, label(SettingText.DAILY)),
+  [Command.REPORT_SEND]: inside(sheet, label(SettingText.SEND)),
   [Command.CACHE_CLEAR]: inside(sheet, button(SettingText.CLEAR)),
   [Command.OPEN_APP]: inside(look, button(/^Open/)),
   [Command.QUIT]: button(/^Quit/)

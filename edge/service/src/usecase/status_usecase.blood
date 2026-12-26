@@ -23,3 +23,5 @@ pub const UPDATE_OFF: str = "{\"enabled\":false,\"automatic\":null,\"state\":nul
 
 /// None when there is no cache.
 pub fn cache_json(size: Option<i64>) -> str { "{\"size\":${if size is .Some(byte) { "$byte" } else { "null" }}}" }
+/// Edge reports nothing to anybody, as a build of the main line that knows no address.
+pub const REPORT_ABSENT: str = "{\"state\":\"absent\",\"notice\":false}"

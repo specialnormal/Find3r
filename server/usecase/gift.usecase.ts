@@ -7,6 +7,7 @@ import { StateError } from "@/shared/dto/error.dto"
 
 import type { DiskFile } from "../entity/disk.entity"
 import type { GiftNote } from "../entity/gift.entity"
+import { FaultSource, Watched } from "../entity/report.entity"
 import { GiftRepository } from "../repository/gift.repository"
 import { AlternateName } from "./media.usecase"
 
@@ -60,7 +61,7 @@ const settleSome = Effect.fnUntraced(function* (which: "list" | "earlier") {
 export const CareForGift = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => settleSome("list"))
   const { clear } = yield* GiftRepository
-  yield* Effect.forkScoped(Effect.andThen(settleSome("earlier"), Effect.ignore(clear)))
+  yield* Effect.andThen(settleSome("earlier"), Effect.ignore(clear)).pipe(Watched(FaultSource.GIFT), Effect.forkScoped)
 })
 
 /** Whole gigabytes, as macOS counts them. */

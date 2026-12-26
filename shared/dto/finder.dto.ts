@@ -41,6 +41,7 @@ import { Count } from "./number.dto"
 import { Location, ObjectDetail, ObjectRef } from "./object.dto"
 import { Preview, PreviewFile, PreviewRequest } from "./preview.dto"
 import { BucketCatalog, Guard, Remote, RemoteDraft, RemoteId } from "./remote.dto"
+import { Report } from "./report.dto"
 import { AppStatus, CacheStat } from "./status.dto"
 import { Update } from "./update.dto"
 import { UploadId, UploadRequest, UploadTicket } from "./upload.dto"
@@ -79,6 +80,12 @@ export const FinderRpc = RpcGroup.make(
   Rpc.make("UpdateCheck", { payload: { due: Schema.Boolean }, success: Update }),
   /** Remembers whether to look once a day. */
   Rpc.make("UpdateChoose", { payload: { automatic: Schema.Boolean }, success: Update, error: StateError }),
+  /** Whether errors and counts are reported to the developer of Find3r. */
+  Rpc.make("ReportRecall", { success: Report }),
+  /** Says that the notice about it is on the screen. Before that nothing is even noted. */
+  Rpc.make("ReportShow", { success: Report }),
+  /** Remembers the answer. A no counts at once, also when it cannot be kept. */
+  Rpc.make("ReportChoose", { payload: { enabled: Schema.Boolean }, success: Report, error: StateError }),
   /** How much is kept of folders and previews. */
   Rpc.make("CacheStat", { success: CacheStat }),
   /** Throws all of it away. The size is null when no new cache could be made. */

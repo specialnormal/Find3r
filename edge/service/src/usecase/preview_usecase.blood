@@ -11,7 +11,7 @@ const PREVIEW_AUTOMATIC_IMAGE: u64 = 8388608
 /// Bytes that copies for previews may hold together. The least recently shown go first.
 pub const PREVIEW_COPY_BYTE: u64 = 268435456
 /// Copies that stay whatever they weigh, because the window may still be about to read them.
-pub const PREVIEW_COPY_COUNT: u64 = 8
+pub const PREVIEW_COPY_COUNT: u64 = 3
 
 pub const BOUND_NONE: str = "none"
 pub const BOUND_LOOK: str = "look"

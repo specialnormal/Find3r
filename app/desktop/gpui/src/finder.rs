@@ -114,6 +114,8 @@ pub struct Outside {
     pub drag: Rc<dyn Fn(&Window)>,
     /// Whether the system put a title bar of its own around the window. Only Linux may, where some desktops insist.
     pub framed: Box<dyn Fn(&Window) -> bool>,
+    /// This program, to be started again as a viewer. None where the system has nothing to read a file with.
+    pub viewer: Option<PathBuf>,
 }
 type Choose = dyn Fn(PathPromptOptions, &mut App) -> Task<Option<Vec<PathBuf>>>;
 type OpenFile = dyn Fn(&Path, &mut App);
@@ -132,6 +134,9 @@ impl Default for Outside {
             dropped: Box::new(|drop| drop.paths().to_vec()),
             drag: Rc::new(native::drag_window),
             framed: Box::new(native::framed),
+            viewer: (!cfg!(target_os = "linux"))
+                .then(std::env::current_exe)
+                .and_then(Result::ok),
         }
     }
 }
