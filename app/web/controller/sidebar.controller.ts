@@ -18,7 +18,7 @@ import { FolderPrefix } from "@/shared/dto/key.dto"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
 import { LetGo, TakenBy } from "./row.controller"
-import { UpdateOffer } from "./setting.controller"
+import { SideOffer } from "./setting.controller"
 
 const Local = UiSchema.TaggedEnum({
   ToggledMenu: { open: Schema.Boolean },
@@ -185,7 +185,7 @@ export const Sidebar = Html.component({
           )
         ),
         h.div.class("side-foot").children(
-          UpdateOffer(h, { key: "offer" }),
+          SideOffer(h, { key: "offer" }),
           h.button
             .class("bucket")
             .attrs({ type: "button", title: `${SettingText.TITLE} (${HintOf(Action.SETTING)})` })

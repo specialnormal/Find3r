@@ -9,6 +9,7 @@ import { ListingUsecase } from "@/server/usecase/listing.usecase"
 import { ObjectUsecase } from "@/server/usecase/object.usecase"
 import { PreviewUsecase } from "@/server/usecase/preview.usecase"
 import { RemoteUsecase } from "@/server/usecase/remote.usecase"
+import { ReportUsecase } from "@/server/usecase/report.usecase"
 import { StatusUsecase } from "@/server/usecase/status.usecase"
 import { TransferUsecase } from "@/server/usecase/transfer.usecase"
 import { UpdateUsecase } from "@/server/usecase/update.usecase"
@@ -53,6 +54,7 @@ const resolution = {
 const usecase = Layer.mergeAll(
   Layer.mock(StatusUsecase, {}),
   Layer.mock(UpdateUsecase, {}),
+  Layer.mock(ReportUsecase, { note: () => {} }),
   Layer.mock(CacheUsecase, {}),
   Layer.mock(RemoteUsecase, {}),
   Layer.mock(ListingUsecase, {}),
@@ -81,6 +83,9 @@ it.effect("forwards every call to its own usecase method", () =>
       UpdateRecall: [client.UpdateRecall(), "Update.recall"],
       UpdateCheck: [client.UpdateCheck({ due: false }), "Update.check"],
       UpdateChoose: [client.UpdateChoose({ automatic: true }), "Update.choose"],
+      ReportRecall: [client.ReportRecall(), "Report.recall"],
+      ReportShow: [client.ReportShow(), "Report.show"],
+      ReportChoose: [client.ReportChoose({ enabled: true }), "Report.choose"],
       CacheStat: [client.CacheStat(), "Cache.stat"],
       CacheClear: [client.CacheClear(), "Cache.clear"],
       RemoteList: [client.RemoteList(), "Remote.list"],

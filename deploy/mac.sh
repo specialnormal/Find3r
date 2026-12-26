@@ -28,7 +28,7 @@ sdk=$(xcrun vtool -show-build "$contents/MacOS/Find3r" | awk '$1 == "sdk" { prin
 [[ $sdk == 15.5 ]] || { echo "The window names SDK $sdk, not 15.5, so its sidebar would lose the blur." >&2; exit 1; }
 shown=$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")
 [[ $shown == "$version" ]] || { echo "The app says $shown, package.json says $version. Build it again." >&2; exit 1; }
-answer=$(FIND3R_DATA_DIR="$work/data" FIND3R_MASTER_KEY=$(printf '0%.0s' {1..64}) \
+answer=$(FIND3R_REPORT=false FIND3R_DATA_DIR="$work/data" FIND3R_MASTER_KEY=$(printf '0%.0s' {1..64}) \
   "$contents/Resources/find3r-service" <app/desktop/frame/app-status.in.ndjson 2>"$work/service.log" | head -n 1) || true
 [[ $answer == '{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success"'*"\"version\":\"$version\""* ]] || {
   echo "The unpacked helper did not answer with version $version: $answer" >&2

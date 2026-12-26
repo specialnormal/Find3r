@@ -9,6 +9,7 @@ import { JoinPath, SlashPath } from "@/shared/dto/path.dto"
 
 import type { Call } from "../entity/call.entity"
 import { JournalEntry, type Place } from "../entity/job.entity"
+import { FaultSource, Watched } from "../entity/report.entity"
 import { ByteBudgetLayer } from "./budget.usecase"
 import { IsActive, ItemName, OutcomeOf, type JobFold } from "./journal.usecase"
 import { CommonPrefix, IsExpired, MakePlanner } from "./plan.usecase"
@@ -118,6 +119,7 @@ const make = Effect.gen(function* () {
       const { leave, ready } = lane.join(territoryOf(record.fold))
       record.worker = yield* ready.pipe(
         Effect.andThen(worker.run(record, connection)),
+        Watched(FaultSource.JOB),
         Effect.catchDefect(() =>
           Effect.ignore(registry.enter(record, JobState.FAILED, "The job stopped because of an internal error."))
         ),

@@ -91,10 +91,12 @@ export const Command = {
   REMOTE_EDIT: "remote-edit",
   REMOTE_REMOVE: "remote-remove",
   SETTING: "setting",
-  /** The three below are in Settings, which has to be open. */
+  /** The four below are in Settings, which has to be open. */
   UPDATE_CHECK: "update-check",
   /** Ticks or clears the daily look. */
   UPDATE_DAILY: "update-daily",
+  /** Ticks or clears the reports. */
+  REPORT_SEND: "report-send",
   CACHE_CLEAR: "cache-clear",
   SIGN_IN: "sign-in",
   QUIT: "quit"
@@ -282,6 +284,7 @@ export const Act = {
   REMOTE_REMOVE: "remote-remove",
   UPDATE_CHECK: "update-check",
   UPDATE_CHOOSE: "update-choose",
+  REPORT_CHOOSE: "report-choose",
   CACHE_CLEAR: "cache-clear"
 } as const
 export type Act = ValueOf<typeof Act>

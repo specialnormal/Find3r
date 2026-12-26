@@ -35,6 +35,7 @@ import {
   type ObjectHeader,
   type Version
 } from "../entity/object.entity"
+import { FaultSource, Watched } from "../entity/report.entity"
 import { Expectation, ObjectRepository, type Attempt, type Receipt } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { BoundSize, DescribePreview, SameMeaning } from "./bound.usecase"
@@ -763,6 +764,7 @@ const make = Effect.gen(function* () {
   yield* Effect.sleep(UploadConfig.SWEEP_MILLIS).pipe(
     Effect.andThen(Effect.ignore(sweep)),
     Effect.forever,
+    Watched(FaultSource.UPLOAD),
     Effect.forkScoped({ startImmediately: true })
   )
 

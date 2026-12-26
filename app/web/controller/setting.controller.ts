@@ -1,9 +1,20 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { Mount } from "effect/ui"
 import { Html } from "effect/ui/html"
 
 import { Finder } from "@/client/usecase/finder.usecase"
-import { AvailableText, CacheText, Offer, OfferOf, UpdateText, VersionText } from "@/client/usecase/setting.usecase"
+import {
+  AvailableText,
+  CacheText,
+  MayReport,
+  Offer,
+  OfferOf,
+  ReportText,
+  UpdateText,
+  VersionText
+} from "@/client/usecase/setting.usecase"
 import { FinderMessage } from "@/client/usecase/state.usecase"
+import { ReportState } from "@/shared/config/report.config"
 import { SettingPlaceText, SettingText } from "@/shared/config/setting.config"
 import { ReleaseUrl, UpdateState } from "@/shared/config/update.config"
 
@@ -19,9 +30,15 @@ const download = (h: H, look: "button" | "link") =>
     .attrs({ href: ReleaseUrl.LATEST, target: "_blank", rel: "noopener noreferrer" })
     .children(SettingText.DOWNLOAD)
 
-/** At the foot of the sidebar: whether to look for new versions, and later the one that was found. */
-export const UpdateOffer = Html.component({
-  name: "UpdateOffer",
+const notice = `${SettingText.NOTICE} ${SettingText.PROMISE}`
+const promise = `${SettingText.PROMISE} ${SettingPlaceText.SENT.web}`
+
+/** The server notes nothing until the notice was on somebody's screen. */
+export const TellShown = Mount.make("TellShown", {}, () => Effect.void)
+
+/** At the foot of the sidebar: that reports are sent, whether to look for new versions, and later the one found. */
+export const SideOffer = Html.component({
+  name: "SideOffer",
   model: Schema.Null,
   message: Finder.receives,
   reads: { finder: Finder }
@@ -32,6 +49,20 @@ export const UpdateOffer = Html.component({
     const { remote, setting } = h.reads.finder
     const offer = OfferOf(setting, (remote?.length ?? 0) > 0)
     if (offer === null) return h.div.children()
+    if (offer === Offer.REPORT) {
+      return h.div
+        .key(offer)
+        .class("side-offer")
+        .attrs({ role: "group", "aria-label": SettingText.REPORT })
+        .onMount(TellShown().pipe(Mount.map(() => FinderMessage.SawReport())))
+        .children(
+          h.p(notice),
+          setting.reportProblem !== null &&
+            h.p.class("problem").attrs({ role: "alert" }).children(setting.reportProblem),
+          button(h, SettingText.AGREE, true, FinderMessage.ChoseReport({ enabled: true })),
+          button(h, SettingText.DECLINE, true, FinderMessage.ChoseReport({ enabled: false }))
+        )
+    }
     if (offer === Offer.AVAILABLE) {
       return h.div
         .class("side-offer")
@@ -61,7 +92,8 @@ export const SettingBody = Html.component({
   update: ($, message) => $.send(Finder, message),
   view: (h) => {
     const { setting, status } = h.reads.finder
-    const { cache, checking, clearing, update } = setting
+    const { cache, checking, clearing, report, update } = setting
+    const mayReport = MayReport(setting)
     const said = UpdateText(setting)
     const kept = CacheText(setting)
     const line = (text: string | null, isProblem: boolean) =>
@@ -100,6 +132,24 @@ export const SettingBody = Html.component({
             line(checking ? null : said, setting.updateProblem !== null),
             update?.state === UpdateState.AVAILABLE && download(h, "link")
           )
+      ),
+      h.section.attrs({ "aria-label": SettingText.REPORT }).children(
+        h.h3(SettingText.REPORT),
+        mayReport && [
+          h.label
+            .key("send")
+            .class("check")
+            .children(
+              h.input
+                .attrs({ type: "checkbox" })
+                .disabled(report === null)
+                .checked(report?.state === ReportState.ON)
+                .on("change", ({ checked }) => FinderMessage.ChoseReport({ enabled: checked })),
+              SettingText.SEND
+            ),
+          h.p.key("promise").class("form-note").children(promise)
+        ],
+        line(ReportText(setting), setting.reportProblem !== null)
       ),
       h.section
         .attrs({ "aria-label": SettingText.CACHE })

@@ -524,6 +524,41 @@ system and a second program that survives the exchange. Until there are both, a 
   that the question is asked again. While the disk is full, the answer in memory counts.
 - `FIND3R_UPDATE_CHECK=false` is for operators whose servers may not reach the internet. It also hides the question.
 
+## Reports
+
+**Find3r reports its own bugs and a few counts to its developer, until the user says no.** On by default, because hardly
+anybody turns such a thing on, and then a bug stays unknown. In exchange it says so first, and sends little.
+
+- **Seen before noted, agreed or an hour old before sent.** `ReportShow` comes from the page or the window once the notice
+  is really on the screen, so a hidden sidebar does not count. Until then nothing is even kept in memory. A clock that was
+  set back makes the hour longer, never shorter. The notice stands at the foot of the sidebar and before the question about
+  updates: two questions at once get no answer to either. Enforced by
+  [`report.usecase.test.ts`](server/usecase/report.usecase.test.ts).
+- **A no counts before it is saved.** [`report.usecase.ts`](server/usecase/report.usecase.ts) first drops what it holds and ends the request that is on its way.
+  When the disk refuses the no, reports stay off, the file with the old yes is removed if that works, and the user is told.
+  A file that cannot be read is a no.
+- **Only defects become error reports.** A typed failure is an answer, such as a wrong key, and is at most counted. Both
+  reach us through Effect's `ErrorReporter`, which sees each call by itself. Work that nobody waits for has to be `Watched`,
+  or its defects reach nobody.
+- **No text of an error ever leaves**, because it may name a file, a bucket or a key. The kind comes from a closed list in
+  [`crash.usecase.ts`](server/usecase/crash.usecase.ts). A place in the stack counts only if its file is among those the build was made of, and the message
+  is cut off before the stack is read, so that a file named like a line of a stack cannot get in.
+- **No number for a user, a computer or a session.** `app.day` counts one for each day a copy runs, so their sum tells how
+  many are in use. Rejected: a random number for each installation, which counts better and follows a person for years.
+- **Our own envelopes and not Sentry's package** ([`signal.mapper.ts`](server/repository/signal.mapper.ts)). That one adds the name of the computer, what was
+  requested before and more by itself, and turning each off is a list that grows with its versions. Two kinds of envelope
+  are all we need.
+- **The core sends, never the page or the window**, for the reason under Updates.
+- **Bounded for everybody.** Sentry's plan is shared by all copies. So a defect is reported once a day and five are at
+  most, and that is saved before the report leaves, or a Find3r that fails at each start would use up the plan. Nothing is
+  tried again. Sentry's rate limits are obeyed.
+- **Only a release knows an address.** `release.yml` alone passes `FIND3R_REPORT_DSN` to the build, which
+  [`cmd/report.ts`](cmd/report.ts) puts into the program. `collect` would not do as a sign, since pull requests try it too. The server is
+  compiled with `--aot` as the helper is, and without a source map, because then the stack already has our own files, lines and
+  columns. Every script that starts a packed program sets `FIND3R_REPORT=false`.
+- **What we accept not to know:** a crash of the window (Rust) or of the page, a defect while Find3r starts or stops, and
+  the counts of the last minute before it is closed. So `job.end` is a little too low.
+
 ## A start that fails
 
 The window learns why its helper ended from the exit code alone ([`start.config.ts`](shared/config/start.config.ts)). There is a code only where the user can do

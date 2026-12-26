@@ -110,10 +110,10 @@ export const BuildImportGraph = (readFile: (path: string) => string | undefined)
     readFile
   ),
   server: TraceImport(
-    ["app/api/main.bun.ts", "app/web/main.ts", "cmd/build-web.bun.ts", "cmd/notice.bun.ts"],
+    ["app/api/main.bun.ts", "app/web/main.ts", "cmd/build-web.bun.ts", "cmd/notice.bun.ts", "cmd/report.bun.ts"],
     readFile
   ),
-  mac: TraceImport(["app/desktop/main.bun.ts", "cmd/notice.bun.ts"], readFile),
+  mac: TraceImport(["app/desktop/main.bun.ts", "cmd/notice.bun.ts", "cmd/report.bun.ts"], readFile),
   windows: TraceImport(
     ["app/desktop/main.bun.ts", "cmd/notice.bun.ts", "cmd/windows.bun.ts", "cmd/icon.bun.ts", ...LiveSuite],
     readFile

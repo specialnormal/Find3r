@@ -100,6 +100,7 @@ pub const GESTURE: &[Feature] = &[
     Feature::RemoteEdit,
     Feature::RemoteRemove,
     Feature::Update,
+    Feature::Report,
     Feature::CacheClear,
 ];
 /// What this app cannot do. The shared list of features declares the same, with the reasons.

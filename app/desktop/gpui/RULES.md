@@ -11,11 +11,14 @@ for the code before it reports the death. `Why` turns it into words and one butt
 something, the download page where only a newer Find3r helps, Restart for the rest. A helper file that is not there means
 an app that was not unpacked whole, which on Windows happens to everybody who opens a zip and starts the program in it.
 
-**Settings.** One sheet, which is also what About opens, so the version is in one place. Problems with a check or the cache
+**Settings.** One sheet, which is also what About opens, so the version is in one place. Problems with a check, the reports or the cache
 stand beside the button that was pressed, not in the message bar behind the sheet.
 
 Helpers are started one at a time (`SPAWN` in `service.rs`). macOS opens a pipe and closes it to other children in two
 steps, so a helper started in between would hold the first one's output open, and its death would go unnoticed.
+
+**The notice about reports** counts as seen when a frame was drawn with the sidebar open (`tell_shown` in `setting.rs`), once
+for each helper. The helper keeps the time, so telling it again does no harm.
 
 **Host.** One window for macOS and Windows. What differs is asked of `Host` (`host.rs`), and the finder asks the one in
 `Outside`, so `tests/host.rs` plays both systems on either machine. Only what is fixed when the program is built takes

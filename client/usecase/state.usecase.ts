@@ -23,6 +23,7 @@ import {
 import { Location, Row, type ObjectRef, type Location as Place } from "@/shared/dto/object.dto"
 import { QuestionId, ReplaceQuestion } from "@/shared/dto/question.dto"
 import { Remote, RemoteId } from "@/shared/dto/remote.dto"
+import { Report } from "@/shared/dto/report.dto"
 import { AppStatus, CacheStat } from "@/shared/dto/status.dto"
 import { Update } from "@/shared/dto/update.dto"
 import { UploadId, UploadRequest } from "@/shared/dto/upload.dto"
@@ -329,6 +330,12 @@ export const FinderMessage = UiSchema.TaggedEnum({
   AskedUpdate: { due: Schema.Boolean },
   ChoseUpdate: { automatic: Schema.Boolean },
   MissedUpdate: { text: Schema.String, checked: Schema.Boolean },
+  ChangedReport: { report: Report },
+  /** The notice about reports is on the screen. */
+  SawReport: {},
+  ChoseReport: { enabled: Schema.Boolean },
+  /** `refused` when the server took a no, but could not keep it for its next start. */
+  MissedReport: { text: Schema.String, refused: Schema.Boolean },
   ChangedCache: { cache: CacheStat, cleared: Schema.Boolean },
   AskedClear: {},
   MissedCache: { text: Schema.String, cleared: Schema.Boolean },

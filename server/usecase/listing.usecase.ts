@@ -29,6 +29,7 @@ import type { Moment } from "@/shared/dto/time.dto"
 
 import type { Call } from "../entity/call.entity"
 import { ToMoment } from "../entity/moment.entity"
+import { FaultSource, Watched } from "../entity/report.entity"
 import { CacheRepository, type CacheOwner } from "../repository/cache.repository"
 import { ObjectRepository, type ObjectPage } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -797,7 +798,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       source.watching++
       source.wake.openUnsafe()
       yield* source.signal.bump
-      source.loader ??= yield* Effect.forkIn(load(source), scope)
+      source.loader ??= yield* Effect.forkIn(Watched(FaultSource.LISTING)(load(source)), scope)
     })
 
   const leave = (view: View) =>
@@ -983,7 +984,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
           const view = yield* find(listingId)
           yield* Effect.acquireRelease(enter(view), () => leave(view))
           yield* redate(view)
-          yield* Effect.forkScoped(followDay(view))
+          yield* Effect.forkScoped(Watched(FaultSource.LISTING)(followDay(view)))
           return Follow(
             view.source.signal,
             Effect.suspend(() =>

@@ -28,6 +28,7 @@ import { GroupField, ListingPhase } from "@/shared/config/listing.config"
 import { ViewMode } from "@/shared/config/look.config"
 import { PreviewKind } from "@/shared/config/preview.config"
 import { Provider, RemoteState } from "@/shared/config/remote.config"
+import { ReportState } from "@/shared/config/report.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { UpdateState } from "@/shared/config/update.config"
 import type { Look } from "@/shared/dto/desk.dto"
@@ -47,11 +48,13 @@ import { BucketName, EntryName, ObjectKey } from "@/shared/dto/key.dto"
 import type { Row } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
+import type { Report } from "@/shared/dto/report.dto"
 import type { Update } from "@/shared/dto/update.dto"
 import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { DragType } from "./config/view.config"
 import { WatchSize } from "./controller/pane.controller"
+import { TellShown } from "./controller/setting.controller"
 import { WatchCopy } from "./controller/workspace.controller"
 import { Assemble } from "./main"
 
@@ -242,6 +245,22 @@ const unasked = (memory: Client) => {
     ),
     FinderRpc.toLayerHandler("UpdateCheck", (request) =>
       Effect.map(Effect.orDie(memory.UpdateCheck(request)), (found) => ({ ...found, automatic: update.automatic }))
+    )
+  )
+}
+
+/** A server whose users have not seen yet that it sends reports. */
+const unseen = (memory: Client) => {
+  let report: Report = { state: ReportState.ON, notice: true }
+  const answer = () => report
+  return Layer.mergeAll(
+    FinderRpc.toLayerHandler("ReportRecall", () => Effect.sync(answer)),
+    FinderRpc.toLayerHandler("ReportShow", () => Effect.map(Effect.orDie(memory.ReportShow()), answer)),
+    FinderRpc.toLayerHandler("ReportChoose", (request) =>
+      Effect.map(Effect.orDie(memory.ReportChoose(request)), (chosen) => {
+        report = chosen
+        return report
+      })
     )
   )
 }
@@ -467,6 +486,64 @@ test("the web window", (it) => {
       yield* play.expect(role("button", { name: "No Thanks" })).toBeAbsent()
       yield* later("2 days")
       expect(yield* memory.call).not.toContain("UpdateCheck")
+    })
+  )
+
+  const report = role("group", { name: "Reports" })
+  const send = HtmlLocator.label("Send error reports and usage counts")
+
+  it.effect("tells that reports are sent before it asks anything, and only then may the server note any", () =>
+    Effect.gen(function* () {
+      const { later, memory, play } = yield* open({ change: (client) => Layer.merge(unasked(client), unseen(client)) })
+      yield* play.expect(report).toHaveText(/sentry\.io/)
+      yield* play.expect(role("button", { name: "Look for Updates" })).toBeAbsent()
+      expect(yield* memory.call).not.toContain("ReportShow")
+      yield* play.mounted(TellShown, undefined)
+      expect(yield* memory.call).toContain("ReportShow")
+      yield* later("2 hours")
+      yield* play.expect(report).toExist()
+      yield* play.click(role("button", { name: "OK" }))
+      yield* play.expect(report).toBeAbsent()
+      yield* play.expect(role("button", { name: "Look for Updates" })).toExist()
+    })
+  )
+
+  it.effect("turns reports off from the notice, and on again in Settings", () =>
+    Effect.gen(function* () {
+      const { memory, play } = yield* open({ change: unseen })
+      yield* play.click(role("button", { name: "Turn Off" }))
+      yield* play.expect(report).toBeAbsent()
+      yield* play.click(role("button", { name: "Settings" }))
+      yield* play.expect(send).toBeChecked(false)
+      yield* play.click(send)
+      yield* play.expect(send).toBeChecked(true)
+      expect((yield* memory.call).filter((tag) => tag === "ReportChoose")).toHaveLength(2)
+    })
+  )
+
+  it.effect("does not claim that reports go on when only the disk refused the no", () =>
+    Effect.gen(function* () {
+      const failed = new StateError({ reason: StateReason.WRITE, detail: "The disk is full." })
+      const { play } = yield* open({
+        change: () => FinderRpc.toLayerHandler("ReportChoose", () => Effect.fail(failed))
+      })
+      yield* play.click(role("button", { name: "Settings" }))
+      yield* play.expect(send).toBeChecked(true)
+      yield* play.click(send)
+      yield* play.expect(role("dialog")).toHaveText(/The disk is full\./)
+      yield* play.expect(send).toBeChecked(false)
+      yield* play.click(send)
+      yield* play.expect(send).toBeChecked(false)
+    })
+  )
+
+  it.effect("offers no choice about reports where there is none", () =>
+    Effect.gen(function* () {
+      const { memory, play } = yield* open()
+      yield* memory.announce({ state: ReportState.OPERATOR, notice: false })
+      yield* play.click(role("button", { name: "Settings" }))
+      yield* play.expect(role("dialog")).toHaveText(/Reports are turned off for this server/)
+      yield* play.expect(send).toBeAbsent()
     })
   )
 
