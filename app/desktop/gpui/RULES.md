@@ -92,6 +92,12 @@ Never give GPUI the path of an image: its loader decodes every frame of an anima
 most 2,560 points a side. Decoding takes four bytes a pixel for a moment, so 200 MB at worst. A file that is not read says why and offers what works: Quick
 Look, Open in App or a download.
 
+**Moving pictures.** Quick Look plays an animated GIF; the gallery shows its first picture, because nobody asked it to
+move. `motion::play` decodes one picture at a time and reads the file again for each turn. GPUI's own animation needs
+every picture in memory, and a budget for that would leave ordinary GIFs still. It ends at the first damaged picture,
+since beginning again would spin. A canvas above 4 million pixels stays still. The decoder has a memory limit of its own:
+a small canvas can still claim a huge part. The thread ends when `look_task` goes, which holds its receiver.
+
 **Preview bound.** Quick Look asks for `look`, the gallery for `gallery`, Open in App for `none`. A bounded text may end
 inside a character, and that end is dropped. Never open a bounded copy in an app. A bounded fetch names the version that
 was described. If the object changed in between, `Client::show` describes it once more, so that a file that grew is

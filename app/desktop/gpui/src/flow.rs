@@ -4,7 +4,7 @@ use crate::{
     contract::*,
     finder::{Finder, Report},
     host::Host,
-    picture,
+    motion, picture,
     state::{job, text},
     view::{
         form::{Form, Outcome, Way},
@@ -441,6 +441,7 @@ impl Finder {
         self.put_look(Some(Look { row, scene }), cx);
         let client = self.client.clone();
         self.look_task = Some(cx.spawn(async move |this, cx| {
+            let mut moving = None;
             let scene = async {
                 let known = |preview: &Preview| {
                     matches!(preview.kind, PreviewKind::Image | PreviewKind::Text)
@@ -451,9 +452,18 @@ impl Finder {
                 };
                 let read = cx.background_executor();
                 if preview.kind == PreviewKind::Image {
-                    let image = read.spawn(async move { picture::read(&path) }).await;
+                    let (image, play) = read
+                        .spawn(async move {
+                            let image = picture::read(&path);
+                            let play = image.is_ok().then(|| motion::play(&path)).flatten();
+                            (image, play)
+                        })
+                        .await;
                     return Ok(match image {
-                        Ok(image) => Scene::Image(Arc::new(image)),
+                        Ok(image) => {
+                            moving = play;
+                            Scene::Image(Arc::new(image))
+                        }
                         Err(refusal) => Scene::Failed(refusal.text()),
                     });
                 }
@@ -469,11 +479,25 @@ impl Finder {
             }
             .await
             .unwrap_or_else(|failure: Failure| Scene::Failed(text::failure(&failure)));
-            let _ = this.update(cx, |this, cx| {
-                if let Some(Look { row, .. }) = this.look.take() {
-                    this.put_look(Some(Look { row, scene }), cx);
+            let put = |scene, cx: &mut AsyncApp| {
+                this.update(cx, |this, cx| {
+                    if let Some(look) = &this.look {
+                        let row = look.row.clone();
+                        this.put_look(Some(Look { row, scene }), cx);
+                    }
+                })
+            };
+            if put(scene, cx).is_err() {
+                return;
+            }
+            // Whatever replaces this task ends the animation with it.
+            let Some(moving) = moving else { return };
+            while let Ok(motion::Step { image, rest }) = moving.recv().await {
+                if put(Scene::Image(Arc::new(image)), cx).is_err() {
+                    return;
                 }
-            });
+                cx.background_executor().timer(rest).await;
+            }
         }));
     }
 
