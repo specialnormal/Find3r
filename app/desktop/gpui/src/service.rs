@@ -93,13 +93,15 @@ impl Shared {
     }
     /// Lets go whoever waits in [`farewell`] for this reply.
     fn relieve(&self, reply: &Reply) {
-        let id = match reply {
-            Reply::Exit(id, _) => id.parse().ok(),
-            Reply::Broken(..) => None,
-            Reply::Chunk(..) | Reply::Ignored => return,
-        };
         for word in &self.word {
-            if id.is_none_or(|id: u64| word.load(Ordering::Acquire) == id) {
+            let own = word.load(Ordering::Acquire).to_string();
+            let is_over = match reply {
+                Reply::Exit(id, _) => *id == own,
+                Reply::Broken(None, _) => true,
+                Reply::Broken(Some(id), _) => id.contains(&own),
+                Reply::Chunk(..) | Reply::Ignored => false,
+            };
+            if is_over {
                 word.store(0, Ordering::Release);
             }
         }

@@ -34,6 +34,14 @@ it("is not fooled by a message, and gives an unknown kind no name", () => {
   expect(DefectToFault(error, page)).toEqual({ build: page.build, type: "Error", place: [place[0]] })
 })
 
+it("does not take a place for the message, in browsers whose stack begins without one", () => {
+  for (const message of ["main.js", "http", "1", "nas.local"]) {
+    for (const stack of [`a@${page.script}:1:20`, `${page.script}:1:20`]) {
+      expect(DefectToFault(thrown(new Error(message), stack), page)?.place).toEqual([place[0]])
+    }
+  }
+})
+
 it("says nothing of what is not ours or cannot be read", () => {
   const own = thrown(new Error("a"), `Error: a\n    at a (${page.script}:1:20)`)
   expect(DefectToFault(own, { ...page, build: "" })).toBeUndefined()

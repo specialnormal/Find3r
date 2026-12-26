@@ -10,8 +10,10 @@ const place = /^(.*):(\d{1,7}):(\d{1,7})\)?$/
 const read = (defect: unknown, { build, script }: Pick<FaultInterface, "build" | "script">): PageFault | undefined => {
   if (build === "" || !(defect instanceof Error)) return
   const { message, stack = "" } = defect
-  // Chrome begins with the message, which may look like a line of a stack.
-  const found = (message === "" ? stack : stack.replace(message, () => "")).split("\n").flatMap((text) => {
+  // Chrome begins with the name and the message, which may look like a line of a stack. The others begin with a place.
+  const at = stack.indexOf(message)
+  const own = /^[^\n@/]*: $/.test(stack.slice(0, Math.max(at, 0))) ? stack.slice(at + message.length) : stack
+  const found = own.split("\n").flatMap((text) => {
     const [, before = "", line, column] = place.exec(text.trimEnd()) ?? []
     const spot = { line: Number(line), column: Number(column) }
     const isOwn = before === script || [" ", "(", "@"].some((mark) => before.endsWith(`${mark}${script}`))

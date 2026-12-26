@@ -559,7 +559,7 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 - **The page knows only lines and columns of the bundle.** The core looks them up in `web.map`, which lies beside the served
   folder and never in it. Bundle and map carry the same number, made of their content by [`page.ts`](cmd/page.ts), so a tab
   that is older than the server is not blamed on the wrong lines. `node:module` cannot read the map: it gives a place that is
-  not mapped to the one before it. A page tells five defects at most and nothing before login, which would be a door
+  not mapped to the one before it. A page tells five defects at most, and the server listens to none before login, which would be a door
   for strangers. It opens a socket for each and is watched from beside the app, because a defect in our own code takes the
   window down, and the window's socket with it: seen in a real browser, where the worst defects were the ones not told.
 - **Bounded for everybody.** Sentry's plan is shared by all copies. So a defect is reported once a day and five are at
