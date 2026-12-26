@@ -547,6 +547,9 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   is cut off before the stack is read, so that a file named like a line of a stack cannot get in.
 - **No number for a user, a computer or a session.** `app.day` counts one for each day a copy runs, so their sum tells how
   many are in use. Rejected: a random number for each installation, which counts better and follows a person for years.
+- **What Sentry adds is removed there.** We send no address and ask it to infer none, yet it guessed a city from the
+  connection and kept it with each error. Only a rule of the Sentry project removes that (README, "Reports"), so whoever
+  changes the project has to look at an event that arrived and not at what we send.
 - **Our own envelopes and not Sentry's package** ([`signal.mapper.ts`](server/repository/signal.mapper.ts)). That one adds the name of the computer, what was
   requested before and more by itself, and turning each off is a list that grows with its versions. Two kinds of envelope
   are all we need.
