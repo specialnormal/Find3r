@@ -391,6 +391,38 @@ fn quick_look_follows_the_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_animated_picture_moves_until_quick_look_shows_something_else(cx: &mut TestAppContext) {
+    let picture = |finder: &Finder| match finder.look.as_ref().map(|look| &look.scene) {
+        Some(Scene::Image(image)) => Some(image.id),
+        _ => None,
+    };
+    let mut stage = Stage::open(cx);
+    stage.steer("Put", json!("wave.gif"));
+    stage.go(Place::bucket(NAS, "photo"));
+    stage.pick("wave", "wave.gif");
+    stage.key("secondary-y");
+    let mut last = None;
+    for _ in 0..5 {
+        stage.until("the next picture", |finder| {
+            picture(finder).is_some_and(|id| Some(id) != last)
+        });
+        last = stage.read(picture);
+    }
+    stage.key("up");
+    stage.until("the item before it", |finder| {
+        finder
+            .look
+            .as_ref()
+            .is_some_and(|look| !matches!(look.scene, Scene::Loading))
+            && picture(finder) != last
+    });
+    stage.key("escape");
+    std::thread::sleep(Duration::from_millis(120));
+    stage.cx.run_until_parked();
+    assert!(stage.read(|finder| finder.look.is_none()));
+}
+
+#[gpui::test]
 fn a_dead_helper_is_announced_and_restart_brings_the_place_back(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     stage.finder.update(stage.cx, |finder, cx| {

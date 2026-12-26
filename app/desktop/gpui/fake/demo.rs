@@ -119,6 +119,7 @@ fn act(act: &str, mut item: Vec<String>, target: Value) -> Value {
 fn label(name: &str) -> &'static str {
     match name.rsplit_once('.').map(|(_, extension)| extension) {
         Some("jpg") => "JPEG image",
+        Some("gif") => "GIF image",
         Some("pdf") => "PDF document",
         Some("txt" | "log") => "Plain text",
         Some("mp4") => "MPEG-4 movie",
@@ -692,6 +693,7 @@ impl Demo {
         let (name, size, epoch) = self.info(payload)?;
         let (kind, content) = match label(&name) {
             "JPEG image" => ("image", "image/jpeg"),
+            "GIF image" => ("image", "image/gif"),
             "Plain text" => ("text", "text/plain"),
             _ => ("none", "application/octet-stream"),
         };
@@ -736,7 +738,9 @@ impl Demo {
             .as_ref()
             .and_then(|world| world.object(&payload["key"]));
         let side = |side| recorded?["pixel"][side].as_u64();
-        let (name, byte) = if preview["kind"] == "image" {
+        let (name, byte) = if preview["contentType"] == "image/gif" {
+            ("sample.gif", animation())
+        } else if preview["kind"] == "image" {
             let width = side("width").unwrap_or(480) as u32;
             let height = side("height").unwrap_or(320) as u32;
             ("sample.jpg", bitmap(width, height))
@@ -1379,6 +1383,19 @@ fn sample(name: &str, byte: Vec<u8>) -> String {
     } else {
         path.into_owned()
     }
+}
+/// Three pictures, of which each stays for a moment.
+fn animation() -> Vec<u8> {
+    use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+    let mut byte = Vec::new();
+    let mut gif = GifEncoder::new(&mut byte);
+    for color in [[214, 69, 65, 255], [65, 131, 215, 255], [38, 166, 91, 255]] {
+        let image = RgbaImage::from_pixel(240, 160, Rgba(color));
+        let frame = Frame::from_parts(image, 0, 0, Delay::from_numer_denom_ms(40, 1));
+        let _ = gif.encode_frame(frame);
+    }
+    drop(gif);
+    byte
 }
 /// An uncompressed BMP with a gradient. One that claims more pixels than anybody should decode has only its header.
 fn bitmap(width: u32, height: u32) -> Vec<u8> {

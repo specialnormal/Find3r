@@ -12,6 +12,7 @@ pub mod finder;
 pub mod flow;
 pub mod gallery;
 pub mod host;
+pub mod motion;
 pub mod native;
 pub mod pane;
 pub mod picture;

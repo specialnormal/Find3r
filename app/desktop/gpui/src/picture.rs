@@ -57,17 +57,26 @@ pub fn read(path: &Path) -> Result<RenderImage, Refusal> {
         .into_decoder()?;
     fits(decoder.dimensions())?;
     let turn = decoder.orientation()?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    if image.width().max(image.height()) > EDGE {
-        image = image.thumbnail(EDGE, EDGE);
-    }
+    let mut image = fit(DynamicImage::from_decoder(decoder)?, EDGE);
     image.apply_orientation(turn);
+    Ok(shown(image))
+}
+
+/// No longer or wider than `edge`.
+pub fn fit(image: DynamicImage, edge: u32) -> DynamicImage {
+    if image.width().max(image.height()) > edge {
+        return image.thumbnail(edge, edge);
+    }
+    image
+}
+/// A decoded picture as GPUI draws it.
+pub fn shown(image: DynamicImage) -> RenderImage {
     let mut image = image.into_rgba8();
     // GPUI draws blue first.
     for pixel in image.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Ok(RenderImage::new(vec![Frame::new(image)]))
+    RenderImage::new(vec![Frame::new(image)])
 }
 
 /// Lets go of an image that is no longer shown, here and on the graphics card.
