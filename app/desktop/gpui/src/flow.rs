@@ -453,7 +453,11 @@ impl Finder {
                 let read = cx.background_executor();
                 if preview.kind == PreviewKind::Image {
                     let (image, play) = read
-                        .spawn(async move { (picture::read(&path), motion::play(&path)) })
+                        .spawn(async move {
+                            let image = picture::read(&path);
+                            let play = image.is_ok().then(|| motion::play(&path)).flatten();
+                            (image, play)
+                        })
                         .await;
                     return Ok(match image {
                         Ok(image) => {

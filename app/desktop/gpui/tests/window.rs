@@ -410,14 +410,22 @@ fn an_animated_picture_moves_until_quick_look_shows_something_else(cx: &mut Test
     }
     stage.key("up");
     stage.until("the item before it", |finder| {
-        finder
-            .look
-            .as_ref()
-            .is_some_and(|look| !matches!(look.scene, Scene::Loading))
-            && picture(finder) != last
+        finder.look.as_ref().is_some_and(|look| {
+            look.row
+                .as_ref()
+                .is_some_and(|row| row.name() != "wave.gif")
+                && !matches!(look.scene, Scene::Loading)
+        })
+    });
+    let shown = stage.read(picture);
+    stage.key("down");
+    stage.until("the animation again", |finder| {
+        picture(finder).is_some_and(|id| Some(id) != shown)
     });
     stage.key("escape");
-    std::thread::sleep(Duration::from_millis(120));
+    // Longer than a picture stays, by GPUI's clock and by the one of the thread that decodes.
+    std::thread::sleep(Duration::from_millis(60));
+    stage.cx.executor().advance_clock(Duration::from_secs(1));
     stage.cx.run_until_parked();
     assert!(stage.read(|finder| finder.look.is_none()));
 }

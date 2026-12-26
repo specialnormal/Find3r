@@ -15,8 +15,8 @@ use std::{
 /// Larger ones stay still. Every picture of the animation is decoded and sent to the graphics card.
 const PIXEL_LIMIT: u64 = 4_000_000;
 const EDGE: u32 = 1_280;
-/// What the decoder may hold: the picture so far and the next part of it, both at four bytes a pixel.
-const BYTE_LIMIT: u64 = PIXEL_LIMIT * 4 * 2 + 1_024 * 1_024;
+/// What the decoder may hold: the picture so far, the next part of it, and both together, at four bytes a pixel.
+const BYTE_LIMIT: u64 = PIXEL_LIMIT * 4 * 3;
 /// Such a short delay is a mistake that browsers correct in this way too.
 const HASTE: Duration = Duration::from_millis(10);
 const USUAL: Duration = Duration::from_millis(100);
@@ -115,6 +115,22 @@ mod test {
         assert_eq!(seen, ["red", "blue", "red", "blue", "red"]);
         let rest: Vec<_> = step.iter().map(|one| one.rest.as_millis()).collect();
         assert_eq!(rest, [50, 200, 50, 200, 50]);
+    }
+
+    #[test]
+    fn a_part_of_a_picture_as_large_as_may_be_still_fits() {
+        let folder = std::env::temp_dir().join(format!("find3r-motion-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("part.gif");
+        let mut gif = GifEncoder::new_with_speed(File::create(&path).unwrap(), 30);
+        for (width, color) in [(2_000, RED), (1_999, BLUE)] {
+            let image = RgbaImage::from_pixel(width, 2_000, Rgba(color));
+            gif.encode_frame(Frame::new(image)).unwrap();
+        }
+        drop(gif);
+        let from = play(&path).unwrap();
+        assert_eq!(color(&from.recv_blocking().unwrap()), "red");
+        assert_eq!(color(&from.recv_blocking().unwrap()), "blue");
     }
 
     #[test]
