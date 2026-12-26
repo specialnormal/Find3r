@@ -848,9 +848,13 @@ only call them and the scripts in `deploy/`.
   on `main` (skipping replay for already-published versions) because `Gate` is optional today. `changeset version`
   lists notes of one kind in the order it read their files, which differs between machines, and that made the plan
   refuse v0.2.0 at random. So every step runs it through `Version` in [`git.bun.ts`](cmd/git.bun.ts), which sorts the
-  notes of the new version (`SortNote`); older versions keep their published order. A pull request to another line, such
-  as `edge`, may bring exactly the version `main` has, since that line publishes no version. Enforced by
+  notes of the new version (`SortNote`); older versions keep their published order. Enforced by
   [`release.test.ts`](cmd/release.test.ts) and [`ci.test.ts`](cmd/ci.test.ts).
+- **Edge inherits the version it merged.** For a pull request to `edge`, `plan` checks the version at the merge base of
+  `HEAD` and `origin/main`. A version increase must also bring in history from `main` missing from the PR base.
+  Comparing only version strings would accept a copied number and reject a valid merge if `main` released again during
+  review. Newer commits on `main` trigger a warning even if the version stayed the same. The next sync brings them in.
+  [`edge.test.ts`](cmd/edge.test.ts) checks the service version and archive label against `package.json`.
 - **Skipped versions never lose their notes.** Both the GitHub release notes (`NOTES.md`) and the version pull request's
   body (`NoteOf` in [`release.ts`](cmd/release.ts)) include every `CHANGELOG.md` section above the newest published
   version strictly lower than the target version, so automatically or manually skipped versions roll into the next

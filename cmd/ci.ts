@@ -401,9 +401,16 @@ export const VerifyCoverageMap = Effect.fn("Ci.verifyCoverageMap")(function* (ma
   return yield* VerifyCoverageSummary(map.getCoverageSummary())
 })
 
-/**
- * Whether a pull request to another line, such as `edge`, only brings the version that `main` has. It releases nothing,
- * because only `main` does. A pull request to `main` never counts.
- */
-export const IsMainVersion = (base: string, headVersion: string, mainVersion: string) =>
-  base !== "main" && headVersion === mainVersion
+/** Edge takes its version from the main commit it merged. The tip can move again while the PR is open. */
+export const CheckEdgeVersion = Effect.fn("Ci.checkEdgeVersion")(function* (input: {
+  readonly version: string
+  readonly mergedVersion: string
+  readonly change: VersionChange
+  readonly imported: boolean
+}) {
+  if (input.version !== input.mergedVersion || (input.change === VersionChange.INCREASE && !input.imported)) {
+    return yield* new CiError({
+      message: `Edge has v${input.version}. Merge main to bring its version across (currently merged v${input.mergedVersion}).`
+    })
+  }
+})

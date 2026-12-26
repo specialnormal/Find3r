@@ -7,18 +7,19 @@ import { Effect } from "effect"
 
 import {
   BuildImportGraph,
+  CheckEdgeVersion,
   CheckVersionChange,
   CiError,
-  IsMainVersion,
   IsReleaseInput,
   IsSemverAbove,
   NeedsVersionTrial,
   PlanJob,
   PlanScope,
   ShardFile,
+  TraceImport,
   VerifyCoverageMap,
   VerifyShardUnion,
-  TraceImport
+  VersionChange
 } from "./ci"
 
 const readRepoFile = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined)
@@ -522,11 +523,17 @@ it.effect("refuses any version decrease or non-generated version edit in package
   })
 )
 
-it("lets another line bring the version of main, and nothing else", () => {
-  expect(IsMainVersion("edge", "0.6.0", "0.6.0")).toBe(true)
-  expect(IsMainVersion("edge", "0.6.1", "0.6.0")).toBe(false)
-  expect(IsMainVersion("main", "0.6.0", "0.6.0")).toBe(false)
-})
+it.effect("accepts the version Edge merged even when main has since moved on", () =>
+  Effect.gen(function* () {
+    const sync = { version: "0.8.0", mergedVersion: "0.8.0", change: VersionChange.INCREASE, imported: true }
+    yield* CheckEdgeVersion(sync)
+    yield* CheckEdgeVersion({ ...sync, change: VersionChange.UNCHANGED, imported: false })
+    expect(yield* Effect.flip(CheckEdgeVersion({ ...sync, imported: false }))).toBeInstanceOf(CiError)
+    expect(yield* Effect.flip(CheckEdgeVersion({ ...sync, version: "0.8.1" }))).toBeInstanceOf(CiError)
+    const stale = { ...sync, version: "0.7.0", change: VersionChange.UNCHANGED }
+    expect(yield* Effect.flip(CheckEdgeVersion(stale))).toBeInstanceOf(CiError)
+  })
+)
 
 it("compares semantic versions numerically", () => {
   expect(IsSemverAbove("0.2.0", "0.1.1")).toBe(true)

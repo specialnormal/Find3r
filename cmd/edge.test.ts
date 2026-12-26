@@ -64,10 +64,12 @@ it("wants the notices of what is inside, and of nothing else", () => {
   expect(EdgeNoticeProblem(`${whole}\nBUN RUNTIME`)).toEqual(["Notices for what is not there: BUN RUNTIME."])
 })
 
-it("has the version of the main line in the service", () => {
+it("uses the main version in the service and the Edge archive label", () => {
   const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8")
   const { version } = JSON.parse(read("package.json"))
   expect(read("edge/service/src/entity/app_entity.blood")).toContain(`pub const APP_VERSION: str = "${version}"`)
+  const label = /^  FIND3R_EDGE_VERSION: "(.+)-edge\.[1-9]\d*"\r?$/m.exec(read(".github/workflows/edge.yml"))
+  expect(label?.[1]).toBe(version)
 })
 
 it("wants an answer from this version first", () => {
