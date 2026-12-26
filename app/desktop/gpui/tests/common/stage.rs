@@ -101,9 +101,14 @@ impl Stage {
     /// Moves the test clock, except while another process reads a file: that takes real time, and may not take forever.
     /// Says whether one does.
     pub fn pass(&mut self, time: Duration) -> bool {
-        let reading = self.read(
-            |finder| matches!(&finder.look, Some(look) if matches!(look.scene, Scene::Fetching(_))),
-        );
+        let reading = self.finder.read_with(self.cx, |finder, cx| {
+            match finder.look.as_ref().map(|look| &look.scene) {
+                Some(Scene::Fetching(_)) => true,
+                Some(Scene::Paper(reader)) => reader.read(cx).waiting(),
+                Some(Scene::Film(player)) => player.read(cx).waiting(),
+                _ => false,
+            }
+        });
         if reading {
             std::thread::sleep(Duration::from_millis(5));
         } else {

@@ -238,12 +238,16 @@ impl Helper {
     }
 }
 
-/// Opens as a document of a thousand pages, and then does not draw them.
+/// Opens as a document of a thousand pages or as a video, and then does not draw them.
 fn view(how: &str) {
     for line in stdin().lines().map_while(Result::ok) {
         if line.contains("Paper") && how != "mute" {
             let page = vec![[300, 400]; 500];
             write(json!({"Paper":{"page":page,"count":1_000}}));
+            continue;
+        }
+        if line.contains("Film") && how != "mute" {
+            write(json!({"Film":{"length":3,"pictured":true}}));
             continue;
         }
         match how {

@@ -2,6 +2,7 @@
 pub mod carry;
 pub mod column;
 pub mod draft;
+pub mod film;
 pub mod history;
 pub mod job;
 pub mod label;

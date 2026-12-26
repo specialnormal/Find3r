@@ -1,5 +1,6 @@
 //! Quick Look: images and text here, everything else by its facts.
 use super::{
+    film::Player,
     paper::Reader,
     tone::Tone,
     widget::{self, Weight, button, col, icon, picture, row, scrim},
@@ -29,12 +30,19 @@ pub enum Scene {
     Opening,
     Image(Arc<RenderImage>),
     Paper(Entity<Reader>),
+    Film(Entity<Player>),
     Text {
         line: Arc<[SharedString]>,
         cut: bool,
     },
     Plain,
     Failed(String),
+}
+
+/// Why a file that could be shown is not.
+pub fn large(size: u64) -> String {
+    let size = widget::size(size);
+    format!("At {size}, this file is too large to show here.")
 }
 
 /// The whole sheet of Quick Look.
@@ -153,6 +161,7 @@ impl Finder {
                 )
             }
             Scene::Paper(reader) => div().size_full().child(reader.clone()),
+            Scene::Film(player) => div().size_full().child(player.clone()),
             Scene::Text { line, cut } => {
                 let text = line.clone();
                 col()

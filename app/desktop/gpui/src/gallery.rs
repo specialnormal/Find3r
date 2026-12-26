@@ -5,7 +5,7 @@ use crate::{
     finder::Finder,
     picture,
     state::{listing::Row as _, offer::Offer, text},
-    view::{look, paper, widget},
+    view::{look, widget},
     wire::Failure,
 };
 use gpui::{prelude::*, *};
@@ -88,11 +88,11 @@ impl Finder {
                                 look: true,
                             }
                         }
-                        _ if offer == Offer::Paper => Stage::Plain {
+                        _ if matches!(offer, Offer::Paper | Offer::Film) => Stage::Plain {
                             why: Some("Quick Look can show this file.".into()),
                             look: true,
                         },
-                        _ if let Offer::Large(size) = offer => Stage::reason(paper::large(size)),
+                        _ if let Offer::Large(size) = offer => Stage::reason(look::large(size)),
                         PreviewKind::Pdf | PreviewKind::Audio | PreviewKind::Video => {
                             Stage::reason(
                                 "Find3r cannot show this kind of file. Open it in its app.",

@@ -704,6 +704,7 @@ pub struct Desk {
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub kind: PreviewKind,
+    pub content_type: String,
     pub size: u64,
     pub preview_size: u64,
     /// The gallery may load it without being asked.

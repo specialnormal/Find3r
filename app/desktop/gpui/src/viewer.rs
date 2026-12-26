@@ -10,7 +10,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, mpsc::TryRecvError},
     time::Duration,
 };
 
@@ -18,12 +18,16 @@ use std::{
 pub const FLAG: &str = "--viewer";
 /// The longest side of a picture, which fills a large screen.
 pub const EDGE: u32 = 2_560;
+/// The same for a video, of which many a second are copied.
+pub const FILM_EDGE: u32 = 1_280;
 /// Pages that are offered. A longer document says that it was cut.
 pub const PAGE: usize = 500;
 /// How long one answer may take.
 pub const PATIENCE: Duration = Duration::from_secs(10);
 /// Longer than any answer apart from its pixels.
 const LINE: u64 = 64 * 1_024;
+/// How long a question to a film may lie before it is seen.
+const BREATH: Duration = Duration::from_millis(4);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Ask {
@@ -31,6 +35,20 @@ pub enum Ask {
     Paper,
     /// One page, so many pixels wide.
     Page { at: usize, width: u32 },
+    /// Opens the file as a sound or a video, which does not start by itself.
+    Film,
+    /// Where it is, with a picture if there is a new one.
+    Now,
+    /// Does something, then answers as to `Now`.
+    Act(Act),
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Act {
+    Play,
+    Pause,
+    /// To a second.
+    Seek(f64),
+    Mute(bool),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Tell {
@@ -44,12 +62,27 @@ pub enum Tell {
         width: u32,
         height: u32,
     },
+    /// Its length in seconds, 0 when nobody knows, and whether it has pictures that can be shown.
+    Film {
+        length: f64,
+        pictured: bool,
+    },
+    /// The second it is at, whether it goes on, and the size of the picture that follows.
+    Now {
+        at: f64,
+        playing: bool,
+        picture: Option<(u32, u32)>,
+    },
     Refused(Refusal),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal {
     Locked,
     Unreadable,
+    /// The computer has nothing to play a sound with.
+    Mute,
+    /// This edition of Windows came without what plays media.
+    Absent,
 }
 
 /// The size of a page that is `width` pixels wide, or less when it would be too long.
@@ -86,39 +119,90 @@ pub fn serve() -> bool {
         }
         std::process::exit(0);
     });
-    let mut paper = None;
-    for ask in from {
-        let (tell, byte) = answer(&mut paper, Path::new(&path), &ask);
+    let mut open = Open::default();
+    loop {
+        // What plays needs this thread between two questions.
+        let ask = if open.film.is_some() {
+            match from.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    native::rest(BREATH);
+                    continue;
+                }
+                ask => ask.ok(),
+            }
+        } else {
+            from.recv().ok()
+        };
+        let Some(ask) = ask else { return true };
+        let (tell, byte) = open.answer(Path::new(&path), &ask);
         if send(&tell, &byte).is_err() {
-            break;
+            return true;
         }
     }
-    true
 }
-fn answer(paper: &mut Option<native::Paper>, path: &Path, ask: &Ask) -> (Tell, Vec<u8>) {
-    let unreadable = || (Tell::Refused(Refusal::Unreadable), vec![]);
-    match ask {
-        Ask::Paper => match native::Paper::open(path) {
-            Ok(open) => {
-                let count = open.count();
-                let page: Option<Vec<_>> = (0..count.min(PAGE)).map(|at| open.size(at)).collect();
-                *paper = Some(open);
-                match page {
-                    Some(page) if count > 0 => (Tell::Paper { page, count }, vec![]),
-                    _ => unreadable(),
+#[derive(Default)]
+struct Open {
+    paper: Option<native::Paper>,
+    film: Option<native::Film>,
+}
+impl Open {
+    fn answer(&mut self, path: &Path, ask: &Ask) -> (Tell, Vec<u8>) {
+        let unreadable = || (Tell::Refused(Refusal::Unreadable), vec![]);
+        match ask {
+            Ask::Paper => match native::Paper::open(path) {
+                Ok(open) => {
+                    let count = open.count();
+                    let page: Option<Vec<_>> =
+                        (0..count.min(PAGE)).map(|at| open.size(at)).collect();
+                    self.paper = Some(open);
+                    match page {
+                        Some(page) if count > 0 => (Tell::Paper { page, count }, vec![]),
+                        _ => unreadable(),
+                    }
                 }
+                Err(refusal) => (Tell::Refused(refusal), vec![]),
+            },
+            Ask::Page { at, width } => self
+                .paper
+                .as_ref()
+                .and_then(|paper| {
+                    let (width, height) = fit(paper.size(*at)?, *width);
+                    paper.draw(*at, width, height)
+                })
+                .map_or_else(unreadable, |(width, height, byte)| {
+                    (Tell::Picture { width, height }, byte)
+                }),
+            Ask::Film => match native::Film::open(path) {
+                Ok(film) => {
+                    let (length, pictured) = (film.length(), film.pictured());
+                    self.film = Some(film);
+                    (Tell::Film { length, pictured }, vec![])
+                }
+                Err(refusal) => (Tell::Refused(refusal), vec![]),
+            },
+            Ask::Now | Ask::Act(_) => {
+                let Some(film) = &mut self.film else {
+                    return unreadable();
+                };
+                if let Ask::Act(act) = ask {
+                    film.act(act);
+                }
+                let (at, playing) = film.now();
+                let (picture, byte) = film
+                    .picture()
+                    .map_or((None, vec![]), |(width, height, byte)| {
+                        (Some((width, height)), byte)
+                    });
+                (
+                    Tell::Now {
+                        at,
+                        playing,
+                        picture,
+                    },
+                    byte,
+                )
             }
-            Err(refusal) => (Tell::Refused(refusal), vec![]),
-        },
-        Ask::Page { at, width } => paper
-            .as_ref()
-            .and_then(|paper| {
-                let (width, height) = fit(paper.size(*at)?, *width);
-                paper.draw(*at, width, height)
-            })
-            .map_or_else(unreadable, |(width, height, byte)| {
-                (Tell::Picture { width, height }, byte)
-            }),
+        }
     }
 }
 /// Writes one answer to the window.
@@ -229,6 +313,11 @@ fn talk(
         }
     }
 }
+fn second(value: &f64) -> Result<(), Lost> {
+    (value.is_finite() && *value >= 0.)
+        .then_some(())
+        .ok_or(Lost)
+}
 /// Believes nothing: sizes are checked before anything is allocated for them.
 fn receive(back: &mut impl BufRead) -> Answer {
     let mut line = Vec::new();
@@ -252,6 +341,14 @@ fn receive(back: &mut impl BufRead) -> Answer {
                 return Err(Lost);
             }
         }
+        Tell::Now { at, picture, .. } => {
+            second(at)?;
+            if let Some((width, height)) = picture {
+                byte = vec![0; length(*width, *height).ok_or(Lost)?];
+                back.read_exact(&mut byte).map_err(|_| Lost)?;
+            }
+        }
+        Tell::Film { length, .. } => second(length)?,
         Tell::Refused(_) => {}
     }
     Ok((tell, byte))
@@ -300,6 +397,24 @@ mod test {
         assert_eq!(paper(&format!("[{many}]"), PAGE + 1), Err(Lost));
         assert_eq!(read(""), Err(Lost));
         assert_eq!(read(&"x".repeat(LINE as usize * 2)), Err(Lost));
+    }
+
+    #[test]
+    fn a_film_is_at_a_second_and_brings_the_picture_it_announces() {
+        let now = |at: &str, picture: &str, byte: &str| {
+            read(&format!(
+                "{{\"Now\":{{\"at\":{at},\"playing\":true,\"picture\":{picture}}}}}\n{byte}"
+            ))
+        };
+        assert!(now("1.5", "null", "").is_ok());
+        assert_eq!(now("1.5", "[1,1]", "1234").unwrap().1, b"1234");
+        assert_eq!(now("1.5", "[1,1]", "123"), Err(Lost));
+        assert_eq!(now("1.5", "[1,99999]", "1234"), Err(Lost));
+        assert_eq!(now("-1", "null", ""), Err(Lost));
+        assert_eq!(
+            read("{\"Film\":{\"length\":-1,\"pictured\":true}}\n"),
+            Err(Lost)
+        );
     }
 
     #[test]

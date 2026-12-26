@@ -17,6 +17,8 @@ it("trusts a stored type on the allow-list and guesses only when the type says n
   expect(InlineTypeOf("a.JPG", undefined)).toBe("image/jpeg")
   expect(InlineTypeOf("notes.md", "text/markdown")).toBe("text/plain")
   expect(InlineTypeOf("data.json", "application/json")).toBe("text/plain")
+  expect(InlineTypeOf("song.m4a", "audio/x-m4a")).toBe("audio/mp4")
+  expect(InlineTypeOf("song.mp3", "audio/mp3")).toBe("audio/mpeg")
 })
 
 it("never shows a type that can run script", () => {
