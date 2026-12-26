@@ -96,7 +96,7 @@ it.effect("sends soon after a yes, then what is new, and each day once", () => {
       expect(left()).toEqual(["app.day 1", "remote.connect 1"])
       yield* TestClock.adjust("10 minutes")
       expect(left()).toEqual([])
-      yield* Effect.all([1, 2, 3].map(() => Count(UsageName.REMOTE, { provider: "aws", outcome: "ok" })))
+      yield* Effect.forEach([1, 2, 3], () => Count(UsageName.REMOTE, { provider: "aws", outcome: "ok" }))
       yield* lookAway
       expect(left()).toEqual(["remote.connect 3"])
       // Midnight in Bangkok comes 17 hours after midnight in Greenwich.
@@ -340,7 +340,7 @@ it.effect("hears of calls, of streams and of work that a call began, each once a
         yield* Effect.exit(Stream.runDrain(client.Flow()))
         yield* client.Begin()
         for (const stale of [true, false, false]) yield* Effect.exit(client.Refuse({ stale }))
-      }).pipe(Effect.scoped, Effect.provide(handler), Effect.provide(reporter))
+      }).pipe(Effect.scoped, Effect.provide(Layer.provideMerge(handler, reporter)))
       yield* TestClock.adjust("5 seconds")
       expect(sentry.letter.map(({ body }) => body).join()).not.toContain("salary")
       expect(sentry.letter.map(({ body }) => body).join()).toContain('"source":"listing"')

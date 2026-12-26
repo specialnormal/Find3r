@@ -60,9 +60,9 @@ export interface ReportSetting {
 /** Failures worth counting. What a person does wrong and what is merely out of date is not among them. */
 const isFailure = Schema.is(
   Schema.Union([
-    Schema.Struct({ _tag: Schema.Literal("ProviderError"), reason: Schema.Enum(ProviderReason) }),
-    Schema.Struct({ _tag: Schema.Literal("StateError"), reason: Schema.Enum(StateReason) }),
-    Schema.Struct({ _tag: Schema.Literal("RemoteInvalid"), reason: Schema.Enum(RemoteReason) })
+    Schema.TaggedStruct("ProviderError", { reason: Schema.Enum(ProviderReason) }),
+    Schema.TaggedStruct("StateError", { reason: Schema.Enum(StateReason) }),
+    Schema.TaggedStruct("RemoteInvalid", { reason: Schema.Enum(RemoteReason) })
   ])
 )
 
