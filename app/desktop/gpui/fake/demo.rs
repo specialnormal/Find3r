@@ -698,6 +698,7 @@ impl Demo {
             "GIF image" => ("image", "image/gif"),
             "Plain text" => ("text", "text/plain"),
             "PDF document" => ("pdf", "application/pdf"),
+            "MPEG-4 movie" => ("video", "video/mp4"),
             _ => ("none", "application/octet-stream"),
         };
         let automatic = kind == "text" || (kind == "image" && size <= 8 * 1024 * 1024);
@@ -745,6 +746,10 @@ impl Demo {
             ("sample.gif", animation())
         } else if preview["kind"] == "pdf" {
             ("sample.pdf", include_bytes!("../fixture/book.pdf").to_vec())
+        } else if preview["kind"] == "audio" {
+            ("sample.mp3", include_bytes!("../fixture/tone.mp3").to_vec())
+        } else if preview["kind"] == "video" {
+            ("sample.mp4", include_bytes!("../fixture/film.mp4").to_vec())
         } else if preview["kind"] == "image" {
             let width = side("width").unwrap_or(480) as u32;
             let height = side("height").unwrap_or(320) as u32;

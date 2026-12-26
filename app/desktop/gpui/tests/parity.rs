@@ -240,7 +240,7 @@ struct Chooser {
 }
 
 /// The parts of the window with a fixed name.
-const PART: [&str; 21] = [
+const PART: [&str; 23] = [
     "strip",
     "pane-0",
     "title-0",
@@ -257,6 +257,8 @@ const PART: [&str; 21] = [
     "look-image",
     "look-text",
     "look-pdf",
+    "look-audio",
+    "look-video",
     "look-icon",
     "large-image",
     "large-text",
@@ -1089,14 +1091,14 @@ impl Player {
     fn preview(&mut self, part: &HashSet<&str>) -> Value {
         let text = |line: &[gpui::SharedString]| json!(line.join("\n"));
         let kind = |place: &str| {
-            ["image", "text", "pdf"]
+            ["image", "text", "pdf", "audio", "video"]
                 .into_iter()
                 .find(|kind| part.contains(format!("{place}-{kind}").as_str()))
                 .unwrap_or("none")
         };
-        if ["look-image", "look-text", "look-pdf", "look-icon"]
+        if part
             .iter()
-            .any(|name| part.contains(name))
+            .any(|name| name.starts_with("look-") && *name != "look-open")
         {
             let (name, text) = self.stage.read(|finder| {
                 let look = finder.look.as_ref().unwrap();
@@ -1226,6 +1228,8 @@ impl Player {
                 ("look-image", "look"),
                 ("look-text", "look"),
                 ("look-pdf", "look"),
+                ("look-audio", "look"),
+                ("look-video", "look"),
                 ("look-icon", "look"),
                 ("view-option", "view-option"),
             ]

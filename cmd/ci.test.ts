@@ -578,3 +578,14 @@ it.effect("rejects 2699/2999 (89.9967%) and empty coverage maps using Istanbul a
     expect(emptyError.message).toContain("empty")
   })
 )
+
+it("a job that runs changeset version has the whole history, and a limit", () => {
+  const build = readFileSync(".github/workflows/build.yml", "utf8")
+  const version = "run: bun ./node_modules/.bin/changeset version\n"
+  const job = build.split(/^(?= {2}[a-z-]+:\n)/m).filter((text) => text.includes(version))
+  expect(job).toHaveLength(4)
+  for (const text of job) {
+    expect(text).toContain("fetch-depth: 0\n")
+    expect(text).toContain(`timeout-minutes: 5\n        ${version}`)
+  }
+})

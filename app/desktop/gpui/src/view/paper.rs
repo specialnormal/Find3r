@@ -2,7 +2,7 @@
 use super::{
     look,
     tone::Tone,
-    widget::{self, col, row},
+    widget::{col, row},
 };
 use crate::{
     host::Host,
@@ -20,13 +20,8 @@ const EDGE_LINE: f32 = 2.;
 pub fn reason(refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::Locked => "This PDF needs a password.",
-        Refusal::Unreadable => "This PDF cannot be shown here.",
+        _ => "This PDF cannot be shown here.",
     }
-}
-
-pub fn large(size: u64) -> String {
-    let size = widget::size(size);
-    format!("At {size}, this PDF is too large to show here.")
 }
 
 struct Page {
@@ -88,6 +83,10 @@ impl Reader {
         })
         .map_err(|_| unreadable())
     }
+    /// The other process owes an answer.
+    pub fn waiting(&self) -> bool {
+        self.task.is_some()
+    }
     /// How many of its pages have a picture now.
     pub fn held(&self) -> usize {
         self.page
@@ -127,7 +126,7 @@ impl Reader {
                     Ok((tell, byte)) => {
                         let image = match tell {
                             Tell::Picture { width, height } => picture::raw(width, height, byte),
-                            Tell::Paper { .. } | Tell::Refused(_) => None,
+                            _ => None,
                         };
                         let image = image.map(Arc::new);
                         let old = this.page.insert(at, Page { width, image });

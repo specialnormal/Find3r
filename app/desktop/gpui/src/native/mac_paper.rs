@@ -1,7 +1,8 @@
 //! PDFKit, which also draws the fields of a form. Core Graphics alone leaves them out.
+use super::mac_object::{Owned, file_url};
 use crate::viewer::Refusal;
 use objc::{class, msg_send, rc::autoreleasepool, runtime::Object, sel, sel_impl};
-use std::{ffi::c_void, os::unix::ffi::OsStrExt, path::Path};
+use std::{ffi::c_void, path::Path};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -37,44 +38,36 @@ const BLUE_FIRST: u32 = 2 | 2 << 12;
 const CROP: isize = 1;
 
 /// An open document. Stays on the thread that opened it.
-pub struct Paper(*mut Object);
+pub struct Paper(Owned);
 
 impl Paper {
     pub fn open(path: &Path) -> Result<Self, Refusal> {
-        let byte = path.as_os_str().as_bytes();
-        // SAFETY: each object is checked for null before it is used, and the document is owned from `alloc` on.
-        autoreleasepool(|| unsafe {
-            let manager: *mut Object = msg_send![class!(NSFileManager), defaultManager];
-            let text: *mut Object = msg_send![manager,
-                stringWithFileSystemRepresentation: byte.as_ptr() length: byte.len()];
-            if text.is_null() {
-                return Err(Refusal::Unreadable);
-            }
-            let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath: text];
-            let own: *mut Object = msg_send![class!(PDFDocument), alloc];
-            let own: *mut Object = msg_send![own, initWithURL: url];
-            if own.is_null() {
-                return Err(Refusal::Unreadable);
-            }
-            let own = Self(own);
-            let locked: bool = msg_send![own.0, isLocked];
-            if locked {
-                Err(Refusal::Locked)
-            } else {
-                Ok(own)
+        autoreleasepool(|| {
+            let url = file_url(path).ok_or(Refusal::Unreadable)?;
+            // SAFETY: the document is owned from `alloc` on, and null is checked before use.
+            unsafe {
+                let own: *mut Object = msg_send![class!(PDFDocument), alloc];
+                let own =
+                    Owned::new(msg_send![own, initWithURL: url]).ok_or(Refusal::Unreadable)?;
+                let locked: bool = msg_send![own.0, isLocked];
+                if locked {
+                    Err(Refusal::Locked)
+                } else {
+                    Ok(Self(own))
+                }
             }
         })
     }
     pub fn count(&self) -> usize {
         // SAFETY: the document lives as long as `self`.
-        unsafe { msg_send![self.0, pageCount] }
+        unsafe { msg_send![self.0.0, pageCount] }
     }
     fn page(&self, at: usize) -> Option<*mut Object> {
         if at >= self.count() {
             return None;
         }
         // SAFETY: the index was just checked. The document owns the page.
-        let page: *mut Object = unsafe { msg_send![self.0, pageAtIndex: at] };
+        let page: *mut Object = unsafe { msg_send![self.0.0, pageAtIndex: at] };
         (!page.is_null()).then_some(page)
     }
     /// Width and height as the page is shown, so after it was turned.
@@ -131,13 +124,5 @@ impl Paper {
             Some(())
         })?;
         Some((width, height, byte))
-    }
-}
-impl Drop for Paper {
-    fn drop(&mut self) {
-        // SAFETY: `open` took ownership of it.
-        unsafe {
-            let _: () = msg_send![self.0, release];
-        }
     }
 }

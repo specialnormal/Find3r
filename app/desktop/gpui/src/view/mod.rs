@@ -3,6 +3,7 @@ pub mod caption;
 pub mod carry;
 pub mod column;
 pub mod content;
+pub mod film;
 pub mod form;
 pub mod gallery;
 pub mod look;

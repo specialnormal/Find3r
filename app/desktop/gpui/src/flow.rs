@@ -7,9 +7,10 @@ use crate::{
     motion, picture,
     state::{job, layout::Step, offer::Offer, text},
     view::{
+        film::Player,
         form::{Form, Outcome, Way},
         look::{self, Look, Scene},
-        paper::{self, Reader},
+        paper::Reader,
         sheet::{Plan, Sheet},
     },
     wire::Failure,
@@ -431,6 +432,14 @@ impl Finder {
             self.put_look(Some(Look { row, scene }), cx);
         }
     }
+    /// Starts or stops what Quick Look plays. False when it plays nothing.
+    pub fn play(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Scene::Film(player)) = self.look.as_ref().map(|look| &look.scene) else {
+            return false;
+        };
+        player.update(cx, |player, cx| player.toggle(cx));
+        true
+    }
     /// A page key moves through an open document, or else through the files.
     pub fn page(&mut self, down: bool, cx: &mut Context<Self>) {
         if let Some(Scene::Paper(reader)) = self.look.as_ref().map(|look| &look.scene) {
@@ -474,7 +483,7 @@ impl Finder {
             let scene = async {
                 let known = |preview: &Preview| match Offer::of(preview, viewer.is_some()) {
                     Offer::Image | Offer::Text => true,
-                    Offer::Paper => {
+                    Offer::Paper | Offer::Film => {
                         let _ = this.update(&mut cx.clone(), |this, cx| {
                             this.look_at(Scene::Fetching(preview.size), cx)
                         });
@@ -486,13 +495,21 @@ impl Finder {
                 let offer = Offer::of(&preview, viewer.is_some());
                 let Some(path) = path else {
                     return Ok(match offer {
-                        Offer::Large(size) => Scene::Failed(paper::large(size)),
+                        Offer::Large(size) => Scene::Failed(look::large(size)),
                         _ => Scene::Plain,
                     });
                 };
-                if let (Offer::Paper, Some(viewer)) = (offer, viewer) {
-                    let reader = Reader::open(&viewer, &path, host, cx).await;
-                    return Ok(reader.map_or_else(Scene::Failed, Scene::Paper));
+                match (offer, viewer) {
+                    (Offer::Paper, Some(viewer)) => {
+                        let reader = Reader::open(&viewer, &path, host, cx).await;
+                        return Ok(reader.map_or_else(Scene::Failed, Scene::Paper));
+                    }
+                    (Offer::Film, Some(viewer)) => {
+                        let video = preview.kind == PreviewKind::Video;
+                        let player = Player::open(&viewer, &path, video, cx).await;
+                        return Ok(player.map_or_else(Scene::Failed, Scene::Film));
+                    }
+                    _ => {}
                 }
                 let read = cx.background_executor();
                 if preview.kind == PreviewKind::Image {

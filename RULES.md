@@ -770,6 +770,10 @@ only call them and the scripts in `deploy/`.
   totals. `Gate` validates every plan output and allows a skipped `build` only when zero slow jobs were requested. Only
   `publish` and `version` in `release.yml` hold write permissions, and neither builds anything. Enforced by
   [`ci.test.ts`](cmd/ci.test.ts).
+- **Shallow clones never run `changeset version`.** It deepens a shallow clone until it finds the commit that added a
+  changeset. When the base branch moves, GitHub makes a new merge commit for the pull request, and no ref leads to the
+  old one: a job that runs on it then fetches for ever, and holds the Mac. So a job in `build.yml` that calls it checks
+  out with `fetch-depth: 0`, and the step ends after 5 minutes. Enforced by [`ci.test.ts`](cmd/ci.test.ts).
 - **The Mac job runs on our own Mac, except for forks.** GitHub cancels a Mac job that gets no runner within 15 minutes,
   which failed about four in ten of them in December 2026. The repository variable `FIND3R_MAC_RUNNER` names our runner:
   one new virtual machine for each job, with internet access only. A pull request from a fork uses `macos-15`, because

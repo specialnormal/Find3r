@@ -245,6 +245,8 @@ export const Scene: ReadonlyArray<Scene> = [
   },
   // The last row is a PDF, which Windows itself draws.
   { name: "paper", width: Width.SMALLEST, key: [["escape"], ["end"], ["ctrl", "y"]] },
+  // Three rows above it is a video, which waits for a person to start it.
+  { name: "film", width: Width.SMALLEST, key: [["escape"], ["up"], ["up"], ["up"], ["ctrl", "y"]] },
   { name: "setting", width: Width.SMALLEST, key: [["escape"], ["ctrl", "comma"]] }
 ]
 

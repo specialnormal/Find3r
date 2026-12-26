@@ -21,7 +21,7 @@ Without `FIND3R_SERVICE` the app looks for `../Resources/find3r-service` next to
 | `src/state/` | pure rules, no GPUI: listing windows, layout with groups, gallery strip, columns, selection, drag rules, history, jobs, name truncation |
 | `src/finder.rs`, `src/column.rs`, `src/flow.rs` | the controller: navigation and selection; which folders are open side by side; plans, jobs, preview, forms |
 | `src/search.rs`, `src/gallery.rs`, `src/picture.rs`, `src/carry.rs` | the search field; the large preview; image decoding within limits; dragging rows |
-| `src/viewer.rs` | the second process that reads a document, and what the window asks of it |
+| `src/viewer.rs` | the second process that reads a document or plays a sound or a video, and what the window asks of it |
 | `src/action.rs` | every command with its key, menu and feature |
 | `src/host.rs` | what differs between macOS and Windows |
 | `src/pane.rs` | one folder on screen |
