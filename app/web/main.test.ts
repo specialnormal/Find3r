@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Context, Effect, Layer, Ref, Schema, Stream, SubscriptionRef, type Duration } from "effect"
+import { Context, Effect, Exit, Layer, Ref, Schema, Stream, SubscriptionRef, type Duration } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { RpcTest } from "effect/rpc"
@@ -505,6 +505,18 @@ test("the web window", (it) => {
       yield* play.click(role("button", { name: "OK" }))
       yield* play.expect(report).toBeAbsent()
       yield* play.expect(role("button", { name: "Look for Updates" })).toExist()
+    })
+  )
+
+  it.effect("does not take the notice for seen behind a dialog", () =>
+    Effect.gen(function* () {
+      const { memory, play } = yield* open({ change: unseen })
+      yield* play.click(role("button", { name: "Settings" }))
+      expect(Exit.isFailure(yield* Effect.exit(play.mounted(TellShown, undefined)))).toBe(true)
+      expect(yield* memory.call).not.toContain("ReportShow")
+      yield* play.click(role("button", { name: "Done" }))
+      yield* play.mounted(TellShown, undefined)
+      expect(yield* memory.call).toContain("ReportShow")
     })
   )
 

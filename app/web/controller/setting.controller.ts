@@ -59,22 +59,22 @@ export const SideOffer = Html.component({
   init: () => null,
   update: ($, message) => $.send(Finder, message),
   view: (h) => {
-    const { remote, setting } = h.reads.finder
+    const { remote, setting, sheet } = h.reads.finder
     const offer = OfferOf(setting, (remote?.length ?? 0) > 0)
     if (offer === null) return h.div.children()
     if (offer === Offer.REPORT) {
-      return h.div
-        .key(offer)
-        .class("side-offer")
-        .attrs({ role: "group", "aria-label": SettingText.REPORT })
-        .onMount(TellShown().pipe(Mount.map(() => FinderMessage.SawReport())))
-        .children(
-          h.p(notice),
-          setting.reportProblem !== null &&
-            h.p.class("problem").attrs({ role: "alert" }).children(setting.reportProblem),
-          button(h, SettingText.AGREE, true, FinderMessage.ChoseReport({ enabled: true })),
-          button(h, SettingText.DECLINE, true, FinderMessage.ChoseReport({ enabled: false }))
-        )
+      const card = h.div.class("side-offer").attrs({ role: "group", "aria-label": SettingText.REPORT })
+      // Nobody can read or answer it behind a dialog. Another key, so that it is looked at anew once that closes.
+      const seen =
+        sheet === null
+          ? card.key(offer).onMount(TellShown().pipe(Mount.map(() => FinderMessage.SawReport())))
+          : card.key("covered")
+      return seen.children(
+        h.p(notice),
+        setting.reportProblem !== null && h.p.class("problem").attrs({ role: "alert" }).children(setting.reportProblem),
+        button(h, SettingText.AGREE, true, FinderMessage.ChoseReport({ enabled: true })),
+        button(h, SettingText.DECLINE, true, FinderMessage.ChoseReport({ enabled: false }))
+      )
     }
     if (offer === Offer.AVAILABLE) {
       return h.div

@@ -530,7 +530,7 @@ system and a second program that survives the exchange. Until there are both, a 
 anybody turns such a thing on, and then a bug stays unknown. In exchange it says so first, and sends little.
 
 - **Seen before noted, agreed or an hour old before sent.** `ReportShow` comes from the page or the window once the notice
-  is really on the screen, so neither a hidden sidebar counts nor a notice that a long list pushed out of sight. Until then nothing is even kept in memory. A clock that was
+  is really on the screen, so no notice counts in a hidden sidebar, below a long list or behind a dialog. Until then nothing is even kept in memory. A clock that was
   set back makes the hour longer, never shorter. The notice stands at the foot of the sidebar and before the question about
   updates: two questions at once get no answer to either. Enforced by
   [`report.usecase.test.ts`](server/usecase/report.usecase.test.ts).

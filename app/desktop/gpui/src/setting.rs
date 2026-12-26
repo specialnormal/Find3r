@@ -114,7 +114,7 @@ impl Finder {
 
     /// Tells the helper that the notice about reports is on the screen, once for each helper.
     pub(crate) fn tell_shown(&mut self, cx: &mut Context<Self>) {
-        let seen = self.sidebar && !self.dead;
+        let seen = self.sidebar && self.sheet.is_none() && !self.dead;
         if !seen || self.setting.shown || self.setting.offer(false) != Some(Offer::Report) {
             return;
         }

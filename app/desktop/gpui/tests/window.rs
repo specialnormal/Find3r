@@ -1250,12 +1250,15 @@ fn tells_that_reports_are_sent_before_it_asks_anything(cx: &mut TestAppContext) 
                 .as_ref()
                 .is_some_and(|update| update.automatic.is_none())
     });
-    stage.press("done");
-    assert!(!stage.read(|finder| finder.setting.shown));
+    // Nor is one behind a question.
     stage.finder.update(stage.cx, |finder, cx| {
         finder.sidebar = true;
         cx.notify();
     });
+    stage.cx.run_until_parked();
+    assert!(!stage.read(|finder| finder.setting.shown));
+    stage.press("done");
+    stage.cx.run_until_parked();
     assert!(stage.has("agree-reports") && stage.has("no-reports"));
     assert!(!stage.has("look-updates"));
     assert!(stage.read(|finder| finder.setting.shown));
