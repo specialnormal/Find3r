@@ -73,6 +73,7 @@ command! {
 
 /// What a person does without a command: with the pointer, in a field, a menu of its own or by waiting.
 pub const GESTURE: &[Feature] = &[
+    Feature::LookPdf,
     Feature::OpenApp,
     Feature::PathBar,
     Feature::Sidebar,
@@ -103,7 +104,6 @@ pub const GESTURE: &[Feature] = &[
 ];
 /// What this app cannot do. The shared list of features declares the same, with the reasons.
 pub const GAP: &[Feature] = &[
-    Feature::LookPdf,
     Feature::LookAudio,
     Feature::LookVideo,
     Feature::UploadReselect,

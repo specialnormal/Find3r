@@ -40,6 +40,19 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
 
+# The version GPUI itself uses.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = [
+  "Data_Pdf",
+  "Foundation",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Imaging",
+  "Win32_System_Com",
+  "Win32_System_WinRT",
+]
+
 # The version GPUI itself uses. A build script runs where it is built, so this is for Windows machines only.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

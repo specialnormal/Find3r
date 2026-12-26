@@ -4,8 +4,8 @@ use crate::{
     contract::{Preview, PreviewBound, PreviewKind, Row, ViewMode},
     finder::Finder,
     picture,
-    state::{listing::Row as _, text},
-    view::{look, widget},
+    state::{listing::Row as _, offer::Offer, text},
+    view::{look, paper, widget},
     wire::Failure,
 };
 use gpui::{prelude::*, *};
@@ -71,11 +71,13 @@ impl Finder {
         self.put(row.map(|row| Large { row, stage }), cx);
         let Some(object) = object else { return };
         let client = self.client.clone();
+        let viewer = self.outside.viewer.is_some();
         self.large_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REST).await;
             let stage = async {
                 let small = |preview: &Preview| preview.automatic;
                 let (preview, path) = client.show(&object, PreviewBound::Gallery, small).await?;
+                let offer = Offer::of(&preview, viewer);
                 let Some(path) = path else {
                     return Ok(match preview.kind {
                         PreviewKind::Image | PreviewKind::Text => {
@@ -86,6 +88,11 @@ impl Finder {
                                 look: true,
                             }
                         }
+                        _ if offer == Offer::Paper => Stage::Plain {
+                            why: Some("Quick Look can show this file.".into()),
+                            look: true,
+                        },
+                        _ if let Offer::Large(size) = offer => Stage::reason(paper::large(size)),
                         PreviewKind::Pdf | PreviewKind::Audio | PreviewKind::Video => {
                             Stage::reason(
                                 "Find3r cannot show this kind of file. Open it in its app.",

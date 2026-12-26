@@ -7,6 +7,8 @@ pub mod job;
 pub mod label;
 pub mod layout;
 pub mod listing;
+pub mod offer;
+pub mod paper;
 pub mod place;
 pub mod preset;
 pub mod seek;

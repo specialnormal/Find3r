@@ -23,5 +23,6 @@ pub mod service;
 pub mod setting;
 pub mod state;
 pub mod view;
+pub mod viewer;
 pub mod window;
 pub mod wire;

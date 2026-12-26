@@ -5,20 +5,23 @@ use crate::{
     finder::{Finder, Report},
     host::Host,
     motion, picture,
-    state::{job, text},
+    state::{job, layout::Step, offer::Offer, text},
     view::{
         form::{Form, Outcome, Way},
         look::{self, Look, Scene},
+        paper::{self, Reader},
         sheet::{Plan, Sheet},
     },
     wire::Failure,
 };
 use gpui::{prelude::*, *};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 /// The most paths one upload job takes.
 const PATH_LIMIT: usize = 1_000;
+/// How long the selection stays on a large kind of file before Quick Look asks for it.
+const REST: Duration = Duration::from_millis(250);
 
 /// A job that only adds things needs no question unless something is in its way.
 fn must_ask(plan: &JobPlan) -> bool {
@@ -421,12 +424,29 @@ impl Finder {
         }
         cx.notify();
     }
+    /// Shows the same file in another way.
+    fn look_at(&mut self, scene: Scene, cx: &mut Context<Self>) {
+        if let Some(look) = &self.look {
+            let row = look.row.clone();
+            self.put_look(Some(Look { row, scene }), cx);
+        }
+    }
+    /// A page key moves through an open document, or else through the files.
+    pub fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+        if let Some(Scene::Paper(reader)) = self.look.as_ref().map(|look| &look.scene) {
+            return reader.update(cx, |reader, cx| reader.turn(down, cx));
+        }
+        let step = if down { Step::PageDown } else { Step::PageUp };
+        self.step(step, false, cx)
+    }
     /// Follows the selection while Quick Look is open.
     pub fn relook(&mut self, cx: &mut Context<Self>) {
         if self.look.is_none() {
             return;
         }
         self.look_task = None;
+        // Opened on this file, or moved to it with an arrow that may move on.
+        let moved = self.look.as_ref().is_some_and(|look| look.row.is_some());
         let Some((place, row)) = self.place().cloned().zip(self.selection.only().cloned()) else {
             return self.put_look(None, cx);
         };
@@ -436,20 +456,40 @@ impl Finder {
             let row = Some(row);
             return self.put_look(Some(Look { row, scene }), cx);
         };
+        let rest = moved && matches!(look::art(&row), "pdf" | "audio" | "video");
         let scene = Scene::Loading;
         let row = Some(row);
         self.put_look(Some(Look { row, scene }), cx);
         let client = self.client.clone();
+        let (viewer, host) = (self.outside.viewer.clone(), self.outside.host);
         self.look_task = Some(cx.spawn(async move |this, cx| {
+            if rest {
+                cx.background_executor().timer(REST).await;
+            }
             let mut moving = None;
             let scene = async {
-                let known = |preview: &Preview| {
-                    matches!(preview.kind, PreviewKind::Image | PreviewKind::Text)
+                let known = |preview: &Preview| match Offer::of(preview, viewer.is_some()) {
+                    Offer::Image | Offer::Text => true,
+                    Offer::Paper => {
+                        let _ = this.update(&mut cx.clone(), |this, cx| {
+                            this.look_at(Scene::Fetching(preview.size), cx)
+                        });
+                        true
+                    }
+                    Offer::Large(_) | Offer::Plain => false,
                 };
                 let (preview, path) = client.show(&object, PreviewBound::Look, known).await?;
+                let offer = Offer::of(&preview, viewer.is_some());
                 let Some(path) = path else {
-                    return Ok(Scene::Plain);
+                    return Ok(match offer {
+                        Offer::Large(size) => Scene::Failed(paper::large(size)),
+                        _ => Scene::Plain,
+                    });
                 };
+                if let (Offer::Paper, Some(viewer)) = (offer, viewer) {
+                    let reader = Reader::open(&viewer, &path, host, cx).await;
+                    return Ok(reader.map_or_else(Scene::Failed, Scene::Paper));
+                }
                 let read = cx.background_executor();
                 if preview.kind == PreviewKind::Image {
                     let (image, play) = read
@@ -479,14 +519,8 @@ impl Finder {
             }
             .await
             .unwrap_or_else(|failure: Failure| Scene::Failed(text::failure(&failure)));
-            let put = |scene, cx: &mut AsyncApp| {
-                this.update(cx, |this, cx| {
-                    if let Some(look) = &this.look {
-                        let row = look.row.clone();
-                        this.put_look(Some(Look { row, scene }), cx);
-                    }
-                })
-            };
+            let put =
+                |scene, cx: &mut AsyncApp| this.update(cx, |this, cx| this.look_at(scene, cx));
             if put(scene, cx).is_err() {
                 return;
             }

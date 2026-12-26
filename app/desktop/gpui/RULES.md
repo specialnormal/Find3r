@@ -98,6 +98,20 @@ every picture in memory, and a budget for that would leave ordinary GIFs still. 
 since beginning again would spin. A canvas above 4 million pixels stays still. The decoder has a memory limit of its own:
 a small canvas can still claim a huge part. The thread ends when `look_task` goes, which holds its receiver.
 
+**Document.** Quick Look shows a PDF with PDFKit or `Windows.Data.Pdf`, so nothing is bundled. Both are large readers of
+untrusted bytes, so they run in a second process (`viewer.rs`): this same program started with `--viewer <path>`, before
+GPUI starts. One that crashes, hangs for 10 s or lies about a size is ended, and the window says that the page cannot be
+shown. This contains accidents. It is no sandbox, since the process keeps the user's rights. It ends when its input does,
+so also when the window crashes. The window asks for one picture at a time and only for what is near the view then;
+nothing is sent unasked. `Offer::of` decides from the description, before anything is fetched: above 64 MB the file is
+left to its app, because it is copied whole first. The gallery fetches no document and points to Quick Look. Moving on
+with Quick Look open rests for 250 ms before it fetches one. `Reader` holds only pages near the view, and their textures
+go with it. A document longer than 500 pages is cut and says so. A test must not move its clock while a viewer works
+(`Stage::pass`), or the 10 s pass at once.
+
+`Outside::viewer` names the program, since in a test the running program is the test. None means that this system reads
+nothing by itself.
+
 **Preview bound.** Quick Look asks for `look`, the gallery for `gallery`, Open in App for `none`. A bounded text may end
 inside a character, and that end is dropped. Never open a bounded copy in an app. A bounded fetch names the version that
 was described. If the object changed in between, `Client::show` describes it once more, so that a file that grew is

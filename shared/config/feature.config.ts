@@ -103,11 +103,6 @@ interface Gap {
 
 /** The Mac and the Windows app are the same window, so they lack the same. */
 const DesktopGap = {
-  [Feature.LOOK_PDF]: {
-    miss: "preview",
-    instead: { kind: PreviewKind.NONE },
-    reason: "The window kit cannot draw a PDF."
-  },
   [Feature.LOOK_AUDIO]: {
     miss: "preview",
     instead: { kind: PreviewKind.NONE },

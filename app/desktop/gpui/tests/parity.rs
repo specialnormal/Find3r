@@ -239,7 +239,7 @@ struct Chooser {
 }
 
 /// The parts of the window with a fixed name.
-const PART: [&str; 20] = [
+const PART: [&str; 21] = [
     "strip",
     "pane-0",
     "title-0",
@@ -255,6 +255,7 @@ const PART: [&str; 20] = [
     "close-job",
     "look-image",
     "look-text",
+    "look-pdf",
     "look-icon",
     "large-image",
     "large-text",
@@ -469,11 +470,7 @@ impl Player {
         let (mut last, mut quiet) = (Value::Null, 0);
         while quiet < 4 {
             assert!(Instant::now() < end, "it does not settle");
-            self.stage
-                .cx
-                .executor()
-                .advance_clock(Duration::from_millis(150));
-            self.stage.cx.run_until_parked();
+            let reading = self.stage.pass(Duration::from_millis(150));
             if self.stage.read(|finder| finder.dead) {
                 return;
             }
@@ -481,7 +478,11 @@ impl Player {
                 .stage
                 .read(|finder| finder.client.service().call("Heard", Value::Null));
             let heard = wait(call).unwrap_or(Value::Null);
-            quiet = if heard == last { quiet + 1 } else { 0 };
+            quiet = if heard == last && !reading {
+                quiet + 1
+            } else {
+                0
+            };
             last = heard;
         }
         self.stage.cx.run_until_parked();
@@ -1082,12 +1083,12 @@ impl Player {
     fn preview(&mut self, part: &HashSet<&str>) -> Value {
         let text = |line: &[gpui::SharedString]| json!(line.join("\n"));
         let kind = |place: &str| {
-            ["image", "text"]
+            ["image", "text", "pdf"]
                 .into_iter()
                 .find(|kind| part.contains(format!("{place}-{kind}").as_str()))
                 .unwrap_or("none")
         };
-        if ["look-image", "look-text", "look-icon"]
+        if ["look-image", "look-text", "look-pdf", "look-icon"]
             .iter()
             .any(|name| part.contains(name))
         {
@@ -1218,6 +1219,7 @@ impl Player {
                 ("save", "remote"),
                 ("look-image", "look"),
                 ("look-text", "look"),
+                ("look-pdf", "look"),
                 ("look-icon", "look"),
                 ("view-option", "view-option"),
             ]
