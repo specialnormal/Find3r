@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Logger, PubSub, Stream } from "effect"
+import { Context, Effect, Layer, Logger, Queue, Stream } from "effect"
 
 import { FaultLimit, PageBuild } from "@/client/config/page.config"
 
@@ -7,7 +7,7 @@ export interface FaultInterface {
   /** The address of the bundle, as it stands in a stack. */
   readonly script: string
   readonly note: (defect: unknown) => void
-  /** Every defect of the page from now on. One that nobody listens for is forgotten. */
+  /** Every defect of the page, for one listener. Those from before it listens wait for it. */
   readonly heard: Stream.Stream<unknown>
 }
 
@@ -17,12 +17,12 @@ export class Fault extends Context.Service<Fault, FaultInterface>()("find3r/Faul
 export const FaultFrom = ({ build, script }: Pick<FaultInterface, "build" | "script">) =>
   Layer.effect(
     Fault,
-    Effect.map(PubSub.sliding<unknown>(FaultLimit.WAIT), (heard) =>
+    Effect.map(Queue.sliding<unknown>(FaultLimit.WAIT), (heard) =>
       Fault.of({
         build,
         script,
-        note: (defect) => void PubSub.publishUnsafe(heard, defect),
-        heard: Stream.fromPubSub(heard)
+        note: (defect) => void Queue.offerUnsafe(heard, defect),
+        heard: Stream.fromQueue(heard)
       })
     )
   )

@@ -29,7 +29,7 @@ it("reads the places of every browser, and nothing else", () => {
 
 it("is not fooled by a message, and gives an unknown kind no name", () => {
   const message = `a\n    at x (${page.script}:9:9)`
-  const error = thrown(new Error(message), `salary: ${message}\n    at a (${page.script}:1:20)`)
+  const error = thrown(new Error(message), `@salary/a: ${message}\n    at a (${page.script}:1:20)`)
   error.name = "salary"
   expect(DefectToFault(error, page)).toEqual({ build: page.build, type: "Error", place: [place[0]] })
 })

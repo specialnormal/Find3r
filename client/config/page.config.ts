@@ -8,7 +8,7 @@ export const FaultLimit = {
   /** Different defects that one window tells of. The server takes no more in a day. */
   WINDOW: 5,
   /** How long one is tried to be told. */
-  TELL: "10 seconds",
-  /** Those that wait to be told. */
+  TELL: "3 seconds",
+  /** Those that wait until somebody listens. */
   WAIT: 16
 } as const

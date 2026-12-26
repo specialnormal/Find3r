@@ -1875,15 +1875,18 @@ const at = (column: number) =>
 const watched = Effect.gen(function* () {
   const context = yield* Layer.build(FinderMemoryLayer)
   const socket = { open: 0, opened: 0, mute: false }
+  const close = () => Effect.sync(() => socket.open--)
   const own = Layer.effect(
     FinderClient,
     Effect.acquireRelease(
       Effect.suspend(() => {
         socket.open++
         socket.opened++
-        return socket.mute ? Effect.never : Effect.succeed(Context.get(context, FinderClient))
+        return socket.mute
+          ? Effect.onInterrupt(Effect.never, close)
+          : Effect.succeed(Context.get(context, FinderClient))
       }),
-      () => Effect.sync(() => socket.open--),
+      close,
       { interruptible: true }
     )
   )
@@ -1913,7 +1916,7 @@ it.effect("tells of each defect once, over a connection of its own, and never to
   })
 )
 
-it.effect("gives up on a server that does not answer, and tells the next", () =>
+it.effect("lets no defect wait for another, and gives up on a server that does not answer", () =>
   Effect.gen(function* () {
     const { memory, note, settle, socket } = yield* watched
     socket.mute = true
@@ -1922,9 +1925,10 @@ it.effect("gives up on a server that does not answer, and tells the next", () =>
     socket.mute = false
     note(at(2))
     yield* settle
-    expect(yield* memory.fault).toEqual([])
-    yield* TestClock.adjust("11 seconds")
-    yield* settle
     expect(yield* memory.fault).toMatchObject([{ place: [{ line: 1, column: 2 }] }])
+    expect(socket).toEqual({ open: 1, opened: 2, mute: false })
+    yield* TestClock.adjust("4 seconds")
+    yield* settle
+    expect(socket).toMatchObject({ open: 0, opened: 2 })
   })
 )

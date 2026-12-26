@@ -5,7 +5,7 @@ import { FaultRepository } from "@/client/repository/fault.repository"
 
 /**
  * Tells the server of defects of the page. It stands beside the app and not in it, so that it is still there when the
- * app is not. The server alone knows whether the user wants that. A defect in a loop is told once, and one after the other, so that it cannot flood the socket.
+ * app is not. The server alone knows whether the user wants that. A defect in a loop is told once.
  */
 export const WatchFaultLayer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -19,7 +19,9 @@ export const WatchFaultLayer = Layer.effectDiscard(
         return true
       }),
       Stream.take(FaultLimit.WINDOW),
-      Stream.runForEach(tell),
+      // None waits for another: one from while reports were off must not arrive after they were turned on.
+      Stream.mapEffect(tell, { concurrency: FaultLimit.WINDOW }),
+      Stream.runDrain,
       Effect.forkScoped({ startImmediately: true })
     )
   })
