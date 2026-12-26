@@ -24,7 +24,7 @@ pub const OVERRIDE: &str = "FIND3R_SERVICE";
 const BUNDLED: &str = if cfg!(windows) {
     "find3r-service.exe"
 } else {
-    "../Resources/find3r-service"
+    "find3r-service"
 };
 
 pub fn program() -> PathBuf {

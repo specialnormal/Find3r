@@ -54,6 +54,11 @@ jobs:
     needs: plan
     if: github.ref == 'refs/heads/main' && needs.plan.outputs.action == 'publish'
     uses: ./.github/workflows/build.yml
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     with:
       ref: ${{ needs.plan.outputs.target_commit }}
       lint: true
@@ -61,6 +66,7 @@ jobs:
       smoke: true
       server: true
       mac: true
+      sign_mac: true
       # deploy/release.json of the released commit decides. Until it says so, Windows can hold up no release.
       windows: ${{ needs.plan.outputs.windows == 'true' }}
       windows_archive: ${{ needs.plan.outputs.windows == 'true' }}

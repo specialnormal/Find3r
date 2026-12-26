@@ -796,11 +796,28 @@ only call them and the scripts in `deploy/`.
   outside contributor also waits for approval, and our runner starts no machine while a fork's job asks for it. Without
   the variable every job uses `macos-15`. The Cargo cache key holds the Xcode version, because the two Macs differ.
   Enforced by [`ci.test.ts`](cmd/ci.test.ts).
+- **A Mac release needs Apple's ticket.** The build makes an ad hoc `mac-candidate`. Only a pull request or merge group
+  may take that ZIP directly for a collection trial. On `main`, [release.yml](.github/workflows/release.yml) requests
+  signing of the same introducing commit it builds. [notarize.yml](.github/workflows/notarize.yml) downloads the candidate
+  from that run on a fresh Mac with read access, no build cache and no dependency installation. The `mac-release`
+  environment accepts just `main` and `edge`. [Each workflow call must pass the four secret names](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+  or the values are empty. Store them only in that environment. Only the signing job selects it.
+- **Sign the helper first.** [notarize.sh](deploy/notarize.sh) checks the bundle, imports a single Developer ID Application
+  identity into a temporary keychain, signs the helper and then the app with secure timestamps, and removes the keychain.
+  Both use Hardened Runtime with no entitlement exceptions. Bun's `--aot` helper works without JIT. If that flag changes,
+  repeat the packaged helper tests on a Mac before changing entitlements.
+  Purpose strings explain access to a local S3 server, Desktop, Documents, Downloads, network drives and removable drives.
+  They grant no access. Reporting still follows [Reports](#reports).
+- **Only the final ZIP goes into the checksum.** [staple-mac.sh](deploy/staple-mac.sh) requires a successful submission
+  and an explicit `Accepted` verdict before attaching the ticket to the app. The signing step packs it again. A fresh
+  Mac without credentials unpacks `mac-stapled`, checks the team, signatures, ticket and Gatekeeper assessment, and asks the
+  helper for its version with reporting disabled. Only then may it upload `archive-mac` or `edge-mac`. A missing
+  identity, a timeout or a failed check stops publication. An unsigned fallback would defeat that guarantee.
 - **The Mac window names SDK 15.5, whatever Xcode built it.** macOS draws a window by the SDK its app names. Built with
   Xcode 27, GPUI's sidebar lost its blur and showed the desktop sharply. [`deploy/gpui.sh`](deploy/gpui.sh) sets the
   number before signing. Remove it once GPUI's blur works with the newer SDK. Enforced by
-  [`deploy/mac.sh`](deploy/mac.sh).
-- `package.json` holds the only version. `Info.plist`, both Windows programs and `AppStatus` read it, and `deploy/mac.sh`
+  [`deploy/check-mac.sh`](deploy/check-mac.sh).
+- `package.json` holds the only version. `Info.plist`, both Windows programs and `AppStatus` read it, and `deploy/check-mac.sh`
   and [`windows.ts`](cmd/windows.ts) compare them. The Rust crate stays at 0.0.0 because nothing shows it.
 - **The Windows app is built by a program, not by a shell script**, because Windows need not have bash.
   [`windows.ts`](cmd/windows.ts) holds what makes a package right and [`windows.bun.ts`](cmd/windows.bun.ts) builds, packs

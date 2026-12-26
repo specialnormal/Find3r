@@ -23,7 +23,7 @@ window=$!
 report=$(bun --no-env-file cmd/report.bun.ts)
 # Neither the working directory's .env nor its bunfig.toml may reach an installed app.
 bun build --compile --aot --minify --keep-names --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
-  ${report:+--define "$report"} "$helper" --outfile "$next/Resources/find3r-service" >"$work/helper.log" 2>&1 &
+  ${report:+--define "$report"} "$helper" --outfile "$next/MacOS/find3r-service" >"$work/helper.log" 2>&1 &
 service=$!
 bun --no-env-file cmd/notice.bun.ts mac "$next/Resources/THIRD-PARTY-NOTICES.txt" >"$work/notice.log" 2>&1 &
 notice=$!
@@ -65,6 +65,18 @@ cat >"$next/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Connect to the S3 server you added on your local network to browse and transfer files.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Read files you choose on your Desktop for upload and save downloads there.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Read files you choose in Documents for upload and save downloads there.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Save files to Downloads and read files you choose there for upload.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Read files you choose on network drives for upload and save downloads there.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Read files you choose on removable drives for upload and save downloads there.</string>
 </dict>
 </plist>
 PLIST
@@ -72,14 +84,13 @@ plutil -lint -s "$next/Info.plist"
 # Before signing, which seals every resource.
 cp LICENSE "$next/Resources/LICENSE"
 
-# Inside out: signing the bundle seals the helper's own signature. The identifiers stay the same between builds, but an
-# ad hoc signature has no team, so macOS takes every new build for another app.
-codesign --force --sign - --identifier dev.snco.find3r.service "$next/Resources/find3r-service"
-codesign --force --sign - --identifier dev.snco.find3r "$work/Find3r.app"
+# Run under the same restrictions as the download, even when no Developer ID is available.
+codesign --force --sign - --options runtime --identifier dev.snco.find3r.service "$next/MacOS/find3r-service"
+codesign --force --sign - --options runtime --identifier dev.snco.find3r "$work/Find3r.app"
 codesign --verify --deep --strict "$work/Find3r.app"
 
 # The packaged helper must answer over stdio, and with frames only.
-answer=$(FIND3R_REPORT=false FIND3R_DATA_DIR="$work/data" FIND3R_MASTER_KEY=$(printf '0%.0s' {1..64}) "$next/Resources/find3r-service" \
+answer=$(FIND3R_REPORT=false FIND3R_DATA_DIR="$work/data" FIND3R_MASTER_KEY=$(printf '0%.0s' {1..64}) "$next/MacOS/find3r-service" \
   <app/desktop/frame/app-status.in.ndjson 2>"$work/service.log" | head -n 1) || true
 [[ $answer == '{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success"'* ]] || {
   echo "The packaged helper did not answer: $answer" >&2
