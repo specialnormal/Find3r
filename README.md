@@ -177,8 +177,10 @@ hand.
   link to open the pull request).
 - **Reports** go to the Sentry project whose DSN is in the repository variable `FIND3R_REPORT_DSN` (**Settings → Secrets
   and variables → Actions → Variables**). It is no secret, since every download contains it. Without it a release reports
-  nothing and shows no notice. In Sentry, turn on **Settings → Security & Privacy → Prevent Storing of IP Addresses**, and
-  limit the rate of the key, since anybody can read it.
+  nothing and shows no notice. In Sentry, under the project's **Settings → Security & Privacy**, turn on **Prevent
+  Storing of IP Addresses** and add two rules to **Advanced Data Scrubbing**: remove anything from `$user.geo` and from
+  `$user.geo.**`. Without them Sentry keeps the city it guesses from the address, even though it drops the address.
+  Limit the rate of the key too if the plan offers it, since anybody can read the key.
 - **Enforcing CI in the merge queue** is optional and controlled by the repository ruleset: under **Settings → Rules →
   Rulesets → `main` → Require status checks to pass**, add the check **`Gate`** (from workflow `CI`). Bot-made pull
   requests get workflow runs that wait for approval; the maintainer presses **"Approve workflows to run"**, waits for
