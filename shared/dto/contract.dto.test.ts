@@ -2,12 +2,13 @@ import { Redacted, Schema } from "effect"
 import { describe, expect, it } from "vitest"
 
 import { Desk } from "./desk.dto"
-import { FinderRpc, HelperRpc, NativeRpc, WebRpc } from "./finder.dto"
+import { FinderRpc, HelperRpc, NativeRpc, PageRpc, WebRpc } from "./finder.dto"
 import { PathRequest } from "./job.dto"
 import { Arrangement } from "./listing.dto"
 import { ObjectQuery, Selection } from "./object.dto"
 import { PreviewRequest } from "./preview.dto"
 import { Endpoint, Remote, RemoteDraft } from "./remote.dto"
+import { PageFault, WindowFault } from "./report.dto"
 import { UploadPart, UploadRequest } from "./upload.dto"
 
 const id = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
@@ -126,5 +127,18 @@ it("keeps a remote's bucket list as a place", () => {
 it("keeps path calls out of the web group", () => {
   expect([...NativeRpc.requests.keys()].filter((tag) => WebRpc.requests.has(tag))).toEqual([])
   expect(HelperRpc.requests.size).toBe(FinderRpc.requests.size + NativeRpc.requests.size)
-  expect([...WebRpc.requests.keys()]).toEqual([...FinderRpc.requests.keys()])
+  expect([...WebRpc.requests.keys()]).toEqual([...FinderRpc.requests.keys(), ...PageRpc.requests.keys()])
+})
+
+it("lets only names and numbers of the page through", () => {
+  const spot = { line: 1, column: 700_000 }
+  const fault = { build: "0123456789abcdef", type: "TypeError", place: [spot] }
+  const accepts = Schema.is(PageFault)
+  expect(accepts(fault)).toBe(true)
+  expect(accepts({ ...fault, type: "salary.xlsx" })).toBe(false)
+  expect(accepts({ ...fault, build: "salary/2026.xlsx" })).toBe(false)
+  for (const place of [[], Array(31).fill(spot), [{ line: 0, column: 1 }], [{ line: 1.5, column: 1 }]]) {
+    expect(accepts({ ...fault, place })).toBe(false)
+  }
+  expect(Schema.is(WindowFault)({ place: { path: "a".repeat(257), line: 1, column: 1 } })).toBe(false)
 })

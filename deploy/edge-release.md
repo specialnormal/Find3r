@@ -1,6 +1,6 @@
-Find3r Edge is Find3r with another service inside. The window and the features are the same. The service is now written
-wholly in Blood 0.0.22 and C: there is no Bun and no JavaScript in the app any more, and it takes a quarter of the space.
-This is also the first Edge for Linux and Windows.
+Find3r Edge now uses the desktop window from Find3r 0.8.0. Its service, written in Blood 0.0.22 and C, discards panic
+reports from the window. Edge sends no error reports or usage counts and does not check for updates.
+On Linux, Quick Look shows file details for PDFs, video and audio. Use Open in App to view or play them.
 
 | System            | File                       | Needs                                       |
 | ----------------- | -------------------------- | ------------------------------------------- |

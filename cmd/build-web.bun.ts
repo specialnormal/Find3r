@@ -1,11 +1,15 @@
-import { BunRuntime, BunServices } from "@effect/platform-bun"
+import { BunCrypto, BunRuntime, BunServices } from "@effect/platform-bun"
 import { Data, Effect, FileSystem, Path } from "effect"
+
+import { PageMark, PageOf } from "./page"
 
 const Build = {
   ENTRY: "app/web/main.ts",
   STYLE: "app/web/config/style.css",
   PAGE: ["app/web/index.html", "app/web/icon-32.png", "app/web/icon-96.png"],
-  OUTPUT: ".build/web"
+  OUTPUT: ".build/web",
+  /** Beside the folder that is served, so that nobody can fetch it. The server reads places of errors with it. */
+  MAP: ".build/web.map"
 } as const
 
 class BuildError extends Data.TaggedError("BuildError")<{ readonly cause: unknown }> {}
@@ -25,7 +29,11 @@ const program = Effect.gen(function* () {
         format: "esm",
         minify: true,
         naming: "main.js",
-        define: { "process.env.NODE_ENV": JSON.stringify("production") }
+        sourcemap: "external",
+        define: {
+          "process.env.NODE_ENV": JSON.stringify("production"),
+          FIND3R_PAGE_BUILD: JSON.stringify(PageMark)
+        }
       }),
     catch: (cause) => new BuildError({ cause })
   })
@@ -34,12 +42,21 @@ const program = Effect.gen(function* () {
     catch: (cause) => new BuildError({ cause })
   })
 
-  const bundle = yield* Effect.forEach([...outputs, ...style.outputs], (item) =>
+  const textOf = (kind: "entry-point" | "sourcemap") =>
+    Effect.tryPromise({
+      try: async () => (await outputs.find((item) => item.kind === kind)?.text()) ?? "",
+      catch: (cause) => new BuildError({ cause })
+    })
+  const page = yield* PageOf(yield* textOf("entry-point"), yield* textOf("sourcemap"))
+
+  const other = yield* Effect.forEach(style.outputs, (item) =>
     Effect.map(
       Effect.tryPromise({ try: () => item.arrayBuffer(), catch: (cause) => new BuildError({ cause }) }),
       (buffer) => ({ name: path.basename(item.path), body: new Uint8Array(buffer) })
     )
   )
+
+  const bundle = [{ name: "main.js", body: new TextEncoder().encode(page.script) }, ...other]
 
   // Only a finished bundle replaces the old one.
   yield* file.remove(output, { recursive: true, force: true })
@@ -52,6 +69,7 @@ const program = Effect.gen(function* () {
     },
     { discard: true }
   )
+  yield* file.writeFileString(path.join(root, Build.MAP), page.map)
   yield* Effect.forEach(
     Build.PAGE,
     (page) => file.copyFile(path.join(root, page), path.join(output, path.basename(page))),
@@ -59,4 +77,4 @@ const program = Effect.gen(function* () {
   )
 })
 
-program.pipe(Effect.provide(BunServices.layer), BunRuntime.runMain)
+program.pipe(Effect.provide([BunServices.layer, BunCrypto.layer]), BunRuntime.runMain)

@@ -2,10 +2,11 @@ import { expect, it } from "@effect/vitest"
 import { Schema } from "effect"
 
 import { StateReason } from "@/shared/config/error.config"
+import { CrashName } from "@/shared/config/report.config"
 import { StateError } from "@/shared/dto/error.dto"
 
 import { FaultSource } from "../entity/report.entity"
-import { CrashName, ToCrash } from "./crash.usecase"
+import { PageToCrash, PanicToCrash, ToCrash } from "./crash.usecase"
 
 const source = ["server/usecase/job.usecase.ts", "server/adapter/s3.adapter.ts", "app/api/main.bun.ts"]
 const crash = (defect: unknown) => ToCrash(defect, FaultSource.JOB, source)
@@ -74,4 +75,24 @@ it("names only what our own code names", () => {
 it("bounds how much is kept", () => {
   const line = "\n    at a (./server/adapter/s3.adapter.ts:1:2)"
   expect(crash(thrown(new Error("m"), `Error: m${line.repeat(99)}`)).frame).toHaveLength(30)
+})
+
+it("names the place of a panic only when it is a file of the window", () => {
+  const own = ["app/desktop/gpui/src/finder.rs"]
+  const of = (path: string) => PanicToCrash({ place: { path, line: 7, column: 9 } }, own)
+  const known = { type: "Panic", source: "window", frame: [{ path: own[0], line: 7, column: 9 }] }
+  expect(of("src/finder.rs")).toEqual(known)
+  expect(of("src\\finder.rs")).toEqual(known)
+  const unknown = { type: "Panic", source: "window", frame: [] }
+  expect(of("/Users/somebody/.cargo/registry/src/gpui/src/finder.rs")).toEqual(unknown)
+  expect(of("../src/finder.rs")).toEqual(unknown)
+  expect(PanicToCrash({ place: null }, own)).toEqual(unknown)
+})
+
+it("keeps of a defect of the page only the places in our own files", () => {
+  const fault = { build: "0", type: CrashName.TYPE, place: [] }
+  const own = { path: "app/web/main.ts", line: 1, column: 2 }
+  const foreign = { path: "node_modules/effect/dist/Effect.js", line: 3, column: 4 }
+  expect(PageToCrash(fault, [foreign, own], [own.path])).toEqual({ type: "TypeError", source: "page", frame: [own] })
+  expect(PageToCrash(fault, [foreign], [own.path])).toBeUndefined()
 })

@@ -547,10 +547,24 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   is cut off before the stack is read, so that a file named like a line of a stack cannot get in.
 - **No number for a user, a computer or a session.** `app.day` counts one for each day a copy runs, so their sum tells how
   many are in use. Rejected: a random number for each installation, which counts better and follows a person for years.
+- **What Sentry adds is removed there.** We send no address and ask it to infer none, yet it guessed a city from the
+  connection and kept it with each error. Only a rule of the Sentry project removes that (README, "Reports"), so whoever
+  changes the project has to look at an event that arrived and not at what we send.
 - **Our own envelopes and not Sentry's package** ([`signal.mapper.ts`](server/repository/signal.mapper.ts)). That one adds the name of the computer, what was
   requested before and more by itself, and turning each off is a list that grows with its versions. Two kinds of envelope
   are all we need.
-- **The core sends, never the page or the window**, for the reason under Updates.
+- **The core sends, never the page or the window**, for the reason under Updates. Those two only tell it what broke
+  (`ReportPage`, `ReportPanic`), and the core asks and limits as for its own defects. What they say is not trusted: the kind
+  is one of the list, and a place counts only if the core finds it in our own source.
+- **A panic of the window is sent before the core answers.** The helper ends with its window, so
+  [`fault.rs`](app/desktop/gpui/src/fault.rs) waits for the answer, for two seconds at most. Rejected: a file with what is to
+  be sent at the next start, a second place where reports are kept and have to be deleted after a no.
+- **The page knows only lines and columns of the bundle.** The core looks them up in `web.map`, which lies beside the served
+  folder and never in it. Bundle and map carry the same number, made of their content by [`page.ts`](cmd/page.ts), so a tab
+  that is older than the server is not blamed on the wrong lines. `node:module` cannot read the map: it gives a place that is
+  not mapped to the one before it. A page tells five defects at most, and the server listens to none before login, which would be a door
+  for strangers. It opens a socket for each and is watched from beside the app, because a defect in our own code takes the
+  window down, and the window's socket with it: seen in a real browser, where the worst defects were the ones not told.
 - **Bounded for everybody.** Sentry's plan is shared by all copies. So a defect is reported once a day and five are at
   most, and that is saved before the report leaves, or a Find3r that fails at each start would use up the plan. Nothing is
   tried again. Sentry's rate limits are obeyed.
@@ -558,7 +572,8 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   [`cmd/report.ts`](cmd/report.ts) puts into the program. `collect` would not do as a sign, since pull requests try it too. The server is
   compiled with `--aot` as the helper is, and without a source map, because then the stack already has our own files, lines and
   columns. Every script that starts a packed program sets `FIND3R_REPORT=false`.
-- **What we accept not to know:** a crash of the window (Rust) or of the page, a defect while Find3r starts or stops, and
+- **What we accept not to know:** a panic of the window before anything may be sent or while it is offline, the place of one
+  inside a library, a crash that is no panic, an error of the page before login, a defect while Find3r starts or stops, and
   the counts of the last minute before it is closed. So `job.end` is a little too low.
 
 ## A start that fails
@@ -711,6 +726,13 @@ Find3r Edge is the same window over another service. Both answer the one contrac
 `find3r-service` beside the window can be exchanged. The service of Edge is Blood 0.0.22 and C. It holds no JavaScript
 runtime and starts no other program, on macOS, Linux and Windows.
 
+**Mirror `main` into `edge` by merge commit.** After a change lands on `main`, include it in the next sync pull request
+to `edge`, even if it changes only tests or documentation. Squashing or cherry-picking loses the ancestry that
+`git log origin/edge..origin/main` checks. If more changes land during review, bring those over in the next merge.
+Keep the differences below, update the Blood service when a desktop call changes and compare both helpers in
+[`twin.scenario.bun.ts`](cmd/twin.scenario.bun.ts). When `package.json` changes version, match it in `APP_VERSION` and
+start a new `-edge.1` series in [`edge.yml`](.github/workflows/edge.yml).
+
 ```text
 window (Rust) ── stdio frames ──> find3r-service: controller -> usecase -> repository, mapper -> adapter -> native C
 ```
@@ -759,7 +781,8 @@ never an Edge build, so Edge never looks for one.
 - Of a multipart upload whose first request was given up, the id is lost, so it cannot be aborted. A provider's own rule
   for unfinished uploads removes it.
 - The words for a mistake in the program, which only a log shows, are other ones.
-- It never reports. `ReportRecall`, `ReportShow` and `ReportChoose` answer `absent`, as a build that knows no address does.
+- It never reports. `ReportRecall`, `ReportShow` and `ReportChoose` answer `absent`. The shared window waits for a reply
+  when it panics, so the service answers `ReportPanic` with `null` and discards the location.
 - On Linux, Quick Look shows the facts of a PDF, a sound or a video and Open in App. Readers for these come with macOS and
   Windows, but nothing comes with every Linux, and we ship none: a PDF engine alone is larger than all of Edge. The gap is
   declared in [`feature.config.ts`](shared/config/feature.config.ts), so any other difference still fails.
@@ -825,9 +848,13 @@ only call them and the scripts in `deploy/`.
   on `main` (skipping replay for already-published versions) because `Gate` is optional today. `changeset version`
   lists notes of one kind in the order it read their files, which differs between machines, and that made the plan
   refuse v0.2.0 at random. So every step runs it through `Version` in [`git.bun.ts`](cmd/git.bun.ts), which sorts the
-  notes of the new version (`SortNote`); older versions keep their published order. A pull request to another line, such
-  as `edge`, may bring exactly the version `main` has, since that line publishes no version. Enforced by
+  notes of the new version (`SortNote`); older versions keep their published order. Enforced by
   [`release.test.ts`](cmd/release.test.ts) and [`ci.test.ts`](cmd/ci.test.ts).
+- **Edge inherits the version it merged.** For a pull request to `edge`, `plan` checks the version at the merge base of
+  `HEAD` and `origin/main`. Copying a newer version number without its history fails. If Edge already has the history
+  but still shows the older number, a pull request can correct it. Later commits on `main` trigger a warning even if
+  the version stayed the same. The next sync brings them in.
+  [`edge.test.ts`](cmd/edge.test.ts) checks the service version and archive label against `package.json`.
 - **Skipped versions never lose their notes.** Both the GitHub release notes (`NOTES.md`) and the version pull request's
   body (`NoteOf` in [`release.ts`](cmd/release.ts)) include every `CHANGELOG.md` section above the newest published
   version strictly lower than the target version, so automatically or manually skipped versions roll into the next

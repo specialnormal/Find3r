@@ -7,18 +7,18 @@ import { Effect } from "effect"
 
 import {
   BuildImportGraph,
+  CheckEdgeVersion,
   CheckVersionChange,
   CiError,
-  IsMainVersion,
   IsReleaseInput,
   IsSemverAbove,
   NeedsVersionTrial,
   PlanJob,
   PlanScope,
   ShardFile,
+  TraceImport,
   VerifyCoverageMap,
-  VerifyShardUnion,
-  TraceImport
+  VerifyShardUnion
 } from "./ci"
 
 const readRepoFile = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, "utf8") : undefined)
@@ -522,11 +522,13 @@ it.effect("refuses any version decrease or non-generated version edit in package
   })
 )
 
-it("lets another line bring the version of main, and nothing else", () => {
-  expect(IsMainVersion("edge", "0.6.0", "0.6.0")).toBe(true)
-  expect(IsMainVersion("edge", "0.6.1", "0.6.0")).toBe(false)
-  expect(IsMainVersion("main", "0.6.0", "0.6.0")).toBe(false)
-})
+it.effect("lets Edge restore the merged main version and rejects both a copied and a stale number", () =>
+  Effect.gen(function* () {
+    yield* CheckEdgeVersion("0.8.0", "0.8.0")
+    expect(yield* Effect.flip(CheckEdgeVersion("0.8.0", "0.7.0"))).toBeInstanceOf(CiError)
+    expect(yield* Effect.flip(CheckEdgeVersion("0.7.0", "0.8.0"))).toBeInstanceOf(CiError)
+  })
+)
 
 it("compares semantic versions numerically", () => {
   expect(IsSemverAbove("0.2.0", "0.1.1")).toBe(true)

@@ -177,8 +177,10 @@ hand.
   link to open the pull request).
 - **Reports** go to the Sentry project whose DSN is in the repository variable `FIND3R_REPORT_DSN` (**Settings → Secrets
   and variables → Actions → Variables**). It is no secret, since every download contains it. Without it a release reports
-  nothing and shows no notice. In Sentry, turn on **Settings → Security & Privacy → Prevent Storing of IP Addresses**, and
-  limit the rate of the key, since anybody can read it.
+  nothing and shows no notice. In Sentry, under the project's **Settings → Security & Privacy**, turn on **Prevent
+  Storing of IP Addresses** and add two rules to **Advanced Data Scrubbing**: remove anything from `$user.geo` and from
+  `$user.geo.**`. Without them Sentry keeps the city it guesses from the address, even though it drops the address.
+  Limit the rate of the key too if the plan offers it, since anybody can read the key.
 - **Enforcing CI in the merge queue** is optional and controlled by the repository ruleset: under **Settings → Rules →
   Rulesets → `main` → Require status checks to pass**, add the check **`Gate`** (from workflow `CI`). Bot-made pull
   requests get workflow runs that wait for approval; the maintainer presses **"Approve workflows to run"**, waits for
@@ -218,6 +220,12 @@ Edge keeps its data in `~/.config/find3r-edge`, on Windows in `%USERPROFILE%\.co
 Find3r, but you must add your remotes again. Builds before 0.6.0-edge.1 kept theirs in
 `~/Library/Application Support/Find3r Edge`; add those again too. Edge does not look for new versions, because the newest
 release is always one of Find3r itself.
+
+Keep `edge` in sync after changes land on `main`, even when the version stays the same. From a branch based on the latest
+`origin/edge`, merge `origin/main` and open a pull request to `edge`. Use a merge commit so Git can tell which changes
+have landed. After fetching, `git log --oneline origin/edge..origin/main` lists anything still missing. CI warns about
+those commits on pull requests to `edge`. When the main version changes, update the service and the `-edge.1` archive
+label together.
 
 Every push to `edge` publishes a prerelease. To build it yourself, install the Blood that `workspace.blood` names, Clang
 16 or newer and what the window needs, then run the line for your system:
@@ -339,7 +347,7 @@ the first start, with a button for each answer. Nothing is noted before that not
 before you press OK or an hour has passed since. You can change your mind in Settings at any time; a no also throws away
 what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and nothing else:
 
-- **When Find3r has a bug:** the kind of error, such as `TypeError`, and the places in Find3r's own code that led to it.
+- **When Find3r, its window or its web page has a bug:** the kind of error, such as `TypeError`, and the places in Find3r's own code that led to it.
   Never its message. Five a day at most, and each one once a day.
 - **Counts:** starts, days on which Find3r ran, jobs that ended by kind and result, new connections by provider and result,
   and failed requests by reason.
@@ -348,9 +356,11 @@ what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and n
 
 There are no names of files or buckets in it, no addresses of providers, no keys, and no number that stands for you or
 your computer. Whoever receives a request sees the IP address it comes from; Find3r asks sentry.io not to store it. Only
-the downloads of a release report anything. An app, a server or a Docker image that you build yourself never does.
+the downloads of a stable release report anything. Find3r Edge and builds you make yourself never do.
 
-![Settings with the version, a daily look for new ones, and the size of the cache](docs/screenshot/setting.png)
+[PRIVACY.md](PRIVACY.md) says the same for people who only use Find3r.
+
+![Settings with the version, a daily look for new ones, reports, and the size of the cache](docs/screenshot/setting.png)
 
 ## Where your data is
 

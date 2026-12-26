@@ -14,7 +14,8 @@ import { StatusUsecase } from "@/server/usecase/status.usecase"
 import { TransferUsecase } from "@/server/usecase/transfer.usecase"
 import { UpdateUsecase } from "@/server/usecase/update.usecase"
 import { LookDefault } from "@/shared/config/look.config"
-import { HelperRpc } from "@/shared/dto/finder.dto"
+import { SessionExpired } from "@/shared/dto/error.dto"
+import { HelperRpc, PageRpc, SessionGuard, WebRpc } from "@/shared/dto/finder.dto"
 import { JobId, JobRequest, PathRequest } from "@/shared/dto/job.dto"
 import { BucketName, EntryName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { ListingId, ListingTarget, ManifestId, Revision } from "@/shared/dto/listing.dto"
@@ -22,7 +23,7 @@ import { Selection } from "@/shared/dto/object.dto"
 import { QuestionId } from "@/shared/dto/question.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
-import { FinderControllerLayer, NativeControllerLayer } from "./finder.controller"
+import { FinderControllerLayer, NativeControllerLayer, PageControllerLayer } from "./finder.controller"
 
 const uuid = "0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
 const remoteId = RemoteId.make(uuid)
@@ -140,7 +141,8 @@ it.effect("forwards every call to its own usecase method", () =>
       ],
       PreviewFetch: [client.PreviewFetch({ ...ref, bound: "look" }), "Preview.fetch"],
       DeskRecall: [client.DeskRecall(), "Desk.recall"],
-      DeskSave: [client.DeskSave({ place: null, look: LookDefault }), "Desk.save"]
+      DeskSave: [client.DeskSave({ place: null, look: LookDefault }), "Desk.save"],
+      ReportPanic: [client.ReportPanic({ place: null }), "Report.panic"]
     } as const
     expect(Object.keys(call).sort()).toEqual([...HelperRpc.requests.keys()].sort())
     for (const [effect, expected] of Object.values(call)) expect(yield* reached(effect)).toBe(expected)
@@ -173,4 +175,18 @@ it.effect("releases the frozen rows of a caller who has gone before the answer",
       )
     )
   })
+)
+
+it.effect("hears of a defect of the page only from somebody who is signed in", () =>
+  Effect.gen(function* () {
+    const page = PageControllerLayer.pipe(Layer.provide(usecase))
+    const fault = { build: "0123456789abcdef", type: "TypeError", place: [{ line: 1, column: 1 }] } as const
+    const own = yield* RpcTest.makeClient(PageRpc).pipe(Effect.provide(page))
+    expect(yield* reached(own.ReportPage(fault))).toBe("Report.page")
+    const guard = Layer.succeed(SessionGuard, () => Effect.fail(new SessionExpired()))
+    const client = yield* RpcTest.makeClient(WebRpc).pipe(
+      Effect.provide([page, FinderControllerLayer.pipe(Layer.provide(usecase)), guard])
+    )
+    expect(yield* Effect.flip(client.ReportPage(fault))).toBeInstanceOf(SessionExpired)
+  }).pipe(Effect.scoped)
 )
