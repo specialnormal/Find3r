@@ -309,7 +309,9 @@ There are no names of files or buckets in it, no addresses of providers, no keys
 your computer. Whoever receives a request sees the IP address it comes from; Find3r asks sentry.io not to store it. Only
 the downloads of a release report anything. An app, a server or a Docker image that you build yourself never does.
 
-![Settings with the version, a daily look for new ones, and the size of the cache](docs/screenshot/setting.png)
+[PRIVACY.md](PRIVACY.md) says the same for people who only use Find3r.
+
+![Settings with the version, a daily look for new ones, reports, and the size of the cache](docs/screenshot/setting.png)
 
 ## Where your data is
 
