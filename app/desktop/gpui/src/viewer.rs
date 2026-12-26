@@ -10,7 +10,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{Arc, Mutex, PoisonError, mpsc::TryRecvError},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -26,8 +26,6 @@ pub const PAGE: usize = 500;
 pub const PATIENCE: Duration = Duration::from_secs(10);
 /// Longer than any answer apart from its pixels.
 const LINE: u64 = 64 * 1_024;
-/// How long a question to a film may lie before it is seen.
-const BREATH: Duration = Duration::from_millis(4);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Ask {
@@ -67,10 +65,12 @@ pub enum Tell {
         length: f64,
         pictured: bool,
     },
-    /// The second it is at, whether it goes on, and the size of the picture that follows.
+    /// The second it is at, whether it goes on, whether it is on its way to another second, and the size of the
+    /// picture that follows.
     Now {
         at: f64,
         playing: bool,
+        busy: bool,
         picture: Option<(u32, u32)>,
     },
     Refused(Refusal),
@@ -99,6 +99,13 @@ fn length(width: u32, height: u32) -> Option<usize> {
 
 // In the second process
 
+/// Where a film is.
+pub struct Moment {
+    pub at: f64,
+    pub playing: bool,
+    pub busy: bool,
+}
+
 /// Serves one file, if this process was started for that. It ends with the window, also when it hangs: a thread does
 /// nothing but listen.
 pub fn serve() -> bool {
@@ -116,6 +123,7 @@ pub fn serve() -> bool {
                 break;
             };
             let _ = to.send(ask);
+            native::wake();
         }
         std::process::exit(0);
     });
@@ -123,13 +131,7 @@ pub fn serve() -> bool {
     loop {
         // What plays needs this thread between two questions.
         let ask = if open.film.is_some() {
-            match from.try_recv() {
-                Err(TryRecvError::Empty) => {
-                    native::rest(BREATH);
-                    continue;
-                }
-                ask => ask.ok(),
-            }
+            native::listen(&from)
         } else {
             from.recv().ok()
         };
@@ -187,7 +189,9 @@ impl Open {
                 if let Ask::Act(act) = ask {
                     film.act(act);
                 }
-                let (at, playing) = film.now();
+                let Some(Moment { at, playing, busy }) = film.now() else {
+                    return unreadable();
+                };
                 let (picture, byte) = film
                     .picture()
                     .map_or((None, vec![]), |(width, height, byte)| {
@@ -197,6 +201,7 @@ impl Open {
                     Tell::Now {
                         at,
                         playing,
+                        busy,
                         picture,
                     },
                     byte,
@@ -403,7 +408,7 @@ mod test {
     fn a_film_is_at_a_second_and_brings_the_picture_it_announces() {
         let now = |at: &str, picture: &str, byte: &str| {
             read(&format!(
-                "{{\"Now\":{{\"at\":{at},\"playing\":true,\"picture\":{picture}}}}}\n{byte}"
+                "{{\"Now\":{{\"at\":{at},\"playing\":true,\"busy\":false,\"picture\":{picture}}}}}\n{byte}"
             ))
         };
         assert!(now("1.5", "null", "").is_ok());

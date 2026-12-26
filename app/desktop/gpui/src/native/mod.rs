@@ -10,7 +10,7 @@ mod mac_paper;
 #[cfg(target_os = "macos")]
 pub use mac::*;
 #[cfg(target_os = "macos")]
-pub use mac_film::{Film, rest};
+pub use mac_film::{Film, listen, wake};
 #[cfg(target_os = "macos")]
 pub use mac_paper::Paper;
 #[cfg(windows)]
@@ -22,6 +22,6 @@ mod windows_paper;
 #[cfg(windows)]
 pub use windows::*;
 #[cfg(windows)]
-pub use windows_film::{Film, rest};
+pub use windows_film::{Film, listen, wake};
 #[cfg(windows)]
 pub use windows_paper::Paper;

@@ -1,11 +1,17 @@
 //! AVFoundation. It works through the run loop of its thread, which `rest` turns.
 use super::mac_object::{Owned, file_url};
-use crate::viewer::{Act, FILM_EDGE, Refusal};
+use crate::viewer::{Act, Ask, FILM_EDGE, Moment, Refusal};
+use block::ConcreteBlock;
 use objc::{class, msg_send, rc::autoreleasepool, runtime::Object, sel, sel_impl};
 use std::{
     ffi::c_void,
     path::Path,
     ptr::null_mut,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{Receiver, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 
@@ -67,6 +73,8 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFRunLoopDefaultMode: Id;
+    fn CFRunLoopGetMain() -> *mut c_void;
+    fn CFRunLoopStop(run: *mut c_void);
     fn CFRunLoopRunInMode(mode: Id, second: f64, once: bool) -> i32;
 }
 /// `kCVPixelFormatType_32BGRA`
@@ -77,13 +85,36 @@ const READ_ONLY: u64 = 1;
 const READY: isize = 1;
 const FAILED: isize = 2;
 
+/// How long the system works before somebody looks for a question. A question ends it earlier.
+const TURN: Duration = Duration::from_millis(50);
+/// The same where the system has nothing to do, and so nothing that can be ended.
+const NAP: Duration = Duration::from_millis(4);
+/// `kCFRunLoopRunFinished`
+const IDLE: i32 = 1;
+
 /// Lets the system work for a moment.
-pub fn rest(time: Duration) {
-    let end = Instant::now() + time;
-    // SAFETY: turns the run loop of this very thread.
-    unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, time.as_secs_f64(), false) };
-    // A run loop with nothing to wait for comes back at once.
-    std::thread::sleep(end.saturating_duration_since(Instant::now()));
+fn rest(time: Duration) {
+    // SAFETY: turns the run loop of this very thread. What it makes meanwhile goes with the pool.
+    let end = autoreleasepool(|| unsafe {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, time.as_secs_f64(), false)
+    });
+    if end == IDLE {
+        std::thread::sleep(time.min(NAP));
+    }
+}
+/// The next question. The system works in the meantime. None when nobody will ask again.
+pub fn listen(from: &Receiver<Ask>) -> Option<Ask> {
+    loop {
+        match from.try_recv() {
+            Err(TryRecvError::Empty) => rest(TURN),
+            ask => return ask.ok(),
+        }
+    }
+}
+/// Tells the main thread that there is a question.
+pub fn wake() {
+    // SAFETY: both may be called on any thread.
+    unsafe { CFRunLoopStop(CFRunLoopGetMain()) };
 }
 
 // SAFETY, for the rest of this file: every object is one that the system just made or that `Film` owns, all calls come
@@ -95,6 +126,9 @@ pub struct Film {
     item: Owned,
     output: Option<Owned>,
     length: f64,
+    /// Seeks that were begun, and those that ended.
+    begun: u64,
+    ended: Arc<AtomicU64>,
 }
 
 fn number(value: u64) -> Id {
@@ -163,6 +197,8 @@ impl Film {
                 item,
                 output,
                 length: 0.,
+                begun: 0,
+                ended: Arc::default(),
             })
         });
         let mut own = own.ok_or(Refusal::Unreadable)?;
@@ -172,7 +208,7 @@ impl Film {
                 READY => break,
                 FAILED => return Err(Refusal::Unreadable),
                 _ if Instant::now() > end => return Err(Refusal::Unreadable),
-                _ => autoreleasepool(|| rest(Duration::from_millis(5))),
+                _ => rest(NAP),
             }
         }
         let length = unsafe { CMTimeGetSeconds(msg_send![own.item.0, duration]) };
@@ -190,22 +226,28 @@ impl Film {
     pub fn pictured(&self) -> bool {
         self.output.is_some()
     }
-    /// The second it is at, and whether it goes on.
-    pub fn now(&self) -> (f64, bool) {
-        let (at, rate): (f64, f32) = unsafe {
+    /// None when it broke while it played.
+    pub fn now(&self) -> Option<Moment> {
+        let (at, rate, status): (f64, f32, isize) = unsafe {
             (
                 CMTimeGetSeconds(msg_send![self.player.0, currentTime]),
                 msg_send![self.player.0, rate],
+                msg_send![self.item.0, status],
             )
         };
-        (if at.is_finite() { at.max(0.) } else { 0. }, rate > 0.)
+        (status != FAILED).then(|| Moment {
+            at: if at.is_finite() { at.max(0.) } else { 0. },
+            playing: rate > 0.,
+            busy: self.ended.load(Ordering::Acquire) < self.begun,
+        })
     }
     pub fn act(&mut self, act: &Act) {
         autoreleasepool(|| unsafe {
             match act {
                 Act::Play => {
                     // From its end it begins again.
-                    if self.length > 0. && self.now().0 >= self.length - 0.05 {
+                    let at = self.now().map_or(0., |now| now.at);
+                    if self.length > 0. && at >= self.length - 0.05 {
                         self.seek(0.);
                     }
                     msg_send![self.player.0, play]
@@ -216,13 +258,21 @@ impl Film {
             }
         })
     }
-    fn seek(&self, at: f64) {
+    fn seek(&mut self, at: f64) {
+        self.begun += 1;
+        let ended = self.ended.clone();
+        // Also called for one that another seek replaced. The system copies it.
+        let done = ConcreteBlock::new(move |_: bool| {
+            ended.fetch_add(1, Ordering::Release);
+        });
+        let done = done.copy();
         unsafe {
             let (at, exact) = (
                 CMTimeMakeWithSeconds(at, 600),
                 CMTimeMakeWithSeconds(0., 600),
             );
-            msg_send![self.player.0, seekToTime: at toleranceBefore: exact toleranceAfter: exact]
+            msg_send![self.player.0, seekToTime: at toleranceBefore: exact toleranceAfter: exact
+                completionHandler: &*done]
         }
     }
     /// The picture of this moment, unless it was given already.

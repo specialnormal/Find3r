@@ -1,5 +1,5 @@
 //! The media engine of Windows. It works on threads of its own.
-use crate::viewer::{Act, FILM_EDGE, Refusal};
+use crate::viewer::{Act, Ask, FILM_EDGE, Moment, Refusal};
 use std::{
     ffi::c_void,
     path::Path,
@@ -9,7 +9,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::RECT,
+        Foundation::{RECT, S_OK},
         Graphics::{
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             Imaging::{
@@ -34,10 +34,12 @@ const PATIENCE: Duration = Duration::from_secs(8);
 /// What an engine without a sound device says about a file that has nothing but sound.
 const NO_DEVICE: HRESULT = HRESULT(0xC00D_36FA_u32 as i32);
 
-/// Lets the system work for a moment.
-pub fn rest(time: Duration) {
-    std::thread::sleep(time);
+/// The next question. The system works on threads of its own. None when nobody will ask again.
+pub fn listen(from: &Receiver<Ask>) -> Option<Ask> {
+    from.recv().ok()
 }
+/// `listen` hears by itself.
+pub fn wake() {}
 
 #[implement(IMFMediaEngineNotify)]
 struct Note(Sender<i32>);
@@ -86,6 +88,8 @@ pub struct Film {
     engine: IMFMediaEngineEx,
     canvas: Option<(IWICBitmap, u32, u32)>,
     length: f64,
+    event: Receiver<i32>,
+    broken: bool,
 }
 
 /// The size of a picture, even and no longer or wider than allowed.
@@ -161,8 +165,8 @@ impl Film {
         let end = std::time::Instant::now() + PATIENCE;
         loop {
             let left = end.saturating_duration_since(std::time::Instant::now());
-            let event = event.recv_timeout(left).map_err(|_| Refusal::Unreadable)?;
-            match MF_MEDIA_ENGINE_EVENT(event) {
+            let next = event.recv_timeout(left).map_err(|_| Refusal::Unreadable)?;
+            match MF_MEDIA_ENGINE_EVENT(next) {
                 MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY | MF_MEDIA_ENGINE_EVENT_CANPLAY => break,
                 MF_MEDIA_ENGINE_EVENT_ERROR => {
                     // SAFETY: the engine is alive.
@@ -182,6 +186,8 @@ impl Film {
         Ok(Self {
             canvas: seen.then(|| canvas(&engine)).flatten(),
             engine,
+            event,
+            broken: false,
             length: if length.is_finite() {
                 length.max(0.)
             } else {
@@ -195,14 +201,21 @@ impl Film {
     pub fn pictured(&self) -> bool {
         self.canvas.is_some()
     }
-    /// The second it is at, and whether it goes on.
-    pub fn now(&self) -> (f64, bool) {
+    /// None when it broke while it played.
+    pub fn now(&mut self) -> Option<Moment> {
+        let failed = |event: i32| event == MF_MEDIA_ENGINE_EVENT_ERROR.0;
+        self.broken |= self.event.try_iter().any(failed);
         // SAFETY: the engine is alive.
-        let (at, still) = unsafe {
+        let (at, still, busy) = unsafe {
             let still = self.engine.IsPaused().as_bool() || self.engine.IsEnded().as_bool();
-            (self.engine.GetCurrentTime(), still)
+            let busy = self.engine.IsSeeking().as_bool();
+            (self.engine.GetCurrentTime(), still, busy)
         };
-        (if at.is_finite() { at.max(0.) } else { 0. }, !still)
+        (!self.broken).then(|| Moment {
+            at: if at.is_finite() { at.max(0.) } else { 0. },
+            playing: !still,
+            busy,
+        })
     }
     /// What cannot be done is not done, and `now` tells.
     pub fn act(&mut self, act: &Act) {
@@ -222,8 +235,10 @@ impl Film {
         let (width, height) = (*width, *height);
         // SAFETY: the bitmap has the size that is named here, and `byte` has room for all of it.
         unsafe {
-            // Without a new picture it answers with a success that is none.
-            if !self.engine.OnVideoStreamTick().is_ok_and(|at| at >= 0) {
+            // Asked by hand, because the wrapper takes "nothing new" for a success like any other.
+            let mut at = 0;
+            let tick = Interface::vtable(&self.engine).base__.OnVideoStreamTick;
+            if tick(self.engine.as_raw(), &mut at) != S_OK {
                 return None;
             }
             let all = RECT {

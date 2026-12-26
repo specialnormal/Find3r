@@ -114,11 +114,12 @@ nothing by itself.
 
 **Sound and video.** The same second process plays them, with AVPlayer or the media engine of Windows. The window asks 30
 times a second where it is, and gets the newest picture with the answer; what nobody asked for is never made, so a slow
-window loses pictures and no time. When nothing plays, the questions end after a moment. A file never starts by itself.
+window loses pictures and no time. Whatever a person asks for goes through that same loop, and of each kind only the last
+wish counts: two loops would mix up their answers, and a dragged knob would queue. When nothing plays, the questions end after a moment. A file never starts by itself.
 Pictures are at most 1,280 points a side. On a Mac the file may refer to no other file or address; Windows is given bytes
 and no address. On both a file that lies elsewhere must not be fetched through a preview.
 Only `video/mp4`, `audio/mp4` and `audio/mpeg` are offered, because both systems play them without an addition. AVPlayer
-works through the run loop of its thread, so the viewer turns it between two questions (`native::rest`). The functions of
+works through the run loop of its thread, so the viewer turns it between two questions (`native::listen`). The functions of
 Media Foundation are looked up while running: Windows N lacks the library, and an app that imports it would not start
 there. Windows opens a sound only where there is something to play it with, which a build machine lacks, so its tests
 accept that answer.

@@ -5,8 +5,8 @@ use super::{
 };
 use crate::{
     picture::{raw, release},
-    state::film::{Clock, label},
-    viewer::{Act, Ask, Lost, Refusal, Tell, Viewer},
+    state::film::{Clock, Want, label},
+    viewer::{Ask, Lost, Refusal, Tell, Viewer},
 };
 use gpui::{prelude::*, *};
 use std::{cell::Cell, path::Path, rc::Rc, sync::Arc, time::Duration};
@@ -17,8 +17,11 @@ const TICK: Duration = Duration::from_millis(33);
 const SETTLE: u8 = 20;
 
 pub struct Player {
-    viewer: Viewer,
+    /// None once it failed: nothing is left running behind a reason.
+    viewer: Option<Viewer>,
     clock: Clock,
+    want: Want,
+    busy: bool,
     video: bool,
     pictured: bool,
     mute: bool,
@@ -60,8 +63,10 @@ impl Player {
             cx.on_release(|this: &mut Self, cx| this.show(None, cx))
                 .detach();
             let mut this = Self {
-                viewer,
+                viewer: fault.is_none().then_some(viewer),
                 clock: Clock::new(length),
+                want: Want::default(),
+                busy: false,
                 video,
                 pictured,
                 mute: false,
@@ -87,6 +92,13 @@ impl Player {
     pub fn fault(&self) -> Option<&'static str> {
         self.fault
     }
+    /// It does what it was told, and is where it was sent.
+    pub fn settled(&self) -> bool {
+        !self.want.any() && !self.busy && self.clock.settled()
+    }
+    fn playing(&self) -> bool {
+        self.want.play.unwrap_or(self.clock.playing)
+    }
     /// The other process owes an answer.
     pub fn waiting(&self) -> bool {
         self.waiting
@@ -100,7 +112,7 @@ impl Player {
     /// Asks for one moment after the other, as long as they differ.
     fn follow(&mut self, cx: &mut Context<Self>) {
         self.rest = SETTLE;
-        if self.task.is_some() || self.fault.is_some() {
+        if self.task.is_some() || self.viewer.is_none() {
             return;
         }
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -108,13 +120,15 @@ impl Player {
                 let clock = cx.background_executor().clone();
                 let tick = clock.timer(TICK);
                 let answer = this.update(cx, |this, _| {
-                    if this.fault.is_some() || (this.rest == 0 && !this.clock.playing) {
+                    let still = this.rest == 0 && !this.clock.playing;
+                    let more = !still || this.busy || this.want.any();
+                    let Some(viewer) = this.viewer.as_ref().filter(|_| more) else {
                         this.task = None;
                         return None;
-                    }
+                    };
                     this.rest = this.rest.saturating_sub(1);
                     this.waiting = true;
-                    Some(this.viewer.ask(Ask::Now, &clock))
+                    Some(viewer.ask(this.want.next(this.busy), &clock))
                 });
                 let Ok(Some(answer)) = answer else { return };
                 let answer = answer.await;
@@ -134,6 +148,7 @@ impl Player {
             Tell::Now {
                 at,
                 playing,
+                busy,
                 picture,
             },
             byte,
@@ -141,10 +156,17 @@ impl Player {
         else {
             self.fault = Some("This file can no longer be played here.");
             self.clock.playing = false;
+            self.viewer = None;
             return cx.notify();
         };
         let before = (self.clock.at, self.clock.playing);
-        self.clock.tell(at, playing);
+        if self.busy && !busy {
+            // The picture of the new place follows in a moment.
+            self.rest = SETTLE;
+        }
+        self.busy = busy;
+        self.clock
+            .tell(at, playing, busy || self.want.seek.is_some());
         let image = picture.and_then(|(width, height)| raw(width, height, byte));
         if image.is_some() || before != (self.clock.at, self.clock.playing) {
             cx.notify();
@@ -153,34 +175,19 @@ impl Player {
             self.show(image.map(Arc::new), cx);
         }
     }
-    fn act(&mut self, act: Act, cx: &mut Context<Self>) {
-        if self.fault.is_some() {
-            return;
-        }
-        let answer = self
-            .viewer
-            .ask(Ask::Act(act), &cx.background_executor().clone());
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                this.hear(answer, cx);
-                this.follow(cx);
-            });
-        })
-        .detach();
+    /// Everything goes through the one loop, so that answers come in the order of the questions.
+    fn told(&mut self, cx: &mut Context<Self>) {
+        self.follow(cx);
         cx.notify();
     }
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        let act = if self.clock.playing {
-            Act::Pause
-        } else {
-            Act::Play
-        };
-        self.act(act, cx);
+        self.want.play = Some(!self.playing());
+        self.told(cx);
     }
     fn toggle_sound(&mut self, cx: &mut Context<Self>) {
         self.mute = !self.mute;
-        self.act(Act::Mute(self.mute), cx);
+        self.want.mute = Some(self.mute);
+        self.told(cx);
     }
     /// To where the pointer is on the track.
     fn seek(&mut self, x: Pixels, cx: &mut Context<Self>) {
@@ -189,7 +196,8 @@ impl Player {
             return;
         }
         let at = self.clock.seek((x - track.left()) / track.size.width);
-        self.act(Act::Seek(at), cx);
+        self.want.seek = Some(at);
+        self.told(cx);
     }
 
     fn view_control(&self, tone: Tone, cx: &mut Context<Self>) -> Div {
@@ -203,7 +211,7 @@ impl Player {
                 .text_size(px(12.))
                 .child(label(second))
         };
-        let (icon, hint) = if self.clock.playing {
+        let (icon, hint) = if self.playing() {
             ("pause", "Pause (P)")
         } else {
             ("play", "Play (P)")
@@ -213,7 +221,7 @@ impl Player {
         } else {
             ("sound", "Turn sound off")
         };
-        let track = self.track.clone();
+        let (track, held, own) = (self.track.clone(), self.held, cx.weak_entity());
         let share = self.clock.share();
         let known = self.clock.length > 0.;
         row()
@@ -250,9 +258,16 @@ impl Player {
                         }),
                     )
                     .child(
-                        canvas(move |bounds, _, _| track.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .inset_0(),
+                        canvas(
+                            move |bounds, _, _| track.set(bounds),
+                            move |_, _, window, _| {
+                                if held {
+                                    watch(own, window);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
                     .child(super::widget::bar(share, tone))
                     .when(known, |d| {
@@ -279,6 +294,32 @@ impl Player {
                 cx.listener(|this, _, _, cx| this.toggle_sound(cx)),
             ))
     }
+}
+
+/// A knob that is held follows the pointer wherever it goes, also beyond the sheet, until it is let go.
+fn watch(own: WeakEntity<Player>, window: &mut Window) {
+    let up = own.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            let _ = own.update(cx, |this, cx| {
+                if event.dragging() {
+                    this.seek(event.position.x, cx)
+                } else {
+                    // Let go outside the window.
+                    this.held = false;
+                    cx.notify();
+                }
+            });
+        }
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture {
+            let _ = up.update(cx, |this, cx| {
+                this.held = false;
+                this.seek(event.position.x, cx)
+            });
+        }
+    });
 }
 
 impl Render for Player {
@@ -315,18 +356,6 @@ impl Render for Player {
         col()
             .debug_selector(|| name.into())
             .size_full()
-            // A knob that is held follows the pointer wherever it goes.
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if this.held && event.pressed_button == Some(MouseButton::Left) {
-                    this.seek(event.position.x, cx)
-                } else {
-                    this.held = false;
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.held = false),
-            )
             .child(div().flex_1().min_h_0().child(stage))
             .children(why.map(|why| {
                 div()

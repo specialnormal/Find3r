@@ -62,11 +62,14 @@ fn a_video_waits_plays_and_goes_where_it_is_sent(cx: &mut TestAppContext) {
     now(&viewer, Ask::Act(Act::Mute(true)), cx);
     now(&viewer, Ask::Act(Act::Play), cx);
     let end = Instant::now() + Duration::from_secs(8);
-    while now(&viewer, Ask::Now, cx).0 < 0.3 {
-        assert!(Instant::now() < end, "it does not move");
+    let (mut moved, mut changed) = (false, false);
+    while !(moved && changed) {
+        let (at, _, byte) = now(&viewer, Ask::Now, cx);
+        moved |= at > 0.3;
+        changed |= !byte.is_empty() && byte != picture;
+        assert!(Instant::now() < end, "moved {moved}, changed {changed}");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_ne!(next_picture(&viewer, cx), picture);
     assert!(!now(&viewer, Ask::Act(Act::Pause), cx).1);
     now(&viewer, Ask::Act(Act::Seek(2.)), cx);
     let end = Instant::now() + Duration::from_secs(8);
@@ -161,7 +164,14 @@ fn quick_look_plays_a_video_and_lets_go_of_it(cx: &mut TestAppContext) {
         player.clock().playing && player.clock().at > 0.1
     });
     stage.key("p");
-    until(&mut stage, "it to stop", |player| !player.clock().playing);
+    until(&mut stage, "it to stop", |player| {
+        player.settled() && !player.clock().playing
+    });
+    // Twice before anybody answers is once and back.
+    stage.key("p p");
+    until(&mut stage, "it to stay", |player| {
+        player.settled() && !player.clock().playing
+    });
     // A press on the track, and the knob follows the pointer beyond it.
     let track = stage.seen(&["film-track".to_owned()])[0].unwrap();
     let none = Modifiers::default();
@@ -169,20 +179,17 @@ fn quick_look_plays_a_video_and_lets_go_of_it(cx: &mut TestAppContext) {
         .cx
         .simulate_mouse_down(track.center(), MouseButton::Left, none);
     until(&mut stage, "the middle", |player| {
-        (player.clock().at - 1.5).abs() < 0.2
+        player.settled() && (player.clock().at - 1.5).abs() < 0.2
     });
-    let away = point(
-        track.left() + track.size.width * 0.25,
-        track.top() - px(90.),
-    );
+    let away = point(track.left() + track.size.width * 0.25, px(2.));
     stage.cx.simulate_mouse_move(away, MouseButton::Left, none);
     stage.cx.simulate_mouse_up(away, MouseButton::Left, none);
     until(&mut stage, "a quarter", |player| {
-        (player.clock().at - 0.75).abs() < 0.2
+        player.settled() && (player.clock().at - 0.75).abs() < 0.2
     });
     stage.cx.simulate_mouse_move(track.center(), None, none);
     until(&mut stage, "a quarter still", |player| {
-        (player.clock().at - 0.75).abs() < 0.2
+        player.settled() && (player.clock().at - 0.75).abs() < 0.2
     });
     let player = stage.read(|finder| player(finder).unwrap().downgrade());
     stage.key("escape");
