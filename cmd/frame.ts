@@ -57,6 +57,12 @@ export const FrameCase: Readonly<Record<string, ReadonlyArray<Step>>> = {
   "report-recall": [{ send: request("1", "ReportRecall") }, { wait: 1 }],
   "report-show": [{ send: request("1", "ReportShow") }, { wait: 1 }],
   "report-choose": [{ send: request("1", "ReportChoose", { enabled: false }) }, { wait: 1 }],
+  "report-panic": [
+    { send: request("1", "ReportPanic", { place: { path: "src/finder.rs", line: 12, column: 5 } }) },
+    { wait: 1 },
+    { send: request("2", "ReportPanic", { place: null }) },
+    { wait: 2 }
+  ],
   "cache-stat": [{ send: request("1", "CacheStat") }, { wait: 1 }],
   "cache-clear": [{ send: request("1", "CacheClear") }, { wait: 1 }],
   "remote-list": [{ send: request("1", "RemoteList") }, { wait: 1 }],
@@ -243,7 +249,8 @@ const NativeMemoryLayer = NativeRpc.toLayer(
               }
             }),
       DeskRecall: () => Effect.sync(() => desk),
-      DeskSave: (next) => Effect.sync(() => void (desk = next))
+      DeskSave: (next) => Effect.sync(() => void (desk = next)),
+      ReportPanic: () => Effect.void
     })
   })
 )

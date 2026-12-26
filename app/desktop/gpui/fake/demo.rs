@@ -71,6 +71,8 @@ pub struct Demo {
     update: Value,
     latest: Value,
     report: Value,
+    /// What was told of panics.
+    panic: Vec<Value>,
     /// The size of the cache, or null.
     kept: Value,
     /// What was asked for since the last look, by meaning.
@@ -140,6 +142,7 @@ impl Demo {
             update: json!({"enabled":true,"automatic":false,"state":null,"latest":null,"checked":null}),
             latest: json!({"state":"newest","latest":null}),
             report: json!({"state":"on","notice":false}),
+            panic: Vec::new(),
             kept: json!(48_000_000),
             done: Vec::new(),
             listed: BTreeSet::new(),
@@ -488,9 +491,17 @@ impl Demo {
                 "Rename" => vec![text(&request["source"]["key"])],
                 _ => self.chosen(&request["source"]["selection"]),
             };
+            // All matches for a prefix are adjacent. Scanning every pair for every root
+            // makes the 30,000-row selection outlast the window's wait for the helper.
+            let sources: BTreeSet<_> = pair.iter().map(|(key, _)| key.as_str()).collect();
             let name = root
                 .iter()
-                .filter(|key| pair.iter().any(|(found, _)| found.starts_with(*key)))
+                .filter(|key| {
+                    sources
+                        .range(key.as_str()..)
+                        .next()
+                        .is_some_and(|found| found.starts_with(*key))
+                })
                 .map(|key| {
                     let key = key.trim_end_matches('/');
                     decode(key.rsplit('/').next().unwrap_or_default())
@@ -819,6 +830,11 @@ impl Demo {
                 self.update["automatic"] = payload["automatic"].clone();
                 now(self.update.clone())
             }
+            "ReportPanic" => {
+                self.panic.push(payload);
+                now(Value::Null)
+            }
+            "Panicked" => now(json!(self.panic)),
             "ReportRecall" | "ReportShow" => now(self.report.clone()),
             "ReportChoose" => {
                 let target = if payload["enabled"] == true {

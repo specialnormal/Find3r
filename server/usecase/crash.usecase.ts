@@ -1,49 +1,9 @@
-import { Option, Predicate, Schema } from "effect"
+import { Option } from "effect"
 
-import { ReportLimit } from "@/shared/config/report.config"
+import { CrashName, ReportLimit } from "@/shared/config/report.config"
+import { CrashNameOf, type PageFault, type WindowFault } from "@/shared/dto/report.dto"
 
-import type { Crash, CrashFrame, FaultSource } from "../entity/report.entity"
-
-/** Every name a report may give a defect. Any other could be a text of the user, so it becomes `Error`. */
-export const CrashName = {
-  ERROR: "Error",
-  AGGREGATE: "AggregateError",
-  EVAL: "EvalError",
-  RANGE: "RangeError",
-  REFERENCE: "ReferenceError",
-  SYNTAX: "SyntaxError",
-  TYPE: "TypeError",
-  URI: "URIError",
-  DOM: "DOMException",
-  SQLITE: "SQLiteError",
-
-  SCHEMA: "SchemaError",
-  NO_ELEMENT: "NoSuchElementError",
-  ILLEGAL_ARGUMENT: "IllegalArgumentError",
-  TIMEOUT: "TimeoutError",
-  UNKNOWN: "UnknownError",
-  PLATFORM: "PlatformError",
-  CRYPTO: "CryptoError",
-  HTTP_BODY: "HttpBodyError",
-  HTTP_CLIENT: "HttpClientError",
-  HTTP_SERVER: "HttpServerError",
-  COOKIE: "CookiesError",
-
-  COMPRESS: "CompressError",
-  DISK: "DiskError",
-  FILE: "FileError",
-  KEY: "KeyError",
-  LINK: "LinkError",
-  PLACE: "PlaceError",
-  PRIVACY: "PrivacyError",
-  PROVIDER: "ProviderError",
-  S3: "S3Error",
-  STATE: "StateError",
-  STORE: "StoreError",
-  VAULT: "VaultError",
-  XML: "XmlFault"
-} as const
-const isName = Schema.is(Schema.Enum(CrashName))
+import { FaultSource, type Crash, type CrashFrame } from "../entity/report.entity"
 
 const place = /^\s*at (?:.*\()?([^()]+):(\d{1,7}):(\d{1,7})\)?$/
 
@@ -58,10 +18,6 @@ const below = (error: Error): string | undefined => {
 }
 
 const read = (defect: unknown, source: FaultSource, own: ReadonlyArray<string>): Crash => {
-  const name = [
-    Predicate.hasProperty(defect, "_tag") ? defect._tag : undefined,
-    Predicate.hasProperty(defect, "name") ? defect.name : undefined
-  ].find(isName)
   const frame: CrashFrame[] = []
   for (const line of (defect instanceof Error ? below(defect) : undefined)?.split("\n") ?? []) {
     const [, written = "", at, column] = place.exec(line) ?? []
@@ -71,7 +27,7 @@ const read = (defect: unknown, source: FaultSource, own: ReadonlyArray<string>):
     if (known !== undefined) frame.push({ path: known, line: Number(at), column: Number(column) })
     if (frame.length === ReportLimit.FRAME) break
   }
-  return { type: name ?? CrashName.ERROR, source, frame }
+  return { type: CrashNameOf(defect), source, frame }
 }
 
 /** What may be told of a defect. `own` names the files of this build. */
@@ -81,6 +37,30 @@ export const ToCrash = (defect: unknown, source: FaultSource, own: ReadonlyArray
     source,
     frame: []
   }))
+
+/** Where the window's own code begins. Rust names its files from there. */
+const windowFolder = "app/desktop/gpui"
+
+/** A panic has no name, and of its place only one of our own files gets through. */
+export const PanicToCrash = ({ place }: WindowFault, own: ReadonlyArray<string>): Crash => {
+  const path = place && `${windowFolder}/${place.path.replaceAll("\\", "/")}`
+  const known = own.find((one) => one === path)
+  return {
+    type: CrashName.PANIC,
+    source: FaultSource.WINDOW,
+    frame: place && known !== undefined ? [{ path: known, line: place.line, column: place.column }] : []
+  }
+}
+
+/** `frame` is what the page's places are in the source. Undefined when none of them is ours. */
+export const PageToCrash = (
+  { type }: PageFault,
+  frame: ReadonlyArray<CrashFrame>,
+  own: ReadonlyArray<string>
+): Crash | undefined => {
+  const known = frame.filter(({ path }) => own.includes(path))
+  return known.length === 0 ? undefined : { type, source: FaultSource.PAGE, frame: known }
+}
 
 /** Two defects with the same mark count as one for a day. */
 export const CrashMark = ({ frame: [first], source, type }: Crash): string =>

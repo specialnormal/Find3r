@@ -6,6 +6,7 @@
       "name": "@homelab/find3r",
       "dependencies": {
         "@effect/platform-bun": "4.2.1",
+        "@jridgewell/trace-mapping": "0.3.31",
         "effect": "4.2.1",
       },
       "devDependencies": {

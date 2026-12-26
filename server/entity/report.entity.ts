@@ -1,5 +1,6 @@
 import { Context, Effect, Option, Schema } from "effect"
 
+import type { CrashName } from "@/shared/config/report.config"
 import type { ValueOf } from "@/shared/config/value.config"
 
 /** What is remembered between two starts. */
@@ -29,7 +30,11 @@ export const FaultSource = {
   SELECTION: "selection",
   PREVIEW: "preview",
   GIFT: "gift",
-  CACHE: "cache"
+  CACHE: "cache",
+  /** The desktop window, which is another program. */
+  WINDOW: "window",
+  /** The web page. */
+  PAGE: "page"
 } as const
 export type FaultSource = ValueOf<typeof FaultSource>
 
@@ -51,8 +56,7 @@ export interface CrashFrame {
 }
 /** What is left of a defect. No text of it is in here, because a text may name a file, a bucket or a key. */
 export interface Crash {
-  /** One of the names in `crash.usecase.ts`. */
-  readonly type: string
+  readonly type: CrashName
   readonly source: FaultSource
   /** The innermost comes first. */
   readonly frame: ReadonlyArray<CrashFrame>

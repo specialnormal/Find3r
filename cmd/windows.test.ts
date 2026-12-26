@@ -145,11 +145,11 @@ it.effect("reads the report of the photographer", () =>
 it("tells the photographer which keys to press", () => {
   const play = ScenePlay([
     { name: "open", width: 1080, key: [["down"], ["ctrl", "o"]] },
-    { name: "menu", width: 960, click: [28, 26], bare: true, key: [] }
+    { name: "menu", width: 960, click: [28, 26], bare: true, wait: 9_000, key: [] }
   ])
   expect(play).toEqual([
-    { name: "open", width: 1080, click: [], bare: false, key: [[0x28], [0xa2, 0x4f]] },
-    { name: "menu", width: 960, click: [28, 26], bare: true, key: [] }
+    { name: "open", width: 1080, click: [], bare: false, wait: 1_500, key: [[0x28], [0xa2, 0x4f]] },
+    { name: "menu", width: 960, click: [28, 26], bare: true, wait: 9_000, key: [] }
   ])
   // Each name becomes a file.
   const all = [...HealthyScene, ...Scene]

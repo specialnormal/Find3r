@@ -11,8 +11,8 @@ use std::{
     path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -46,6 +46,13 @@ const LAST: Duration = Duration::from_secs(1);
 
 static SPAWN: Mutex<()> = Mutex::new(());
 
+/// How many last words this process has, and how long it waits for the answer to one.
+const WORD: usize = 5;
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// The helper that was started last. Weak, so that the end of the window still ends the helper.
+static LATEST: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
 /// Starts another process of this app.
 ///
 /// macOS cannot open a pipe and close it to other children in one step. Without the lock, one that starts at the same
@@ -74,6 +81,9 @@ struct Shared {
     table: Mutex<Table>,
     line: mpsc::Sender<String>,
     next: AtomicU64,
+    /// The last words that wait for an answer, by id. Kept out of `table`, which a thread that panics may hold.
+    word: [AtomicU64; WORD],
+    ended: AtomicBool,
 }
 
 impl Shared {
@@ -81,10 +91,56 @@ impl Shared {
     fn table(&self) -> MutexGuard<'_, Table> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
+    /// Lets go whoever waits in [`farewell`] for this reply.
+    fn relieve(&self, reply: &Reply) {
+        for word in &self.word {
+            let own = word.load(Ordering::Acquire).to_string();
+            let is_over = match reply {
+                Reply::Exit(id, _) => *id == own,
+                Reply::Broken(None, _) => true,
+                Reply::Broken(Some(id), _) => id.contains(&own),
+                Reply::Chunk(..) | Reply::Ignored => false,
+            };
+            if is_over {
+                word.store(0, Ordering::Release);
+            }
+        }
+    }
     /// Sends a request nobody waits for.
     fn tell(&self, (tag, payload): (&str, Value)) {
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         let _ = self.line.send(wire::request(&id, tag, payload));
+    }
+}
+
+/// Tells the latest helper something before this process may end, and waits a moment for the answer.
+///
+/// For a thread that panics: it may hold any lock, so this waits for none. `turn` counts the words of this process.
+pub(crate) fn farewell(turn: usize, tag: &str, payload: Value) {
+    let latest = match LATEST.try_lock() {
+        Ok(latest) => latest.upgrade(),
+        Err(TryLockError::Poisoned(latest)) => latest.into_inner().upgrade(),
+        Err(TryLockError::WouldBlock) => None,
+    };
+    let Some(shared) = latest else { return };
+    let Some(word) = shared.word.get(turn) else {
+        return;
+    };
+    let id = shared.next.fetch_add(1, Ordering::Relaxed);
+    word.store(id, Ordering::Release);
+    if shared
+        .line
+        .send(wire::request(&id.to_string(), tag, payload))
+        .is_err()
+    {
+        return;
+    }
+    let end = Instant::now() + PATIENCE;
+    while word.load(Ordering::Acquire) == id
+        && !shared.ended.load(Ordering::Acquire)
+        && Instant::now() < end
+    {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -108,7 +164,10 @@ impl Service {
             table: Mutex::default(),
             line,
             next: AtomicU64::new(1),
+            word: Default::default(),
+            ended: AtomicBool::new(false),
         });
+        *LATEST.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&shared);
         let child = spawn(
             Command::new(&program)
                 .stdin(Stdio::piped())
@@ -135,12 +194,16 @@ impl Service {
                 std::thread::spawn(move || {
                     let reason = read(&mut child, |reply| {
                         if let Some(shared) = table.upgrade() {
+                            shared.relieve(&reply);
                             let back = shared.table().route(reply);
                             if let Some(back) = back {
                                 shared.tell(back);
                             }
                         }
                     });
+                    if let Some(shared) = table.upgrade() {
+                        shared.ended.store(true, Ordering::Release);
+                    }
                     let status = child.wait();
                     if let Some(shared) = table.upgrade() {
                         shared.table().end();
@@ -153,6 +216,7 @@ impl Service {
                 });
             }
             Err(error) => {
+                shared.ended.store(true, Ordering::Release);
                 shared.table().end();
                 let absent = error.kind() == ErrorKind::NotFound;
                 let _ = death.try_send(Death {

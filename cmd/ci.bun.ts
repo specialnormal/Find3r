@@ -6,10 +6,10 @@ import { Config, Console, Effect, FileSystem, Option, Path, Schema } from "effec
 
 import {
   BuildImportGraph,
+  CheckEdgeVersion,
   CheckVersionChange,
   CiError,
   CoverageSummaryFile,
-  IsMainVersion,
   IsReleaseInput,
   NeedsVersionTrial,
   PlanJob,
@@ -106,6 +106,18 @@ const verifyGroupVersionPurity = (baseSha: string, headVersion: string) =>
     yield* Console.log(`Verified exact merge_group version commit ${introducing.slice(0, 12)} for v${headVersion}.`)
   })
 
+/** Missing commits may be newer than this PR. Report them even when the version did not change. */
+const checkEdge = Effect.fn("Ci.checkEdge")(function* (version: string) {
+  const main = yield* Git("rev-parse", "origin/main")
+  const behind = yield* Git("rev-list", "--count", `HEAD..${main}`)
+  if (behind !== "0") {
+    yield* Console.log(`::warning::Commits on main missing from Edge: ${behind}. Include them in the next sync.`)
+  }
+  const merged = yield* Git("merge-base", "HEAD", main)
+  const pkg = yield* Schema.decodeEffect(PackageSchema)(yield* Git("show", `${merged}:package.json`))
+  yield* CheckEdgeVersion(version, pkg.version)
+})
+
 const plan = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
   const event = yield* Config.String("GITHUB_EVENT_NAME").pipe(Config.withDefault("pull_request"))
@@ -127,9 +139,8 @@ const plan = Effect.gen(function* () {
     const baseVersion = (yield* Schema.decodeEffect(PackageSchema)(basePackage)).version
     const change = yield* CheckVersionChange(baseVersion, headVersion)
 
-    const main = yield* Schema.decodeEffect(PackageSchema)(yield* Git("show", "origin/main:package.json"))
-
-    if (change === VersionChange.INCREASE && !IsMainVersion(baseRef, headVersion, main.version)) {
+    const edge = baseRef === "edge"
+    if (change === VersionChange.INCREASE && !edge) {
       const headTree = yield* Git("rev-parse", "HEAD^{tree}")
       const expected = yield* SimulateChangesetVersion(diffBase)
       if (expected.tree !== headTree || expected.after !== headVersion) {
@@ -142,6 +153,7 @@ const plan = Effect.gen(function* () {
       versionPull = true
       yield* Console.log(`Verified exact changeset version pull request for v${headVersion}.`)
     } else {
+      if (edge) yield* checkEdge(headVersion)
       yield* RunInherit("bun", "./node_modules/.bin/changeset", "status", `--since=${diffBase}`)
     }
   } else if (event === "merge_group") {

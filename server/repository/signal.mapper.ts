@@ -5,7 +5,7 @@ import { ReportLimit } from "@/shared/config/report.config"
 import type { ValueOf } from "@/shared/config/value.config"
 
 import type { SentryAnswer } from "../adapter/sentry.adapter"
-import type { Crash, ReportOrigin, Usage } from "../entity/report.entity"
+import { FaultSource, type Crash, type ReportOrigin, type Usage } from "../entity/report.entity"
 
 /** What sentry.io may refuse on its own. */
 export const SignalKind = { CRASH: "error", USAGE: "trace_metric" } as const
@@ -18,6 +18,12 @@ const { NAME } = AppConfig
 const sdkOf = ({ version }: ReportOrigin) => ({ name: `${NAME.toLowerCase()}.core`, version })
 const releaseOf = ({ version }: ReportOrigin) => `${NAME.toLowerCase()}@${version}`
 const environment = "production"
+
+/** Sentry has no name for Rust. */
+const platformOf: Partial<Record<FaultSource, string>> = {
+  [FaultSource.WINDOW]: "other",
+  [FaultSource.PAGE]: "javascript"
+}
 
 /** An envelope is lines of JSON. One defect or one batch of counts each, as Sentry wants it. */
 const envelope = (...line: ReadonlyArray<unknown>) => `${line.map((one) => toJson(one)).join("\n")}\n`
@@ -35,7 +41,7 @@ export const CrashToEnvelope = (crash: Crash, origin: ReportOrigin, { epoch, id 
     {
       event_id: id,
       timestamp: epoch / 1_000,
-      platform: "node",
+      platform: platformOf[crash.source] ?? "node",
       level: "error",
       release: releaseOf(origin),
       environment,
