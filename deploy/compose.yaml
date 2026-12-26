@@ -24,6 +24,8 @@ services:
       FIND3R_MASTER_KEY:
       # false: never asks github.com about new versions, not even when somebody presses the button.
       FIND3R_UPDATE_CHECK:
+      # false: never sends error reports or usage counts. An image built from this file sends none in any case.
+      FIND3R_REPORT:
       TZ: "${TZ:-UTC}"
     volumes:
       - data:/data

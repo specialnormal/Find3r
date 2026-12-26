@@ -126,7 +126,13 @@ const Large = Effect.gen(function* () {
           stdin: "pipe",
           stdout: "pipe",
           stderr: Bun.file(join(setting.work, "helper.log")),
-          env: { HOME: setting.work, TZ: "Asia/Bangkok", FIND3R_DATA_DIR: data, FIND3R_MASTER_KEY: "0".repeat(64) }
+          env: {
+            HOME: setting.work,
+            TZ: "Asia/Bangkok",
+            FIND3R_DATA_DIR: data,
+            FIND3R_MASTER_KEY: "0".repeat(64),
+            FIND3R_REPORT: "false"
+          }
         })
       ),
       (one) =>

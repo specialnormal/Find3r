@@ -11,6 +11,7 @@ import type { PreviewRequest } from "@/shared/dto/preview.dto"
 import type { Call } from "../entity/call.entity"
 import { DiskReason, type DiskError } from "../entity/disk.entity"
 import { IsStrongEtag } from "../entity/object.entity"
+import { FaultSource, Watched } from "../entity/report.entity"
 import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -90,6 +91,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
     // Nobody has to wait for it, only the end of the program does.
     return Effect.forEach(old, (one) => Scope.close(one.scope, Exit.void), { discard: true }).pipe(
       Effect.uninterruptible,
+      Watched(FaultSource.PREVIEW),
       Effect.forkIn(scope, { startImmediately: true })
     )
   })

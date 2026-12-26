@@ -1,4 +1,4 @@
-/** What Settings, and the lines about updates below the sidebar, say in every app. `{…}` is filled in. */
+/** What Settings, and the lines about updates and reports below the sidebar, say in every app. `{…}` is filled in. */
 export const SettingText = {
   TITLE: "Settings",
   OPEN: "Settings…",
@@ -15,6 +15,14 @@ export const SettingText = {
   AVAILABLE: "Find3r {version} is available.",
   DOWNLOAD: "Open Download Page",
   UNKNOWN: "Find3r could not ask github.com. Try again later.",
+
+  REPORT: "Reports",
+  SEND: "Send error reports and usage counts",
+  NOTICE: "Find3r sends error reports and usage counts to its developer through sentry.io.",
+  PROMISE: "They never contain file names, buckets, addresses or keys.",
+  AGREE: "OK",
+  DECLINE: "Turn Off",
+  ABSENT: "This build sends no reports.",
 
   CACHE: "Cache",
   USED: "{size} used",
@@ -37,6 +45,14 @@ export const SettingPlaceText = {
   OFF: {
     web: "Update checks are turned off for this server.",
     desktop: "Update checks are turned off for this computer."
+  },
+  SENT: {
+    web: "This applies to everyone who uses this server. sentry.io sees this server’s IP address, and Find3r asks it not to store it.",
+    desktop: "sentry.io sees this computer’s IP address, and Find3r asks it not to store it."
+  },
+  SILENT: {
+    web: "Reports are turned off for this server.",
+    desktop: "Reports are turned off for this computer."
   },
   KEPT: {
     web: "Folders and previews you looked at are kept on the computer that runs Find3r, encrypted, so that they open at once.",

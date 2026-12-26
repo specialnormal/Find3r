@@ -19,17 +19,28 @@ import {
 } from "@/client/repository/listing.repository"
 import { CreateFolder } from "@/client/repository/object.repository"
 import { RemoveRemote } from "@/client/repository/remote.repository"
-import { CheckUpdate, ChooseUpdate, ClearCache, RecallUpdate, StatCache } from "@/client/repository/setting.repository"
+import {
+  CheckUpdate,
+  ChooseReport,
+  ChooseUpdate,
+  ClearCache,
+  RecallReport,
+  RecallUpdate,
+  ShowReport,
+  StatCache
+} from "@/client/repository/setting.repository"
 import { DescribeUpload } from "@/client/repository/upload.repository"
 import { JobAction, JobState } from "@/shared/config/job.config"
 import { ListingLimit, ListingPhase, RowKind, SortOrder } from "@/shared/config/listing.config"
 import { DefaultOrder, ViewMode } from "@/shared/config/look.config"
+import { ReportState } from "@/shared/config/report.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobRequest } from "@/shared/dto/job.dto"
 import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
 import { ManifestId, type Arrangement, type Listing, type ListingTarget } from "@/shared/dto/listing.dto"
 import type { Location, Row } from "@/shared/dto/object.dto"
 import type { QuestionId } from "@/shared/dto/question.dto"
+import type { Report } from "@/shared/dto/report.dto"
 import type { Update } from "@/shared/dto/update.dto"
 import type { UploadId } from "@/shared/dto/upload.dto"
 
@@ -123,6 +134,7 @@ export type FinderService =
   | ArrangeListing
   | CancelJob
   | CheckUpdate
+  | ChooseReport
   | ChooseUpdate
   | ClearCache
   | CloseListing
@@ -138,6 +150,7 @@ export type FinderService =
   | OpenListing
   | PlanJob
   | RecallDesk
+  | RecallReport
   | RecallUpdate
   | Reconnect
   | RefreshListing
@@ -149,6 +162,7 @@ export type FinderService =
   | SaveObject
   | SavePlace
   | SendUpload
+  | ShowReport
   | StartJob
   | StatCache
 
@@ -177,6 +191,12 @@ const changedUpdate =
 /** What is known about newer versions. The server asks nobody for it. */
 export const AskUpdate = (): Order =>
   Command.match(RecallUpdate.make(), { onSuccess: changedUpdate(false), onFailure: missedUpdate(false) })
+
+const changedReport = (report: Report): FinderMessage => FinderMessage.ChangedReport({ report })
+const missedReport = (isNo: boolean) => (failure: FinderFailure) =>
+  failed(failure, ({ text }) => FinderMessage.MissedReport({ text, refused: isNo && failure._tag === "StateError" }))
+export const AskReport = (): Order =>
+  Command.match(RecallReport.make(), { onSuccess: changedReport, onFailure: missedReport(false) })
 
 const edit = (model: FinderModel, at: number, change: (pane: Pane) => Pane): FinderModel => ({
   ...model,
@@ -702,10 +722,11 @@ const act = (model: FinderModel, action: Action): Next => {
         {
           ...model,
           sheet: Sheet.cases.Setting.make({}),
-          setting: { ...model.setting, updateProblem: null, cacheProblem: null, cleared: false }
+          setting: { ...model.setting, updateProblem: null, reportProblem: null, cacheProblem: null, cleared: false }
         },
         [
           AskUpdate(),
+          AskReport(),
           Command.match(StatCache.make(), {
             onSuccess: (cache): FinderMessage => FinderMessage.ChangedCache({ cache, cleared: false }),
             onFailure: missedCache(false)
@@ -1535,6 +1556,34 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
     case "MissedUpdate": {
       const checking = model.setting.checking && !message.checked
       return stay({ ...model, setting: { ...model.setting, checking, updateProblem: message.text } })
+    }
+    case "ChangedReport":
+      return stay({ ...model, setting: { ...model.setting, report: message.report, reportProblem: null } })
+    case "SawReport":
+      // Nobody has to know when this fails: then nothing is reported either, and the notice comes back.
+      return [
+        model,
+        [
+          Command.match(ShowReport.make(), {
+            onSuccess: changedReport,
+            onFailure: (failure) => (failure._tag === "SessionExpired" ? missedReport(false)(failure) : Component.noop)
+          })
+        ]
+      ]
+    case "ChoseReport":
+      return [
+        model,
+        [
+          Command.match(ChooseReport.make({ enabled: message.enabled }), {
+            onSuccess: changedReport,
+            onFailure: missedReport(!message.enabled)
+          })
+        ]
+      ]
+    case "MissedReport": {
+      const { report } = model.setting
+      const known = message.refused && report ? { ...report, state: ReportState.OFF } : report
+      return stay({ ...model, setting: { ...model.setting, report: known, reportProblem: message.text } })
     }
     case "AskedClear":
       if (model.setting.clearing) return stay(model)

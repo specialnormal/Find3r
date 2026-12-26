@@ -60,7 +60,7 @@ if [[ ${build:-} ]]; then wait "$build" || { tail -n 40 ".eval/smoke/$id.build.l
 port=$(bun --print 'const server = Bun.serve({ port: 0, fetch: () => new Response() }); const { port } = server; server.stop(true); port')
 export SMOKE_URL=http://127.0.0.1:$port
 FIND3R_PASSWORD=$SMOKE_PASSWORD docker run --detach --name "$container" --network find3r-remote \
-  --publish "127.0.0.1:$port:8080" --env FIND3R_PASSWORD --env TZ=Asia/Bangkok \
+  --publish "127.0.0.1:$port:8080" --env FIND3R_PASSWORD --env FIND3R_REPORT=false --env TZ=Asia/Bangkok \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true "$SMOKE_IMAGE" >/dev/null
 for part in "JAVASCRIPT PACKAGES" "BUN RUNTIME"; do
   docker exec "$container" grep -qx "$part" /opt/find3r/THIRD-PARTY-NOTICES.txt \

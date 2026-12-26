@@ -70,6 +70,7 @@ pub struct Demo {
     /// What is known about newer versions, and what github.com would say.
     update: Value,
     latest: Value,
+    report: Value,
     /// The size of the cache, or null.
     kept: Value,
     /// What was asked for since the last look, by meaning.
@@ -138,6 +139,7 @@ impl Demo {
             // The user has already said no, so that nothing asks in the pictures of everything else.
             update: json!({"enabled":true,"automatic":false,"state":null,"latest":null,"checked":null}),
             latest: json!({"state":"newest","latest":null}),
+            report: json!({"state":"on","notice":false}),
             kept: json!(48_000_000),
             done: Vec::new(),
             listed: BTreeSet::new(),
@@ -812,6 +814,17 @@ impl Demo {
                 self.update["automatic"] = payload["automatic"].clone();
                 now(self.update.clone())
             }
+            "ReportRecall" | "ReportShow" => now(self.report.clone()),
+            "ReportChoose" => {
+                let target = if payload["enabled"] == true {
+                    "on"
+                } else {
+                    "off"
+                };
+                self.done.push(act("report-choose", vec![], json!(target)));
+                self.report = json!({"state":target,"notice":false});
+                now(self.report.clone())
+            }
             "CacheStat" => now(json!({"size":self.kept})),
             "CacheClear" => {
                 self.done.push(act("cache-clear", vec![], Value::Null));
@@ -820,11 +833,12 @@ impl Demo {
                 }
                 now(json!({"size":self.kept}))
             }
-            // What is known, what github.com will say, and the cache, for tests.
+            // What is known, what github.com will say, the reports and the cache, for tests.
             "Publish" => {
                 for (own, name) in [
                     (&mut self.update, "update"),
                     (&mut self.latest, "latest"),
+                    (&mut self.report, "report"),
                     (&mut self.kept, "kept"),
                 ] {
                     if let Some(value) = payload.get(name) {

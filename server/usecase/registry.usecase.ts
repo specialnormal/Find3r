@@ -10,6 +10,7 @@ import { DisplayKey } from "@/shared/dto/key.dto"
 import { JournalEntry, ToLine } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
 import type { ObjectAddress } from "../entity/object.entity"
+import { Count, UsageName } from "../entity/report.entity"
 import { JobRepository } from "../repository/job.repository"
 import {
   ActionOf,
@@ -164,6 +165,12 @@ const make = Effect.gen(function* () {
 
   const touch = (record: JobRecord) => Effect.andThen(record.signal.bump, signal.bump)
 
+  /** Only what the user started: a new folder is written like a job, but is none. An interrupted job may still go on. */
+  const countEnd = ({ fold: { header } }: JobRecord, state: JobState) =>
+    header && header.request._tag !== "Folder" && state !== JobState.INTERRUPTED
+      ? Count(UsageName.JOB, { kind: header.kind, state })
+      : Effect.void
+
   const write = (record: JobRecord, entry: ReadonlyArray<JournalEntry>) =>
     Effect.suspend(() => {
       const line = [...OwedBy(record.fold), ...entry]
@@ -181,8 +188,13 @@ const make = Effect.gen(function* () {
         Effect.fail(new StateError({ reason: StateReason.WRITE, detail: "The job's record is missing." }))
       ),
       Effect.flatMap((written) => {
-        for (const line of written) ApplyEntry(record.fold, line)
-        return touch(record)
+        const ended: Effect.Effect<void>[] = []
+        for (const line of written) {
+          if (line._tag === "State" && IsActive(record.fold) && !IsActive(line))
+            ended.push(countEnd(record, line.state))
+          ApplyEntry(record.fold, line)
+        }
+        return Effect.andThen(Effect.all(ended, { discard: true }), touch(record))
       }),
       Effect.tapError(() =>
         Effect.sync(() => {

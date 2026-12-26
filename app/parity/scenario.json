@@ -3466,6 +3466,21 @@
       ]
     },
     {
+      "name": "stops the reports and allows them again",
+      "feature": "report",
+      "start": {
+        "desk": {
+          "place": {"_tag":"Folder","location":{"remoteId":"0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11","bucket":"photo","prefix":""}},
+          "look": {"view":"list","field":"name","order":"ascending","group":"none","iconSize":"medium","itemInfo":true,"detail":true}
+        },
+        "job": []
+      },
+      "act": [
+        {"do":[{"_tag":"Press","command":"setting"},{"_tag":"Press","command":"report-send"}],"see":{"dialog":"setting","done":[{"act":"report-choose","item":[],"target":"off"}]}},
+        {"do":[{"_tag":"Press","command":"report-send"}],"see":{"done":[{"act":"report-choose","item":[],"target":"on"}]}}
+      ]
+    },
+    {
       "name": "clears the cache",
       "feature": "cache-clear",
       "start": {

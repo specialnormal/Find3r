@@ -31,6 +31,7 @@ use widget::{TEXT, col};
 impl Render for Finder {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tone = Tone::of(cx);
+        self.tell_shown(cx);
         // A form that closes takes its field along, and keys without a target would do nothing.
         let busy = self.busy();
         let closed = std::mem::replace(&mut self.asked, busy) && !busy;

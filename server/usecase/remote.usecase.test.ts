@@ -12,6 +12,7 @@ import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { S3Memory } from "../adapter/s3.memory.adapter"
 import { JournalEntry } from "../entity/job.entity"
+import { CurrentCounter } from "../entity/report.entity"
 import {
   CacheMemoryRepositoryFrom,
   CacheMemoryRepositoryLayer,
@@ -217,6 +218,24 @@ it.effect("connects with the key it was given, and only then saves", () =>
     yield* s3.heal
     expect(yield* remote.connect({ setting, credential })).toMatchObject({ setting, hasSecret: true })
     expect((yield* s3.call).map(({ operation }) => operation)).toEqual(["listBucket", "listBucket"])
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("counts how a provider was reached, and nothing when nobody was asked", () =>
+  Effect.gen(function* () {
+    const [remote, s3] = [yield* RemoteUsecase, yield* S3Memory]
+    yield* s3.seed(setting.endpoint, photo, [])
+    const heard: unknown[] = []
+    yield* Effect.gen(function* () {
+      yield* remote.connect({ setting, credential })
+      yield* remote.connect({ setting: { ...setting, name: "Attic" } })
+      yield* s3.fail({ after: 0, reason: ProviderReason.UNREACHABLE })
+      yield* Effect.flip(remote.connect({ setting, credential }))
+    }).pipe(Effect.provideService(CurrentCounter, (...one) => void heard.push(one)))
+    expect(heard).toEqual([
+      ["remote.connect", { provider: "minio", outcome: "ok" }],
+      ["remote.connect", { provider: "minio", outcome: "unreachable" }]
+    ])
   }).pipe(Effect.provide(layer))
 )
 

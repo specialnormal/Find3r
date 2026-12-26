@@ -15,7 +15,7 @@ import { FailureText } from "./failure.usecase"
 import { ResolveShortcut } from "./keyboard.usecase"
 import { RecallDesk } from "./order.usecase"
 import { LiveListing } from "./pane.usecase"
-import { AskUpdate, Reduce } from "./reduce.usecase"
+import { AskReport, AskUpdate, Reduce } from "./reduce.usecase"
 import { Session, SessionMessage } from "./session.usecase"
 import { FinderMessage, FinderModel, StartModel } from "./state.usecase"
 
@@ -141,6 +141,8 @@ export const Finder = Component.define({
       "ConfirmedRemove",
       "AskedUpdate",
       "ChoseUpdate",
+      "SawReport",
+      "ChoseReport",
       "AskedClear",
       "ClosedSheet",
       "ClosedLook",
@@ -150,7 +152,7 @@ export const Finder = Component.define({
   },
   restore: false
 }).make({
-  init: ($) => $.set(StartModel).run(RecallDesk.make(), AskUpdate()),
+  init: ($) => $.set(StartModel).run(RecallDesk.make(), AskUpdate(), AskReport()),
   update: ($, message) => {
     if (message._tag === "Expired") return $.send(Session, SessionMessage.Expired())
     const [model, order] = Reduce($.model, message)

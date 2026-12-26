@@ -1,6 +1,6 @@
 //! What Settings say, and why a helper could not start: `app/parity/setting.json`, recorded from the web app's own.
 use crate::{
-    contract::{CacheStat, Update, UpdateState},
+    contract::{CacheStat, Report, ReportState, Update, UpdateState},
     host::Host,
     view::widget::size,
 };
@@ -24,6 +24,13 @@ pub struct Word {
     available: String,
     pub download: String,
     unknown: String,
+    pub report: String,
+    pub send: String,
+    notice: String,
+    promise: String,
+    pub agree: String,
+    pub decline: String,
+    absent: String,
     pub cache: String,
     used: String,
     pub clear: String,
@@ -41,6 +48,8 @@ struct Place {
     privacy: Placed,
     newest: Placed,
     off: Placed,
+    sent: Placed,
+    silent: Placed,
     kept: Placed,
 }
 #[derive(Deserialize)]
@@ -90,6 +99,13 @@ pub fn privacy() -> &'static str {
 pub fn kept() -> &'static str {
     &RECORD.place.kept.desktop
 }
+/// What the sidebar says about reports until the user has answered.
+pub fn notice() -> String {
+    format!("{} {}", RECORD.text.notice, RECORD.text.promise)
+}
+pub fn promise() -> String {
+    format!("{} {}", RECORD.text.promise, RECORD.place.sent.desktop)
+}
 pub fn version(version: &str) -> String {
     RECORD.text.version.replace("{version}", version)
 }
@@ -135,6 +151,8 @@ impl Why {
 /// What stands at the foot of the sidebar.
 #[derive(Debug, PartialEq)]
 pub enum Offer {
+    /// That reports are sent, until the user has said something about it.
+    Report,
     /// Whether to look for new versions, until the user has said.
     Ask,
     Available(String),
@@ -148,14 +166,23 @@ pub struct Setting {
     /// The user pressed the button and waits.
     pub checking: bool,
     pub update_fault: Option<String>,
+    /// `None` until the helper has said.
+    pub report: Option<Report>,
+    pub report_fault: Option<String>,
+    /// This helper was told that the notice is on the screen.
+    pub shown: bool,
     pub cache: Option<CacheStat>,
     pub clearing: bool,
     pub cleared: bool,
     pub cache_fault: Option<String>,
 }
 impl Setting {
-    /// Nobody is asked before there is something to look at.
+    /// One thing at a time. The notice about reports comes first and at once, because nothing is reported before it was
+    /// seen. Nobody is asked about updates before there is something to look at.
     pub fn offer(&self, has_remote: bool) -> Option<Offer> {
+        if self.report.as_ref().is_some_and(|report| report.notice) {
+            return Some(Offer::Report);
+        }
         let update = self.update.as_ref().filter(|update| update.enabled)?;
         if update.automatic.is_none() && has_remote {
             return Some(Offer::Ask);
@@ -179,6 +206,22 @@ impl Setting {
             UpdateState::Newest => RECORD.place.newest.desktop.clone(),
             UpdateState::Unknown => RECORD.text.unknown.clone(),
         })
+    }
+    /// Whether anybody here can choose about reports.
+    pub fn may_report(&self) -> bool {
+        let state = self.report.as_ref().map(|report| report.state);
+        !matches!(state, Some(ReportState::Operator | ReportState::Absent))
+    }
+    /// Why nobody can choose about reports, or what went wrong.
+    pub fn report_text(&self) -> Option<String> {
+        if self.report_fault.is_some() {
+            return self.report_fault.clone();
+        }
+        match self.report.as_ref()?.state {
+            ReportState::Operator => Some(RECORD.place.silent.desktop.clone()),
+            ReportState::Absent => Some(RECORD.text.absent.clone()),
+            ReportState::On | ReportState::Off => None,
+        }
     }
     /// What is known about the copies. It says that they are gone only when they are.
     pub fn cache_text(&self) -> Option<String> {
@@ -212,7 +255,10 @@ fn available(update: &Update) -> String {
 #[cfg(test)]
 mod test {
     use super::{Offer, Setting, Why};
-    use crate::{contract::CacheStat, host::Host};
+    use crate::{
+        contract::{CacheStat, Report, ReportState},
+        host::Host,
+    };
     use serde_json::{Value, json};
 
     fn setting(update: Value) -> Setting {
@@ -245,6 +291,37 @@ mod test {
         off["enabled"] = json!(false);
         assert_eq!(setting(off).offer(true), None);
         assert_eq!(Setting::default().offer(true), None);
+    }
+
+    #[test]
+    fn tells_of_reports_first_and_leaves_a_choice_only_where_there_is_one() {
+        let of = |state, notice| Setting {
+            report: Some(Report { state, notice }),
+            ..setting(update(Value::Null, Value::Null))
+        };
+        let ask = of(ReportState::On, true);
+        assert_eq!(
+            [false, true].map(|has| ask.offer(has)),
+            [Some(Offer::Report), Some(Offer::Report)]
+        );
+        assert_eq!(of(ReportState::On, false).offer(true), Some(Offer::Ask));
+        for state in [ReportState::On, ReportState::Off] {
+            let setting = of(state, false);
+            assert!(setting.may_report() && setting.report_text().is_none());
+        }
+        for (state, part) in [
+            (ReportState::Operator, "turned off for this computer"),
+            (ReportState::Absent, "sends no reports"),
+        ] {
+            let setting = of(state, false);
+            assert!(!setting.may_report());
+            assert!(
+                setting
+                    .report_text()
+                    .is_some_and(|text| text.contains(part))
+            );
+        }
+        assert!(Setting::default().may_report());
     }
 
     #[test]

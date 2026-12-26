@@ -95,6 +95,7 @@ enum Command {
     Setting,
     UpdateCheck,
     UpdateDaily,
+    ReportSend,
     CacheClear,
     SignIn,
     Quit,
@@ -755,8 +756,13 @@ impl Player {
             Command::JobDetail => return self.on_job(on, "Details"),
             Command::Reselect => return self.on_job(on, "Reselect"),
             Command::SignIn => return self.press("sign-in"),
-            Command::UpdateDaily => {
-                let seen = self.find("daily").ok_or(Missing)?;
+            Command::UpdateDaily | Command::ReportSend => {
+                let name = if command == Command::ReportSend {
+                    "send"
+                } else {
+                    "daily"
+                };
+                let seen = self.find(name).ok_or(Missing)?;
                 let at = seen.origin + point(px(8.), seen.size.height / 2.);
                 self.click(at, 1, Modifiers::default());
                 return Ok(());

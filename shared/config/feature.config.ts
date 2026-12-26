@@ -84,6 +84,7 @@ export const Feature = {
   REMOTE_REMOVE: "remote-remove",
   SETTING: "setting",
   UPDATE: "update",
+  REPORT: "report",
   CACHE_CLEAR: "cache-clear",
   SIGN_IN: "sign-in",
   WINDOW: "window"

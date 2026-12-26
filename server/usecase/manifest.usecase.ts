@@ -4,6 +4,8 @@ import { JobLimit } from "@/shared/config/job.config"
 import type { ObjectKey } from "@/shared/dto/key.dto"
 import type { ManifestId } from "@/shared/dto/listing.dto"
 
+import { FaultSource, Watched } from "../entity/report.entity"
+
 /** The keys of frozen selections. One that nobody uses for as long as a plan lives is let go, whoever still holds it. */
 export const MakeManifest = Effect.gen(function* () {
   const scope = yield* Effect.scope
@@ -26,7 +28,7 @@ export const MakeManifest = Effect.gen(function* () {
       held.set(manifestId, { key, used: yield* Clock.currentTimeMillis })
       if (caring) return
       caring = true
-      yield* Effect.forkIn(care, scope)
+      yield* Effect.forkIn(Watched(FaultSource.SELECTION)(care), scope)
     }),
     /** Its keys, which are then good for as long again. */
     take: (manifestId: string) =>

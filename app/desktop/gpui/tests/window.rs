@@ -5,7 +5,7 @@ use find3r_gpui::{
     action,
     contract::{
         ConflictChoice, JobRequest, JobSource, JobState, ListingPhase, Location, PathRequest,
-        Picked, Row, SortField, SortOrder, ViewMode,
+        Picked, Report, ReportState, Row, SortField, SortOrder, ViewMode,
     },
     finder::{Catalog, Finder},
     host::Host,
@@ -1226,13 +1226,107 @@ fn asks_once_whether_to_look_for_new_versions_and_then_tells_of_one(cx: &mut Tes
 }
 
 #[gpui::test]
+fn tells_that_reports_are_sent_before_it_asks_anything(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.cx.simulate_resize(window::smallest(Host::OWN));
+    stage.steer(
+        "Publish",
+        json!({"report":{"state":"on","notice":true},"update":{"enabled":true,"automatic":null,"state":null,"latest":null,"checked":null}}),
+    );
+    // A hidden notice is not a seen one.
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.sidebar = false;
+        finder.open_setting(cx);
+    });
+    stage.until("the notice", |finder| {
+        finder
+            .setting
+            .report
+            .as_ref()
+            .is_some_and(|report| report.notice)
+            && finder
+                .setting
+                .update
+                .as_ref()
+                .is_some_and(|update| update.automatic.is_none())
+    });
+    // Nor is one behind a question.
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.sidebar = true;
+        cx.notify();
+    });
+    stage.cx.run_until_parked();
+    assert!(!stage.read(|finder| finder.setting.shown));
+    stage.press("done");
+    stage.cx.run_until_parked();
+    assert!(stage.has("agree-reports") && stage.has("no-reports"));
+    assert!(!stage.has("look-updates"));
+    assert!(stage.read(|finder| finder.setting.shown));
+    stage.press("no-reports");
+    stage.until("no reports", |finder| {
+        let report = finder.setting.report.as_ref();
+        report.is_some_and(|report| report.state == ReportState::Off && !report.notice)
+    });
+    assert!(!stage.has("no-reports") && stage.has("look-updates"));
+}
+
+#[gpui::test]
+fn a_notice_behind_a_form_is_not_a_seen_one(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.press("add-remote");
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.setting.report = Some(Report {
+            state: ReportState::On,
+            notice: true,
+        });
+        cx.notify();
+    });
+    stage.cx.run_until_parked();
+    assert!(stage.has("agree-reports"));
+    assert!(!stage.read(|finder| finder.setting.shown));
+    stage.press("cancel");
+    stage.cx.run_until_parked();
+    assert!(stage.read(|finder| finder.setting.shown));
+}
+
+#[gpui::test]
+fn a_long_message_pushes_nothing_out_of_the_smallest_window(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    let smallest = window::smallest(Host::OWN);
+    stage.cx.simulate_resize(smallest);
+    stage.key("secondary-,");
+    stage.until("what is kept", |finder| finder.setting.cache.is_some());
+    for text in [
+        "No.",
+        "The disk is full.",
+        &"The answer cannot be kept. ".repeat(40),
+    ] {
+        stage.finder.update(stage.cx, |finder, cx| {
+            let text = Some(text.to_owned());
+            finder.setting.update_fault = text.clone();
+            finder.setting.report_fault = text.clone();
+            finder.setting.cache_fault = text;
+            cx.notify();
+        });
+        stage.cx.run_until_parked();
+        let done = stage.seen(&["done".to_owned()])[0].expect("the button");
+        assert!(
+            done.top() >= px(0.) && done.bottom() <= smallest.height,
+            "{done:?}"
+        );
+    }
+    stage.press("done");
+    assert!(stage.read(|finder| finder.sheet.is_none()));
+}
+
+#[gpui::test]
 fn settings_look_for_a_newer_version_and_clear_the_cache(cx: &mut TestAppContext) {
     let mut stage = Stage::open(cx);
     stage.cx.simulate_resize(window::smallest(Host::OWN));
     stage.key("secondary-,");
     stage.until("what is kept", |finder| finder.setting.cache.is_some());
     // All of it fits the smallest window.
-    let name = ["daily", "check-update", "clear-cache", "done"].map(str::to_owned);
+    let name = ["daily", "check-update", "send", "clear-cache", "done"].map(str::to_owned);
     let seen = stage.seen(&name);
     let height = window::smallest(Host::OWN).height;
     for (seen, name) in seen.iter().zip(&name) {
