@@ -51,6 +51,9 @@ jobs:
         run: bun cmd/release.bun.ts plan
 
   build:
+    permissions:
+      contents: read
+      actions: read
     needs: plan
     if: github.ref == 'refs/heads/main' && needs.plan.outputs.action == 'publish'
     uses: ./.github/workflows/build.yml

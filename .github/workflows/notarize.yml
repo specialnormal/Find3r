@@ -16,36 +16,170 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  sign:
+  find:
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/edge')
-    environment: mac-release
-    runs-on: ${{ vars.FIND3R_MAC_RUNNER || 'macos-15' }}
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
-      team: ${{ steps.sign.outputs.team }}
+      action: ${{ steps.find.outputs.action }}
+      attempt: ${{ steps.find.outputs.attempt }}
+      candidateRun: ${{ steps.find.outputs.candidateRun }}
+      candidateId: ${{ steps.find.outputs.candidateId }}
+      candidateHash: ${{ steps.find.outputs.candidateHash }}
+      submission: ${{ steps.find.outputs.submission }}
+      signedRun: ${{ steps.find.outputs.signedRun }}
+      signedId: ${{ steps.find.outputs.signedId }}
+      receiptRun: ${{ steps.find.outputs.receiptRun }}
+      receiptId: ${{ steps.find.outputs.receiptId }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          fetch-depth: 0
+      # Always use this workflow's tools, even while recovering an older introducing commit.
+      - name: Check the target version and helper request against the release commit
+        env:
+          MAC_TARGET: ${{ inputs.ref }}
+        run: |
+          [[ $MAC_TARGET =~ ^[a-f0-9]{64}$ ]]
+          git merge-base --is-ancestor "$MAC_TARGET" "$GITHUB_SHA"
+          [[ $GITHUB_REF_NAME == main || $MAC_TARGET == "$GITHUB_SHA" ]]
+          [[ $(git show "$MAC_TARGET:package.json" | jq -er .version) == "$(jq -er .version package.json)" ]]
+          git diff --exit-code "$MAC_TARGET" "$GITHUB_SHA" -- app/desktop/frame/app-status.in.ndjson
+      - uses: ./.github/actions/prepare
+      - id: find
+        run: |
+          bun --no-env-file cmd/mac.bun.ts >>"$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC_TARGET: ${{ inputs.ref }}
+
+  sign:
+    needs: find
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/edge') &&
+      needs.find.outputs.action != 'resume'
+    environment: mac-release
+    runs-on: ${{ vars.FIND3R_MAC_RUNNER || 'macos-15' }}
+    timeout-minutes: 20
+    outputs:
+      signedId: ${{ steps.saved.outputs.artifact-id }}
+      receiptId: ${{ steps.receipt.outputs.artifact-id }}
+    env:
+      MAC_SUBMISSION: ${{ needs.find.outputs.submission }}
+      MAC_TARGET: ${{ inputs.ref }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - if: needs.find.outputs.action == 'submit'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mac-candidate
           path: .build/candidate
-      - name: Sign with Developer ID and staple Apple's ticket
-        id: sign
-        shell: bash
-        run: |
-          bash deploy/notarize.sh sign
-          echo "team=$APPLE_TEAM_ID" >>"$GITHUB_OUTPUT"
+      - if: needs.find.outputs.action == 'legacy' && !needs.find.outputs.signedId
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.find.outputs.candidateRun }}
+          artifact-ids: ${{ needs.find.outputs.candidateId }}
+          merge-multiple: true
+          path: .build/candidate
+      - if: needs.find.outputs.signedId
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.find.outputs.signedRun }}
+          artifact-ids: ${{ needs.find.outputs.signedId }}
+          merge-multiple: true
+          path: .build/signed
+      - name: Sign the helper and application
+        if: ${{ !needs.find.outputs.signedId }}
+        run: bash deploy/notarize.sh sign
         env:
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          MAC_CANDIDATE_HASH: ${{ needs.find.outputs.candidateHash }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - name: Check Apple account or the original submission before committing to upload
+        if: ${{ !needs.find.outputs.signedId }}
+        run: bash deploy/staple-mac.sh preflight
+        env:
+          MAC_PLAN_ATTEMPT: ${{ needs.find.outputs.attempt }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      - id: saved
+        if: ${{ !needs.find.outputs.signedId }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-signed-${{ github.ref_name }}-${{ inputs.ref }}
+          path: .build/signed/*.zip
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+      - name: Resolve the submission ID without waiting
+        run: bash deploy/staple-mac.sh "$MAC_ACTION"
+        env:
+          MAC_ACTION: ${{ needs.find.outputs.action }}
+          MAC_SIGNED_ID: ${{ needs.find.outputs.signedId || steps.saved.outputs.artifact-id }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      - id: receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-receipt-${{ github.ref_name }}-${{ inputs.ref }}
+          path: .build/receipt.json
+          include-hidden-files: true
+          if-no-files-found: error
+
+  staple:
+    needs: [find, sign]
+    if: >-
+      !cancelled() && needs.find.result == 'success' &&
+      (needs.sign.result == 'success' ||
+        (needs.sign.result == 'skipped' && needs.find.outputs.action == 'resume'))
+    environment: mac-release
+    runs-on: ${{ vars.FIND3R_MAC_RUNNER || 'macos-15' }}
+    timeout-minutes: 25
+    outputs:
+      team: ${{ steps.staple.outputs.team }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.find.outputs.signedRun || github.run_id }}
+          artifact-ids: ${{ needs.find.outputs.signedId || needs.sign.outputs.signedId }}
+          merge-multiple: true
+          path: .build/signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.find.outputs.receiptRun || github.run_id }}
+          artifact-ids: ${{ needs.find.outputs.receiptId || needs.sign.outputs.receiptId }}
+          merge-multiple: true
+          path: .build
+      - name: Wait for the recorded request and staple only its matching ticket
+        id: staple
+        run: |
+          bash deploy/notarize.sh staple
+          echo "team=$APPLE_TEAM_ID" >>"$GITHUB_OUTPUT"
+        env:
+          MAC_SUBMISSION: ${{ needs.find.outputs.submission }}
+          MAC_SIGNED_ID: ${{ needs.find.outputs.signedId || needs.sign.outputs.signedId }}
+          MAC_TARGET: ${{ inputs.ref }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -58,13 +192,13 @@ jobs:
           overwrite: true
 
   verify:
-    needs: sign
+    needs: staple
     runs-on: ${{ vars.FIND3R_MAC_RUNNER || 'macos-15' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -73,7 +207,7 @@ jobs:
       - name: Check Gatekeeper and start the unpacked helper without signing credentials
         run: bash deploy/notarize.sh verify
         env:
-          APPLE_TEAM_ID: ${{ needs.sign.outputs.team }}
+          APPLE_TEAM_ID: ${{ needs.staple.outputs.team }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ github.ref == 'refs/heads/edge' && 'edge-mac' || 'archive-mac' }}

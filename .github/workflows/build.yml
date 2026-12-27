@@ -329,6 +329,9 @@ jobs:
 
   # No build or test process shares the signing machine. The candidate is outside collect's archive-* pattern.
   notarize:
+    permissions:
+      contents: read
+      actions: read
     needs: mac
     if: >-
       inputs.sign_mac && !inputs.trial_version &&
