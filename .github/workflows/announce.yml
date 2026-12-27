@@ -1,0 +1,55 @@
+# Publish channel metadata only after the release and the independent Mac check succeeded.
+name: Announce desktop update
+
+on:
+  workflow_call:
+    inputs:
+      ref: { required: true, type: string }
+      tag: { required: true, type: string }
+      version: { required: true, type: string }
+      windows: { required: true, type: boolean }
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  announce:
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/edge')
+    runs-on: ubuntu-24.04
+    environment: desktop-${{ github.ref_name }}
+    concurrency:
+      group: publish-desktop-feed
+      cancel-in-progress: false
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ inputs.ref }}
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ inputs.version }}
+      WINDOWS: ${{ inputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ github.ref_name == 'main' && 'archive-@(mac|windows)' || 'edge-@(mac|windows|linux)' }}
+          merge-multiple: true
+          path: .build/announcement/packages
+      - name: Verify the public tag and compare the run artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash deploy/announce.sh prepare
+      - name: Sign the verified metadata
+        env:
+          DESKTOP_SIGNING_KEY: ${{ secrets.DESKTOP_SIGNING_KEY }}
+        run: bun cmd/desktop.bun.ts
+      - name: Publish the signed document
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash deploy/announce.sh publish

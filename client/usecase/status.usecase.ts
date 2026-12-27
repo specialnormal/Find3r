@@ -64,6 +64,13 @@ export const ActivityOf = ({ job, upload }: Pick<FinderModel, "job" | "upload">)
 
 export const IsSending = (phase: Upload["phase"]) => working.has(phase)
 
+export const PageChanged = ({ page, status, online }: Pick<FinderModel, "page" | "status" | "online">) =>
+  online &&
+  page !== null &&
+  status !== null &&
+  (page.version !== status.version ||
+    (page.pageBuild !== undefined && status.pageBuild !== undefined && page.pageBuild !== status.pageBuild))
+
 /** How many things are not finished yet, for the toolbar. */
 export const BusyCount = (model: Pick<FinderModel, "job" | "upload">) => {
   const { job, upload } = ActivityOf(model)

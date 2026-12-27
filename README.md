@@ -178,6 +178,13 @@ hand.
   and signed ZIP again. Keep the `mac-signed-…` and `mac-receipt-…` artifacts together until publication.
   If **sign** lost Apple's reply, use **Re-run all jobs** on a run with this workflow to look up that exact upload.
   A missing or ambiguous match blocks publication. Never retry a pre-upgrade submission from the old workflow.
+- **Desktop updates** use two additional GitHub environments. Restrict `desktop-main` to the `main` branch and
+  `desktop-edge` to `edge`. In each, set `DESKTOP_SIGNING_KEY` to that channel's own Ed25519 private key in PEM
+  format. Only its public key belongs in [desktop.json](deploy/desktop.json). Keep a secure backup. Existing apps
+  trust that key, so a replacement key requires a transition release or a manual install.
+  After publication, [announce.yml](.github/workflows/announce.yml) checks the public tag and downloads against
+  the build artifacts and publishes the signed channel file on `desktop-updates`. If the announcement fails, fix
+  the cause and rerun failed jobs while the artifacts still exist. The previous announcement remains available.
 - **Automatic version pull requests** require **Settings → Actions → General → Workflow permissions → Allow GitHub
   Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
   link to open the pull request).
@@ -221,12 +228,13 @@ how it is held against the main line. Blood is an alpha: use Find3r itself for w
 
 On macOS follow the Mac instructions above with **Find3r-Edge.app**. macOS keeps its permissions separate from Find3r.
 On Linux, `./install.sh` in the unpacked folder puts the app into your menu, without root, and `./install.sh remove` takes
-it away again.
+it away again. The script uses `flock` from util-linux to avoid replacing or removing the app during an update.
+The recovery folder is `.find3r-edge.update` beside the installation.
 
 Edge keeps its data in `~/.config/find3r-edge`, on Windows in `%USERPROFILE%\.config\find3r-edge`. You can use it beside
 Find3r, but you must add your remotes again. Builds before 0.6.0-edge.1 kept theirs in
-`~/Library/Application Support/Find3r Edge`; add those again too. Edge does not look for new versions, because the newest
-release is always one of Find3r itself.
+`~/Library/Application Support/Find3r Edge`. Add those again too. Edge checks only for Edge builds when you allow it.
+Follow the [desktop update instructions](#settings) after installing the first build with the Update button.
 
 Keep `edge` in sync after changes land on `main`, even when the version stays the same. From a branch based on the latest
 `origin/edge`, merge `origin/main` and open a pull request to `edge`. Use a merge commit so Git can tell which changes
@@ -345,10 +353,32 @@ Drop files on the window or on a folder to upload them. The desktop apps also ta
 Settings (⌘, on a Mac, Ctrl+, on Windows, or below the sidebar of the web app) show the version, look for a newer one,
 turn reports off and on, and clear the cache.
 
-**Find3r asks nobody about updates before you allow it.** After the first remote it asks once whether to look for a new
-version each day. If you agree, it asks github.com what the latest release is; github.com sees the address of your
-computer, or of your server for the web app, and nothing about you or your files. Find3r then shows a link to the download
-page. It never installs anything by itself.
+**Updates are optional.** After adding a remote, you can allow a daily check. **Check Now** checks once.
+Allowing daily checks leaves background downloads off until you select **Download updates in the background**.
+Turning daily checks off stops automatic downloads too. [Privacy](PRIVACY.md#looking-for-new-versions) lists the
+requests that go to GitHub.
+
+**On the desktop**, install the first release with this feature by hand. Keep the app in its own writable folder
+with its original name and files. Find3r follows stable releases. Find3r Edge follows Edge builds, including new
+commits with the same version number. The two keep their own data and preferences.
+
+1. Open **Update** in the toolbar to see the installed and offered versions and the release notes. Choose
+   **Download update** for a single download, or **Skip version** to ignore that build.
+2. A verified download is ready when **Install update** appears. Select it, then choose **Later** to keep the
+   download or **Restart now** to install. Finish pending transfers and answer any conflicts first.
+3. Find3r saves your workspace, replaces the app and its helper together and reopens. A failed start restores
+   the previous app. If the folder is read-only, renamed or contains other files, use the release notes to
+   download a fresh copy. The Windows executables still have no Authenticode signature.
+
+If the computer loses power mid-install, quit both copies. Keep the hidden folder beside the app
+(`.Find3r.app.update` on Mac or `.Find3r.update` on Windows). The `pending` file describes the last step.
+If startup never completed, move the interrupted app aside and restore the intact `previous` folder under
+the original app name, or unpack a fresh release. Keep the backup until the app and your data open correctly.
+Move the recovery folder aside before trying another update. Leave the [data folder](#where-your-data-is) alone.
+
+**On the web**, the server checks for releases when allowed. The administrator upgrades the server.
+After it reconnects to a changed server or page build, the tab offers **Reload Find3r**. Finish any transfers
+first. The tab waits for your click.
 
 **Find3r sends error reports and usage counts to its developer, unless you turn it off.** It says so below the sidebar at
 the first start, with a button for each answer. Nothing is noted before that notice was on the screen, and nothing is sent
@@ -383,8 +413,9 @@ enough to read your credentials**. Back it up only to places you trust. The app 
 Credential Manager.
 
 `cache.db` holds the folders, bucket lists and small previews you looked at, encrypted with the same key, so that they show at once the next time. It
-may be deleted at any time, also in Settings, and need not be in a backup. `update.json` holds your answer about new versions,
-and `report.json` the one about reports.
+may be deleted at any time, also in Settings, and need not be in a backup. `update.json` holds your update choices
+and the last release record. `update-main` or `update-edge` holds a pending desktop download. `report.json` holds
+your choice about reports.
 
 On a Windows domain with roaming profiles this folder travels between computers. Set `FIND3R_DATA_DIR` to a folder below
 `%LOCALAPPDATA%` if you do not want that.
@@ -401,7 +432,7 @@ old key in the Keychain once, and never again. An older version does not open af
 | `FIND3R_DATA_DIR` | required | Remotes, job journals and the key. One process at a time. |
 | `FIND3R_PASSWORD_FILE` or `FIND3R_PASSWORD` | none | Operator password. Required unless the host is loopback. |
 | `FIND3R_MASTER_KEY_FILE` or `FIND3R_MASTER_KEY` | generated | 32-byte key, in base64 or hex, that seals S3 credentials. |
-| `FIND3R_UPDATE_CHECK` | `true` | `false` turns off every question to github.com about new versions, and Settings say so. The desktop apps read it too. |
+| `FIND3R_UPDATE_CHECK` | `true` | `false` disables release checks and desktop downloads, including manual checks. It also applies to Edge. |
 | `FIND3R_REPORT` | `true` | `false` sends no error reports and usage counts, whatever anybody chooses, and Settings say so. The desktop apps read it too. |
 | `TZ` | this machine's zone, `UTC` in Docker | The one time zone every date is shown in. |
 

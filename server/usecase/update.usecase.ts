@@ -11,8 +11,8 @@ import { ReleaseRepository } from "../repository/release.repository"
 import { UpdateRepository } from "../repository/update.repository"
 
 /**
- * Tells of newer versions. It never installs one. Nobody is asked before the user pressed a button or agreed to a daily
- * look, and the window or page never asks by itself.
+ * Checks for the web app and development windows after a manual request or agreement to daily checks.
+ * Release windows own their signed channel checks in the desktop updater.
  */
 export interface UpdateUsecaseInterface {
   readonly recall: Call<"UpdateRecall">

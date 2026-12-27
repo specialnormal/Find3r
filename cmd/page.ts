@@ -20,13 +20,24 @@ const Map = Schema.fromJsonString(
 )
 
 /** Gives the bundle its number, and leaves of its map only what tells a place: no source text and no names. */
-export const PageOf = Effect.fnUntraced(function* (script: string, map: string) {
+export const PageOf = Effect.fnUntraced(function* (
+  script: string,
+  map: string,
+  asset: ReadonlyArray<{ readonly name: string; readonly body: Uint8Array }> = []
+) {
   if (!script.includes(PageMark)) return yield* new PageError({ message: "The bundle has no place for its number." })
   const { mappings, sources, version } = yield* Schema.decodeEffect(Raw)(map)
   const digest = yield* Digest.Digest
-  const hash = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(script + mappings))
+  const extra = yield* Effect.forEach(asset, ({ name, body }) =>
+    Effect.map(digest.digestHex(Digest.sha256, body), (value) => [name, value])
+  )
+  const hash = yield* digest.digestHex(
+    Digest.sha256,
+    new TextEncoder().encode(script + mappings + JSON.stringify(extra))
+  )
   const build = hash.slice(0, PageMark.length)
   return {
+    build,
     script: script.replaceAll(PageMark, build),
     map: yield* Schema.encodeEffect(Map)({ build, version, names: [], sources, mappings })
   }

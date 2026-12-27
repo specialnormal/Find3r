@@ -47,8 +47,6 @@ const program = Effect.gen(function* () {
       try: async () => (await outputs.find((item) => item.kind === kind)?.text()) ?? "",
       catch: (cause) => new BuildError({ cause })
     })
-  const page = yield* PageOf(yield* textOf("entry-point"), yield* textOf("sourcemap"))
-
   const other = yield* Effect.forEach(style.outputs, (item) =>
     Effect.map(
       Effect.tryPromise({ try: () => item.arrayBuffer(), catch: (cause) => new BuildError({ cause }) }),
@@ -56,7 +54,15 @@ const program = Effect.gen(function* () {
     )
   )
 
-  const bundle = [{ name: "main.js", body: new TextEncoder().encode(page.script) }, ...other]
+  const files = yield* Effect.forEach(Build.PAGE, (fileName) =>
+    Effect.map(file.readFile(path.join(root, fileName)), (bytes) => ({
+      name: path.basename(fileName),
+      body: new Uint8Array(bytes)
+    }))
+  )
+  const asset = [...other, ...files]
+  const page = yield* PageOf(yield* textOf("entry-point"), yield* textOf("sourcemap"), asset)
+  const bundle = [{ name: "main.js", body: new TextEncoder().encode(page.script) }, ...asset]
 
   // Only a finished bundle replaces the old one.
   yield* file.remove(output, { recursive: true, force: true })
@@ -70,11 +76,8 @@ const program = Effect.gen(function* () {
     { discard: true }
   )
   yield* file.writeFileString(path.join(root, Build.MAP), page.map)
-  yield* Effect.forEach(
-    Build.PAGE,
-    (page) => file.copyFile(path.join(root, page), path.join(output, path.basename(page))),
-    { discard: true }
-  )
+  // Containers ship the web directory without its large, private source map.
+  yield* file.writeFileString(path.join(output, "build.txt"), page.build)
 })
 
 program.pipe(Effect.provide([BunServices.layer, BunCrypto.layer]), BunRuntime.runMain)

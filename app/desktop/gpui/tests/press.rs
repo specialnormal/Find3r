@@ -154,7 +154,14 @@ fn a_drag_takes_the_row_that_was_pressed(cx: &mut TestAppContext) {
         let name = stage.read(|finder| finder.carry.as_ref().and_then(|carry| carry.name.clone()));
         assert_eq!(name.as_deref(), Some("b.txt"), "{view:?}");
         assert_eq!(stage.chosen().as_deref(), Some("b.txt"), "{view:?}");
+        stage.offer("1.2.3");
+        assert!(!stage.has("install-update"));
         stage.key("escape");
+        if !stage.has("install-update") {
+            stage.press("update");
+        }
+        stage.press("install-update");
+        assert!(stage.has("restart-now"), "{view:?}");
     }
 }
 

@@ -26,7 +26,9 @@ impl Finder {
         self.setting.report_fault = None;
         self.setting.cache_fault = None;
         self.setting.cleared = false;
-        self.hear_update(self.client.update_recall(), cx);
+        if !self.desktop.native() {
+            self.hear_update(self.client.update_recall(), cx);
+        }
         self.ask(self.client.report_recall(), cx, |this, reply, _| {
             this.put_report(reply, false)
         });
@@ -40,7 +42,7 @@ impl Finder {
     /// Asks what is known, and then reminds the helper for as long as this helper lives.
     pub(crate) fn remind(&self, cx: &mut Context<Self>) -> Task<()> {
         let report = self.client.report_recall();
-        let recall = self.client.update_recall();
+        let recall = (!self.desktop.native()).then(|| self.client.update_recall());
         cx.spawn(async move |this, cx| {
             if let Ok(report) = report.await {
                 let _ = this.update(cx, |this, cx| {
@@ -48,7 +50,9 @@ impl Finder {
                     cx.notify();
                 });
             }
-            if let Ok(update) = recall.await {
+            if let Some(recall) = recall
+                && let Ok(update) = recall.await
+            {
                 let _ = this.update(cx, |this, cx| {
                     this.setting.update = Some(update);
                     cx.notify();
@@ -64,6 +68,12 @@ impl Finder {
     }
     /// Nobody waits for it, so nobody hears that it failed. Whoever pressed the button gets their own answer.
     fn look_daily(&mut self, cx: &mut Context<Self>) {
+        if self.desktop.native() {
+            if !self.desktop.preparing && !self.desktop.open {
+                self.desktop.send(crate::update::Action::Daily);
+            }
+            return;
+        }
         let update = self.setting.update.as_ref();
         if self.setting.checking || update.and_then(|update| update.automatic) != Some(true) {
             return;
@@ -78,6 +88,10 @@ impl Finder {
     }
 
     pub fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.desktop.native() {
+            self.desktop.send(crate::update::Action::Check);
+            return;
+        }
         if self.setting.checking {
             return;
         }
@@ -90,6 +104,10 @@ impl Finder {
         cx.notify();
     }
     pub fn choose_update(&mut self, automatic: bool, cx: &mut Context<Self>) {
+        if self.desktop.native() {
+            self.desktop.send(crate::update::Action::Choose(automatic));
+            return;
+        }
         self.ask(
             self.client.update_choose(automatic),
             cx,
@@ -115,7 +133,8 @@ impl Finder {
     /// Tells the helper that the notice about reports is on the screen, once for each helper.
     pub(crate) fn tell_shown(&mut self, cx: &mut Context<Self>) {
         // Everything that lies over the whole window, sidebar included.
-        let covered = self.sheet.is_some() || self.form.is_some() || self.look.is_some();
+        let covered =
+            self.sheet.is_some() || self.form.is_some() || self.look.is_some() || self.desktop.open;
         let seen = self.sidebar && !covered && !self.dead;
         if !seen || self.setting.shown || self.setting.offer(false) != Some(Offer::Report) {
             return;
@@ -176,7 +195,12 @@ impl Finder {
 
     /// The page with the newest version, in the user's browser.
     pub fn open_release(&self, cx: &mut Context<Self>) {
-        (self.outside.link)(release(), cx);
+        let url = self
+            .desktop
+            .offer()
+            .map(|offer| offer.notes.as_str())
+            .unwrap_or_else(|| release());
+        (self.outside.link)(url, cx);
     }
 }
 

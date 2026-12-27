@@ -228,3 +228,95 @@ fn a_death_is_noticed_while_helpers_started_at_the_same_moment_live_on() {
         }
     }
 }
+
+#[test]
+fn a_restart_excludes_new_work_and_waits_for_the_helpers_final_answer() {
+    let (service, _) = fake();
+    let _watch = service.stream("JobFeed", Value::Null);
+    wait(service.call("Stall", json!("DeskSave"))).unwrap();
+    let write = service.call("DeskSave", json!({"place":"before"}));
+    assert_eq!(wait(service.call("Late", json!("DeskSave"))), Ok(json!(1)));
+    assert!(service.reserve_restart().is_none());
+    wait(service.call("Flush", Value::Null)).unwrap();
+    wait(write).unwrap();
+    let gate = service.reserve_restart().unwrap();
+    assert!(service.reserve_restart().is_none());
+    for tag in [
+        "JobStart",
+        "JobResume",
+        "JobPlan",
+        "PathPlan",
+        "RemoteRemove",
+        "DeskSave",
+        "FolderCreate",
+    ] {
+        assert_eq!(
+            wait(service.call(tag, Value::Null)),
+            Err(Failure::Interrupted),
+            "{tag}"
+        );
+    }
+    assert!(wait(gate.idle()));
+    assert_eq!(
+        wait(service.call("DeskRecall", Value::Null)).unwrap()["place"],
+        "before"
+    );
+    drop(gate);
+    assert!(wait(service.call("DeskSave", json!({"place":"after"}))).is_ok());
+    assert_eq!(
+        wait(service.call("DeskRecall", Value::Null)).unwrap()["place"],
+        "after"
+    );
+}
+
+#[test]
+fn a_protocol_error_releases_only_the_named_request_for_restart() {
+    let (service, _) = fake();
+    let write = service.call("Hold", json!("still writing"));
+    assert!(matches!(
+        wait(service.call("ProtocolError", Value::Null)),
+        Err(Failure::Defect(_))
+    ));
+    assert!(service.reserve_restart().is_none());
+    wait(service.call("Release", Value::Null)).unwrap();
+    assert_eq!(wait(write), Ok(json!("still writing")));
+    assert!(service.reserve_restart().is_some());
+}
+
+#[test]
+fn an_unscoped_defect_does_not_prove_a_write_stopped() {
+    let (service, _) = fake();
+    wait(service.call("Stall", json!("DeskSave"))).unwrap();
+    let write = service.call("DeskSave", json!({"place":"pending"}));
+    wait(service.call("UnscopedDefect", Value::Null)).unwrap();
+    assert!(matches!(wait(write), Err(Failure::Defect(_))));
+    assert!(service.reserve_restart().is_none());
+    wait(service.call("Flush", Value::Null)).unwrap();
+    assert!(service.reserve_restart().is_some());
+}
+
+#[test]
+fn dropping_a_call_is_not_proof_that_a_helper_stopped_writing() {
+    let (service, _) = fake();
+    wait(service.call("Stall", json!("DeskSave"))).unwrap();
+    wait(service.call("WaitForFlush", json!(true))).unwrap();
+    drop(service.call("DeskSave", json!({"place":"pending"})));
+    assert_eq!(wait(service.call("Late", json!("DeskSave"))), Ok(json!(1)));
+    assert!(service.reserve_restart().is_none());
+    wait(service.call("Flush", Value::Null)).unwrap();
+    assert!(service.reserve_restart().is_some());
+}
+
+#[test]
+fn the_last_desk_write_completes_before_the_helper_exits_for_restart() {
+    let (service, died) = fake();
+    let gate = service.reserve_restart().unwrap();
+    assert!(wait(gate.idle()));
+    assert!(wait(gate.save(&find3r_gpui::contract::Desk::default())));
+    let saved = wait(service.call("DeskRecall", Value::Null)).unwrap();
+    assert!(saved["look"].is_object());
+    gate.shutdown();
+    assert!(wait(async move { died.recv().await }).is_ok());
+    assert!(gate.closed());
+    assert!(service.reserve_restart().is_none());
+}

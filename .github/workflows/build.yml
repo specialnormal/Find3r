@@ -282,10 +282,13 @@ jobs:
       - if: inputs.trial_version
         timeout-minutes: 5
         run: bun ./node_modules/.bin/changeset version
+      - run: bash deploy/desktop-build.sh main
       - run: bun run build:gpui
         env:
           FIND3R_REPORT_DSN: ${{ inputs.report_dsn }}
       - run: bun run pack:mac
+      - run: bash deploy/check-desktop.sh mac
+        timeout-minutes: 2
       - if: inputs.collect
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -417,6 +420,7 @@ jobs:
       - if: ${{ !cancelled() && inputs.trial_version && steps.prepare.outcome == 'success' }}
         timeout-minutes: 5
         run: bun ./node_modules/.bin/changeset version
+      - run: bash deploy/desktop-build.sh main
       - name: Build the app
         id: build
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
@@ -429,6 +433,8 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         run: bun run pack:windows 2>&1 | tee .eval/windows/log/pack.log
+      - run: bash deploy/check-desktop.sh windows
+        timeout-minutes: 15
       # The runner starts with 1024x768, which is smaller than the window.
       - name: Enlarge the screen
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

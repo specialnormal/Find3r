@@ -17,7 +17,7 @@ export class StatusUsecase extends Context.Service<StatusUsecase, StatusUsecaseI
 export const StatusUsecaseLayer = Layer.effect(
   StatusUsecase,
   Effect.gen(function* () {
-    const { host, password } = yield* RuntimeConfig
+    const { host, password, pageBuild } = yield* RuntimeConfig
     const { source, warning } = yield* (yield* VaultUsecase).unlock
     const zone = yield* DateTime.CurrentTimeZone
     const open = host === AppHost.WEB && Option.isNone(password)
@@ -25,6 +25,7 @@ export const StatusUsecaseLayer = Layer.effect(
     const known = host === AppHost.WEB ? warning : []
     const status = {
       version,
+      ...(host === AppHost.WEB && pageBuild ? { pageBuild } : {}),
       host,
       keySource: source,
       warning: open ? [...known, AppWarning.NO_PASSWORD] : known,

@@ -6,7 +6,7 @@ use crate::{
 use async_channel::{Receiver, Sender};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{BufRead, BufReader, ErrorKind, Write},
     path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
@@ -72,6 +72,9 @@ pub type Undo = fn(&Value) -> Option<(&'static str, Value)>;
 #[derive(Default)]
 struct Table {
     open: HashMap<String, Sender<Event>>,
+    /// An interrupt can cross a write. Only a terminal reply naming its id proves the write ended.
+    pending: HashSet<String>,
+    restarting: bool,
     /// Interrupted requests whose answer may already be on its way.
     late: HashMap<String, Undo>,
     dead: bool,
@@ -155,6 +158,42 @@ pub struct Death {
 #[derive(Clone)]
 pub struct Service(Arc<Shared>);
 
+/// Holds the admission gate from the final JobList through the last desk write. Any failure reopens it.
+pub struct Restart(Service);
+
+impl Drop for Restart {
+    fn drop(&mut self) {
+        self.0.0.table().restarting = false;
+    }
+}
+
+impl Restart {
+    /// EOF is the normal shutdown request. The empty string is never a wire frame.
+    pub fn shutdown(&self) {
+        let _ = self.0.0.line.send(String::new());
+    }
+
+    pub fn closed(&self) -> bool {
+        self.0.0.table().dead
+    }
+
+    pub fn idle(&self) -> impl Future<Output = bool> + Send + use<> {
+        let reply = self.0.call("JobList", Value::Null);
+        async move {
+            reply
+                .await
+                .ok()
+                .and_then(|value| serde_json::from_value::<Vec<crate::contract::Job>>(value).ok())
+                .is_some_and(|jobs| jobs.iter().all(|job| crate::state::job::ended(job.state)))
+        }
+    }
+
+    pub fn save(&self, desk: &crate::contract::Desk) -> impl Future<Output = bool> + Send + use<> {
+        let mut stream = self.0.admit("DeskSave", serde_json::json!(desk), true);
+        async move { matches!(stream.event().await, Err(Ok(_))) }
+    }
+}
+
 impl Service {
     /// The receiver yields once, when this helper dies.
     pub fn start(program: PathBuf) -> (Self, Receiver<Death>) {
@@ -180,6 +219,9 @@ impl Service {
                 if let Some(mut stdin) = child.stdin.take() {
                     std::thread::spawn(move || {
                         for line in lines {
+                            if line.is_empty() {
+                                break;
+                            }
                             if writeln!(stdin, "{line}")
                                 .and_then(|()| stdin.flush())
                                 .is_err()
@@ -228,13 +270,49 @@ impl Service {
         (Self(shared), died)
     }
 
+    pub(crate) fn ended(&self) -> bool {
+        self.0.table().dead
+    }
+
+    pub fn reserve_restart(&self) -> Option<Restart> {
+        let mut table = self.0.table();
+        if table.dead || table.restarting || !table.pending.is_empty() {
+            return None;
+        }
+        table.restarting = true;
+        Some(Restart(self.clone()))
+    }
+
     fn open(&self, tag: &str, payload: Value) -> Stream {
+        self.admit(tag, payload, false)
+    }
+
+    fn admit(&self, tag: &str, payload: Value, final_write: bool) -> Stream {
         let id = self.0.next.fetch_add(1, Ordering::Relaxed).to_string();
         let (tx, events) = async_channel::unbounded();
         let mut table = self.0.table();
+        let track = !matches!(
+            tag,
+            "JobFeed"
+                | "ListingWatch"
+                | "JobList"
+                | "DeskRecall"
+                | "AppStatus"
+                | "RemoteList"
+                | "ListingWindow"
+                | "JobReport"
+                | "CacheStat"
+                | "ReportRecall"
+                | "UpdateRecall"
+        );
         if table.dead {
             let _ = tx.try_send(Err(Err(Failure::Dead)));
+        } else if table.restarting && track && !final_write {
+            let _ = tx.try_send(Err(Err(Failure::Interrupted)));
         } else {
+            if track {
+                table.pending.insert(id.clone());
+            }
             table.open.insert(id.clone(), tx);
             let _ = self.0.line.send(wire::request(&id, tag, payload));
         }
@@ -346,14 +424,20 @@ impl Table {
                 }
             }
             Reply::Exit(id, exit) => {
+                self.pending.remove(&id);
                 if let Some(undo) = self.late.remove(&id) {
                     return undo(&exit.ok()?);
                 }
                 self.finish(&id, exit)
             }
             Reply::Broken(ids, failure) => {
+                let named = ids.is_some();
                 let ids = ids.unwrap_or_else(|| self.open.keys().cloned().collect());
                 for id in ids {
+                    if named {
+                        self.pending.remove(&id);
+                        self.late.remove(&id);
+                    }
                     self.finish(&id, Err(failure.clone()));
                 }
             }

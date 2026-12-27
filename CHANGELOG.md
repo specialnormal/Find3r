@@ -1,5 +1,15 @@
 # @homelab/find3r
 
+## 0.9.0
+
+### Minor Changes
+
+- 9665b4b: Desktop apps can download verified updates in the background and ask before restarting. The web app offers a reload after a server update.
+
+### Patch Changes
+
+- dad8260: Mac releases can resume Apple's notarization after a timeout using the original signed ZIP and submission ID.
+
 ## 0.8.1
 
 ### Patch Changes
