@@ -376,7 +376,7 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
             const batch = { epoch: now, version, count: usage, time: sampler.take() }
             if (isEmpty(batch) && fresh.size === 0) return old
             const next = yield* withFresh(isNewDay ? { ...old, used: day } : old)
-            const pending = next.pending ?? PendingNothing
+            const pending = pendingOf(next, now)
             const last = keepIn(next, { ...pending, batch: JoinBatch(pending.batch, batch, zone) })
             yield* repository.save(last)
             return last

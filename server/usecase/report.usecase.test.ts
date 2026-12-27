@@ -853,6 +853,17 @@ it.effect("throws away what waits for more than five days, or comes from far ahe
   })
 })
 
+it.effect("leaves nothing older than five days on the disk when it ends", () => {
+  const crash = { type: CrashName.TYPE, source: FaultSource.JOB, frame: [] }
+  const kept = { id: "0".repeat(32), epoch: 0, version: "1.0.0", tried: null, crash }
+  const { disk, run } = world({}, recordOf({ notice: 2, pending: { crash: [kept], batch: [] } }))
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(6 * 86_400_000)
+    yield* run(Effect.void)
+    expect(waiting(disk).crash).toEqual([])
+  })
+})
+
 it.effect("throws away what waits where nobody may report any more, and touches nothing else", () => {
   const disk = agreed()
   return Effect.gen(function* () {
