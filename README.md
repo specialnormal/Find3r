@@ -174,7 +174,10 @@ hand.
   encoding of an encrypted Developer ID Application .p12 including its private key. `APPLE_CERTIFICATE_PASSWORD` unlocks
   it. `APPLE_ID` and a dedicated [app-specific password](https://support.apple.com/en-us/102654) in `APPLE_APP_PASSWORD`
   are for Apple's notary service. Keep these out of the repository. Local builds and pull requests need none of them.
-  If signing or notarization fails, fix the credentials or inspect the submission in the signing log before retrying.
+  If the **staple** job times out, use **Re-run failed jobs** on the release. It checks the saved submission ID
+  and signed ZIP again. Keep the `mac-signed-…` and `mac-receipt-…` artifacts together until publication.
+  If **sign** lost Apple's reply, use **Re-run all jobs** on a run with this workflow to look up that exact upload.
+  A missing or ambiguous match blocks publication. Never retry a pre-upgrade submission from the old workflow.
 - **Automatic version pull requests** require **Settings → Actions → General → Workflow permissions → Allow GitHub
   Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
   link to open the pull request).

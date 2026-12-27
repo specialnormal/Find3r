@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One fresh Mac per job. Only "sign" gets credentials. Only "verify" may start the helper.
+# Only "sign" imports the certificate. Only "verify" may start the helper.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
@@ -15,16 +15,19 @@ case ${1:-} in
   sign)
     : "${APPLE_CERTIFICATE:?Set APPLE_CERTIFICATE on mac-release.}"
     : "${APPLE_CERTIFICATE_PASSWORD:?Set APPLE_CERTIFICATE_PASSWORD on mac-release.}"
-    : "${APPLE_ID:?Set APPLE_ID on mac-release.}"
-    : "${APPLE_APP_PASSWORD:?Set APPLE_APP_PASSWORD on mac-release.}"
     folder=.build/candidate ;;
+  staple) folder=.build/signed ;;
   verify) folder=.build/stapled ;;
-  *) fail "Usage: bash deploy/notarize.sh sign|verify" ;;
+  *) fail "Usage: bash deploy/notarize.sh sign|staple|verify" ;;
 esac
 
 archive=("$folder"/*.zip)
 [[ ${#archive[@]} == 1 && -s ${archive[0]} ]] || fail "Expected one Mac ZIP in $folder."
 name=${archive[0]##*/}
+if [[ $1 == sign && -n ${MAC_SUBMISSION:-} ]]; then
+  hash=$(shasum -a 256 "${archive[0]}" | awk '{print $1}')
+  [[ $hash == "${MAC_CANDIDATE_HASH:?}" ]] || fail "Wrong original Mac candidate."
+fi
 work=$(mktemp -d)
 keychain="$work/sign.keychain-db"
 cleanup() {
@@ -43,6 +46,15 @@ if [[ $product == Find3r-Edge ]]; then
   label=$(plutil -extract Find3rEdgeVersion raw "$app/Contents/Info.plist")
 fi
 [[ $name == "$product-$label-macos-arm64.zip" ]] || fail "The Mac archive does not match its bundle."
+
+pack() { ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$1"; }
+if [[ $1 == staple ]]; then
+  bash deploy/check-mac.sh "$app" "$id" "$APPLE_TEAM_ID"
+  bash deploy/staple-mac.sh staple "$app"
+  mkdir .build/stapled
+  pack ".build/stapled/$name"
+  exit 0
+fi
 
 if [[ $1 == verify ]]; then
   bash deploy/check-mac.sh "$app" "$id" "$APPLE_TEAM_ID"
@@ -81,8 +93,5 @@ sign "$id" "$app"
 security delete-keychain "$keychain"
 bash deploy/check-mac.sh "$app" "$id" "$APPLE_TEAM_ID"
 
-pack() { ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$1"; }
-pack "$work/submission.zip"
-bash deploy/staple-mac.sh "$app" "$work/submission.zip"
-mkdir .build/stapled
-pack ".build/stapled/$name"
+mkdir .build/signed
+pack ".build/signed/$name"

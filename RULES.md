@@ -911,18 +911,32 @@ only call them and the scripts in `deploy/`.
   Enforced by [`ci.test.ts`](cmd/ci.test.ts).
 - **A Mac release needs Apple's ticket.** The build makes an ad hoc `mac-candidate`. Only a pull request or merge group
   may take that ZIP directly for a collection trial. On `main`, [release.yml](.github/workflows/release.yml) requests
-  signing of the same introducing commit it builds. [notarize.yml](.github/workflows/notarize.yml) downloads the candidate
-  from that run on a fresh Mac with read access, no build cache and no dependency installation. The `mac-release`
+  signing of the same introducing commit it builds. [notarize.yml](.github/workflows/notarize.yml) uses the triggering
+  branch's tools so a fix reaches a pending release. Check the target's ancestry, version and helper request before
+  signing. The Mac jobs have read access, no build cache and no dependency installation. The `mac-release`
   environment accepts just `main` and `edge`. [Each workflow call must pass the four secret names](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
-  or the values are empty. Store them only in that environment. Only the signing job selects it.
+  or the values are empty. Store them only in that environment. Only the signing and ticket jobs select it.
+  Only the signing step receives the certificate. Only notary commands receive the Apple account credentials.
 - **Sign the helper first.** [notarize.sh](deploy/notarize.sh) checks the bundle, imports a single Developer ID Application
   identity into a temporary keychain, signs the helper and then the app with secure timestamps, and removes the keychain.
   Both use Hardened Runtime with no entitlement exceptions. Bun's `--aot` helper works without JIT. If that flag changes,
   repeat the packaged helper tests on a Mac before changing entitlements.
   Purpose strings explain access to a local S3 server, Desktop, Documents, Downloads, network drives and removable drives.
   They grant no access. Reporting still follows [Reports](#reports).
-- **Only the final ZIP goes into the checksum.** [staple-mac.sh](deploy/staple-mac.sh) requires a successful submission
-  and an explicit `Accepted` verdict before attaching the ticket to the app. The signing step packs it again. A fresh
+- **A timeout leaves the request with Apple.** Each release line serializes its runs. Before signing, [mac.ts](cmd/mac.ts)
+  and [mac.bun.ts](cmd/mac.bun.ts) look for a signed ZIP and receipt by branch and full target commit. Only a push or
+  dispatch of the right workflow in this repository may supply either. A pull request, expired artifact or ambiguous
+  source stops recovery. Check the account before saving the immutable ZIP. Saving it commits the run to at most
+  one upload. Save the returned UUID, artifact ID and SHA-256 before another Mac waits. If a reply is lost, only
+  one exact name in Apple history can restore the ID. That name includes the commit and signed ZIP digest.
+  A longer wait on the signing Mac would still lose the ZIP on timeout and keep the other line waiting.
+- **An Apple ticket must cover both programs.** [staple-mac.sh](deploy/staple-mac.sh) checks the recorded UUID,
+  `Accepted` status, submitted archive name and digest, and the two arm64 code directory hashes in Apple's log.
+  The one pre-checkpoint submission for v0.8.1 lost its signed ZIP. Its recovery record pins the original push,
+  attempt, candidate artifact, inner ZIP digest and Apple UUID. A new secure timestamp changes the ZIP bytes.
+  For that ID alone, require both code hashes from the original ticket after signing the original candidate again.
+  Never submit a replacement on this path. Enforced by [mac.test.ts](cmd/mac.test.ts) and [ci.test.ts](cmd/ci.test.ts).
+- **Only the final ZIP goes into the checksum.** The ticket job attaches the matching ticket and repacks the app. A fresh
   Mac without credentials unpacks `mac-stapled`, checks the team, signatures, ticket and Gatekeeper assessment, and asks the
   helper for its version with reporting disabled. Only then may it upload `archive-mac` or `edge-mac`. A missing
   identity, a timeout or a failed check stops publication. An unsigned fallback would defeat that guarantee.
