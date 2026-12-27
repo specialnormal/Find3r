@@ -108,6 +108,8 @@ jobs:
       contents: write
       actions: read
     uses: ./.github/workflows/announce.yml
+    secrets:
+      DESKTOP_SIGNING_KEY: ${{ secrets.DESKTOP_SIGNING_KEY }}
     with:
       ref: ${{ needs.plan.outputs.target_commit }}
       tag: v${{ needs.plan.outputs.version }}
