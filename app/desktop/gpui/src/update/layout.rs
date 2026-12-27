@@ -98,6 +98,20 @@ impl Layout {
         Ok(root.to_owned())
     }
 
+    /// A new file arriving after the check must survive cleanup of a backup or installer.
+    pub fn remove(&self, root: &Path) -> Result<()> {
+        self.check(root)?;
+        for relative in self.entries().into_iter().rev() {
+            let name = root.join(relative);
+            if fs::symlink_metadata(&name)?.is_dir() {
+                fs::remove_dir(name)?;
+            } else {
+                fs::remove_file(name)?;
+            }
+        }
+        Ok(fs::remove_dir(root)?)
+    }
+
     pub fn check(&self, root: &Path) -> Result<()> {
         let mut expected = self.entries();
         let mut dirs = vec![root.to_owned()];

@@ -23,7 +23,12 @@ pub(super) fn workspace(layout: Layout, root: &Path) -> Result<PathBuf> {
     if !folder.try_exists()? {
         create_dir(&folder).map_err(|_| Issue::Manual)?;
     }
-    let meta = fs::symlink_metadata(&folder)?;
+    private(&folder)?;
+    Ok(folder)
+}
+
+pub(super) fn private(folder: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(folder)?;
     if !meta.is_dir() || !plain(&meta) {
         return Err(Issue::Manual);
     }
@@ -31,12 +36,12 @@ pub(super) fn workspace(layout: Layout, root: &Path) -> Result<PathBuf> {
     {
         use std::os::unix::fs::MetadataExt;
         if meta.mode() & 0o077 != 0
-            || meta.uid() != tempfile::tempfile_in(&folder)?.metadata()?.uid()
+            || meta.uid() != tempfile::tempfile_in(folder)?.metadata()?.uid()
         {
             return Err(Issue::Manual);
         }
     }
-    Ok(folder)
+    Ok(())
 }
 
 impl Transaction {
@@ -117,17 +122,7 @@ impl Transaction {
         }
         sync_folder(parent)?;
         write(&journal, b"Started. The backup can now be removed.\n")?;
-        layout.check(&previous)?;
-        // No recursive removal of an installed tree, even after the layout check.
-        for relative in layout.entries().into_iter().rev() {
-            let name = previous.join(relative);
-            if fs::symlink_metadata(&name)?.is_dir() {
-                fs::remove_dir(name)?;
-            } else {
-                fs::remove_file(name)?;
-            }
-        }
-        fs::remove_dir(previous)?;
+        layout.remove(&previous)?;
         fs::remove_file(journal)?;
         sync_folder(&self.folder)
     }

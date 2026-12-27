@@ -646,6 +646,78 @@ fn an_incomplete_backup_or_a_late_user_file_never_gets_overwritten() {
     assert_eq!(fs::read_to_string(root.join(layout.window)).unwrap(), "old");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_installer_locks_its_own_app_and_cleans_up_on_cancellation() {
+    use std::os::unix::fs::PermissionsExt;
+    for channel in [Channel::Main, Channel::Edge] {
+        let build = installed(channel, Target::Mac);
+        let layout = Layout::of(&build);
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let root = dir.path().join(layout.name);
+        fixture(&build, dir.path(), "installed");
+        let workspace = transaction::workspace(layout, &root).unwrap();
+        let other = workspace.join("apply-0123456789abcdefghijklmn");
+        storage::create_dir(&other).unwrap();
+        fs::write(other.join("mine"), "keep").unwrap();
+        let copy = workspace.join("apply-9876543210abcdefghijklmn");
+        storage::create_dir(&copy).unwrap();
+        fixture(&build, &copy, "installed");
+        let exe = copy.join(layout.name).join(layout.window);
+        let open = |path: &Path| install::Installer::open(layout, path, &data);
+        assert!(open(&root.join(layout.window)).is_err());
+        assert!(open(&copy).is_err());
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(open(&exe).is_err());
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o700)).unwrap();
+        let extra = copy.join("notes");
+        fs::write(&extra, "keep").unwrap();
+        assert!(open(&exe).is_err());
+        assert_eq!(fs::read_to_string(&extra).unwrap(), "keep");
+        fs::remove_file(extra).unwrap();
+        fs::write(&exe, "different").unwrap();
+        assert!(open(&exe).is_err());
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "different");
+        fs::write(&exe, "installed").unwrap();
+        let installer = open(&exe).unwrap();
+        assert!(Transaction::open(layout, &root).is_err());
+        assert!(exe.exists());
+        drop(installer);
+        assert!(!copy.exists());
+        assert_eq!(fs::read_to_string(other.join("mine")).unwrap(), "keep");
+        assert_eq!(
+            fs::read_to_string(root.join(layout.window)).unwrap(),
+            "installed"
+        );
+        assert!(Transaction::open(layout, &root).is_ok());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_installer_refuses_a_link_and_leaves_a_changed_copy_alone() {
+    let build = installed(Channel::Main, Target::Mac);
+    let layout = Layout::of(&build);
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fixture(&build, dir.path(), "installed");
+    let workspace = transaction::workspace(layout, &dir.path().join(layout.name)).unwrap();
+    let copy = workspace.join("apply-9876543210abcdefghijklmn");
+    let alias = workspace.join("apply-0123456789abcdefghijklmn");
+    storage::create_dir(&copy).unwrap();
+    fixture(&build, &copy, "installed");
+    std::os::unix::fs::symlink(&copy, &alias).unwrap();
+    let window = |dir: &Path| dir.join(layout.name).join(layout.window);
+    assert!(install::Installer::open(layout, &window(&alias), &data).is_err());
+    let installer = install::Installer::open(layout, &window(&copy), &data).unwrap();
+    let late = copy.join(layout.name).join("notes");
+    fs::write(&late, "mine").unwrap();
+    drop(installer);
+    assert_eq!(fs::read_to_string(late).unwrap(), "mine");
+    assert!(window(&copy).exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_real_unpacker_refuses_links_and_extras_before_installing() {
@@ -744,6 +816,27 @@ fn unpacked_release_proves_its_helper_version_and_native_policy() {
         expected.sequence = expected.sequence.saturating_sub(1);
         assert!(package::verify(&staged, &expected).is_err());
     } else {
+        package::probe(&staged, &build).unwrap();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let exe = staged.join(layout.window);
+        let data = dir.path().join("unused");
+        let mut release = package::describe(&exe).unwrap();
+        assert_eq!(
+            (&release.version, release.channel, release.target),
+            (&build.version, build.channel, target)
+        );
+        install::check_runner(&release, &exe, &data).unwrap();
+        release.sequence = release.sequence.saturating_sub(1);
+        assert!(install::check_runner(&release, &exe, &data).is_err());
+        assert!(!data.exists());
+        let workspace = staged.with_file_name(format!(".{}.update", layout.name));
+        let files = fs::read_dir(workspace)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(files, ["lock"]);
         package::probe(&staged, &build).unwrap();
     }
     build.version = "9.9.9".to_owned();
@@ -931,6 +1024,8 @@ fn restart_reclaims_only_an_abandoned_partial_download() {
     active.try_lock().unwrap();
     updater(dir.path(), &key, true);
     assert!(part.exists());
+    // A concurrent process launch on macOS can briefly keep the lock alive after close.
+    active.unlock().unwrap();
     drop(active);
     updater(dir.path(), &key, true);
     assert!(!part.exists());

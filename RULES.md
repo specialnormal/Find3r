@@ -521,6 +521,8 @@ The web app can reload after the administrator changes the server. It never inst
   its data and jobs. The window never asks two checkers about the same release. Preserve the choice in `update.json`.
   A withdrawal interrupts even a stalled network request. Drain pending preference writes on normal exit.
   Dismissing the offer keeps the verified download. Reclaim only an unlocked partial file in the channel cache.
+  The [cleanup test](app/desktop/gpui/src/update/test.rs) explicitly unlocks the file before simulating a restart.
+  When macOS launches another process concurrently, closing the test handle alone can leave the lock held briefly.
   Skipping refers to one commit, since Edge can reuse a label.
 - The window knows its own channel, target and first-parent position. Verify a bounded signed document against that
   channel's pinned public key before parsing the release. An adjacent checksum alone would allow the same publisher to
@@ -532,8 +534,15 @@ The web app can reload after the administrator changes the server. It never inst
   Pending work and conflicts must remain usable. Flush the desk before the helper exits. Only replace an owned, writable
   installation after checking its entire layout and the staged helper. On Mac also require Developer ID, the expected
   team and identifiers, and Gatekeeper acceptance. A mixed or read-only installation needs a manual update.
+- **Keep the Mac installer inside a complete copy of the signed app.** On Apple silicon a byte-identical copy of
+  just the window failed signature validation without its sealed `Info.plist`. macOS killed it before it could answer.
+  Keep the copy in its own private directory beside the installation. Preserve the bundle and quarantine attributes.
+  Re-signing during installation would lose the release identity. The installer must outlive the original window,
+  then remove only its own copy. Never sweep other installers, since a second window may still be preparing one.
 - Swap the whole tree under a lock from outside that tree. Updating individual files risks a mismatched helper and
-  window. Keep a backup until the new window hears from the new helper. If startup fails, restore the old tree.
+  window. Keep a backup until the new window paints a frame with a healthy helper. The replacement starts its update
+  worker only after sending that acknowledgement. Starting on helper status alone could discard the verified download
+  before a failed start, forcing the restored app to download it again. If startup fails, restore the old tree.
   Downloads, installation and rollback never replace the user data directory.
 
 ## Reports
@@ -866,7 +875,10 @@ only call them and the scripts in `deploy/`.
   identity on the build machine. [announce.yml](.github/workflows/announce.yml) runs only after publication on the
   matching protected branch. It compares tag, name, length and digest against this run's final archives, public
   assets and `SHA256SUMS`. Candidates, signing receipts and screenshots never enter the feed.
-  Only the signing step gets the channel key from `desktop-main` or `desktop-edge`. [DesktopFeed](cmd/desktop.ts)
+  Each caller must explicitly pass `DESKTOP_SIGNING_KEY` by name to the announcement job. Without that mapping
+  GitHub supplies an empty value even when the environment holds the key. Require the name in `workflow_call`
+  and expose the value from `desktop-main` or `desktop-edge` only to the signing step. Inheriting all secrets
+  would grant unrelated access. [The workflow test](cmd/desktop.test.ts) checks this boundary. [DesktopFeed](cmd/desktop.ts)
   signs the exact UTF-8 payload with Ed25519 and checks the matching public key. The publisher updates one document
   in an isolated index on `desktop-updates`, preserving the other channel. It never force-pushes or moves a channel
   backward. An identical retry is a no-op. A failed announcement leaves the previous signed offer usable.
@@ -966,7 +978,10 @@ only call them and the scripts in `deploy/`.
   Never submit a replacement on this path. Enforced by [mac.test.ts](cmd/mac.test.ts) and [ci.test.ts](cmd/ci.test.ts).
 - **Only the final ZIP goes into the checksum.** The ticket job attaches the matching ticket and repacks the app. A fresh
   Mac without credentials unpacks `mac-stapled`, checks the team, signatures, ticket and Gatekeeper assessment, and asks the
-  helper for its version with reporting disabled. Only then may it upload `archive-mac` or `edge-mac`. A missing
+  helper for its version with reporting disabled. The helper can start even if the installer cannot. Run the app's
+  own installer check and require the copied window to identify the exact target commit, first-parent position,
+  version, platform and channel. [Mac release tests](cmd/mac.test.ts) enforce refusal before promotion.
+  Only then may it upload `archive-mac` or `edge-mac`. A missing
   identity, a timeout or a failed check stops publication. An unsigned fallback would defeat that guarantee.
 - **The Mac window names SDK 15.5, whatever Xcode built it.** macOS draws a window by the SDK its app names. Built with
   Xcode 27, GPUI's sidebar lost its blur and showed the desktop sharply. [`deploy/gpui.sh`](deploy/gpui.sh) sets the

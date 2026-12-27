@@ -182,9 +182,11 @@ hand.
   `desktop-edge` to `edge`. In each, set `DESKTOP_SIGNING_KEY` to that channel's own Ed25519 private key in PEM
   format. Only its public key belongs in [desktop.json](deploy/desktop.json). Keep a secure backup. Existing apps
   trust that key, so a replacement key requires a transition release or a manual install.
-  After publication, [announce.yml](.github/workflows/announce.yml) checks the public tag and downloads against
-  the build artifacts and publishes the signed channel file on `desktop-updates`. If the announcement fails, fix
-  the cause and rerun failed jobs while the artifacts still exist. The previous announcement remains available.
+  Each release workflow passes the secret by name to [announce.yml](.github/workflows/announce.yml). Keep the
+  key in its branch environment. After publication the job checks the public tag and downloads against the build
+  artifacts and publishes the signed channel file on `desktop-updates`. If a service outage or environment setting
+  blocked the announcement, fix the cause and rerun failed jobs while the artifacts still exist. A rerun uses
+  the original workflow, so a workflow fix takes effect with the next release. The previous announcement stays available.
 - **Automatic version pull requests** require **Settings → Actions → General → Workflow permissions → Allow GitHub
   Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
   link to open the pull request).
@@ -362,6 +364,11 @@ requests that go to GitHub.
 with its original name and files. Find3r follows stable releases. Find3r Edge follows Edge builds, including new
 commits with the same version number. The two keep their own data and preferences.
 
+**Mac users need one manual upgrade** if running Find3r 0.9.0, Find3r 0.9.1 or Find3r Edge 0.9.0-edge.1.
+These versions can download an update, but macOS stops their installer. Finish transfers and quit the app.
+Unpack the Mac ZIP for the same channel and replace the whole `Find3r.app` or `Find3r-Edge.app` in its current
+location. Keep your remotes and settings in the existing [data folder](#where-your-data-is).
+
 1. Open **Update** in the toolbar to see the installed and offered versions and the release notes. Choose
    **Download update** for a single download, or **Skip version** to ignore that build.
 2. A verified download is ready when **Install update** appears. Select it, then choose **Later** to keep the
@@ -405,6 +412,7 @@ the downloads of a stable release report anything. Find3r Edge and builds you ma
 | | Folder |
 |---|---|
 | Mac and Windows app | `.config/find3r` in your home folder |
+| Find3r Edge | `.config/find3r-edge` in your home folder |
 | Docker | the volume at `/data` |
 | Any other place | what `FIND3R_DATA_DIR` names, for the desktop apps too |
 

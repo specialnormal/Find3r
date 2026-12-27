@@ -1,5 +1,18 @@
 # @homelab/find3r
 
+## 0.9.2
+
+### Patch Changes
+
+- c9ee47f: Mac users on 0.9.0 or 0.9.1 need to install this release by hand once. Finish transfers, quit Find3r and replace the whole app from the Mac ZIP. Keep your data folder. Future updates run the installer inside a complete signed app so macOS can verify it.
+
+## 0.9.1
+
+### Patch Changes
+
+- 4e1f509: Allow a desktop update to restart after the helper rejects a request, once other writes finish.
+- c62bfdf: Publish signed update notices so installed desktop apps can find new releases.
+
 ## 0.9.0
 
 ### Minor Changes
