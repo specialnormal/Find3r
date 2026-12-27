@@ -21,7 +21,7 @@ export const EnvName = {
   TIME_ZONE: "TZ",
   /** "false" for a server that must ask nobody but the storage providers. */
   UPDATE_CHECK: "FIND3R_UPDATE_CHECK",
-  /** "false" for no error reports and no usage counts, whatever anybody says in Settings. */
+  /** "false" for no error reports, usage counts and timings, whatever anybody says in Settings. */
   REPORT: "FIND3R_REPORT",
   /** Set by Windows. Versions before 0.4 kept their data below it. */
   LOCAL_DATA: "LOCALAPPDATA"

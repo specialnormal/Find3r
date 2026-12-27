@@ -50,7 +50,7 @@ import { ListingUsecaseLayer } from "@/server/usecase/listing.usecase"
 import { ObjectUsecaseLayer } from "@/server/usecase/object.usecase"
 import { PreviewUsecaseLayer } from "@/server/usecase/preview.usecase"
 import { RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
-import { ReporterLayer, ReportUsecaseFrom } from "@/server/usecase/report.usecase"
+import { ReadyFrom, ReporterLayer, ReportUsecaseFrom } from "@/server/usecase/report.usecase"
 import { SessionUsecaseLayer } from "@/server/usecase/session.usecase"
 import { StatusUsecaseLayer } from "@/server/usecase/status.usecase"
 import { TransferUsecaseLayer } from "@/server/usecase/transfer.usecase"
@@ -158,7 +158,7 @@ const MainLayer = Layer.unwrap(
       system: process.platform,
       processor: process.arch
     }
-    const report = ReportUsecaseFrom({ enabled: env.report, target }).pipe(
+    const report = ReportUsecaseFrom({ enabled: env.report, target, version }).pipe(
       Layer.provide([
         ReportRepositoryLayer,
         PageRepositoryLayer.pipe(Layer.provide(PageFrom(`${ServerConfig.BUNDLE}.map`)))
@@ -197,7 +197,8 @@ const MainLayer = Layer.unwrap(
       AssetControllerFrom(ServerConfig.BUNDLE),
       HeaderLayer
     )
-    return HttpRouter.serve(route).pipe(
+    return ReadyFrom(() => performance.now()).pipe(
+      Layer.provideMerge(HttpRouter.serve(route)),
       Layer.provide(
         BunHttpServer.layer({
           hostname: env.host,

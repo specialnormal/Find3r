@@ -10,7 +10,7 @@ import { DisplayKey } from "@/shared/dto/key.dto"
 import { JournalEntry, ToLine } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
 import type { ObjectAddress } from "../entity/object.entity"
-import { Count, UsageName } from "../entity/report.entity"
+import { Count, Elapsed, Time, TimeName, UsageName } from "../entity/report.entity"
 import { JobRepository } from "../repository/job.repository"
 import {
   ActionOf,
@@ -48,6 +48,10 @@ export interface JobRecord {
   warned: boolean
   /** Requests that a cancel left behind because the provider did not answer them. */
   silent: number
+  /** When it began to run, as `Elapsed` tells it. */
+  began: number | undefined
+  /** It also waited for an answer, or was taken up again, so from its start to its end is not how long it took. */
+  untimed: boolean
 }
 
 export interface JobRegistryInterface {
@@ -130,7 +134,9 @@ const make = Effect.gen(function* () {
         gate: Semaphore.makeUnsafe(1),
         heard: undefined,
         warned: false,
-        silent: 0
+        silent: 0,
+        began: undefined,
+        untimed: false
       }
       held.set(fold.jobId, record)
       return record
@@ -158,7 +164,14 @@ const make = Effect.gen(function* () {
       if (!fold.damaged && fold.sealed === undefined) yield* job.remove(jobId)
       else found.push(fold)
     }
-    yield* Effect.forEach(found, adopt, { discard: true })
+    yield* Effect.forEach(
+      found,
+      (fold) =>
+        Effect.map(adopt(fold), (record) => {
+          record.untimed = fold.started !== undefined
+        }),
+      { discard: true }
+    )
     yield* Effect.ignore(forgetIn(held.values()))
     loaded = true
   }).pipe(gate.withPermit)
@@ -166,10 +179,22 @@ const make = Effect.gen(function* () {
   const touch = (record: JobRecord) => Effect.andThen(record.signal.bump, signal.bump)
 
   /** Only what the user started: a new folder is written like a job, but is none. An interrupted job may still go on. */
-  const countEnd = ({ fold: { header } }: JobRecord, state: JobState) =>
-    header && header.request._tag !== "Folder" && state !== JobState.INTERRUPTED
-      ? Count(UsageName.JOB, { kind: header.kind, state })
-      : Effect.void
+  const countEnd = ({ began, fold: { header }, untimed }: JobRecord, state: JobState) => {
+    if (!header || header.request._tag === "Folder" || state === JobState.INTERRUPTED) return Effect.void
+    const attribute = { kind: header.kind, state }
+    const count = Count(UsageName.JOB, attribute)
+    return began === undefined || untimed
+      ? count
+      : Effect.andThen(
+          count,
+          Effect.flatMap(Elapsed, (now) => Time(TimeName.JOB, attribute, now - began))
+        )
+  }
+  const begin = (record: JobRecord) =>
+    Effect.map(Elapsed, (now) => {
+      if (record.began !== undefined) record.untimed = true
+      record.began = now
+    })
 
   const write = (record: JobRecord, entry: ReadonlyArray<JournalEntry>) =>
     Effect.suspend(() => {
@@ -192,6 +217,7 @@ const make = Effect.gen(function* () {
         for (const line of written) {
           if (line._tag === "State" && IsActive(record.fold) && !IsActive(line))
             ended.push(countEnd(record, line.state))
+          if (line._tag === "State" && line.state === JobState.RUNNING) ended.push(begin(record))
           ApplyEntry(record.fold, line)
         }
         return Effect.andThen(Effect.all(ended, { discard: true }), touch(record))
@@ -294,6 +320,7 @@ const make = Effect.gen(function* () {
             // The interruption may come after the last byte was written.
             Effect.onInterrupt(() => Effect.ignore(job.remove(jobId))),
             Effect.andThen(adopt(fold)),
+            Effect.tap((record) => (fold.state === JobState.RUNNING ? begin(record) : Effect.void)),
             Effect.tap(touch)
           )
         )

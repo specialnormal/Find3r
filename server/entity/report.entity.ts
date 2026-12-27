@@ -1,24 +1,7 @@
-import { Context, Effect, Option, Schema } from "effect"
+import { Clock, Context, Effect, Option, Schema } from "effect"
 
-import type { CrashName } from "@/shared/config/report.config"
+import { CrashName, ReportLimit } from "@/shared/config/report.config"
 import type { ValueOf } from "@/shared/config/value.config"
-
-/** What is remembered between two starts. */
-export const ReportRecord = Schema.Struct({
-  /** Null until the user has said. */
-  choice: Schema.NullOr(Schema.Boolean),
-  /** When the notice was first seen. */
-  shown: Schema.NullOr(Schema.Finite),
-  /** The day of `crash`, such as 2026-12-26. */
-  day: Schema.NullOr(Schema.String),
-  /** Which defects were reported that day. */
-  crash: Schema.Array(Schema.String),
-  /** The last day that was counted as a day of use. */
-  used: Schema.NullOr(Schema.String)
-})
-export interface ReportRecord extends Schema.Schema.Type<typeof ReportRecord> {}
-
-export const ReportNothing: ReportRecord = { choice: null, shown: null, day: null, crash: [], used: null }
 
 /** The part of the core in which a defect happened. */
 export const FaultSource = {
@@ -49,18 +32,17 @@ export const Watched =
     effect.pipe(Effect.withErrorReporting({ defectsOnly: true }), Effect.provideService(CurrentFaultSource, source))
 
 /** A place in our own code. */
-export interface CrashFrame {
-  readonly path: string
-  readonly line: number
-  readonly column: number
-}
+export const CrashFrame = Schema.Struct({ path: Schema.String, line: Schema.Int, column: Schema.Int })
+export interface CrashFrame extends Schema.Schema.Type<typeof CrashFrame> {}
+
 /** What is left of a defect. No text of it is in here, because a text may name a file, a bucket or a key. */
-export interface Crash {
-  readonly type: CrashName
-  readonly source: FaultSource
+export const Crash = Schema.Struct({
+  type: Schema.Enum(CrashName),
+  source: Schema.Enum(FaultSource),
   /** The innermost comes first. */
-  readonly frame: ReadonlyArray<CrashFrame>
-}
+  frame: Schema.Array(CrashFrame).check(Schema.isMaxLength(ReportLimit.FRAME))
+})
+export interface Crash extends Schema.Schema.Type<typeof Crash> {}
 
 /** Everything that is ever counted. Each value of an attribute is a word from our own code. */
 export const UsageName = {
@@ -74,21 +56,131 @@ export const UsageName = {
 } as const
 export type UsageName = ValueOf<typeof UsageName>
 
-export interface Usage {
-  readonly name: UsageName
-  readonly count: number
-  readonly attribute: Readonly<Record<string, string>>
+/** Everything whose time is ever taken. */
+export const TimeName = {
+  /** From the start of the program until it takes calls. */
+  READY: "app.ready",
+  /** From opening a folder until its first rows are there. */
+  LIST: "list.time",
+  /** From the start of a job to its end. */
+  JOB: "job.time"
+} as const
+export type TimeName = ValueOf<typeof TimeName>
+
+/** How many times of each are told at once. More are drawn by lot, and none can push out another. */
+export const TimeSample: Readonly<Record<TimeName, number>> = {
+  [TimeName.READY]: 1,
+  [TimeName.LIST]: 40,
+  [TimeName.JOB]: 9
 }
 
+/** A word of our own code. A name of a file or a bucket would seldom pass for one, and none is ever given. */
+const Word = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,40}$/))
+export const Attribute = Schema.Record(Schema.String, Word)
+export type Attribute = Schema.Schema.Type<typeof Attribute>
+
+export const Usage = Schema.Struct({
+  name: Schema.Enum(UsageName),
+  count: Schema.Int.check(Schema.isGreaterThan(0)),
+  attribute: Attribute
+})
+export interface Usage extends Schema.Schema.Type<typeof Usage> {}
+
+export const Timing = Schema.Struct({
+  name: Schema.Enum(TimeName),
+  /** Milliseconds, two digits of them. */
+  value: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: ReportLimit.TIME })),
+  attribute: Attribute
+})
+export interface Timing extends Schema.Schema.Type<typeof Timing> {}
+
+/** A defect that was not told yet, or of which nobody knows whether it was. */
+export const KeptCrash = Schema.Struct({
+  /** 32 hexadecimal digits. The same each time it is sent, so that Sentry can tell a second one from a new one. */
+  id: Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/)),
+  epoch: Schema.Finite,
+  /** Of the Find3r that failed, which need not be the one that tells. */
+  version: Schema.String,
+  /** The day on which it was last sent. */
+  tried: Schema.NullOr(Schema.String),
+  crash: Crash
+})
+export interface KeptCrash extends Schema.Schema.Type<typeof KeptCrash> {}
+
+/** The counts and times of one run, or of the runs of one day. */
+export const Batch = Schema.Struct({
+  epoch: Schema.Finite,
+  version: Schema.String,
+  count: Schema.Array(Usage),
+  time: Schema.Array(Timing)
+})
+export interface Batch extends Schema.Schema.Type<typeof Batch> {}
+
+export const Pending = Schema.Struct({ crash: Schema.Array(KeptCrash), batch: Schema.Array(Batch) })
+export interface Pending extends Schema.Schema.Type<typeof Pending> {}
+export const PendingNothing: Pending = { crash: [], batch: [] }
+
+/** What is remembered between two starts. */
+export const ReportRecord = Schema.Struct({
+  /** Null until the user has said. */
+  choice: Schema.NullOr(Schema.Boolean),
+  /** When the notice was first seen. */
+  shown: Schema.NullOr(Schema.Finite),
+  /** The day of `crash`, such as 2026-12-26. */
+  day: Schema.NullOr(Schema.String),
+  /** Which defects were reported that day. */
+  crash: Schema.Array(Schema.String),
+  /** The last day that was counted as a day of use. */
+  used: Schema.NullOr(Schema.String),
+  /** The `ReportNotice` that a yes was said to. Versions before 0.10 wrote none. */
+  notice: Schema.optionalKey(Schema.Int),
+  /** When the notice about times was first seen. */
+  seen: Schema.optionalKey(Schema.Finite),
+  /** What waits to be told. In the same file as the answer, so that one write takes back both. */
+  pending: Schema.optionalKey(Pending)
+})
+export interface ReportRecord extends Schema.Schema.Type<typeof ReportRecord> {}
+
+export const ReportNothing: ReportRecord = { choice: null, shown: null, day: null, crash: [], used: null }
+
+/** What sentry.io may refuse on its own. */
+export const SignalKind = { CRASH: "error", USAGE: "trace_metric" } as const
+export type SignalKind = ValueOf<typeof SignalKind>
+
+/** What became of a letter. */
+export const SignalOutcome = {
+  DONE: "done",
+  /** Sentry does not want it, and would not another time. */
+  REFUSED: "refused",
+  /** Not now. */
+  LIMITED: "limited",
+  /** It cannot have arrived. */
+  OFFLINE: "offline",
+  /** It may have arrived. */
+  UNKNOWN: "unknown"
+} as const
+export type SignalOutcome = ValueOf<typeof SignalOutcome>
+
 /** Who hears of each count. Nobody, unless `ReporterLayer` is there. */
-export const CurrentCounter = Context.Reference<(name: UsageName, attribute: Usage["attribute"]) => void>(
+export const CurrentCounter = Context.Reference<(name: UsageName, attribute: Attribute) => void>(
   "find3r/CurrentCounter",
   { defaultValue: () => () => {} }
 )
 
 /** Not one of Effect's own metrics: those would count whatever the user said, and carry attributes from elsewhere. */
-export const Count = (name: UsageName, attribute: Usage["attribute"]): Effect.Effect<void> =>
+export const Count = (name: UsageName, attribute: Attribute): Effect.Effect<void> =>
   Effect.map(CurrentCounter, (count) => count(name, attribute))
+
+/** Who hears how long something took, in milliseconds. */
+export const CurrentTimer = Context.Reference<(name: TimeName, attribute: Attribute, millis: number) => void>(
+  "find3r/CurrentTimer",
+  { defaultValue: () => () => {} }
+)
+export const Time = (name: TimeName, attribute: Attribute, millis: number): Effect.Effect<void> =>
+  Effect.map(CurrentTimer, (time) => time(name, attribute, millis))
+
+/** Milliseconds from some moment on. Setting the clock does not change it. */
+export const Elapsed = Effect.map(Clock.currentTimeNanos, (nano) => Number(nano) / 1e6)
 
 /** To whom a build reports, and which files it was made of. */
 export interface ReportTarget {
