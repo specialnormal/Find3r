@@ -232,7 +232,7 @@ export const IsReleaseInput = (changed: ReadonlyArray<string>): boolean =>
     (path) =>
       path.startsWith(".github/workflows/") ||
       path.startsWith(".github/actions/") ||
-      /^cmd\/(?:ci|git|notice|release|windows)(?:\.bun)?\.ts$/.test(path) ||
+      /^cmd\/(?:ci|git|mac|notice|release|windows)(?:\.bun)?\.ts$/.test(path) ||
       path === "deploy/server.sh" ||
       MacScript.has(path) ||
       path === "deploy/window.ps1" ||
