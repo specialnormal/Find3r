@@ -48,7 +48,7 @@ impl Render for Finder {
                 }
             });
         }
-        self.offer_ready_update();
+        self.offer_ready_update(cx);
         self.tell_shown(cx);
         // A form that closes takes its field along, and keys without a target would do nothing.
         let busy = self.busy();

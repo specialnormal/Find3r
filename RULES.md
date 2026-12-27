@@ -519,7 +519,9 @@ The web app can reload after the administrator changes the server. It never inst
 - The shared [desktop updater](app/desktop/gpui/src/update/mod.rs) runs outside the UI thread. It owns release discovery,
   downloads and staging on both lines, which keeps the policy independent of Bun and Blood. The helper keeps control of
   its data and jobs. The window never asks two checkers about the same release. Preserve the choice in `update.json`.
-  Dismissing the offer keeps the verified download. Skipping refers to one commit, since Edge can reuse a label.
+  A withdrawal interrupts even a stalled network request. Drain pending preference writes on normal exit.
+  Dismissing the offer keeps the verified download. Reclaim only an unlocked partial file in the channel cache.
+  Skipping refers to one commit, since Edge can reuse a label.
 - The window knows its own channel, target and first-parent position. Verify a bounded signed document against that
   channel's pinned public key before parsing the release. An adjacent checksum alone would allow the same publisher to
   replace both files. Accept only the fixed GitHub repository, expected tag, newer build and exact package name, size

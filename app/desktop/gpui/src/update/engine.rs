@@ -5,9 +5,16 @@ use ring::digest::{Context, SHA256};
 use std::{fs, io::Write, path::PathBuf};
 
 pub(super) const DAY: u64 = 86_400_000;
+const PART: &str = "download.part";
 
 pub(super) trait Source {
-    fn get(&self, url: &str, limit: u64, write: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>;
+    fn get(
+        &self,
+        url: &str,
+        limit: u64,
+        stopped: &dyn Fn() -> bool,
+        write: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +73,16 @@ impl Engine {
         } else {
             Preference::default()
         };
+        // Only a crash can leave this file. Another open window may still be writing it.
+        if choice.document.is_some()
+            && let Ok(dir) = storage::folder(&data, installed.channel)
+            && let path = dir.join(PART)
+            && fs::symlink_metadata(&path).is_ok_and(|m| storage::plain(&m) && m.is_file())
+            && let Ok(file) = fs::File::open(&path)
+            && file.try_lock().is_ok()
+        {
+            let _ = fs::remove_file(path);
+        }
         let cached = choice
             .document
             .as_ref()
@@ -224,7 +241,7 @@ impl Engine {
             if stopped() {
                 return Err(Issue::Stopped);
             }
-            source.get(&url, super::length(MAX_DOCUMENT)?, &mut |bytes| {
+            source.get(&url, super::length(MAX_DOCUMENT)?, stopped, &mut |bytes| {
                 if stopped() {
                     return Err(Issue::Stopped);
                 }
@@ -284,7 +301,11 @@ impl Engine {
             return Ok(());
         }
         let folder = storage::folder(&self.data, self.installed.channel)?;
-        let mut part = tempfile::NamedTempFile::new_in(&folder)?;
+        let mut part = tempfile::Builder::new()
+            .prefix(PART)
+            .rand_bytes(0)
+            .tempfile_in(&folder)?;
+        part.as_file().try_lock().map_err(|_| Issue::Busy)?;
         let mut digest = Context::new(&SHA256);
         let mut total = 0;
         let mut last = 0;
@@ -292,7 +313,7 @@ impl Engine {
         if stopped() {
             return Err(Issue::Stopped);
         }
-        source.get(&offer.url(), offer.file.size, &mut |bytes| {
+        source.get(&offer.url(), offer.file.size, stopped, &mut |bytes| {
             if stopped() {
                 return Err(Issue::Stopped);
             }

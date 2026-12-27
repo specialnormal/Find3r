@@ -92,7 +92,7 @@ impl Finder {
                             "Restart now"
                         },
                         Weight::Main,
-                        !self.install_busy() && ready,
+                        !self.install_busy(cx) && ready,
                         tone,
                         cx.listener(|this, _, _, cx| this.restart_update(cx)),
                     ))
@@ -187,7 +187,7 @@ impl Finder {
             .when(confirm, |d| {
                 d.child(div().text_color(tone.dim).child(if preparing {
                     "Verifying the update and saving your workspace…"
-                } else if self.install_busy() {
+                } else if self.install_busy(cx) {
                     "Finish or cancel pending transfers before restarting."
                 } else {
                     "Find3r will reopen your workspace after the update."

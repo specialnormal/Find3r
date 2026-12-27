@@ -51,6 +51,10 @@ impl Desktop {
             ..Self::default()
         }
     }
+    pub(crate) fn stop(&mut self) {
+        self.worker.take();
+    }
+
     pub fn native(&self) -> bool {
         self.bundled || self.state.is_some()
     }
@@ -130,9 +134,9 @@ impl Finder {
         cx.notify();
     }
 
-    pub(crate) fn offer_ready_update(&mut self) {
+    pub(crate) fn offer_ready_update(&mut self, cx: &gpui::App) {
         if self.desktop.pending_prompt
-            && !self.install_busy()
+            && !self.install_busy(cx)
             && !self.busy()
             && !self.filtering
             && !self.choosing
@@ -163,11 +167,11 @@ impl Finder {
         }
     }
 
-    pub fn install_busy(&self) -> bool {
+    pub(super) fn install_busy(&self, cx: &gpui::App) -> bool {
         self.dead
             || self.desktop.preparing
             || self.board.job().iter().any(|job| !ended(job.state))
-            || self.carry.is_some()
+            || cx.has_active_drag()
             || self.freezing.is_some()
             || self.making
             || self.rename.is_some()
@@ -192,7 +196,7 @@ impl Finder {
     pub fn restart_update(&mut self, cx: &mut Context<Self>) {
         if !self.desktop.open
             || !self.desktop.confirm
-            || self.install_busy()
+            || self.install_busy(cx)
             || !self
                 .desktop
                 .state

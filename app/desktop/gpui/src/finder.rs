@@ -346,6 +346,7 @@ impl Finder {
                 // Whatever changed, this one place sees it.
                 cx.observe_self(Self::remember),
                 cx.on_app_quit(|this, cx| {
+                    this.desktop.stop();
                     if let Some((desk, _)) = this.saving.take() {
                         settle(this.save(desk, cx), LAST);
                     }

@@ -7,6 +7,7 @@ use find3r_gpui::{
     finder::Finder,
     host::Host,
     state::place::Place,
+    update::{Offer, Phase, Snapshot},
     view::{look::Scene, sheet::Sheet, tone},
 };
 use gpui::{
@@ -44,7 +45,30 @@ pub struct Stage {
     pub cx: &'static mut VisualTestContext,
 }
 
+pub fn update(label: &str, phase: Phase) -> Snapshot {
+    Snapshot {
+        enabled: true,
+        automatic: Some(true),
+        downloads: true,
+        phase,
+        issue: None,
+        offer: Some(Offer {
+            label: label.into(),
+            commit: "a".repeat(64),
+            notes: "https://github.com/specialnormal/Find3r/releases/tag/v1.2.3".into(),
+            size: 8000,
+        }),
+    }
+}
+
 impl Stage {
+    pub fn offer(&mut self, label: &str) {
+        self.finder.update(self.cx, |finder, cx| {
+            finder.receive_update(update(label, Phase::Ready), cx)
+        });
+        self.cx.run_until_parked();
+    }
+
     pub fn open(cx: &mut TestAppContext) -> Self {
         Self::on(Host::OWN, cx)
     }

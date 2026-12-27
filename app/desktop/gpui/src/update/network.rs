@@ -20,6 +20,7 @@ impl Source for Github {
         &self,
         address: &str,
         limit: u64,
+        stopped: &dyn Fn() -> bool,
         write: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         let url = Url::parse(address).map_err(|_| Issue::Invalid)?;
@@ -36,12 +37,7 @@ impl Source for Github {
         if (!package && !document) || url.query().is_some() {
             return Err(Issue::Invalid);
         }
-        // Construct inside the dedicated thread, after consent. A slow network never holds a UI task.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| Issue::Unreachable)?;
-        runtime.block_on(async {
+        transfer(stopped, async {
             let client = Client::builder()
                 .https_only(true)
                 .referer(false)
@@ -89,4 +85,28 @@ impl Source for Github {
             Ok(())
         })
     }
+}
+
+// Construct inside the dedicated thread, after consent. A slow network never holds a UI task.
+pub(super) fn transfer(
+    stopped: &dyn Fn() -> bool,
+    request: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Issue::Unreachable)?;
+    let result = runtime.block_on(async {
+        // Keep the same future across timeouts. Cancellation also interrupts DNS and stalled headers.
+        let mut request = std::pin::pin!(request);
+        while !stopped() {
+            if let Ok(result) = tokio::time::timeout(Duration::from_millis(50), &mut request).await
+            {
+                return result;
+            }
+        }
+        Err(Issue::Stopped)
+    });
+    runtime.shutdown_background();
+    result
 }
