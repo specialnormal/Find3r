@@ -754,7 +754,10 @@ only call them and the scripts in `deploy/`.
   identity on the build machine. [announce.yml](.github/workflows/announce.yml) runs only after publication on the
   matching protected branch. It compares tag, name, length and digest against this run's final archives, public
   assets and `SHA256SUMS`. Candidates, signing receipts and screenshots never enter the feed.
-  Only the signing step gets the channel key from `desktop-main` or `desktop-edge`. [DesktopFeed](cmd/desktop.ts)
+  Each caller must explicitly pass `DESKTOP_SIGNING_KEY` by name to the announcement job. Without that mapping
+  GitHub supplies an empty value even when the environment holds the key. Require the name in `workflow_call`
+  and expose the value from `desktop-main` or `desktop-edge` only to the signing step. Inheriting all secrets
+  would grant unrelated access. [The workflow test](cmd/desktop.test.ts) checks this boundary. [DesktopFeed](cmd/desktop.ts)
   signs the exact UTF-8 payload with Ed25519 and checks the matching public key. The publisher updates one document
   in an isolated index on `desktop-updates`, preserving the other channel. It never force-pushes or moves a channel
   backward. An identical retry is a no-op. A failed announcement leaves the previous signed offer usable.

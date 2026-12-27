@@ -92,23 +92,29 @@ it.effect("refuses to sign a draft, an incomplete or tampered package, or anothe
 it("binds discovery to a successful publish on the corresponding protected branch and keeps the key out of builds", () => {
   const workflow = (name: string) => readFileSync(`.github/workflows/${name}.yml`, "utf8")
   const gate = workflow("announce")
+  const mapping = "DESKTOP_SIGNING_KEY: ${{ secrets.DESKTOP_SIGNING_KEY }}"
   for (const [name, job, channel] of [
     ["release", "publish", "main"],
     ["edge", "release", "edge"]
   ] as const) {
     if (channel === "edge" && !existsSync(".github/workflows/edge.yml")) continue
     const caller = workflow(name)
-    const call = caller.split("\n  announce:")[1] ?? ""
+    const call = caller.split("\n  announce:\n")[1]?.split(/\n  [\w-]+:/)[0] ?? ""
     expect(call).toContain(`needs.${job}.result == 'success'`)
     expect(call).toContain(`github.ref == 'refs/heads/${channel}'`)
     expect(call).toContain("uses: ./.github/workflows/announce.yml")
-    expect(caller).not.toContain("DESKTOP_SIGNING_KEY")
+    expect(call).toContain(`    secrets:\n      ${mapping}`)
+    expect(caller.replace(mapping, "")).not.toMatch(/DESKTOP_SIGNING_KEY|secrets:\s*inherit/)
   }
+  expect(gate).toContain("  workflow_call:\n    secrets:\n      DESKTOP_SIGNING_KEY: { required: true }")
   expect(gate).toContain("environment: desktop-${{ github.ref_name }}")
   expect(gate).toContain("github.event_name == 'push'")
   expect(gate).not.toContain("pull_request")
   expect(gate).toContain("github.event_name == 'workflow_dispatch'")
   expect(gate.match(/secrets\.DESKTOP_SIGNING_KEY/g)).toHaveLength(1)
+  const signer = gate.split(/\n      - /).find((step) => step.includes("run: bun cmd/desktop.bun.ts"))
+  expect(signer).toContain(`env:\n          ${mapping}`)
+  expect(signer).not.toContain("GH_TOKEN")
   expect(gate).toContain("persist-credentials: false")
   expect(gate).not.toMatch(/mac-signed|mac-candidate|mac-receipt/)
   expect(gate.indexOf("name: Verify the public tag")).toBeGreaterThan(0)
