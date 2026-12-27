@@ -9,11 +9,19 @@ out=$PWD/.eval/linux
 work=$(mktemp -d)
 mkdir -p "$out" "$work/run"
 chmod 700 "$work/run"
-export XDG_RUNTIME_DIR=$work/run DISPLAY=:97
+export XDG_RUNTIME_DIR=$work/run
 unset WAYLAND_DISPLAY FIND3R_SERVICE
-Xvfb $DISPLAY -screen 0 1400x900x24 >"$out/screen.log" 2>&1 &
+mkfifo "$work/display"
+Xvfb -displayfd 3 -screen 0 1400x900x24 3>"$work/display" >"$out/screen.log" 2>&1 &
 screen=$!
-trap 'kill $screen 2>/dev/null; rm -rf "$work"' EXIT
+trap 'kill "$screen" 2>/dev/null || true; rm -rf "$work"' EXIT
+# Xvfb sends the display number once it accepts connections. GPUI connects on startup.
+if ! read -r -t 15 display <"$work/display" || [[ ! $display =~ ^[0-9]+$ ]]; then
+  echo "Xvfb did not start." >&2
+  cat "$out/screen.log" >&2
+  exit 1
+fi
+export DISPLAY=:$display
 fail() { echo "$1" >&2; cat "$out/window.log" >&2; exit 1; }
 
 # With a space in the path, as people have it.
