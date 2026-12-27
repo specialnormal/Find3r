@@ -48,4 +48,4 @@ Remotes, keys and a cache of folders and previews stay in Find3r's own folder. T
 
 ## Questions
 
-[Help with Find3r](SUPPORT.md#contact) says how to reach us and what to leave out.
+[Help with Find3r](SUPPORT.md#contact) says how to reach us. Issues are public, so it also says what to leave out.

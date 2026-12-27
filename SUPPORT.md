@@ -1,6 +1,6 @@
 # Help with Find3r
 
-Most problems at the start have one of the causes below. If yours is not here, [contact us](#contact).
+Most problems at the start have one of the causes below. If yours is not here, [report it](#contact).
 
 ## Find3r does not start
 
@@ -25,9 +25,9 @@ it, there is no exception for one app. Leave Smart App Control on and use the we
 - The key needs permission to list buckets or, with a bucket in the address, to list that bucket.
 - For a server in your own network, allow Find3r under **System Settings → Privacy & Security → Local Network** on a Mac.
 
-## Before you write
+## Before you report a bug
 
-Tell us:
+Have this ready:
 
 1. What you did, what you expected and what happened instead, with the words on the screen.
 2. The version of Find3r. Settings show it. If they do not open, choose **Get Info** on the app in Finder, or
@@ -39,4 +39,8 @@ Cover names of files and buckets in pictures if they are private.
 
 ## Contact
 
-There is no contact address yet.
+Find3r is free and comes without personal support. [Open an issue](https://github.com/specialnormal/Find3r/issues) for a bug.
+Issues are read when there is time, and an answer is not promised. If you can fix it yourself, a
+[pull request](https://github.com/specialnormal/Find3r/pulls) is welcome.
+
+**Issues are public.** Leave out keys, names of files and buckets, and anything else that is private.

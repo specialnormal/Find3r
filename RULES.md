@@ -606,6 +606,8 @@ and no address of a shop or a mailbox is in the program. [`setting.test.ts`](cmd
 
 - **Help is not blocked** by a sheet, a form or a dead helper, unlike the commands about files. Every banner of a helper
   that ended has it, because Settings cannot open there. The address carries no version: GitHub would see it.
+- **Issues are for bugs, and no answer is promised.** Find3r is free for now, because a buyer would expect the personal
+  support that nobody gives.
 - **Buy is absent until something is sold.** `SupportSale` turns it on for each system, after `BUY.md` is written. Only a
   main release shows it: not Edge, not a copy somebody built and not the web app.
 - **Nothing is locked, and there is no licence key.** The licence is MIT and every build is free to download, so a key would
