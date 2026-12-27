@@ -2,7 +2,7 @@
 //! Keep the old app and the journal outside both trees until the new window has a healthy helper.
 use super::{
     Issue, Layout, Result,
-    storage::{plain, sync_folder, write},
+    storage::{create_dir, plain, sync_folder, write},
 };
 use std::{
     fs,
@@ -21,10 +21,7 @@ pub(super) struct Transaction {
 pub(super) fn workspace(layout: Layout, root: &Path) -> Result<PathBuf> {
     let folder = root.with_file_name(format!(".{}.update", layout.name));
     if !folder.try_exists()? {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&folder).map_err(|_| Issue::Manual)?;
+        create_dir(&folder).map_err(|_| Issue::Manual)?;
     }
     let meta = fs::symlink_metadata(&folder)?;
     if !meta.is_dir() || !plain(&meta) {
