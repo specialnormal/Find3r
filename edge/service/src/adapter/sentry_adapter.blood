@@ -26,8 +26,8 @@ pub struct SentryAnswer {
 }
 /// Moves on when nothing may leave any more.
 pub const STOP_SIGNAL: str = "report stop"
-/// How long a no may take to end a request.
-const SENTRY_GLANCE: u64 = 250000000
+/// How long a no may take to end a request. It is shorter than any handshake over a network, and a request is over soon.
+const SENTRY_GLANCE: u64 = 10000000
 /// What libcurl says when there is no such name, or nobody at the address. Anything else may come after the letter left.
 const UNREACHED: [i32; 3] = [5i32, 6i32, 7i32]
 fn sentry_fault(error: HttpError) -> SentryError {

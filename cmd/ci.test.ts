@@ -324,7 +324,7 @@ it("publishes only the notarized Mac ZIP with the other two Edge archives", () =
   expect(release).not.toContain("mac-candidate")
 })
 
-it("lets only a push to edge build a service that reports, and its check know that", () => {
+it("lets only a release from edge build a service that reports, and its check know that", () => {
   const edge = readFileSync(".github/workflows/edge.yml", "utf8")
   const step = edge.split(/\n {6}- /).filter((one) => one.includes("FIND3R_REPORT_DSN"))
   const name = ["edge-mac.sh", "edge-linux.sh", "edge.bun.ts service", "windows.bun.ts pack edge"]

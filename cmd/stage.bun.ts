@@ -157,17 +157,23 @@ export const Helper = Effect.fnUntraced(function* (
       )
     )
   )
-  /** Its answer, and before that everything it streams. */
-  const ask = Effect.fnUntraced(function* (tag: string, payload: unknown) {
+  /** Asks without waiting for the answer, which `ask` then passes over. */
+  const tell = Effect.fnUntraced(function* (tag: string, payload: unknown) {
     const id = String(++serial)
     yield* send({ _tag: "Request", id, tag, payload, headers: [] })
+    return id
+  })
+  /** Its answer, and before that everything it streams. */
+  const ask = Effect.fnUntraced(function* (tag: string, payload: unknown) {
+    const id = yield* tell(tag, payload)
     const stream: unknown[] = []
     for (;;) {
       const reply = yield* receive
+      if (reply.requestId !== id) continue
       if (reply._tag === "Exit") return { value: reply.exit.value, stream }
       stream.push(...reply.values)
       yield* send({ _tag: "Ack", requestId: id })
     }
   })
-  return { child, ask }
+  return { child, ask, tell }
 })

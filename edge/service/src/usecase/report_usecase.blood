@@ -9,6 +9,8 @@ namespace service
 const REPORT_TURN: str = "report"
 /// Somebody has something to tell before the next minute is over.
 const WAKE_SIGNAL: str = "report wake"
+/// A request to sentry.io is over.
+const OVER_SIGNAL: str = "report over"
 
 /// Failures worth counting. What a person does wrong and what is merely out of date is not among them.
 const FAILURE_TAG: [str; 3] = ["ProviderError", "StateError", "RemoteInvalid"]
@@ -87,13 +89,15 @@ struct ReportState {
     reached: bool,
     /// A no that the disk did not take.
     owed: bool,
+    /// Requests to sentry.io that are not over.
+    open: u64,
     /// Defects that are not on the disk yet. Those that are, are in `known`.
     fresh: Vec<Fresh>,
     usage: Vec<Usage>,
     sampler: Sampler,
 }
 fn make_report(silent: str) -> ReportState {
-    ReportState { silent: silent.clone(), known: report_nothing(), heard: false, timed: false, round: 0, reached: false, owed: false, fresh: [], usage: [], sampler: Sampler {} }
+    ReportState { silent: silent.clone(), known: report_nothing(), heard: false, timed: false, round: 0, reached: false, owed: false, open: 0, fresh: [], usage: [], sampler: Sampler {} }
 }
 fn report_room(silent: str) -> std.sync.Mutex<ReportState> { std.sync.Mutex.new(make_report(silent)) }
 fn ReportState.begin(mut it: ReportState) {
@@ -167,20 +171,31 @@ fn reserve(state: std.sync.Mutex<ReportState>, from: u64, change: ReportRecord -
     state.with { mut held => held.known = next }
     true
 }
+/// Says that a request begins, and what `STOP_SIGNAL` stood at before. None when a no came first.
+fn begin_letter(state: std.sync.Mutex<ReportState>, from: u64) -> Option<u64> needs { Signal } {
+    let allowed = Signal.now(STOP_SIGNAL)
+    state.with { mut held =>
+        if held.round != from { return .None }
+        held.open += 1
+        Option.Some(allowed)
+    }
+}
+fn end_letter(state: std.sync.Mutex<ReportState>, outcome: LetterOutcome) -> LetterOutcome needs { Signal } {
+    state.with { mut held =>
+        held.open -= 1
+        if outcome == LetterOutcome.Done { held.reached = true }
+    }
+    Signal.bump(OVER_SIGNAL)
+    outcome
+}
 /// Sends it, unless a no came before.
 fn leave_crash(state: std.sync.Mutex<ReportState>, from: u64, kept: KeptCrash) -> LetterOutcome needs { Signal, Letters } {
-    let allowed = Signal.now(STOP_SIGNAL)
-    if (state.with { held => held.round }) != from { return LetterOutcome.Stopped }
-    note_outcome(state, Letters.crash(kept, allowed))
+    let .Some(allowed) = begin_letter(state, from) else { return LetterOutcome.Stopped }
+    end_letter(state, Letters.crash(kept, allowed))
 }
 fn leave_usage(state: std.sync.Mutex<ReportState>, from: u64, batch: Batch) -> LetterOutcome needs { Signal, Letters } {
-    let allowed = Signal.now(STOP_SIGNAL)
-    if (state.with { held => held.round }) != from { return LetterOutcome.Stopped }
-    note_outcome(state, Letters.usage(batch, allowed))
-}
-fn note_outcome(state: std.sync.Mutex<ReportState>, outcome: LetterOutcome) -> LetterOutcome {
-    if outcome == LetterOutcome.Done { state.with { mut held => held.reached = true } }
-    outcome
+    let .Some(allowed) = begin_letter(state, from) else { return LetterOutcome.Stopped }
+    end_letter(state, Letters.usage(batch, allowed))
 }
 /// Whether what could not be sent for certain is worth another time. A count that arrives twice is wrong for ever.
 fn is_back(outcome: LetterOutcome) -> bool { outcome == LetterOutcome.Offline || outcome == LetterOutcome.Limited }
@@ -216,6 +231,8 @@ fn tell_crash(state: std.sync.Mutex<ReportState>, from: u64, id: str) -> bool ne
     settled
 }
 fn flush_usage(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Letters, std.sys.Clock } {
+    // Nothing could be sent any more, and `finish_report` finds what stays here.
+    if std.tasks.scope_cancelled() { return }
     let now = now_epoch()
     let batch = state.with { mut held =>
         let time: Vec<Timing> = if may_time(held.known, now) { held.sampler.take() } else { [] }
@@ -232,7 +249,7 @@ fn flush_usage(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Le
 }
 /// What earlier runs left. Each is off the disk before it leaves, since nobody could tell a second one from a new one.
 fn flush_batch(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Turn, File, Letters, std.sys.Clock } {
-    while (state.with { held => held.reached && held.round == from }) && Letters.is_open(LetterKind.Usage) {
+    while !std.tasks.scope_cancelled() && (state.with { held => held.reached && held.round == from }) && Letters.is_open(LetterKind.Usage) {
         let now = now_epoch()
         let found: Option<Batch> = state.with { held =>
             for one in pending_batch(held.known, now) { if one.time.is_empty() || may_time(held.known, now) { return .Some(one.clone()) } }
@@ -330,10 +347,15 @@ fn show_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, s
     // Otherwise it was not shown, as far as anybody will know later.
     if keeps(next) { state.with { mut held => held.known = next; held.begin() } }
 }
-/// Forgets everything, and ends what is on its way.
+/// Forgets everything, and ends what is on its way. Nothing leaves any more once this is over.
 fn end_report(state: std.sync.Mutex<ReportState>) needs { Signal } {
     state.with { mut held => held.forget() }
     Signal.bump(STOP_SIGNAL)
+    while true {
+        let seen = Signal.now(OVER_SIGNAL)
+        if (state.with { held => held.open }) == 0 { return }
+        Signal.after(OVER_SIGNAL, seen, NEVER, true)
+    }
 }
 fn choose_report(state: std.sync.Mutex<ReportState>, choice: bool) needs { Signal, Turn, File } fails { Refusal } {
     // Before anything that can fail or take time.

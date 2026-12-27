@@ -614,7 +614,7 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   and [`report.scenario.bun.ts`](cmd/report.scenario.bun.ts) what a person, a network and a computer do to it. They are played
   against the real program with a receiver on this computer. The address is built in, so no shipped program can be led elsewhere. A core
   that reports passes both before it gets an address.
-- **Only a release knows an address.** `release.yml`, and `edge.yml` for a push to `edge`, pass `FIND3R_REPORT_DSN` to the build, which
+- **Only a release knows an address.** `release.yml`, and `edge.yml` for a release from `edge`, pass `FIND3R_REPORT_DSN` to the build, which
   [`cmd/report.ts`](cmd/report.ts) puts into the program. Blood has no flag for that, so
   [`edge.bun.ts`](cmd/edge.bun.ts) writes it into `build_entity.blood` and puts the file back. `collect` would not do as a sign, since pull requests try it too. The server is
   compiled with `--aot` as the helper is, and without a source map, because then the stack already has our own files, lines and
@@ -627,7 +627,8 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 `ErrorReporter` and a finalizer do in Effect is said there by hand: `settle_call` notes how each call failed, and
 [`main.blood`](edge/service/src/main.blood) ends the task that sends, closes the jobs and only then lets the rest be written,
 while the lock is still ours. Whoever changes the record holds the turn `report`, so memory and disk cannot part, and nobody
-asks sentry.io while holding it. `STOP_SIGNAL` ends a request that is on its way when a no comes.
+asks sentry.io while holding it. `STOP_SIGNAL` ends a request that is on its way when a no comes, and the no is answered only
+once that request is closed, so Settings never says off while a report still leaves.
 
 ## Help and selling
 

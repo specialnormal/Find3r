@@ -15,6 +15,8 @@ const MOOD_AWAY: u64 = 0
 const MOOD_SILENT: u64 = 1
 /// Says nothing until nothing may leave any more.
 const MOOD_WAIT: u64 = 2
+/// The one above has ended.
+const MOOD_OVER: u64 = 3
 struct PostState { mood: u64, body: Vec<str> }
 fn make_post() -> std.sync.Mutex<PostState> { std.sync.Mutex.new(PostState { mood: 200, body: [] }) }
 layer Post.Held: Post {
@@ -24,14 +26,19 @@ layer Post.Held: Post {
     fn put(body: str) { state.with { mut held => held.body.push(body.clone()) } }
     fn take() -> Vec<str> { state.with { mut held => std.mem.take(mut held.body) } }
 }
-layer Sentry.Held: Sentry needs { Post, Signal } {
+layer Sentry.Held: Sentry needs { Post, Signal, std.sys.Clock } {
     fn post(letter: SentryLetter) -> SentryAnswer fails { SentryError } {
+        // As the real one, which gives up before anything has left.
+        if std.tasks.scope_cancelled() { fail SentryError.Silent }
         let mood = Post.mood()
         if mood == MOOD_AWAY { fail SentryError.Offline }
         Post.put(letter.body)
         if mood == MOOD_SILENT { fail SentryError.Silent }
         if mood == MOOD_WAIT {
             Signal.after(STOP_SIGNAL, letter.allowed, NEVER, false)
+            // A connection takes a while to close.
+            std.sys.Clock.sleep(std.time.millis(100))
+            Post.say(MOOD_OVER)
             fail SentryError.Stopped
         }
         SentryAnswer { status: mood, limit: .None, retry: .None }
@@ -135,8 +142,10 @@ test "a no takes back what waits and what is on its way, and nothing of it retur
             let panic = fork { panic_report(state, crash_at(1)) }
             wait_for({ => state.with { held => held.known.mark.len() == 1 } })
             let said = try choose_report(state, false)
+            // Whoever reads that it is off can rely on it.
+            let over = Post.mood() == MOOD_OVER
             std.tasks.Task.join_ok(move panic)
-            assert said.is_ok()
+            assert said.is_ok() && over
         }
         assert recall_report().choice == Option.Some(false) && waits().is_empty()
         Post.say(200)
@@ -272,6 +281,30 @@ test "counts and times wait on the disk for the next start, and none is told twi
         Shift.add(REPORT_PAUSE)
         flush_report(next)
         assert heard()? == "job.end 1"
+    } } }
+}
+
+test "a round that is given up before it asks leaves everything for the end" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware())?
+        let old = started()
+        defer end_room(move old)
+        finish_report(old)
+        let state = started()
+        defer end_room(move state)
+        state.with { mut held => held.reached = true }
+        scope {
+            let round = fork {
+                while pause(1000000) {}
+                flush_report(state)
+            }
+            std.tasks.Task.cancel(move round)
+        }
+        assert heard()?.is_empty() && waits() == "app.start 1, app.day 1"
+        finish_report(state)
+        assert waits() == "app.start 2, app.day 1"
     } } }
 }
 

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises"
+import net from "node:net"
 import { join } from "node:path"
 
 import { Effect, Schema } from "effect"
@@ -38,6 +39,29 @@ const Certificate = Effect.gen(function* () {
     Bun.$`openssl req -x509 ${curve} -nodes -days 2 ${name} -keyout ${key} -out ${cert}`.quiet()
   )
   return { key, cert }
+})
+
+/** A way there on which nothing comes back before `release`, so that no connection is made until then. */
+const Gate = Effect.fnUntraced(function* (to: number) {
+  const opened = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      net.createServer((near) => {
+        const far = net.connect(to, "127.0.0.1")
+        near.on("error", () => far.destroy())
+        far.on("error", () => near.destroy())
+        near.pipe(far)
+        void released.promise.then(() => far.pipe(near))
+        opened.resolve()
+      })
+    ),
+    (server) => Effect.sync(() => server.close())
+  )
+  yield* Effect.promise(() => new Promise<void>((done) => server.listen(0, "127.0.0.1", done)))
+  const address = server.address()
+  const port = typeof address === "object" && address !== null ? address.port : 0
+  return { port, opened: Effect.promise(() => opened.promise), release: Effect.sync(() => released.resolve()) }
 })
 
 /** The status of an answer. "reset" cuts the line once the letter is there, and "silent" says nothing. */
@@ -102,8 +126,8 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
   const { port = 0 } = receiver
   yield* Effect.addFinalizer(() => Effect.promise(() => receiver.stop(true)))
 
-  const start = (own: Readonly<Record<string, string>> = {}) =>
-    Helper([...core(`https://abc@127.0.0.1:${port}/7`)], directory, {
+  const start = (own: Readonly<Record<string, string>> = {}, at = port) =>
+    Helper([...core(`https://abc@127.0.0.1:${at}/7`)], directory, {
       FIND3R_MASTER_KEY: "0".repeat(64),
       TZ: "Asia/Bangkok",
       NODE_EXTRA_CA_CERTS: cert,
@@ -114,6 +138,8 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
   type Running = Effect.Success<ReturnType<typeof start>>
   return {
     start,
+    /** Another way to the receiver. `opened` waits until somebody goes it. */
+    gate: Effect.suspend(() => Gate(port)),
     /** As the window ends it. */
     close: ({ child }: Running) =>
       Effect.promise(async () => {

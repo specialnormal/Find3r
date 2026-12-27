@@ -86,6 +86,22 @@ export const ReportScenarioAll: ReadonlyArray<ReportScenario> = [
     }
   },
   {
+    name: "lets nothing out once a no is answered, although a report was on its way",
+    play: (stage, see) =>
+      Effect.gen(function* () {
+        yield* stage.write({})
+        const gate = yield* stage.gate
+        const core = yield* stage.start({}, gate.port)
+        yield* core.tell("ReportPanic", panicAt(1))
+        yield* gate.opened
+        see("no", (yield* core.ask("ReportChoose", { enabled: false })).value)
+        yield* gate.release
+        yield* first
+        see("heard", yield* stage.heard)
+      }).pipe(Effect.scoped),
+    want: { no: { state: "off", notice: false }, heard: [] }
+  },
+  {
     name: "leaves what it counted on the disk when it closes, and tells it with the next start",
     play: (stage, see) =>
       Effect.gen(function* () {
