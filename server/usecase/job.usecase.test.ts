@@ -174,43 +174,41 @@ it.effect("takes the time of a job that ran in one go, and of no other", () => {
       heard.push([name, attribute, Math.floor(millis / 2_000) * 2_000])
     })
   return Effect.gen(function* () {
-    yield* Effect.gen(function* () {
-      yield* seed("a", "b", "c", "d", "to/c")
-      const job = yield* JobUsecase
-      const first = yield* hold("copyObject")
-      yield* start(copy("a", "to/"))
-      yield* first.reached
-      yield* TestClock.adjust("90 seconds")
-      yield* first.release
-      yield* until(jobId, JobState.SUCCEEDED)
-      expect(heard.splice(0)).toEqual([["job.time", { kind: "copy", state: "succeeded" }, 90_000]])
+    yield* seed("a", "b", "c", "d", "to/c")
+    const job = yield* JobUsecase
+    const first = yield* hold("copyObject")
+    yield* start(copy("a", "to/"))
+    yield* first.reached
+    yield* TestClock.adjust("90 seconds")
+    yield* first.release
+    yield* until(jobId, JobState.SUCCEEDED)
+    expect(heard.splice(0)).toEqual([["job.time", { kind: "copy", state: "succeeded" }, 90_000]])
 
-      // One that was canceled while it ran took this long to be given up.
-      const second = yield* hold("copyObject")
-      yield* start(copy("b", "to/"), later)
-      yield* second.reached
-      yield* TestClock.adjust("2 seconds")
-      // A cancel waits for the request that is out.
-      const canceling = yield* Effect.forkChild(job.cancel({ jobId: later }))
-      yield* Effect.yieldNow
-      yield* second.release
-      yield* Fiber.join(canceling)
-      yield* until(later, JobState.CANCELED)
-      expect(heard.splice(0)).toEqual([["job.time", { kind: "copy", state: "canceled" }, 2_000]])
+    // One that was canceled while it ran took this long to be given up.
+    const second = yield* hold("copyObject")
+    yield* start(copy("b", "to/"), later)
+    yield* second.reached
+    yield* TestClock.adjust("2 seconds")
+    // A cancel waits for the request that is out.
+    const canceling = yield* Effect.forkChild(job.cancel({ jobId: later }))
+    yield* Effect.yieldNow
+    yield* second.release
+    yield* Fiber.join(canceling)
+    yield* until(later, JobState.CANCELED)
+    expect(heard.splice(0)).toEqual([["job.time", { kind: "copy", state: "canceled" }, 2_000]])
 
-      // Whoever thinks about an answer is not a slow copy.
-      yield* start(copy("c", "to/"), elsewhere)
-      const { conflict } = yield* until(elsewhere, JobState.WAITING)
-      yield* TestClock.adjust("1 hour")
-      const { questionId } = conflict ?? expect.fail("It asks nothing.")
-      yield* job.resolve({
-        jobId: elsewhere,
-        resolution: { questionId, choice: ConflictChoice.SKIP, everyItem: false }
-      })
-      yield* until(elsewhere, JobState.SUCCEEDED)
-      expect(heard).toEqual([])
-    }).pipe(Effect.provide(program(store)), timed)
-  }).pipe(Effect.provide(world))
+    // Whoever thinks about an answer is not a slow copy.
+    yield* start(copy("c", "to/"), elsewhere)
+    const { conflict } = yield* until(elsewhere, JobState.WAITING)
+    yield* TestClock.adjust("1 hour")
+    const { questionId } = conflict ?? expect.fail("It asks nothing.")
+    yield* job.resolve({
+      jobId: elsewhere,
+      resolution: { questionId, choice: ConflictChoice.SKIP, everyItem: false }
+    })
+    yield* until(elsewhere, JobState.SUCCEEDED)
+    expect(heard).toEqual([])
+  }).pipe(Effect.provide(Layer.provideMerge(program(store), world)), timed)
 })
 
 within("a job outlives the client that started it", () =>

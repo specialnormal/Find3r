@@ -132,7 +132,7 @@ export const ReportRecord = Schema.Struct({
   crash: Schema.Array(Schema.String),
   /** The last day that was counted as a day of use. */
   used: Schema.NullOr(Schema.String),
-  /** The `ReportNotice` that a yes was said to. Versions before 0.10 wrote none. */
+  /** The `ReportNotice` that a yes was said to. Versions that took no time wrote none. */
   notice: Schema.optionalKey(Schema.Int),
   /** When the notice about times was first seen. */
   seen: Schema.optionalKey(Schema.Finite),

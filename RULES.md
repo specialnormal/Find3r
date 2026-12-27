@@ -588,7 +588,7 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   is one of the list, and a place counts only if the core finds it in our own source.
 - **What was not told waits on the disk**, in `pending` of `report.json`. A desktop app is closed often, and lost its last
   minute each time. It lies in the file of the answer, so that one write takes back the yes and all that waits; a version
-  from before 0.10 drops it too. Rejected: a second file, which could disagree with the first. Damage to it
+  that knows none of this drops it too. Rejected: a second file, which could disagree with the first. Damage to it
   changes no answer. Where nobody may report any more it is thrown away at the start.
 - **A defect is written at once, counts and times when Find3r ends.** The finalizer is registered before the work that
   sends, so it runs after that has ended, asks only the disk, and is over before the directory is unlocked for the next

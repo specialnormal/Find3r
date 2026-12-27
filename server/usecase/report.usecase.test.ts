@@ -574,7 +574,7 @@ it.effect("gives the day back when only the defect found nobody", () => {
       yield* fail(new TypeError("x"))
       yield* lookAway
       left()
-      expect(Schema.decodeSync(Kept)(disk.get(DataPath.REPORT) ?? "").crash).toEqual([])
+      expect((yield* Schema.decodeEffect(Kept)(disk.get(DataPath.REPORT) ?? "")).crash).toEqual([])
       sentry.answer = SentryFine
       yield* TestClock.adjust("6 minutes")
       expect(left()).toEqual(["TypeError"])

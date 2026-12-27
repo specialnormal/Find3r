@@ -660,8 +660,12 @@ it.effect("takes the time of whoever waits for rows, and says whether they came 
       yield* Effect.flip(open)
       expect(heard).toEqual([["list.time", { provider, cache: "no", outcome: "failed" }, 0]])
     }).pipe(
-      Effect.provide(Layer.fresh(ListingUsecaseLayer).pipe(Layer.provide(CacheMemoryRepositoryFrom(MakeCacheKept())))),
-      Effect.provide(world)
+      Effect.provide(
+        Layer.fresh(ListingUsecaseLayer).pipe(
+          Layer.provide(CacheMemoryRepositoryFrom(MakeCacheKept())),
+          Layer.provideMerge(world)
+        )
+      )
     )
   }).pipe(Effect.provideService(CurrentTimer, (...one) => void heard.push(one)))
 })

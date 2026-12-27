@@ -137,10 +137,11 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
           { mode: 0o600 }
         )
       ),
-    read: Effect.promise(async () => {
-      const text = await fs.readFile(file, "utf8").catch(() => undefined)
-      return text === undefined ? undefined : Schema.decodeSync(Record)(text)
-    })
+    read: Effect.promise(() => fs.readFile(file, "utf8").catch(() => undefined)).pipe(
+      Effect.flatMap((text) =>
+        text === undefined ? Effect.undefined : Effect.orDie(Schema.decodeEffect(Record)(text))
+      )
+    )
   }
 })
 export type Stage = Effect.Success<ReturnType<typeof Stage>>
