@@ -182,9 +182,11 @@ hand.
   `desktop-edge` to `edge`. In each, set `DESKTOP_SIGNING_KEY` to that channel's own Ed25519 private key in PEM
   format. Only its public key belongs in [desktop.json](deploy/desktop.json). Keep a secure backup. Existing apps
   trust that key, so a replacement key requires a transition release or a manual install.
-  After publication, [announce.yml](.github/workflows/announce.yml) checks the public tag and downloads against
-  the build artifacts and publishes the signed channel file on `desktop-updates`. If the announcement fails, fix
-  the cause and rerun failed jobs while the artifacts still exist. The previous announcement remains available.
+  Each release workflow passes the secret by name to [announce.yml](.github/workflows/announce.yml). Keep the
+  key in its branch environment. After publication the job checks the public tag and downloads against the build
+  artifacts and publishes the signed channel file on `desktop-updates`. If a service outage or environment setting
+  blocked the announcement, fix the cause and rerun failed jobs while the artifacts still exist. A rerun uses
+  the original workflow, so a workflow fix takes effect with the next release. The previous announcement stays available.
 - **Automatic version pull requests** require **Settings → Actions → General → Workflow permissions → Allow GitHub
   Actions to create and approve pull requests** (without it the workflow still pushes `release/version` and prints a
   link to open the pull request).

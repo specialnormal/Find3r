@@ -931,6 +931,8 @@ fn restart_reclaims_only_an_abandoned_partial_download() {
     active.try_lock().unwrap();
     updater(dir.path(), &key, true);
     assert!(part.exists());
+    // A concurrent process launch on macOS can briefly keep the lock alive after close.
+    active.unlock().unwrap();
     drop(active);
     updater(dir.path(), &key, true);
     assert!(!part.exists());
