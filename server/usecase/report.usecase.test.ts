@@ -443,6 +443,42 @@ it.effect("asks for a panic and a defect of the page what it asks for every othe
   )
 })
 
+it.effect("sends one letter for two panics of one place, however slow the disk is", () => {
+  const { disk, run, sentry } = world({}, agreed())
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      yield* TestClock.adjust("5 seconds")
+      sentry.letter.splice(0)
+      yield* (yield* FileMemory).delay("10 millis")
+      const both = yield* Effect.forkChild(
+        Effect.all([report.panic(panicAt(1)), report.panic(panicAt(1))], { concurrency: 2 })
+      )
+      yield* TestClock.adjust("1 second")
+      yield* Fiber.join(both)
+      expect(sentry.letter).toHaveLength(1)
+      expect((yield* Schema.decodeEffect(Kept)(disk.get(DataPath.REPORT) ?? "")).crash).toHaveLength(1)
+    })
+  )
+})
+
+it.effect("writes nothing for a defect that was told today", () => {
+  const { disk, left, run } = world({}, agreed())
+  return run(
+    Effect.gen(function* () {
+      yield* fail(new TypeError("x"))
+      yield* TestClock.adjust("5 seconds")
+      expect(left()).toContain("TypeError")
+      const written = disk.get(DataPath.REPORT)
+      disk.set(DataPath.REPORT, "untouched")
+      yield* Effect.forEach([1, 2, 3], () => fail(new TypeError("x")))
+      yield* lookAway
+      expect(disk.get(DataPath.REPORT)).toBe("untouched")
+      disk.set(DataPath.REPORT, written ?? "")
+    })
+  )
+})
+
 it.effect("shares the five of a day among all, and looks nothing up once they are spent", () => {
   const { left, run } = world({}, agreed())
   return run(

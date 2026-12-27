@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer, Option } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option } from "effect"
 
 import { File, FileError, FileReason } from "./file.adapter"
 
@@ -12,6 +12,8 @@ export interface FileMemoryInterface {
   /** Refuses to read this file from now on. */
   readonly block: (name: string) => Effect.Effect<void>
   readonly heal: Effect.Effect<void>
+  /** Each write takes so long from now on, and counts once it is over. */
+  readonly delay: (time: Duration.Input) => Effect.Effect<void>
 }
 
 export class FileMemory extends Context.Service<FileMemory, FileMemoryInterface>()("find3r/FileMemory") {}
@@ -24,6 +26,7 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
   Layer.effectContext(
     Effect.sync(() => {
       let budget = Number.POSITIVE_INFINITY
+      let slow = Duration.zero
       const blocked = new Set<string>()
       const failure = (reason: FileError["reason"], name: string) =>
         new FileError({ reason, name, detail: `${reason} ${name}` })
@@ -53,7 +56,11 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
           Effect.flatMap(Clock.currentTimeMillis, (now) =>
             inside(name, () => (store.has(name) ? Option.some(now) : Option.none<number>()))
           ),
-        write: (name, content) => change(name, () => void store.set(name, content)),
+        write: (name, content) =>
+          Effect.andThen(
+            Effect.suspend(() => (Duration.isZero(slow) ? Effect.void : Effect.sleep(slow))),
+            change(name, () => void store.set(name, content))
+          ),
         create: (name, content) =>
           change(name, () => (store.has(name) ? failure(FileReason.EXISTS, name) : void store.set(name, content))),
         append: (name, content) => change(name, () => void store.set(name, (store.get(name) ?? "") + content)),
@@ -75,6 +82,10 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
             budget = count
           }),
         block: (name) => Effect.sync(() => void blocked.add(name)),
+        delay: (time) =>
+          Effect.sync(() => {
+            slow = Duration.fromInputUnsafe(time)
+          }),
         heal: Effect.sync(() => {
           budget = Number.POSITIVE_INFINITY
         })

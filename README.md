@@ -377,7 +377,7 @@ Credential Manager.
 `cache.db` holds the folders, bucket lists and small previews you looked at, encrypted with the same key, so that they show at once the next time. It
 may be deleted at any time, also in Settings, and need not be in a backup. `update.json` holds your update choices
 and the last release record. `update-main` or `update-edge` holds a pending desktop download. `report.json` holds
-your choice about reports.
+your choice about reports and what could not be sent yet.
 
 On a Windows domain with roaming profiles this folder travels between computers. Set `FIND3R_DATA_DIR` to a folder below
 `%LOCALAPPDATA%` if you do not want that.

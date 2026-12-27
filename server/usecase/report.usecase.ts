@@ -204,7 +204,8 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
                 Effect.as([true, next] as const),
                 Effect.orElseSucceed(() => [false, old] as const)
               )
-        })
+          // What is on the disk and what is known must not part when Find3r ends in between.
+        }).pipe(Effect.uninterruptible)
       /** Changes what waits. */
       const alter = (from: number, change: (pending: Pending, now: number) => Pending) =>
         Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -240,7 +241,7 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
           if (isKnown || before.length >= ReportLimit.CRASH || crash.length >= ReportLimit.CRASH) continue
           crash.push({ id: yield* signal.id, epoch: now, version, tried: null, crash: one })
         }
-        return keepIn(old, { ...pending, crash })
+        return crash.length === pending.crash.length ? old : keepIn(old, { ...pending, crash })
       })
       /** Puts them there, before anybody tells of them. */
       const settle = SynchronizedRef.updateEffect(known, (old) =>
@@ -248,7 +249,7 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
           if (!heard || fresh.size === 0) return old
           const mark = Array.from(fresh.keys())
           const next = yield* withFresh(old)
-          yield* repository.save(next)
+          if (next !== old) yield* repository.save(next)
           for (const one of mark) fresh.delete(one)
           return next
         }).pipe(Effect.orElseSucceed(() => old))
@@ -262,13 +263,24 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
         if (!(yield* signal.isOpen(SignalKind.CRASH))) return false
         const [day, now] = [yield* today, yield* Clock.currentTimeMillis]
         const before = yield* SynchronizedRef.get(known)
-        const kept = pendingOf(before, now).crash.find((one) => one.id === id)
-        if (kept === undefined || kept.tried === day) return true
+        /** The defect, when it may leave today. */
+        const dueIn = (record: ReportRecord) => {
+          const found = pendingOf(record, now).crash.find((one) => one.id === id)
+          const spent = crashOf(record, day)
+          return found === undefined ||
+            found.tried === day ||
+            spent.length >= ReportLimit.CRASH ||
+            spent.includes(CrashMark(found.crash))
+            ? undefined
+            : found
+        }
+        const kept = dueIn(before)
+        if (kept === undefined) return true
         const mark = CrashMark(kept.crash)
-        const spent = crashOf(before, day)
-        if (spent.length >= ReportLimit.CRASH || spent.includes(mark)) return true
         const change = (tried: string | null, crash: (before: ReadonlyArray<string>) => ReadonlyArray<string>) =>
           reserve(from, (old) => {
+            // A panic and the round may both have found it due.
+            if (tried !== null && dueIn(old) === undefined) return undefined
             const pending = pendingOf(old, now)
             return keepIn(
               { ...old, day, crash: crash(crashOf(old, day)) },
