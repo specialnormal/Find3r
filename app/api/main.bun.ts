@@ -61,6 +61,7 @@ import { IsLoopback } from "@/shared/config/host.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
 import { Archive } from "@/shared/config/update.config"
 import { WebRpc } from "@/shared/dto/finder.dto"
+import { PageIdentity } from "@/shared/dto/status.dto"
 import { version } from "package.json"
 
 class StartError extends Schema.TaggedError<StartError>()("StartError", { message: Schema.String }) {}
@@ -112,6 +113,11 @@ const MainLayer = Layer.unwrap(
   Effect.gen(function* () {
     const env = yield* EnvConfig
     const password = yield* readPassword(env)
+    const file = yield* FileSystem.FileSystem
+    const pageBuild = yield* file.readFileString(join(ServerConfig.BUNDLE, "build.txt")).pipe(
+      Effect.flatMap(Schema.decodeEffect(PageIdentity)),
+      Effect.orElseSucceed(() => undefined)
+    )
     const directory = yield* Effect.fromOption(env.dataDirectory).pipe(
       Effect.mapError(() => new StartError({ message: `Set ${EnvName.DATA_DIR}.` }))
     )
@@ -209,7 +215,7 @@ const MainLayer = Layer.unwrap(
         BunCrypto.layer,
         DateTime.layerCurrentZoneNamed(env.timeZone),
         Layer.succeed(HttpSetting, { origin: env.origin }),
-        Layer.succeed(RuntimeConfig, { host: AppHost.WEB, password })
+        Layer.succeed(RuntimeConfig, { host: AppHost.WEB, password, pageBuild })
       ])
     )
   })

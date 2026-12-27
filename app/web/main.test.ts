@@ -610,6 +610,58 @@ test("the web window", (it) => {
     })
   )
 
+  it.effect("offers a page reload only after the reconnected server serves another build", () =>
+    Effect.gen(function* () {
+      let build = "0123456789abcdef"
+      const { play, state } = yield* openBucket({
+        change: (memory) =>
+          FinderRpc.toLayerHandler("AppStatus", () =>
+            Effect.map(Effect.orDie(memory.AppStatus()), (status) => ({ ...status, pageBuild: build }))
+          )
+      })
+      const reload = role("link", { name: "Reload Find3r" })
+      yield* play.expect(reload).toBeAbsent()
+      yield* SubscriptionRef.set(state, { online: true, epoch: 1 })
+      yield* TestHost.settle
+      yield* play.expect(reload).toBeAbsent()
+      build = "fedcba9876543210"
+      yield* SubscriptionRef.set(state, { online: true, epoch: 2 })
+      yield* TestHost.settle
+      yield* play.expect(reload).toHaveAttribute("href", "/")
+      yield* play.expect(row("trip")).toExist()
+      build = "0123456789abcdef"
+      yield* SubscriptionRef.set(state, { online: true, epoch: 3 })
+      yield* TestHost.settle
+      yield* play.expect(reload).toBeAbsent()
+    })
+  )
+
+  it.effect("keeps a version-only reload unavailable during a transfer or while disconnected", () =>
+    Effect.gen(function* () {
+      let version = "0.8.1"
+      const { memory, play, state } = yield* openBucket({
+        change: (client) =>
+          FinderRpc.toLayerHandler("AppStatus", () =>
+            Effect.map(Effect.orDie(client.AppStatus()), (status) => ({ ...status, version }))
+          )
+      })
+      const reload = role("link", { name: "Reload Find3r" })
+      yield* memory.plantJob(waiting)
+      yield* TestHost.settle
+      version = "0.9.0"
+      yield* SubscriptionRef.set(state, { online: true, epoch: 2 })
+      yield* TestHost.settle
+      yield* play.expect(reload).toBeAbsent()
+      yield* play.expect(role("button", { name: "Reload Find3r" })).toBeDisabled()
+      yield* memory.plantJob({ ...waiting, state: JobState.SUCCEEDED, conflict: null })
+      yield* TestHost.settle
+      yield* play.expect(reload).toExist()
+      yield* SubscriptionRef.set(state, { online: false, epoch: 2 })
+      yield* TestHost.settle
+      yield* play.expect(reload).toBeAbsent()
+    })
+  )
+
   it.effect("says that it reconnects, and offers another try when a folder fails", () =>
     Effect.gen(function* () {
       const { memory, play, state } = yield* openBucket()

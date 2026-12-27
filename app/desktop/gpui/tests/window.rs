@@ -1388,3 +1388,88 @@ fn a_helper_that_cannot_start_tells_the_user_what_to_do(cx: &mut TestAppContext)
     });
     assert!(stage.has("restart"));
 }
+
+#[gpui::test]
+fn a_download_asks_before_restart_and_later_keeps_the_verified_offer(cx: &mut TestAppContext) {
+    use find3r_gpui::update::Phase;
+    let mut stage = Stage::open(cx);
+    stage.cx.simulate_resize(window::smallest(Host::OWN));
+    stage.until("the report choice", |finder| {
+        finder.setting.report.is_some()
+    });
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let heard = opened.clone();
+    let release = "https://github.com/specialnormal/Find3r/releases/tag/v1.2.3";
+    let snapshot = |phase| common::stage::update("1.2.3", phase);
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.outside.link =
+            Box::new(move |address, _| heard.borrow_mut().push(address.to_owned()));
+        finder.receive_update(snapshot(Phase::Downloading(1200)), cx);
+    });
+    stage.cx.run_until_parked();
+    stage.press("update");
+    assert!(!stage.has("install-update") && !stage.has("restart-now"));
+    stage.key("escape");
+    stage.finder.update(stage.cx, |finder, cx| {
+        finder.receive_update(snapshot(Phase::Ready), cx)
+    });
+    stage.cx.run_until_parked();
+    assert!(stage.has("install-update") && stage.has("skip-version"));
+    stage.press("release-notes");
+    assert_eq!(opened.take(), [release]);
+    stage.press("install-update");
+    assert!(stage.has("restart-now"));
+    stage.press("update-later");
+    assert!(!stage.has("restart-now"));
+    assert!(stage.has("update"));
+    stage.press("update");
+    assert!(stage.has("install-update"));
+    stage.key("escape");
+    assert!(!stage.has("install-update"));
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.open_setting(cx));
+    stage.cx.run_until_parked();
+    assert!(stage.has("auto-download"));
+    stage.press("done");
+    assert!(!stage.has("install-update"));
+}
+
+#[gpui::test]
+fn restart_stays_unavailable_while_a_transfer_needs_an_answer(cx: &mut TestAppContext) {
+    let mut stage = Stage::photo(cx);
+    let job = stage.job(copy_onto_itself("sunset.jpg"));
+    stage.offer("1.2.3-edge.1 · aaaaaaa");
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.show_update(cx));
+    stage.press("install-update");
+    assert!(stage.has("restart-now off"));
+    stage.press("restart-now off");
+    assert!(stage.read(|finder| !finder.desktop.preparing && !finder.dead));
+    stage.press("update-later");
+    stage.asking(&job);
+    stage.press("Skip-0");
+    stage.until("the job to finish", |finder| finder.board.active() == 0);
+    stage.press("update");
+    stage.press("install-update");
+    assert!(stage.has("restart-now"));
+}
+
+#[gpui::test]
+fn a_ready_offer_waits_for_settings_to_close_and_dismissal_lasts(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.until("the report choice", |finder| {
+        finder.setting.report.is_some()
+    });
+    stage
+        .finder
+        .update(stage.cx, |finder, cx| finder.open_setting(cx));
+    stage.offer("1.2.3");
+    assert!(!stage.has("install-update"));
+    stage.press("done");
+    assert!(stage.has("install-update"));
+    stage.key("escape");
+    stage.offer("1.2.3");
+    assert!(!stage.has("install-update"));
+}

@@ -101,6 +101,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: bun cmd/release.bun.ts publish
 
+  announce:
+    needs: [plan, publish]
+    if: github.ref == 'refs/heads/main' && needs.publish.result == 'success'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/announce.yml
+    with:
+      ref: ${{ needs.plan.outputs.target_commit }}
+      tag: v${{ needs.plan.outputs.version }}
+      version: ${{ needs.plan.outputs.version }}
+      windows: ${{ needs.plan.outputs.windows == 'true' }}
+
   version:
     needs: [plan, publish]
     if: >-

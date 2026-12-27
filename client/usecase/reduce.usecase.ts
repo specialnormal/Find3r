@@ -923,8 +923,12 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return stay({ ...model, remote: message.remote, remoteProblem: null })
     case "FailedRemote":
       return stay({ ...model, remoteProblem: message.text })
-    case "ChangedStatus":
-      return stay({ ...model, status: message.status })
+    case "ChangedStatus": {
+      // Without a compiled page identity the first answer is our baseline.
+      const { version, pageBuild } = message.status
+      const page = model.page ?? (pageBuild === undefined ? { version } : { version, pageBuild })
+      return stay({ ...model, page, status: message.status })
+    }
     case "ChangedConnection": {
       const { epoch, online } = message
       // The server forgot what the old socket had open. A pane that could not open gets another chance too.

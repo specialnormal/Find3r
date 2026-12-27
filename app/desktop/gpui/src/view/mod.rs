@@ -16,6 +16,7 @@ pub mod sheet;
 pub mod sidebar;
 pub mod tone;
 pub mod toolbar;
+mod upgrade;
 pub mod widget;
 
 use crate::{
@@ -32,6 +33,22 @@ use widget::{TEXT, col};
 impl Render for Finder {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tone = Tone::of(cx);
+        if self.desktop.awaiting_frame && self.status.is_some() && !self.dead {
+            self.desktop.awaiting_frame = false;
+            let finder = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                if let Some(finder) = finder.upgrade() {
+                    let finder = finder.read(cx);
+                    if let Some(status) = &finder.status
+                        && !finder.dead
+                        && !finder.client.service().ended()
+                    {
+                        crate::update::started(&status.version);
+                    }
+                }
+            });
+        }
+        self.offer_ready_update(cx);
         self.tell_shown(cx);
         // A form that closes takes its field along, and keys without a target would do nothing.
         let busy = self.busy();
@@ -187,6 +204,7 @@ impl Render for Finder {
             .children(self.view_look(window, tone, cx))
             .children(self.view_form(tone, cx))
             .children(self.view_sheet(window, tone, cx))
+            .children(self.view_update(window, tone, cx))
             .children(self.view_caption(window, tone))
     }
 }

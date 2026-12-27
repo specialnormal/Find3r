@@ -3,6 +3,7 @@ import { UiSchema } from "effect/ui"
 
 import { PaneConfig, SearchScope } from "@/client/config/finder.config"
 import { Action, Step } from "@/client/config/keyboard.config"
+import { PageBuild } from "@/client/config/page.config"
 import { JobAction } from "@/shared/config/job.config"
 import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { IconSize, LookDefault, ViewMode } from "@/shared/config/look.config"
@@ -24,9 +25,10 @@ import { Location, Row, type ObjectRef, type Location as Place } from "@/shared/
 import { QuestionId, ReplaceQuestion } from "@/shared/dto/question.dto"
 import { Remote, RemoteId } from "@/shared/dto/remote.dto"
 import { Report } from "@/shared/dto/report.dto"
-import { AppStatus, CacheStat } from "@/shared/dto/status.dto"
+import { AppStatus, CacheStat, PageVersion } from "@/shared/dto/status.dto"
 import { Update } from "@/shared/dto/update.dto"
 import { UploadId, UploadRequest } from "@/shared/dto/upload.dto"
+import { version } from "package.json"
 
 import { Carry } from "./carry.usecase"
 import { Clipboard } from "./job.usecase"
@@ -182,6 +184,7 @@ export const FinderModel = Schema.Struct({
   /** How often each remote was saved here. */
   edition: Schema.Record(Schema.String, Schema.Int),
   status: Schema.NullOr(AppStatus),
+  page: Schema.NullOr(PageVersion),
   setting: Setting,
   online: Schema.Boolean,
   epoch: Schema.Int
@@ -384,6 +387,7 @@ export const StartModel: FinderModel = {
   remoteProblem: null,
   edition: {},
   status: null,
+  page: PageBuild ? { version, pageBuild: PageBuild } : null,
   setting: StartSetting,
   online: true,
   epoch: 0

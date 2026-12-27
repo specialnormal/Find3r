@@ -136,21 +136,32 @@ fn a_preview_leaves_the_buttons_of_the_window_free(cx: &mut TestAppContext) {
 fn nothing_in_the_bar_lies_on_something_else_in_the_smallest_window(cx: &mut TestAppContext) {
     for host in BOTH {
         each_bar(host, cx, |stage, control| {
-            let right = window::smallest(host).width;
-            let place = seen(stage, control);
-            for (at, one) in place.iter().enumerate() {
-                assert!(
-                    one.left() >= px(0.) && one.right() <= right,
-                    "{}",
-                    control[at]
-                );
-                for (other, name) in place.iter().zip(control).skip(at + 1) {
+            let min = window::smallest(host);
+            let check = |stage: &mut Stage, control: &[&str], right| {
+                stage.cx.simulate_resize(size(right, min.height));
+                let place = seen(stage, control);
+                for (at, one) in place.iter().enumerate() {
                     assert!(
-                        !one.intersects(other),
-                        "{host:?}: {} and {name}",
+                        one.left() >= px(0.) && one.right() <= right,
+                        "{}",
                         control[at]
                     );
+                    for (other, name) in place.iter().zip(control).skip(at + 1) {
+                        assert!(
+                            !one.intersects(other),
+                            "{host:?}: {} and {name} at {one:?} and {other:?}",
+                            control[at]
+                        );
+                    }
                 }
+            };
+            check(stage, control, min.width);
+            let mut controls = control.to_vec();
+            stage.offer("1.2.3-edge.1 · aaaaaaa");
+            controls.push("update");
+            // Where the bar switches to wider gaps with and without the offer.
+            for width in [min.width, px(972.), px(1062.)] {
+                check(stage, &controls, width);
             }
         });
     }

@@ -30,8 +30,16 @@ Apps, servers and Docker images you build yourself never report anything.
 
 ## Looking for new versions
 
-This is **off until you allow it**. Once a day Find3r then asks github.com for the number of the latest version. GitHub
-sees the IP address and nothing about you or your files.
+Daily checks and background downloads are **off until you allow each one**. You can also ask once with **Check Now**
+or download one offered update. Turning off daily checks stops background downloads. Restarting requires your approval.
+
+The desktop app asks `raw.githubusercontent.com` for the signed release list for Find3r or Find3r Edge.
+A download goes to `github.com` and its file host, `release-assets.githubusercontent.com`. GitHub can see your IP
+address, which release channel you check and the version and operating system of the package you request. The
+updater sends no account, file listing, storage address or device identifier.
+
+For the web app the server checks `github.com` and GitHub sees the server's IP address. The tab learns about
+a changed build from your own server. Opening release notes in your browser takes you to GitHub.
 
 ## On your computer
 
