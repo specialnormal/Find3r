@@ -199,6 +199,7 @@ impl Source for Mirror {
         &self,
         url: &str,
         _limit: u64,
+        _stopped: &dyn Fn() -> bool,
         write: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         self.requests.borrow_mut().push(url.to_owned());
@@ -454,7 +455,7 @@ fn an_untrusted_address_never_reaches_the_transport() {
         "https://github.com/specialnormal/Find3r/releases/download/v1/a?trace=1",
     ] {
         assert_eq!(
-            network::Github.get(address, 1, &mut |_| panic!()),
+            network::Github.get(address, 1, &|| false, &mut |_| panic!()),
             Err(Issue::Invalid)
         );
     }
@@ -466,7 +467,7 @@ fn reads_the_public_package_through_the_production_client() {
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut size = 0;
     network::Github.get("https://github.com/specialnormal/Find3r/releases/download/v0.8.1/Find3r-0.8.1-macos-arm64.zip",
-        40_149_901, &mut |chunk|{digest.update(chunk);size+=chunk.len();Ok(())}).unwrap();
+        40_149_901, &|| false, &mut |chunk|{digest.update(chunk);size+=chunk.len();Ok(())}).unwrap();
     assert_eq!(size, 40_149_901);
     assert_eq!(
         hex(digest.finish().as_ref()),
@@ -870,4 +871,68 @@ fn commands_select_only_the_displayed_release_and_its_cache_is_retired_after_ins
     assert!(send(&mut newer, Action::Daily, &server, 5).offer.is_none());
     assert!(!package.exists());
     assert_eq!(server.requests.borrow().len(), 2);
+}
+
+#[test]
+fn revoking_consent_then_quitting_during_a_stalled_request_keeps_the_choice() {
+    use std::time::Duration;
+    struct Stalled(mpsc::Sender<()>);
+    impl Source for Stalled {
+        fn get(
+            &self,
+            _: &str,
+            _: u64,
+            stopped: &dyn Fn() -> bool,
+            _: &mut dyn FnMut(&[u8]) -> Result<()>,
+        ) -> Result<()> {
+            network::transfer(stopped, async {
+                self.0.send(()).unwrap();
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Err(Issue::Unreachable)
+            })
+        }
+    }
+
+    for (action, checks) in [
+        (Action::Choose(false), false),
+        (Action::Downloads(false), true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let signer = key();
+        let mut app = updater(dir.path(), &signer, true);
+        let source = mirror(false, &signer);
+        send(&mut app, Action::Choose(true), &source, 1);
+        assert!(send(&mut app, Action::Downloads(true), &source, 2).downloads);
+        let (began, ready) = mpsc::channel();
+        let (worker, _states) = Worker::launch(move || app, Stalled(began)).unwrap();
+        worker.send(Action::Check);
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        worker.send(action);
+        drop(worker);
+        let saved = storage::Preference::recall(dir.path());
+        assert_eq!(saved.automatic, Some(checks));
+        assert!(!saved.downloads);
+    }
+}
+
+#[test]
+fn restart_reclaims_only_an_abandoned_partial_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = key();
+    let server = mirror(false, &key);
+    let mut app = updater(dir.path(), &key, true);
+    send(&mut app, Action::Check, &server, 1);
+    let folder = storage::folder(dir.path(), Channel::Main).unwrap();
+    let part = folder.join("download.part");
+    let other = folder.join("other.part");
+    fs::write(&part, "partial").unwrap();
+    fs::write(&other, "keep").unwrap();
+    let active = fs::File::open(&part).unwrap();
+    active.try_lock().unwrap();
+    updater(dir.path(), &key, true);
+    assert!(part.exists());
+    drop(active);
+    updater(dir.path(), &key, true);
+    assert!(!part.exists());
+    assert_eq!(fs::read_to_string(other).unwrap(), "keep");
 }

@@ -72,8 +72,20 @@ pub fn product() -> &'static str {
 }
 
 pub(crate) struct Worker {
-    requests: mpsc::Sender<(Action, u64)>,
+    requests: async_channel::Sender<(Action, u64)>,
+    finished: mpsc::Receiver<()>,
     epoch: Arc<AtomicU64>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Finish queued preference writes before process exit, without waiting for network timeouts.
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.requests.close();
+        let _ = self
+            .finished
+            .recv_timeout(std::time::Duration::from_secs(2));
+    }
 }
 
 impl Worker {
@@ -81,15 +93,26 @@ impl Worker {
         let build = Build::compiled().ok_or(Issue::Manual)?;
         let data = install::data_directory(&build)?;
         let pin = build.pin()?;
-        let (requests, events) = mpsc::channel();
+        Self::launch(
+            move || Engine::open(data, build, pin, install::allowed()),
+            network::Github,
+        )
+    }
+
+    fn launch(
+        open: impl FnOnce() -> Engine + Send + 'static,
+        source: impl Source + Send + 'static,
+    ) -> Result<(Self, async_channel::Receiver<Snapshot>)> {
+        let (requests, events) = async_channel::unbounded();
+        let (done, finished) = mpsc::channel();
         let (reply, states) = async_channel::unbounded();
         let epoch = Arc::new(AtomicU64::new(0));
         let active = epoch.clone();
         std::thread::Builder::new()
             .name("desktop-update".into())
             .spawn(move || {
-                let mut engine = Engine::open(data, build, pin, install::allowed());
-                for (event, turn) in events {
+                let mut engine = open();
+                while let Ok((event, turn)) = events.recv_blocking() {
                     let stopped = || active.load(Ordering::Acquire) != turn || reply.is_closed();
                     if stopped()
                         && matches!(event, Action::Daily | Action::Check | Action::Download(_))
@@ -102,14 +125,22 @@ impl Worker {
                         .as_millis()
                         .try_into()
                         .unwrap_or(u64::MAX);
-                    engine.run(event, now, &network::Github, &stopped, &mut |state| {
+                    engine.run(event, now, &source, &stopped, &mut |state| {
                         if !stopped() {
                             let _ = reply.try_send(state);
                         }
                     });
                 }
+                let _ = done.send(());
             })?;
-        Ok((Self { requests, epoch }, states))
+        Ok((
+            Self {
+                requests,
+                finished,
+                epoch,
+            },
+            states,
+        ))
     }
 
     pub fn send(&self, action: Action) {
@@ -122,7 +153,7 @@ impl Worker {
         }
         let _ = self
             .requests
-            .send((action, self.epoch.load(Ordering::Acquire)));
+            .try_send((action, self.epoch.load(Ordering::Acquire)));
     }
 }
 

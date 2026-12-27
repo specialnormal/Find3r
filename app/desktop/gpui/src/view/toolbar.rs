@@ -28,12 +28,6 @@ impl Finder {
         let mac = host == Host::Mac;
         let bucket = self.location().is_some() && !self.dead;
         let some = !self.selection.is_empty();
-        let group = |d: Div| {
-            d.gap(px(2.))
-                .p(px(2.))
-                .rounded(px(9.))
-                .bg(tone.hover.opacity(0.6))
-        };
         let tight = room < px(760.);
         let taken = if self.filtering { px(664.) } else { px(556.) };
         let taken = taken - if tight { px(24.) } else { px(0.) };
@@ -51,11 +45,25 @@ impl Finder {
             (false, false) => caption::WIDTH + px(42.),
         };
         let left = room - taken - lights - own;
+        // Keep Update and the filter clear of the window buttons, even with the sidebar open.
+        let compact = has_update && self.filtering && left < px(0.);
+        let inset = if compact { px(1.) } else { px(2.) };
+        let group = |d: Div| {
+            d.gap(inset)
+                .p(inset)
+                .rounded(px(9.))
+                .bg(tone.hover.opacity(0.6))
+        };
         // The path bar and the window's own title say it too.
         let title = if left > px(44.) {
             widget::fitted(&self.title(), px(15.), left, window)
         } else {
             SharedString::default()
+        };
+        let menu = |kind, id, icon: &str, hint, (able, on), cx: &mut Context<Self>| {
+            let trigger = Trigger::new(id, icon, hint, able, on, tone)
+                .when(compact, |button| button.w(px(32.)).gap(px(1.)));
+            self.with_menu(trigger, kind, able, cx)
         };
         let active = self.board.active();
         self.handle(row().h(BAR).w_full().flex_none(), window)
@@ -65,7 +73,13 @@ impl Finder {
             } else {
                 caption::WIDTH + px(4.)
             })
-            .gap(if tight { px(6.) } else { px(10.) })
+            .gap(if compact {
+                px(3.)
+            } else if tight {
+                px(6.)
+            } else {
+                px(10.)
+            })
             .bg(tone.bar)
             .border_b_1()
             .border_color(tone.line)
@@ -113,7 +127,7 @@ impl Finder {
             )
             .child(
                 group(row())
-                    .child(self.view_menu(
+                    .child(menu(
                         Kind::View,
                         "view-menu",
                         match self.style.view {
@@ -124,25 +138,22 @@ impl Finder {
                         },
                         host.pick("View (⌘1 to ⌘4)", "View (Ctrl+1 to Ctrl+4)"),
                         (true, false),
-                        tone,
                         cx,
                     ))
-                    .child(self.view_menu(
+                    .child(menu(
                         Kind::Group,
                         "group-menu",
                         "group",
                         "Group By",
                         (bucket, self.style.group != GroupField::None),
-                        tone,
                         cx,
                     ))
-                    .child(self.view_menu(
+                    .child(menu(
                         Kind::Sort,
                         "sort-menu",
                         "sort",
                         "Sort By",
                         (bucket, false),
-                        tone,
                         cx,
                     )),
             )
@@ -170,7 +181,7 @@ impl Finder {
                         .into_any_element()
                     } else {
                         let able = (bucket, false);
-                        self.view_menu(Kind::Upload, "upload", "upload", "Upload", able, tone, cx)
+                        menu(Kind::Upload, "upload", "upload", "Upload", able, cx)
                             .into_any_element()
                     })
                     .child(tool(
@@ -235,8 +246,8 @@ impl Finder {
             .child(if self.filtering {
                 row()
                     .debug_selector(|| "field-Filter".into())
-                    .w(px(140.))
-                    .min_w(px(100.))
+                    .w(if compact { px(96.) } else { px(140.) })
+                    .min_w(px(96.))
                     .rounded(px(8.))
                     .bg(tone.field)
                     .occlude()
@@ -276,20 +287,6 @@ impl Finder {
             })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn view_menu(
-        &self,
-        kind: Kind,
-        id: &'static str,
-        icon: &str,
-        hint: &'static str,
-        (able, on): (bool, bool),
-        tone: Tone,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let trigger = Trigger::new(id, icon, hint, able, on, tone);
-        self.with_menu(trigger, kind, able, cx)
-    }
     /// A button that opens a menu.
     pub(super) fn with_menu(
         &self,

@@ -136,20 +136,28 @@ fn a_preview_leaves_the_buttons_of_the_window_free(cx: &mut TestAppContext) {
 fn nothing_in_the_bar_lies_on_something_else_in_the_smallest_window(cx: &mut TestAppContext) {
     for host in BOTH {
         each_bar(host, cx, |stage, control| {
-            let right = window::smallest(host).width;
-            let place = seen(stage, control);
-            for (at, one) in place.iter().enumerate() {
-                assert!(
-                    one.left() >= px(0.) && one.right() <= right,
-                    "{}",
-                    control[at]
-                );
-                for (other, name) in place.iter().zip(control).skip(at + 1) {
+            for offer in [false, true] {
+                let mut controls = control.to_vec();
+                if offer {
+                    stage.offer("1.2.3-edge.1 · aaaaaaa");
+                    controls.push("update");
+                }
+                let control = &controls[..];
+                let right = window::smallest(host).width;
+                let place = seen(stage, control);
+                for (at, one) in place.iter().enumerate() {
                     assert!(
-                        !one.intersects(other),
-                        "{host:?}: {} and {name}",
+                        one.left() >= px(0.) && one.right() <= right,
+                        "{}",
                         control[at]
                     );
+                    for (other, name) in place.iter().zip(control).skip(at + 1) {
+                        assert!(
+                            !one.intersects(other),
+                            "{host:?}: {} and {name} at {one:?} and {other:?}",
+                            control[at]
+                        );
+                    }
                 }
             }
         });
