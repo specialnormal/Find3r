@@ -562,7 +562,16 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 - **Only defects become error reports.** A typed failure is an answer, such as a wrong key, and is at most counted. Both
   reach us through Effect's `ErrorReporter`, which sees each call by itself. Work that nobody waits for has to be `Watched`,
   or its defects reach nobody.
-- **Counts are our own** (`Count`) and not Effect's metrics, which would count whatever the user said.
+- **Counts and times are our own** (`Count`, `Time`) and not Effect's metrics, which would count whatever the user said.
+- **Times and no tracing.** A span carries addresses and names and there are many of them. Three times answer what is slow:
+  `app.ready`, `list.time` (from opening a folder to its first rows, not when they were in memory; one that was given up
+  counts, or the slowest would be missing) and `job.time` (only of a job that ran in one go and asked nothing). They go out
+  as distributions of milliseconds, rounded to two digits. At most 1, 40 and 9 of them are told at once, drawn by lot, so
+  that a busy copy costs little and none pushes out another ([`pending.usecase.ts`](server/usecase/pending.usecase.ts)).
+- **A yes is worth what its notice named.** `notice` in `report.json` says which one that was. Whoever agreed before times
+  were named sees the notice again; errors and counts go on, and no time is taken before that. A no stays a no. Raise
+  `ReportNotice` whenever more is sent.
+- **An attribute is a word of ours.** What is no plain word is not noted, so a name that gets there by mistake stays here.
 - **No text of an error ever leaves**, because it may name a file, a bucket or a key. The kind comes from a closed list in
   [`crash.usecase.ts`](server/usecase/crash.usecase.ts). A place in the stack counts only if its file is among those the build was made of, and the message
   is cut off before the stack is read, so that a file named like a line of a stack cannot get in.
@@ -577,9 +586,21 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 - **The core sends, never the page or the window**, for the reason under Updates. Those two only tell it what broke
   (`ReportPage`, `ReportPanic`), and the core asks and limits as for its own defects. What they say is not trusted: the kind
   is one of the list, and a place counts only if the core finds it in our own source.
-- **A panic of the window is sent before the core answers.** The helper ends with its window, so
-  [`fault.rs`](app/desktop/gpui/src/fault.rs) waits for the answer, for two seconds at most. Rejected: a file with what is to
-  be sent at the next start, a second place where reports are kept and have to be deleted after a no.
+- **What was not told waits on the disk**, in `pending` of `report.json`. A desktop app is closed often, and lost its last
+  minute each time. It lies in the file of the answer, so that one write takes back the yes and all that waits; a version
+  that knows none of this drops it too. Rejected: a second file, which could disagree with the first. Damage to it
+  changes no answer. Where nobody may report any more it is thrown away at the start.
+- **A defect is written at once, counts and times when Find3r ends.** The finalizer is registered before the work that
+  sends, so it runs after that has ended, asks only the disk, and is over before the directory is unlocked for the next
+  helper. A killed Find3r loses its counts and no defect.
+- **A defect may be told twice, a count never.** A defect keeps its id and time, so Sentry can tell. It leaves once a day
+  until somebody takes it, for five days. A count that nobody confirmed is lost, because one that arrives twice is
+  wrong for ever. Only what certainly found nobody (no such name, nobody at the address) goes back; a network that swallows
+  everything looks like an answer that is late. That is why what earlier runs left is sent only after something new was
+  taken.
+- **A panic of the window is written, then sent, before the core answers.** The helper ends with its window, so
+  [`fault.rs`](app/desktop/gpui/src/fault.rs) waits for the answer, for two seconds at most. Sending it with the next start only
+  would tell nothing of a window that dies at every start.
 - **The page knows only lines and columns of the bundle.** The core looks them up in `web.map`, which lies beside the served
   folder and never in it. Bundle and map carry the same number, made of their content by [`page.ts`](cmd/page.ts), so a tab
   that is older than the server is not blamed on the wrong lines. `node:module` cannot read the map: it gives a place that is
@@ -587,15 +608,19 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   for strangers. It opens a socket for each and is watched from beside the app, because a defect in our own code takes the
   window down, and the window's socket with it: seen in a real browser, where the worst defects were the ones not told.
 - **Bounded for everybody.** Sentry's plan is shared by all copies. So a defect is reported once a day and five are at
-  most, and that is saved before the report leaves, or a Find3r that fails at each start would use up the plan. Nothing is
-  tried again. Sentry's rate limits are obeyed.
+  most, and that is saved before the report leaves, or a Find3r that fails at each start would use up the plan. Sentry's
+  rate limits are obeyed, and after nobody was reached both the network and the disk rest for five minutes.
+- **Every core reports alike, and tests say so.** `app/parity/report.json` holds what each must make of the same things,
+  and [`report.scenario.bun.ts`](cmd/report.scenario.bun.ts) what a person, a network and a computer do to it. They are played
+  against the real program with a receiver on this computer. The address is built in, so no shipped program can be led elsewhere. A core
+  that reports passes both before it gets an address.
 - **Only a release knows an address.** `release.yml` alone passes `FIND3R_REPORT_DSN` to the build, which
   [`cmd/report.ts`](cmd/report.ts) puts into the program. `collect` would not do as a sign, since pull requests try it too. The server is
   compiled with `--aot` as the helper is, and without a source map, because then the stack already has our own files, lines and
   columns. Every script that starts a packed program sets `FIND3R_REPORT=false`.
-- **What we accept not to know:** a panic of the window before anything may be sent or while it is offline, the place of one
-  inside a library, a crash that is no panic, an error of the page before login, a defect while Find3r starts or stops, and
-  the counts of the last minute before it is closed. So `job.end` is a little too low.
+- **What we accept not to know:** the place of a panic inside a library, a crash that is no panic, an error of the page before
+  login, a defect while Find3r starts or stops, the counts of a Find3r that was killed or whose network swallowed them, and
+  the first start of all, which is over before anybody could agree.
 
 ## Help and selling
 

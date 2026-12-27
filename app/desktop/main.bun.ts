@@ -49,7 +49,7 @@ import { ObjectUsecaseLayer } from "@/server/usecase/object.usecase"
 import { PlaceUsecase, PlaceUsecaseLayer } from "@/server/usecase/place.usecase"
 import { PreviewUsecaseLayer } from "@/server/usecase/preview.usecase"
 import { RemoteUsecaseLayer } from "@/server/usecase/remote.usecase"
-import { ReporterLayer, ReportUsecaseFrom } from "@/server/usecase/report.usecase"
+import { ReadyFrom, ReporterLayer, ReportUsecaseFrom } from "@/server/usecase/report.usecase"
 import { StartCodeOf } from "@/server/usecase/start.usecase"
 import { StatusUsecaseLayer } from "@/server/usecase/status.usecase"
 import { TransferUsecaseLayer } from "@/server/usecase/transfer.usecase"
@@ -114,7 +114,7 @@ const MainLayer = Layer.unwrap(
       system: process.platform,
       processor: process.arch
     }
-    const report = ReportUsecaseFrom({ enabled: env.report, target }).pipe(
+    const report = ReportUsecaseFrom({ enabled: env.report, target, version }).pipe(
       Layer.provide([ReportRepositoryLayer, PageAbsentLayer]),
       Layer.provide(
         SignalRepositoryFrom(target, origin).pipe(Layer.provide(SentryLayer), Layer.provide(LinkHttpLayer))
@@ -139,7 +139,8 @@ const MainLayer = Layer.unwrap(
       Layer.provideMerge(report)
     )
 
-    return RpcServer.layer(HelperRpc).pipe(
+    return ReadyFrom(() => performance.now()).pipe(
+      Layer.provideMerge(RpcServer.layer(HelperRpc)),
       Layer.provide(RpcServer.layerProtocolStdio({ onStdinEnd: "interrupt" })),
       Layer.provide([RpcSerialization.layerNdjson, FinderControllerLayer, NativeControllerLayer]),
       Layer.provide(ReporterLayer),

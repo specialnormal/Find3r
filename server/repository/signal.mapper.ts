@@ -2,21 +2,23 @@ import { Duration, Option, Schema } from "effect"
 
 import { AppConfig } from "@/shared/config/app.config"
 import { ReportLimit } from "@/shared/config/report.config"
-import type { ValueOf } from "@/shared/config/value.config"
 
 import type { SentryAnswer } from "../adapter/sentry.adapter"
-import { FaultSource, type Crash, type ReportOrigin, type Usage } from "../entity/report.entity"
-
-/** What sentry.io may refuse on its own. */
-export const SignalKind = { CRASH: "error", USAGE: "trace_metric" } as const
-export type SignalKind = ValueOf<typeof SignalKind>
+import {
+  FaultSource,
+  SignalKind,
+  SignalOutcome,
+  type Batch,
+  type KeptCrash,
+  type ReportOrigin
+} from "../entity/report.entity"
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const toJson = Schema.encodeUnknownSync(Json)
 const { NAME } = AppConfig
 /** Not one of Sentry's own names, for which it would guess more than it is told. */
-const sdkOf = ({ version }: ReportOrigin) => ({ name: `${NAME.toLowerCase()}.core`, version })
-const releaseOf = ({ version }: ReportOrigin) => `${NAME.toLowerCase()}@${version}`
+const sdkOf = (version: string) => ({ name: `${NAME.toLowerCase()}.core`, version })
+const releaseOf = (version: string) => `${NAME.toLowerCase()}@${version}`
 const environment = "production"
 
 /** Sentry has no name for Rust. */
@@ -28,25 +30,32 @@ const platformOf: Partial<Record<FaultSource, string>> = {
 /** An envelope is lines of JSON. One defect or one batch of counts each, as Sentry wants it. */
 const envelope = (...line: ReadonlyArray<unknown>) => `${line.map((one) => toJson(one)).join("\n")}\n`
 
-export interface SignalMoment {
-  readonly epoch: number
-  /** 32 hexadecimal digits that were never used before and never are again. */
-  readonly id: string
+export const StatusToOutcome = (status: number): SignalOutcome => {
+  if (status >= 200 && status < 300) return SignalOutcome.DONE
+  if (status === 429) return SignalOutcome.LIMITED
+  return status >= 400 && status < 500 ? SignalOutcome.REFUSED : SignalOutcome.UNKNOWN
 }
 
-export const CrashToEnvelope = (crash: Crash, origin: ReportOrigin, { epoch, id }: SignalMoment) =>
+/** What was noted while the clock ran ahead is not from the future. */
+const secondOf = (epoch: number, now: number) => Math.min(epoch, now) / 1_000
+
+export const CrashToEnvelope = (
+  { crash, epoch, id, version }: Omit<KeptCrash, "tried">,
+  origin: ReportOrigin,
+  now: number
+) =>
   envelope(
     { event_id: id },
     { type: "event", content_type: "application/json" },
     {
       event_id: id,
-      timestamp: epoch / 1_000,
+      timestamp: secondOf(epoch, now),
       platform: platformOf[crash.source] ?? "node",
       level: "error",
-      release: releaseOf(origin),
+      release: releaseOf(version),
       environment,
       // Sentry would take the address of the sender for the user's otherwise.
-      sdk: { ...sdkOf(origin), settings: { infer_ip: "never" } },
+      sdk: { ...sdkOf(version), settings: { infer_ip: "never" } },
       tags: { source: crash.source, host: origin.host, os: origin.system, arch: origin.processor },
       // Without the line, so that the same defect stays one after a release has moved it.
       fingerprint: [crash.type, crash.source, crash.frame[0]?.path ?? "none"],
@@ -70,13 +79,15 @@ export const CrashToEnvelope = (crash: Crash, origin: ReportOrigin, { epoch, id 
   )
 
 export const UsageToEnvelope = (
-  usage: ReadonlyArray<Usage>,
+  { count, epoch, time, version }: Batch,
   origin: ReportOrigin,
-  { epoch, id }: SignalMoment
+  now: number,
+  /** Required by Sentry, and new for each batch, since one for all of them would be a number for a copy. */
+  id: string
 ): string => {
-  const sdk = sdkOf(origin)
+  const sdk = sdkOf(version)
   const common = {
-    "sentry.release": releaseOf(origin),
+    "sentry.release": releaseOf(version),
     "sentry.environment": environment,
     "sentry.sdk.name": sdk.name,
     "sentry.sdk.version": sdk.version,
@@ -84,13 +95,16 @@ export const UsageToEnvelope = (
     os: origin.system,
     arch: origin.processor
   }
-  const items = usage.map(({ attribute, count, name }, index) => ({
-    timestamp: epoch / 1_000,
-    // Required. It is new for every report, since one for a whole run would be a number for that run.
+  const measure = [
+    ...count.map((one) => ({ ...one, value: one.count, kind: { type: "counter" } })),
+    ...time.map((one) => ({ ...one, kind: { type: "distribution", unit: "millisecond" } }))
+  ]
+  const items = measure.map(({ attribute, kind, name, value }, index) => ({
+    timestamp: secondOf(epoch, now),
     trace_id: id,
     name,
-    type: "counter",
-    value: count,
+    ...kind,
+    value,
     attributes: {
       ...Object.fromEntries(
         Object.entries({ ...common, ...attribute }).map(([key, value]) => [key, { value, type: "string" }])

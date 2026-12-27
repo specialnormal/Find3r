@@ -1,0 +1,372 @@
+{
+  "now": 1798340400000,
+  "zone": "Asia/Bangkok",
+  "origin": {"version":"2.0.0","host":"desktop","system":"linux","processor":"x64"},
+  "round": [
+    {"millis":0,"told":0},
+    {"millis":0.9,"told":0},
+    {"millis":9,"told":9},
+    {"millis":99,"told":99},
+    {"millis":104,"told":100},
+    {"millis":105,"told":110},
+    {"millis":994,"told":990},
+    {"millis":995,"told":1000},
+    {"millis":12499,"told":12000},
+    {"millis":12500,"told":13000},
+    {"millis":86399999,"told":86000000},
+    {"millis":86400000,"told":86000000},
+    {"millis":1000000000000,"told":86000000},
+    {"millis":-5,"told":0}
+  ],
+  "recent": [{"epoch":1798340400000,"recent":true},{"epoch":1797908400000,"recent":true},{"epoch":1797908399999,"recent":false},{"epoch":1798772400000,"recent":true},{"epoch":1798772400001,"recent":false}],
+  "outcome": [
+    {"status":200,"outcome":"done"},
+    {"status":204,"outcome":"done"},
+    {"status":302,"outcome":"unknown"},
+    {"status":400,"outcome":"refused"},
+    {"status":403,"outcome":"refused"},
+    {"status":413,"outcome":"refused"},
+    {"status":429,"outcome":"limited"},
+    {"status":500,"outcome":"unknown"},
+    {"status":503,"outcome":"unknown"}
+  ],
+  "pause": [
+    {"answer":{"status":200,"limit":null,"retry":null},"pause":{}},
+    {"answer":{"status":200,"limit":"10:trace_metric;span:organization, 99:replay:key","retry":null},"pause":{"trace_metric":10000}},
+    {"answer":{"status":429,"limit":"20::organization","retry":null},"pause":{"error":20000,"trace_metric":20000}},
+    {"answer":{"status":429,"limit":"what","retry":null},"pause":{"error":60000,"trace_metric":60000}},
+    {"answer":{"status":429,"limit":null,"retry":"30"},"pause":{"error":30000,"trace_metric":30000}},
+    {"answer":{"status":429,"limit":null,"retry":null},"pause":{"error":60000,"trace_metric":60000}}
+  ],
+  "read": [
+    {"text":"","record":{"choice":false,"shown":null,"day":null,"crash":[],"used":null}},
+    {"text":"{","record":{"choice":false,"shown":null,"day":null,"crash":[],"used":null}},
+    {"text":"null","record":{"choice":false,"shown":null,"day":null,"crash":[],"used":null}},
+    {"text":"{\"choice\":\"yes\",\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\"}","record":{"choice":false,"shown":null,"day":null,"crash":[],"used":null}},
+    {"text":"{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\"}","record":{"choice":true,"shown":7,"day":"2026-12-27","crash":["one"],"used":"2026-12-27"}},
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"notice\":2,\"seen\":9,\"pending\":{\"crash\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"epoch\":1798254000000,\"version\":\"1.0.0\",\"tried\":null,\"crash\":{\"type\":\"Panic\",\"source\":\"window\",\"frame\":[{\"path\":\"app/desktop/gpui/src/finder.rs\",\"line\":12,\"column\":5}]}}],\"batch\":[{\"epoch\":1798254000000,\"version\":\"1.0.0\",\"count\":[{\"name\":\"app.day\",\"count\":1,\"attribute\":{}},{\"name\":\"job.end\",\"count\":3,\"attribute\":{\"kind\":\"copy\",\"state\":\"succeeded\"}}],\"time\":[{\"name\":\"app.ready\",\"value\":410,\"attribute\":{}},{\"name\":\"list.time\",\"value\":1200,\"attribute\":{\"provider\":\"minio\",\"cache\":\"no\",\"outcome\":\"ok\"}}]}]}}",
+      "record": {
+        "choice": true,
+        "shown": 7,
+        "day": "2026-12-27",
+        "crash": ["one"],
+        "used": "2026-12-27",
+        "notice": 2,
+        "seen": 9,
+        "pending": {
+          "crash": [
+            {
+              "id": "0123456789abcdef0123456789abcdef",
+              "epoch": 1798254000000,
+              "version": "1.0.0",
+              "tried": null,
+              "crash": {"type":"Panic","source":"window","frame":[{"path":"app/desktop/gpui/src/finder.rs","line":12,"column":5}]}
+            }
+          ],
+          "batch": [
+            {
+              "epoch": 1798254000000,
+              "version": "1.0.0",
+              "count": [{"name":"app.day","count":1,"attribute":{}},{"name":"job.end","count":3,"attribute":{"kind":"copy","state":"succeeded"}}],
+              "time": [{"name":"app.ready","value":410,"attribute":{}},{"name":"list.time","value":1200,"attribute":{"provider":"minio","cache":"no","outcome":"ok"}}]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"notice\":3,\"more\":true}",
+      "record": {"choice":true,"shown":7,"day":"2026-12-27","crash":["one"],"used":"2026-12-27","notice":3}
+    },
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"pending\":{\"crash\":[]}}",
+      "record": {"choice":true,"shown":7,"day":"2026-12-27","crash":["one"],"used":"2026-12-27"}
+    },
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"pending\":{\"crash\":[{\"id\":\"../x\",\"epoch\":1798254000000,\"version\":\"1.0.0\",\"tried\":null,\"crash\":{\"type\":\"Panic\",\"source\":\"window\",\"frame\":[{\"path\":\"app/desktop/gpui/src/finder.rs\",\"line\":12,\"column\":5}]}}],\"batch\":[{\"epoch\":1798254000000,\"version\":\"1.0.0\",\"count\":[{\"name\":\"app.day\",\"count\":1,\"attribute\":{}},{\"name\":\"job.end\",\"count\":3,\"attribute\":{\"kind\":\"copy\",\"state\":\"succeeded\"}}],\"time\":[{\"name\":\"app.ready\",\"value\":410,\"attribute\":{}},{\"name\":\"list.time\",\"value\":1200,\"attribute\":{\"provider\":\"minio\",\"cache\":\"no\",\"outcome\":\"ok\"}}]}]}}",
+      "record": {"choice":true,"shown":7,"day":"2026-12-27","crash":["one"],"used":"2026-12-27"}
+    },
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"pending\":{\"crash\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"epoch\":1798254000000,\"version\":\"1.0.0\",\"tried\":null,\"crash\":{\"type\":\"Panic\",\"source\":\"window\",\"frame\":[{\"path\":\"app/desktop/gpui/src/finder.rs\",\"line\":12,\"column\":5}]}}],\"batch\":[{\"epoch\":1798254000000,\"version\":1,\"count\":[{\"name\":\"app.day\",\"count\":1,\"attribute\":{}},{\"name\":\"job.end\",\"count\":3,\"attribute\":{\"kind\":\"copy\",\"state\":\"succeeded\"}}],\"time\":[{\"name\":\"app.ready\",\"value\":410,\"attribute\":{}},{\"name\":\"list.time\",\"value\":1200,\"attribute\":{\"provider\":\"minio\",\"cache\":\"no\",\"outcome\":\"ok\"}}]}]}}",
+      "record": {"choice":true,"shown":7,"day":"2026-12-27","crash":["one"],"used":"2026-12-27"}
+    }
+  ],
+  "join": [
+    {
+      "kept": [],
+      "next": {"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+      "batch": [{"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}]
+    },
+    {
+      "kept": [{"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}],
+      "next": {"epoch":1798340400000,"version":"1.0.0","count":[],"time":[]},
+      "batch": [{"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}]
+    },
+    {
+      "kept": [{"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}],
+      "next": {"epoch":1798340401000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+      "batch": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [{"name":"app.start","count":2,"attribute":{}}],
+          "time": [{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}},{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]
+        }
+      ]
+    },
+    {
+      "kept": [{"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}],
+      "next": {"epoch":1798340400000,"version":"2.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+      "batch": [
+        {"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798340400000,"version":"2.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}
+      ]
+    },
+    {
+      "kept": [{"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}],
+      "next": {"epoch":1798426800000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+      "batch": [
+        {"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798426800000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}
+      ]
+    },
+    {
+      "kept": [
+        {"epoch":1797908400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1797994800000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798081200000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798167600000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798254000000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}
+      ],
+      "next": {"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+      "batch": [
+        {"epoch":1797994800000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798081200000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798167600000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798254000000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
+        {"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}
+      ]
+    }
+  ],
+  "day": [{"epoch":1798304399000,"day":"2026-12-26"},{"epoch":1798304400000,"day":"2026-12-27"}],
+  "envelope": {
+    "crash": [
+      {
+        "kept": {
+          "id": "0123456789abcdef0123456789abcdef",
+          "epoch": 1798254000000,
+          "version": "1.0.0",
+          "tried": null,
+          "crash": {"type":"Panic","source":"window","frame":[{"path":"app/desktop/gpui/src/finder.rs","line":12,"column":5}]}
+        },
+        "line": [
+          {"event_id":"0123456789abcdef0123456789abcdef"},
+          {"type":"event","content_type":"application/json"},
+          {
+            "event_id": "0123456789abcdef0123456789abcdef",
+            "timestamp": 1798254000,
+            "platform": "other",
+            "level": "error",
+            "release": "find3r@1.0.0",
+            "environment": "production",
+            "sdk": {"name":"find3r.core","version":"1.0.0","settings":{"infer_ip":"never"}},
+            "tags": {"source":"window","host":"desktop","os":"linux","arch":"x64"},
+            "fingerprint": ["Panic","window","app/desktop/gpui/src/finder.rs"],
+            "exception": {"values":[{"type":"Panic","mechanism":{"type":"generic","handled":false},"stacktrace":{"frames":[{"filename":"app/desktop/gpui/src/finder.rs","lineno":12,"colno":5,"in_app":true}]}}]}
+          }
+        ]
+      },
+      {
+        "kept": {
+          "id": "0123456789abcdef0123456789abcdef",
+          "epoch": 1798426800000,
+          "version": "1.0.0",
+          "tried": null,
+          "crash": {"type":"Panic","source":"window","frame":[{"path":"app/desktop/gpui/src/finder.rs","line":12,"column":5}]}
+        },
+        "line": [
+          {"event_id":"0123456789abcdef0123456789abcdef"},
+          {"type":"event","content_type":"application/json"},
+          {
+            "event_id": "0123456789abcdef0123456789abcdef",
+            "timestamp": 1798340400,
+            "platform": "other",
+            "level": "error",
+            "release": "find3r@1.0.0",
+            "environment": "production",
+            "sdk": {"name":"find3r.core","version":"1.0.0","settings":{"infer_ip":"never"}},
+            "tags": {"source":"window","host":"desktop","os":"linux","arch":"x64"},
+            "fingerprint": ["Panic","window","app/desktop/gpui/src/finder.rs"],
+            "exception": {"values":[{"type":"Panic","mechanism":{"type":"generic","handled":false},"stacktrace":{"frames":[{"filename":"app/desktop/gpui/src/finder.rs","lineno":12,"colno":5,"in_app":true}]}}]}
+          }
+        ]
+      },
+      {
+        "kept": {"id":"0123456789abcdef0123456789abcdef","epoch":1798254000000,"version":"1.0.0","tried":null,"crash":{"type":"TypeError","source":"job","frame":[]}},
+        "line": [
+          {"event_id":"0123456789abcdef0123456789abcdef"},
+          {"type":"event","content_type":"application/json"},
+          {
+            "event_id": "0123456789abcdef0123456789abcdef",
+            "timestamp": 1798254000,
+            "platform": "node",
+            "level": "error",
+            "release": "find3r@1.0.0",
+            "environment": "production",
+            "sdk": {"name":"find3r.core","version":"1.0.0","settings":{"infer_ip":"never"}},
+            "tags": {"source":"job","host":"desktop","os":"linux","arch":"x64"},
+            "fingerprint": ["TypeError","job","none"],
+            "exception": {"values":[{"type":"TypeError","mechanism":{"type":"generic","handled":false}}]}
+          }
+        ]
+      }
+    ],
+    "usage": [
+      {
+        "id": "0123456789abcdef0123456789abcdef",
+        "batch": {
+          "epoch": 1798254000000,
+          "version": "1.0.0",
+          "count": [{"name":"app.day","count":1,"attribute":{}},{"name":"job.end","count":3,"attribute":{"kind":"copy","state":"succeeded"}}],
+          "time": [{"name":"app.ready","value":410,"attribute":{}},{"name":"list.time","value":1200,"attribute":{"provider":"minio","cache":"no","outcome":"ok"}}]
+        },
+        "line": [
+          {"sdk":{"name":"find3r.core","version":"1.0.0"}},
+          {"type":"trace_metric","item_count":4,"content_type":"application/vnd.sentry.items.trace-metric+json"},
+          {
+            "version": 2,
+            "ingest_settings": {"infer_ip":"never","infer_user_agent":"never"},
+            "items": [
+              {
+                "timestamp": 1798254000,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "app.day",
+                "type": "counter",
+                "value": 1,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "sentry.timestamp.sequence": {"value":0,"type":"integer"}
+                }
+              },
+              {
+                "timestamp": 1798254000,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "job.end",
+                "type": "counter",
+                "value": 3,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "kind": {"value":"copy","type":"string"},
+                  "state": {"value":"succeeded","type":"string"},
+                  "sentry.timestamp.sequence": {"value":1,"type":"integer"}
+                }
+              },
+              {
+                "timestamp": 1798254000,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "app.ready",
+                "type": "distribution",
+                "unit": "millisecond",
+                "value": 410,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "sentry.timestamp.sequence": {"value":2,"type":"integer"}
+                }
+              },
+              {
+                "timestamp": 1798254000,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "list.time",
+                "type": "distribution",
+                "unit": "millisecond",
+                "value": 1200,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "provider": {"value":"minio","type":"string"},
+                  "cache": {"value":"no","type":"string"},
+                  "outcome": {"value":"ok","type":"string"},
+                  "sentry.timestamp.sequence": {"value":3,"type":"integer"}
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "0123456789abcdef0123456789abcdef",
+        "batch": {"epoch":1798426800000,"version":"1.0.0","count":[{"name":"app.day","count":1,"attribute":{}},{"name":"job.end","count":3,"attribute":{"kind":"copy","state":"succeeded"}}],"time":[]},
+        "line": [
+          {"sdk":{"name":"find3r.core","version":"1.0.0"}},
+          {"type":"trace_metric","item_count":2,"content_type":"application/vnd.sentry.items.trace-metric+json"},
+          {
+            "version": 2,
+            "ingest_settings": {"infer_ip":"never","infer_user_agent":"never"},
+            "items": [
+              {
+                "timestamp": 1798340400,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "app.day",
+                "type": "counter",
+                "value": 1,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "sentry.timestamp.sequence": {"value":0,"type":"integer"}
+                }
+              },
+              {
+                "timestamp": 1798340400,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "job.end",
+                "type": "counter",
+                "value": 3,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "kind": {"value":"copy","type":"string"},
+                  "state": {"value":"succeeded","type":"string"},
+                  "sentry.timestamp.sequence": {"value":1,"type":"integer"}
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

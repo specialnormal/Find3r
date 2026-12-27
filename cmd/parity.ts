@@ -24,7 +24,8 @@ export const ParityFile = {
   LISTING: "listing.json",
   SECTION: "section.json",
   PROVIDER: "provider.json",
-  SETTING: "setting.json"
+  SETTING: "setting.json",
+  REPORT: "report.json"
 } as const
 /** A player writes its report to the first path and repeats the second in it. */
 export const ParityEnvironment = { REPORT: "FIND3R_PARITY_REPORT", RUN: "FIND3R_PARITY_RUN" } as const

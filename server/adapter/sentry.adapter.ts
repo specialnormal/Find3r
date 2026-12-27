@@ -1,10 +1,38 @@
-import { Context, Effect, Layer, Option, Schema } from "effect"
-import { Headers, HttpClient, HttpClientRequest } from "effect/http"
+import { Context, Effect, Layer, Option, Predicate, Schema, type Cause } from "effect"
+import { Headers, HttpClient, HttpClientRequest, type HttpClientError } from "effect/http"
 
 import { ReportLimit } from "@/shared/config/report.config"
+import type { ValueOf } from "@/shared/config/value.config"
 
-/** Nobody answered in time. */
-export class SentryError extends Schema.TaggedError<SentryError>()("SentryError", { detail: Schema.String }) {}
+export const SentryReason = {
+  /** Nobody was reached, so nothing can have arrived. */
+  OFFLINE: "offline",
+  /** No answer came. It may have arrived. */
+  SILENT: "silent"
+} as const
+export type SentryReason = ValueOf<typeof SentryReason>
+
+export class SentryError extends Schema.TaggedError<SentryError>()("SentryError", {
+  reason: Schema.Enum(SentryReason),
+  detail: Schema.String
+}) {}
+
+/** What the system says when there is no such name, or nobody at the address. Anything else may come after the letter left. */
+const unreached: ReadonlySet<unknown> = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "ConnectionRefused",
+  "FailedToOpenSocket"
+])
+const isUnreached = (error: HttpClientError.HttpClientError | Cause.TimeoutError) =>
+  error._tag === "HttpClientError" &&
+  error.reason._tag === "TransportError" &&
+  Predicate.hasProperty(error.reason.cause, "code") &&
+  unreached.has(error.reason.cause.code)
 
 export interface SentryLetter {
   readonly address: string
@@ -46,7 +74,13 @@ export const SentryLayer = Layer.effect(
             })),
             Effect.timeout(ReportLimit.ANSWER),
             Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-            Effect.mapError(({ _tag }) => new SentryError({ detail: _tag }))
+            Effect.mapError(
+              (error) =>
+                new SentryError({
+                  reason: isUnreached(error) ? SentryReason.OFFLINE : SentryReason.SILENT,
+                  detail: error._tag
+                })
+            )
           )
     })
   )
