@@ -597,6 +597,27 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   inside a library, a crash that is no panic, an error of the page before login, a defect while Find3r starts or stops, and
   the counts of the last minute before it is closed. So `job.end` is a little too low.
 
+## Help and selling
+
+**Get Help opens a page of this repository, whose address is compiled in** ([`support.config.ts`](shared/config/support.config.ts)).
+It is needed most when no helper runs, so an address that the helper tells would be missing just then. An installed copy
+keeps its address for good, while the page behind it can be corrected at any time. So `SUPPORT.md` and `BUY.md` never move,
+and no address of a shop or a mailbox is in the program. [`setting.test.ts`](cmd/setting.test.ts) holds the addresses.
+
+- **Help is not blocked** by a sheet, a form or a dead helper, unlike the commands about files. Every banner of a helper
+  that ended has it, because Settings cannot open there. The address carries no version: GitHub would see it.
+- **Buy is absent until something is sold.** `SupportSale` turns it on for each system, after `BUY.md` is written. Only a
+  main release shows it: not Edge, not a copy somebody built and not the web app.
+- **Nothing is locked, and there is no licence key.** The licence is MIT and every build is free to download, so a key would
+  prove nothing. Its format could not be changed once sold, and shops differ in the keys they can hand out.
+- **No reminder to buy yet.** It would need a clock, a file and calls to the helper for a page that does not exist. It
+  belongs to the release that opens the shop.
+- Turned down: signing the Windows app first. Microsoft's service takes neither individuals outside the US and Canada nor
+  organizations of every country, and a new signature still warns until enough people have installed the app. It comes next.
+- Turned down: moving the main line to Blood. It is smaller and lighter, which no buyer asked for, and changes too fast to
+  hold their files. Look again once it has been stable for months and is faster with real transfers. Edge goes on as a
+  prerelease and follows every release of `main`.
+
 ## A start that fails
 
 The window learns why its helper ended from the exit code alone ([`start.config.ts`](shared/config/start.config.ts)). There is a code only where the user can do

@@ -4,6 +4,7 @@ use crate::{
     action::{self, *},
     contract::{GroupField, SortField, SortOrder, ViewMode},
     finder::Finder,
+    state::setting,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -171,7 +172,8 @@ impl Finder {
         match kind {
             Kind::Upload => self.way_up(true).collect(),
             Kind::Main => {
-                let menu = action::menu(self.outside.host);
+                let host = self.outside.host;
+                let menu = action::menu(host, setting::buy(host).is_some());
                 entry(menu.into_iter().map(MenuItem::submenu).collect())
             }
             Kind::View => {

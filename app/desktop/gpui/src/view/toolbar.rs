@@ -11,7 +11,7 @@ use crate::{
     finder::Finder,
     host::Host,
     search::Scope,
-    state::setting::{Why, word},
+    state::setting::{Why, support, word},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{input::Input, menu::DropdownMenu};
@@ -348,7 +348,15 @@ impl Finder {
                 .child(div().flex_1().min_w_0().line_clamp(3).child(text))
         };
         if self.dead {
-            let line = line(tone.danger, self.why.text(self.outside.host).into());
+            // Settings cannot open without a helper, so the way to help stands here.
+            let line = line(tone.danger, self.why.text(self.outside.host).into()).child(button(
+                "get-help",
+                support().help.as_str(),
+                Weight::Plain,
+                true,
+                tone,
+                cx.listener(|this, _, _, cx| this.open_help(cx)),
+            ));
             // Nothing that is tried again here could read it.
             if self.why == Why::Newer {
                 return Some(line.child(button(
