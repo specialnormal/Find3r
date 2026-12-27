@@ -301,22 +301,57 @@ it("lets no pull request from a fork ask for our own Mac", () => {
   )
 })
 
-it("gives Apple credentials only to the signing step, away from builds and the packaged helper", () => {
+it("looks up the exact release target in GitHub before any signing or submission", () => {
+  const find = jobOf("notarize", "find")
+  expect(find).toContain("bun --no-env-file cmd/mac.bun.ts")
+  expect(find).toContain("MAC_TARGET: ${{ inputs.ref }}")
+  expect(find).not.toMatch(/secrets\.|environment:|contents: write|continue-on-error/)
+  expect(jobOf("notarize", "sign")).toContain("needs: find")
+  for (const call of [jobOf("release", "build"), jobOf("build", "notarize")]) {
+    expect(call).toContain("actions: read")
+  }
+})
+
+it("saves an immutable signed ZIP and receipt before waiting, with separate certificate and account steps", () => {
   const job = jobOf("notarize", "sign")
   expect(job).toContain("environment: mac-release")
   expect(job).toContain("github.ref == 'refs/heads/main'")
   expect(job).toContain("github.ref == 'refs/heads/edge'")
   expect(job).toContain("github.event_name == 'push' || github.event_name == 'workflow_dispatch'")
-  expect(job).toContain("ref: ${{ inputs.ref }}")
+  expect(job).toContain("ref: ${{ github.sha }}")
   expect(job).toContain("name: mac-candidate")
   expect(job).not.toMatch(/cache@|prepare|contents: write|continue-on-error|FIND3R_REPORT_DSN/)
   const steps = job.split(/\n {6}- /)
   const privateSteps = steps.filter((step) => step.includes("secrets."))
-  expect(privateSteps).toHaveLength(1)
-  expect(privateSteps[0]).toContain("bash deploy/notarize.sh sign")
-  expect(job).not.toContain("deploy/notarize.sh verify")
-  expect(steps.at(-1)).toContain("name: mac-stapled")
-  expect(steps.at(-1)).toContain("path: .build/stapled/*.zip")
+  expect(privateSteps.filter((step) => step.includes("secrets.APPLE_CERTIFICATE"))).toHaveLength(1)
+  for (const step of privateSteps) {
+    if (step.includes("secrets.APPLE_CERTIFICATE")) {
+      expect(step).toContain("bash deploy/notarize.sh sign")
+      expect(step).not.toContain("secrets.APPLE_ID")
+    } else {
+      expect(step).toContain("bash deploy/staple-mac.sh")
+      expect(step).toContain("secrets.APPLE_ID")
+    }
+  }
+  expect(job).not.toMatch(/deploy\/notarize.sh verify|overwrite: true|name: mac-stapled/)
+  expect(job).toContain("needs.find.outputs.candidateHash")
+  expect(job).toContain("artifact-ids: ${{ needs.find.outputs.candidateId }}")
+  const index = (fragment: string) => steps.findIndex((step) => step.includes(fragment))
+  const order = [
+    "notarize.sh sign",
+    "staple-mac.sh preflight",
+    "name: mac-signed-",
+    "MAC_ACTION",
+    "name: mac-receipt-"
+  ].map(index)
+  expect(order.every((step, i) => step > (order[i - 1] ?? 0))).toBe(true)
+  const staple = jobOf("notarize", "staple")
+  expect(staple).toContain("needs: [find, sign]")
+  expect(staple).toContain("bash deploy/notarize.sh staple")
+  expect(staple).toContain("secrets.APPLE_ID")
+  expect(staple).not.toMatch(/APPLE_CERTIFICATE|continue-on-error|deploy\/notarize.sh verify/)
+  expect(staple).toContain("name: mac-stapled")
+  expect(staple).toContain("path: .build/stapled/*.zip")
   for (const name of ["build", "ci", "release", "cache"]) {
     expect(readRepoFile(`.github/workflows/${name}.yml`)).not.toMatch(/secrets: inherit|environment: mac-release/)
   }
@@ -324,10 +359,10 @@ it("gives Apple credentials only to the signing step, away from builds and the p
 
 it("starts the packaged helper only on a fresh Mac without the signing environment", () => {
   const verify = jobOf("notarize", "verify")
-  expect(verify).toContain("needs: sign")
+  expect(verify).toContain("needs: staple")
   expect(verify).not.toMatch(/environment:|secrets\.|continue-on-error|if: always/)
   expect(verify).toContain("name: mac-stapled")
-  expect(verify).toContain("APPLE_TEAM_ID: ${{ needs.sign.outputs.team }}")
+  expect(verify).toContain("APPLE_TEAM_ID: ${{ needs.staple.outputs.team }}")
   const steps = verify.split(/\n {6}- /)
   expect(steps.at(-2)).toContain("run: bash deploy/notarize.sh verify")
   expect(steps.at(-1)).toContain("github.ref == 'refs/heads/edge' && 'edge-mac' || 'archive-mac'")
@@ -522,6 +557,8 @@ it("flags release inputs so PRs trial versioning and archive collection", () => 
     ".github/workflows/build.yml",
     "cmd/release.ts",
     "cmd/release.bun.ts",
+    "cmd/mac.ts",
+    "cmd/mac.bun.ts",
     "cmd/git.bun.ts",
     "cmd/notice.ts",
     "deploy/server.sh",
