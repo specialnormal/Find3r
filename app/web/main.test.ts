@@ -32,6 +32,7 @@ import { ViewMode } from "@/shared/config/look.config"
 import { PreviewKind } from "@/shared/config/preview.config"
 import { Provider, RemoteState } from "@/shared/config/remote.config"
 import { ReportState } from "@/shared/config/report.config"
+import { SupportText, SupportUrl } from "@/shared/config/support.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { UpdateState } from "@/shared/config/update.config"
 import type { Look } from "@/shared/dto/desk.dto"
@@ -578,6 +579,15 @@ test("the web window", (it) => {
       yield* play.click(role("button", { name: "Settings" }))
       yield* play.expect(dialog).toHaveText(/The cache is not in use/)
       yield* play.expect(role("button", { name: "Clear Cache" })).toBeDisabled()
+    })
+  )
+
+  it.effect("leads from Settings to the page with help, and never to the one that sells", () =>
+    Effect.gen(function* () {
+      const { play } = yield* open()
+      yield* play.click(role("button", { name: "Settings" }))
+      yield* play.expect(role("link", { name: SupportText.HELP })).toHaveAttribute("href", SupportUrl.HELP)
+      yield* play.expect(role("link", { name: SupportText.BUY })).toBeAbsent()
     })
   )
 

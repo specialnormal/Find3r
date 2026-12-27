@@ -133,6 +133,9 @@ impl Render for Finder {
             // would type a line break into a one-line name.
             .on_action(|_: &gpui_component::input::Enter, _, _| {})
             .on_action(cx.listener(|this, _: &Restart, _, cx| this.restart(cx)))
+            // Not a command about files: help is there over any sheet, and without a helper.
+            .on_action(cx.listener(|this, _: &GetHelp, _, cx| this.open_help(cx)))
+            .on_action(cx.listener(|this, _: &Buy, _, cx| this.open_buy(cx)))
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 if this.may_quit(cx) {
                     cx.quit()

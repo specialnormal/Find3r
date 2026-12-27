@@ -1326,7 +1326,15 @@ fn settings_look_for_a_newer_version_and_clear_the_cache(cx: &mut TestAppContext
     stage.key("secondary-,");
     stage.until("what is kept", |finder| finder.setting.cache.is_some());
     // All of it fits the smallest window.
-    let name = ["daily", "check-update", "send", "clear-cache", "done"].map(str::to_owned);
+    let name = [
+        "daily",
+        "check-update",
+        "send",
+        "clear-cache",
+        "setting-help",
+        "done",
+    ]
+    .map(str::to_owned);
     let seen = stage.seen(&name);
     let height = window::smallest(Host::OWN).height;
     for (seen, name) in seen.iter().zip(&name) {
@@ -1366,9 +1374,34 @@ fn settings_look_for_a_newer_version_and_clear_the_cache(cx: &mut TestAppContext
     assert!(stage.has("clear-cache off") && !stage.has("clear-cache"));
 }
 
+/// Notes every address the window opens.
+fn links(stage: &mut Stage) -> Rc<RefCell<Vec<String>>> {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let heard = opened.clone();
+    stage.finder.update(stage.cx, |finder, _| {
+        finder.outside.link =
+            Box::new(move |address, _| heard.borrow_mut().push(address.to_owned()));
+    });
+    opened
+}
+const HELP: &str = "https://github.com/specialnormal/Find3r/blob/main/SUPPORT.md";
+
 #[gpui::test]
 fn a_helper_that_cannot_start_tells_the_user_what_to_do(cx: &mut TestAppContext) {
     let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let smallest = window::smallest(Host::OWN);
+    // It is needed most here, where Settings cannot open and no helper could say where it is.
+    let helps = |stage: &mut Stage, main: &str| {
+        stage.cx.simulate_resize(smallest);
+        stage.cx.run_until_parked();
+        let seen = stage.seen(&["get-help".to_owned(), main.to_owned()]);
+        let [help, main] = [0, 1].map(|index| seen[index].expect("a button"));
+        assert!(help.right() <= main.left() && main.right() <= smallest.width);
+        let opened = links(stage);
+        stage.press("get-help");
+        stage.cx.dispatch_action(action::GetHelp);
+        assert_eq!(opened.take(), [HELP, HELP]);
+    };
     for (code, why) in [(71, Why::Locked), (72, Why::Key), (73, Why::Newer)] {
         let program = folder.join(format!("window-{code}"));
         let _ = std::fs::create_dir_all(&program);
@@ -1379,6 +1412,12 @@ fn a_helper_that_cannot_start_tells_the_user_what_to_do(cx: &mut TestAppContext)
         stage.until("the reason", move |finder| finder.dead && finder.why == why);
         assert_eq!(stage.has("newer-page"), why == Why::Newer);
         assert_eq!(stage.has("restart"), why != Why::Newer);
+        let main = if why == Why::Newer {
+            "newer-page"
+        } else {
+            "restart"
+        };
+        helps(&mut stage, main);
         stage.key("secondary-,");
         assert!(stage.read(|finder| finder.sheet.is_none()));
     }
@@ -1386,7 +1425,24 @@ fn a_helper_that_cannot_start_tells_the_user_what_to_do(cx: &mut TestAppContext)
     stage.until("no helper", |finder| {
         finder.dead && finder.why == Why::Absent
     });
-    assert!(stage.has("restart"));
+    helps(&mut stage, "restart");
+}
+
+#[gpui::test]
+fn help_is_there_in_settings_and_over_any_sheet(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    let opened = links(&mut stage);
+    stage.key("secondary-,");
+    stage.until("what is kept", |finder| finder.setting.cache.is_some());
+    stage.press("setting-help");
+    // The menu bar of a Mac stays in reach while a sheet is open.
+    stage.cx.dispatch_action(action::GetHelp);
+    assert_eq!(opened.take(), [HELP, HELP]);
+    assert!(stage.read(|finder| finder.sheet.is_some()));
+    // A copy that was built here is not for sale, whatever is recorded.
+    assert!(!stage.has("setting-buy"));
+    stage.cx.dispatch_action(action::Buy);
+    assert!(opened.take().is_empty());
 }
 
 #[gpui::test]
