@@ -678,6 +678,9 @@ impl Finder {
 
     /// Closing the window ends the helper, which interrupts its jobs.
     pub fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.desktop.closing {
+            return false;
+        }
         let active = self.board.active();
         if active == 0 || self.dead {
             return true;

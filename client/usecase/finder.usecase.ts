@@ -86,7 +86,7 @@ export const Finder = Component.define({
     },
     status: {
       query: StatusQuery,
-      args: () => ({}),
+      args: ({ model }) => ({ epoch: model.epoch }),
       onChange: (result) =>
         AsyncResult.isSuccess(result) ? FinderMessage.ChangedStatus({ status: result.value }) : undefined
     }

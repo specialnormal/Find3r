@@ -1740,13 +1740,17 @@ dependencies = [
  "gpui-component",
  "image",
  "objc",
+ "ring",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
  "unicode-segmentation",
  "url",
  "uuid",
  "windows 0.61.3",
  "windows-core 0.61.2",
+ "zed-reqwest",
 ]
 
 [[package]]

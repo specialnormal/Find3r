@@ -121,11 +121,17 @@ fn groups_have_headers_in_every_view_and_no_offset(cx: &mut TestAppContext) {
 fn the_next_day_changes_the_headers_and_moves_no_row(cx: &mut TestAppContext) {
     let mut stage = Stage::photo(cx);
     group(&mut stage, GroupField::Modified);
+    // A new set of headers can arrive before the matching page has replaced the old visible rows.
+    stage.until("the grouped rows", |finder| {
+        finder.pane().listing.current(0).is_some()
+    });
     let before = stage.read(label);
     assert!(before.contains(&"Yesterday".to_owned()), "{before:?}");
     let name = stage.name();
     stage.steer("Midnight", Value::Null);
-    stage.until("other names", move |finder| label(finder) != before);
+    stage.until("other names", move |finder| {
+        label(finder) != before && finder.pane().listing.current(0).is_some()
+    });
     let after = stage.read(label);
     assert!(!after.contains(&"Today".to_owned()), "{after:?}");
     assert_eq!(stage.name(), name);

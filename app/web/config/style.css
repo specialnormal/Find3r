@@ -444,6 +444,17 @@ button {
   box-shadow: 0 0.5px 0 var(--line);
   user-select: none;
 }
+.page-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  border-top: 1px solid var(--line);
+  padding: 8px 12px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--window));
+}
 .tool-row {
   height: 52px;
   padding: 0 12px;

@@ -173,6 +173,7 @@ pub struct Finder {
 
     pub status: Option<AppStatus>,
     pub setting: Setting,
+    pub desktop: crate::upgrade::Desktop,
     pub remote: Vec<Remote>,
     pub catalog: HashMap<String, Catalog>,
     /// Counts the requests for buckets.
@@ -275,6 +276,7 @@ impl Finder {
         );
         let (service, died) = Service::start(program.clone());
         let mut this = Self {
+            desktop: crate::upgrade::Desktop::new(&program),
             program,
             client: Client::new(service),
             dead: false,
@@ -377,8 +379,11 @@ impl Finder {
             }
         });
         self.life = vec![death, job, self.remind(cx)];
-        self.ask(self.client.status(), cx, |this, status, _| {
+        self.ask(self.client.status(), cx, |this, status, cx| {
             this.status = status.ok();
+            if this.status.is_some() {
+                this.begin_updates(cx);
+            }
         });
         if self.kept.is_some() {
             return self.load_remote(cx);
@@ -399,7 +404,13 @@ impl Finder {
 
     // Desk
 
-    fn desk(&self) -> Desk {
+    pub(crate) fn final_desk(&mut self) -> Option<Desk> {
+        self.kept.as_ref()?;
+        self.saving = None;
+        Some(self.desk())
+    }
+
+    pub(crate) fn desk(&self) -> Desk {
         let place = self.place().or(self.recalled.as_ref());
         Desk {
             place: place.map(DeskPlace::of),
@@ -409,7 +420,7 @@ impl Finder {
     /// Saves the place and the look once they have rested. Holding a key passes many places and saves the last.
     fn remember(&mut self, cx: &mut Context<Self>) {
         let desk = self.desk();
-        if self.dead || self.kept.is_none() {
+        if self.dead || self.kept.is_none() || self.desktop.closing {
             return;
         }
         if self.kept.as_ref() == Some(&desk) {
@@ -1624,7 +1635,9 @@ impl Finder {
 
     /// Escape: closes the topmost thing.
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rename.take().is_some() || self.form.take().is_some() {
+        if self.desktop.open {
+            self.defer_update(cx);
+        } else if self.rename.take().is_some() || self.form.take().is_some() {
             // Closed, which is all there is to do.
         } else if self.sheet.is_some() {
             self.cancel_sheet(cx);
@@ -1653,7 +1666,7 @@ impl Finder {
 
     /// While true, the file commands and their keys are off.
     pub fn busy(&self) -> bool {
-        self.sheet.is_some() || self.form.is_some() || self.rename.is_some()
+        self.sheet.is_some() || self.form.is_some() || self.rename.is_some() || self.desktop.open
     }
 
     pub fn created(&mut self, key: String, cx: &mut Context<Self>) {

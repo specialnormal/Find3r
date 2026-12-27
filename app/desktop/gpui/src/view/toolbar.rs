@@ -37,6 +37,8 @@ impl Finder {
         let tight = room < px(760.);
         let taken = if self.filtering { px(664.) } else { px(556.) };
         let taken = taken - if tight { px(24.) } else { px(0.) };
+        let has_update = self.desktop.offer().is_some() && !self.dead;
+        let taken = taken + if has_update { px(90.) } else { px(0.) };
         // Without the sidebar, the traffic lights are here, or the menu button.
         let lights = if self.sidebar || !mac {
             px(0.)
@@ -257,6 +259,20 @@ impl Finder {
                     cx.listener(|this, _, window, cx| this.find(window, cx)),
                 )
                 .into_any_element()
+            })
+            .when(has_update, |bar| {
+                bar.child(
+                    button(
+                        "update",
+                        "Update",
+                        Weight::Main,
+                        true,
+                        tone,
+                        cx.listener(|this, _, _, cx| this.show_update(cx)),
+                    )
+                    .occlude()
+                    .w(px(78.)),
+                )
             })
     }
 

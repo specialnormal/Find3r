@@ -503,26 +503,34 @@ macOS refuses, and a share may refuse it altogether. So there a folder that cann
 
 ## Updates
 
-**Find3r tells of a new version and never installs one.** An app that replaces itself needs a signing identity on each
-system and a second program that survives the exchange. Until there are both, a link to the download page is honest.
+**An installed desktop app may download an update after consent. Only the user can authorize a restart.**
+The web app can reload after the administrator changes the server. It never installs server software.
 
-- **Nobody is asked before the user agreed.** `automatic` starts as `null`, neither yes nor no. The question appears once,
-  at the foot of the sidebar and only when there is a remote, because somebody who has not seen a file yet has no reason
-  to answer. A question in a dialog was rejected: it stands between the user and what they came for.
-- **The core asks, never the window or the page.** Otherwise a page would need a hole in its content policy, and each
-  open tab would ask for itself. The page and the window only remind the core each hour, for they may be open for weeks.
-  [`update.usecase.ts`](server/usecase/update.usecase.ts) knows when a day has passed, and counts failed looks too, so that an unreachable github.com is
-  not asked at each start.
-- **Two `HEAD` requests to github.com, and no API.** The first reads where `releases/latest` redirects to, the second
-  whether the package for this system is there, since a release is public minutes before its files are, and one may lack
-  Windows. The API allows 60 anonymous requests an hour for each address, which an office shares. Nothing but the
-  request itself is sent: [`link.bun.adapter.ts`](server/adapter/link.bun.adapter.ts) also turns off the trace headers that Effect's client would add.
-- **No answer's address is ever opened.** The link is `ReleaseUrl.LATEST`, written in our own code. A version is three
-  numbers with an optional preview, or it is no answer.
-- **Only who pressed the button hears that it failed.** A daily look that failed is written to the log.
-- The answer is in `update.json` and not in `find3r.db`: it is no secret, needs no key, and a damaged file only means
-  that the question is asked again. While the disk is full, the answer in memory counts.
-- `FIND3R_UPDATE_CHECK=false` is for operators whose servers may not reach the internet. It also hides the question.
+- `automatic` starts undecided. Ask once, after the first remote, below the sidebar, after any report question.
+  Previously agreeing to daily checks does not allow downloads. The separate download preference starts off. Checking
+  manually and downloading one offered build are separate actions. Turning off automatic checks also stops background
+  downloads. `FIND3R_UPDATE_CHECK=false` overrides all of these choices. Count failed daily attempts too.
+- For the web app, the server alone asks GitHub about a published version. [UpdateUsecase](server/usecase/update.usecase.ts)
+  checks the fixed latest release and package addresses with two HEAD requests. No tab sends a request to GitHub. A
+  release being available does not mean a server has been upgraded. Each connection epoch gets a fresh authenticated
+  AppStatus. Compare both the version and, when available, the web bundle identity against the running page. The web
+  build writes that identity next to the script because a container has no source map. Show a reload link only while
+  online and idle. Neither a reconnect nor a change of version may reload a tab on its own.
+- The shared [desktop updater](app/desktop/gpui/src/update/mod.rs) runs outside the UI thread. It owns release discovery,
+  downloads and staging on both lines, which keeps the policy independent of Bun and Blood. The helper keeps control of
+  its data and jobs. The window never asks two checkers about the same release. Preserve the choice in `update.json`.
+  Dismissing the offer keeps the verified download. Skipping refers to one commit, since Edge can reuse a label.
+- The window knows its own channel, target and first-parent position. Verify a bounded signed document against that
+  channel's pinned public key before parsing the release. An adjacent checksum alone would allow the same publisher to
+  replace both files. Accept only the fixed GitHub repository, expected tag, newer build and exact package name, size
+  and digest. Reject downgrades even when a version is repeated. A remote answer supplies no URL, command or path.
+- Before restarting, stop admitting new work, drain outstanding requests and ask the helper for a fresh list of jobs.
+  Pending work and conflicts must remain usable. Flush the desk before the helper exits. Only replace an owned, writable
+  installation after checking its entire layout and the staged helper. On Mac also require Developer ID, the expected
+  team and identifiers, and Gatekeeper acceptance. A mixed or read-only installation needs a manual update.
+- Swap the whole tree under a lock from outside that tree. Updating individual files risks a mismatched helper and
+  window. Keep a backup until the new window hears from the new helper. If startup fails, restore the old tree.
+  Downloads, installation and rollback never replace the user data directory.
 
 ## Reports
 
@@ -734,6 +742,16 @@ import-derived slow-job scopes, shard balance, version-change validation and Ist
 [`release.bun.ts`](cmd/release.bun.ts) and [`ci.bun.ts`](cmd/ci.bun.ts) speak to Git, GitHub and Vitest. The workflows
 only call them and the scripts in `deploy/`.
 
+- **A release and its update announcement have separate gates.** [desktop-build.sh](deploy/desktop-build.sh)
+  records the checked-out commit, first-parent count, channel and packaged version in the window after any version
+  trial. A later workflow SHA can name a different commit. [check-desktop.sh](deploy/check-desktop.sh) checks that
+  identity on the build machine. [announce.yml](.github/workflows/announce.yml) runs only after publication on the
+  matching protected branch. It compares tag, name, length and digest against this run's final archives, public
+  assets and `SHA256SUMS`. Candidates, signing receipts and screenshots never enter the feed.
+  Only the signing step gets the channel key from `desktop-main` or `desktop-edge`. [DesktopFeed](cmd/desktop.ts)
+  signs the exact UTF-8 payload with Ed25519 and checks the matching public key. The publisher updates one document
+  in an isolated index on `desktop-updates`, preserving the other channel. It never force-pushes or moves a channel
+  backward. An identical retry is a no-op. A failed announcement leaves the previous signed offer usable.
 - **Version commits reach `main` through a version pull request.** `main` enforces the merge queue (`GH013` refuses
   direct pushes), and we keep that rule without any bypass. Pending changesets on `main` push `release/version` with
   `--force-with-lease` and look up this repository's pull request via the REST endpoint

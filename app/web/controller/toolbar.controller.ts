@@ -10,7 +10,7 @@ import { CanDo, HintOf } from "@/client/usecase/action.usecase"
 import { Finder } from "@/client/usecase/finder.usecase"
 import { PlaceName } from "@/client/usecase/place.usecase"
 import { ActivePlace, FinderMessage, IsSearching } from "@/client/usecase/state.usecase"
-import { BusyCount } from "@/client/usecase/status.usecase"
+import { BusyCount, PageChanged } from "@/client/usecase/status.usecase"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
 import { PickButton } from "./menu.controller"
@@ -122,6 +122,16 @@ export const Toolbar = Html.component({
             .onMount(SeekFocus({ seek: finder.seek }))
         )
       ),
+      PageChanged(finder) &&
+        h.div
+          .class("page-change")
+          .attrs({ role: "status" })
+          .children(
+            h.span.children(busy ? "Server updated. Wait for transfers to finish." : "The server has been updated."),
+            busy
+              ? h.button.class("button").attrs({ type: "button" }).disabled(true).children("Reload Find3r")
+              : h.a.class("button", "primary").attrs({ href: "/" }).children("Reload Find3r")
+          ),
       finder.search.text !== "" &&
         h.div
           .class("scope")

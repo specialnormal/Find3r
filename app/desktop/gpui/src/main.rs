@@ -4,7 +4,7 @@ use find3r_gpui::{asset::Asset, fault, service, viewer, window};
 use gpui::Application;
 
 fn main() {
-    if viewer::serve() {
+    if find3r_gpui::update::serve() || viewer::serve() {
         return;
     }
     // Not in a viewer: what it chokes on is a file of the user, and the window survives it.
