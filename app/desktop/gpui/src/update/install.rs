@@ -1,5 +1,6 @@
-//! The app runs a private copy of its own executable. The runner accepts no paths. Even with the private
-//! command-line switch it needs the installed executable, its signed feed, a matching archive and a pipe handshake.
+//! The app runs a private copy of its own executable, inside the whole signed bundle on Mac.
+//! The runner accepts no paths. It needs the installed executable, its signed feed, a matching
+//! archive and a pipe handshake before replacing the app.
 use super::{Build, Channel, Issue, Layout, Result, Transaction, package, storage, transaction};
 use crate::service::spawn;
 use std::{
@@ -74,9 +75,75 @@ pub(super) fn approved(input: impl Read) -> bool {
     input.take(16).read_to_end(&mut answer).is_ok() && answer == RESTART
 }
 
+struct Runner {
+    workspace: PathBuf,
+    #[cfg(not(target_os = "macos"))]
+    exe: tempfile::TempPath,
+    #[cfg(target_os = "macos")]
+    exe: PathBuf,
+    #[cfg(target_os = "macos")]
+    bundle: Bundle,
+}
+
+fn stage(build: &Build, exe: &Path, data: &Path) -> Result<Runner> {
+    let layout = Layout::of(build);
+    let root = layout.locate(exe, data)?;
+    let workspace = transaction::workspace(layout, &root)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("apply-").rand_bytes(NAME_LENGTH);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = builder
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&workspace)?;
+        let copy = dir.path().join(layout.name);
+        package::copy_app(&root, &copy)?;
+        // Once the copy is complete, remove only known files, even if validation or spawn fails.
+        let bundle = Bundle {
+            layout,
+            dir: Some(dir.keep()),
+        };
+        layout.check(&copy)?;
+        let path = copy.join(layout.window);
+        if !restored(&path, &fingerprint(exe)?) {
+            return Err(Issue::Invalid);
+        }
+        package::gatekeeper(&copy, build)?;
+        Ok(Runner {
+            workspace,
+            exe: path,
+            bundle,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let file = builder
+            .suffix(env::consts::EXE_SUFFIX)
+            .tempfile_in(&workspace)?
+            .into_temp_path();
+        fs::copy(exe, &file)?;
+        Ok(Runner {
+            workspace,
+            exe: file,
+        })
+    }
+}
+
+/// Exercise Restart's exact copy and launch path without opening a profile or installing anything.
+#[cfg(target_os = "macos")]
+pub(super) fn check_runner(build: &Build, exe: &Path, data: &Path) -> Result<()> {
+    let runner = stage(build, exe, data)?;
+    let _installer = Installer::open(Layout::of(build), &runner.exe, data)?;
+    if &package::describe(&runner.exe)? != build {
+        return Err(Issue::Invalid);
+    }
+    Ok(())
+}
+
 pub(crate) struct Prepared {
     child: Option<Child>,
-    runner: Option<tempfile::TempPath>,
+    runner: Option<Runner>,
 }
 impl Drop for Prepared {
     fn drop(&mut self) {
@@ -98,6 +165,11 @@ impl Prepared {
         }
         let mut pipe = child.stdin.take().ok_or(Issue::Start)?;
         pipe.write_all(RESTART)?;
+        // From here the child owns the complete app until it has finished the swap or rollback.
+        #[cfg(target_os = "macos")]
+        if let Some(runner) = self.runner.as_mut() {
+            runner.bundle.dir.take();
+        }
         // This handle is the exit barrier. Keep it until the OS closes it, including on Windows.
         std::mem::forget(pipe);
         self.child.take();
@@ -110,19 +182,9 @@ pub(crate) fn prepare(id: &str) -> Result<Prepared> {
     if !allowed() || env::var_os(crate::service::OVERRIDE).is_some() {
         return Err(Issue::Manual);
     }
-    let layout = Layout::of(&build);
     let data = data_directory(&build)?;
-    let exe = env::current_exe()?;
-    let root = layout.locate(&exe, &data)?;
-    let workspace = transaction::workspace(layout, &root)?;
-    let runner = tempfile::Builder::new()
-        .prefix("apply-")
-        .rand_bytes(NAME_LENGTH)
-        .suffix(env::consts::EXE_SUFFIX)
-        .tempfile_in(&workspace)?
-        .into_temp_path();
-    fs::copy(&exe, &runner)?;
-    let mut command = Command::new(&runner);
+    let runner = stage(&build, &env::current_exe()?, &data)?;
+    let mut command = Command::new(&runner.exe);
     // The worker cannot keep the old install directory open on Windows. Resolve file overrides first.
     for name in ["FIND3R_MASTER_KEY_FILE", "FIND3R_PASSWORD_FILE"] {
         if let Some(value) = env::var_os(name).filter(|s| !s.is_empty()) {
@@ -131,7 +193,7 @@ pub(crate) fn prepare(id: &str) -> Result<Prepared> {
     }
     let child = spawn(
         command
-            .current_dir(&workspace)
+            .current_dir(&runner.workspace)
             .args([APPLY, id])
             .env("FIND3R_DATA_DIR", data)
             .stdin(Stdio::piped())
@@ -175,11 +237,10 @@ pub(crate) fn recovered() -> bool {
 }
 
 /// Called once the first frame with a healthy AppStatus has been painted.
-pub(crate) fn started(version: &str) {
-    if awaiting_frame() && Build::compiled().is_some_and(|build| build.helper_version() == version)
-    {
-        let _ = ready();
-    }
+pub(crate) fn started(version: &str) -> bool {
+    awaiting_frame()
+        && Build::compiled().is_some_and(|build| build.helper_version() == version)
+        && ready().is_ok()
 }
 
 pub(super) fn fingerprint(path: &Path) -> Result<ring::digest::Digest> {
@@ -230,28 +291,84 @@ fn finish(name: std::ffi::OsString) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+struct Bundle {
+    layout: Layout,
+    dir: Option<PathBuf>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Bundle {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.dir
+            && transaction::private(dir).is_ok()
+            && self.layout.remove(&dir.join(self.layout.name)).is_ok()
+        {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
+pub(super) struct Installer {
+    // Remove our own copy before releasing the lock, even if the parent exited without confirming.
+    #[cfg(target_os = "macos")]
+    _bundle: Bundle,
+    transaction: Transaction,
+    root: PathBuf,
+    old: ring::digest::Digest,
+}
+
+impl Installer {
+    pub(super) fn open(layout: Layout, exe: &Path, data: &Path) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        let app = layout.locate(exe, data)?;
+        #[cfg(target_os = "macos")]
+        let runner = app.parent().ok_or(Issue::Manual)?;
+        #[cfg(not(target_os = "macos"))]
+        let runner = exe;
+        let folder = runner.parent().ok_or(Issue::Manual)?;
+        let root = folder.with_file_name(layout.name);
+        if folder != root.with_file_name(format!(".{}.update", layout.name))
+            || !runner.file_name().is_some_and(runner_name)
+        {
+            return Err(Issue::Manual);
+        }
+        let original = root.join(layout.window);
+        layout.locate(&original, data)?;
+        let transaction = Transaction::open(layout, &root)?;
+        #[cfg(target_os = "macos")]
+        {
+            transaction::private(runner)?;
+            if fs::read_dir(runner)?.count() != 1 {
+                return Err(Issue::Manual);
+            }
+        }
+        let old = fingerprint(exe)?;
+        if !restored(&original, &old) {
+            return Err(Issue::Manual);
+        }
+        Ok(Self {
+            #[cfg(target_os = "macos")]
+            _bundle: Bundle {
+                layout,
+                dir: Some(runner.to_owned()),
+            },
+            transaction,
+            root,
+            old,
+        })
+    }
+}
+
 fn apply(current: Build, id: &str) -> Result<()> {
     if !allowed() || env::var_os(crate::service::OVERRIDE).is_some() {
         return Err(Issue::Manual);
     }
     let exe = env::current_exe()?;
-    let folder = exe.parent().ok_or(Issue::Manual)?;
     let layout = Layout::of(&current);
-    let root = folder.with_file_name(layout.name);
     let data = data_directory(&current)?;
-    if folder != root.with_file_name(format!(".{}.update", layout.name))
-        || !exe.file_name().is_some_and(runner_name)
-    {
-        return Err(Issue::Manual);
-    }
-    let original = root.join(layout.window);
-    layout.locate(&original, &data)?;
-    let transaction = Transaction::open(layout, &root)?;
-    // The parent drops its temporary file after confirming. On Unix its pathname then ceases to exist.
-    let old = fingerprint(&exe)?;
-    if !restored(&original, &old) {
-        return Err(Issue::Manual);
-    }
+    let installer = Installer::open(layout, &exe, &data)?;
+    let transaction = &installer.transaction;
     let choice = storage::Preference::recall(&data);
     let document = choice.document.ok_or(Issue::Invalid)?;
     let candidate = current
@@ -291,10 +408,17 @@ fn apply(current: Build, id: &str) -> Result<()> {
         let _ = child.wait();
         false
     });
-    if !running && layout.check(&root).is_ok() && restored(&original, &old) {
+    let original = installer.root.join(layout.window);
+    if !running && layout.check(&installer.root).is_ok() && restored(&original, &installer.old) {
         let _ = launch(&original, &data, false);
     }
     result
+}
+
+fn describe(build: &Build) {
+    if let Ok(body) = serde_json::to_string(build) {
+        println!("{body}");
+    }
 }
 
 /// Handled before starting GPUI. Invalid installer requests never fall through to opening a window.
@@ -308,10 +432,20 @@ pub fn serve() -> bool {
         let _ = finish(name);
     }
     if arg == DESCRIBE {
-        if let Some(build) = Build::compiled()
-            && let Ok(body) = serde_json::to_string(&build)
+        if let Some(build) = Build::compiled() {
+            describe(&build);
+        }
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if arg == "--check-runner" {
+        if args.next().is_none()
+            && let Some(build) = Build::compiled()
+            && let Ok(exe) = env::current_exe()
+            && let Ok(data) = data_directory(&build)
+            && check_runner(&build, &exe, &data).is_ok()
         {
-            println!("{body}");
+            describe(&build);
         }
         return true;
     }

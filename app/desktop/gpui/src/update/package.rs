@@ -144,6 +144,16 @@ fn run(cmd: &mut Command, input: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn copy_app(source: &Path, destination: &Path) -> Result<()> {
+    // Keep the signed resources, ticket and quarantine attributes with the Mac executable.
+    run(
+        Command::new("/usr/bin/ditto").arg(source).arg(destination),
+        b"",
+    )?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn gatekeeper(root: &Path, build: &Build) -> Result<()> {
     let id = if build.channel == super::Channel::Edge {
         "dev.snco.find3r.edge"
@@ -215,13 +225,17 @@ pub(super) fn probe(root: &Path, build: &Build) -> Result<()> {
     Err(Issue::Invalid)
 }
 
+pub(super) fn describe(exe: &Path) -> Result<Build> {
+    let dir = tempfile::tempdir()?;
+    let mut cmd = isolated(exe, dir.path());
+    let answer = run(cmd.arg("--describe-release"), b"")?;
+    serde_json::from_slice(&answer).map_err(|_| Issue::Invalid)
+}
+
 /// Both the version advertised by the helper and the exact commit compiled into the window must agree.
 pub(super) fn verify(root: &Path, build: &Build) -> Result<()> {
     probe(root, build)?;
-    let dir = tempfile::tempdir()?;
-    let mut cmd = isolated(&root.join(Layout::of(build).window), dir.path());
-    let answer = run(cmd.arg("--describe-release"), b"")?;
-    if serde_json::from_slice::<Build>(&answer).is_ok_and(|id| &id == build) {
+    if &describe(&root.join(Layout::of(build).window))? == build {
         Ok(())
     } else {
         Err(Issue::Invalid)

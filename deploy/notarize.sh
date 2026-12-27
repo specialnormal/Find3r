@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only "sign" imports the certificate. Only "verify" may start the helper.
+# Only "sign" imports the certificate. Only "verify" may start the helper and window.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
@@ -66,6 +66,15 @@ if [[ $1 == verify ]]; then
     "$app/Contents/MacOS/find3r-service" <app/desktop/frame/app-status.in.ndjson)
   [[ $answer == '{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success"'*"\"version\":\"$version\""* ]] || \
     fail "The signed helper did not answer with version $version."
+  # Exercise the same copy that Restart launches. A silent exit must never promote a ZIP.
+  [[ ${MAC_TARGET:-} =~ ^[a-f0-9]{64}$ && ${MAC_SEQUENCE:-} =~ ^[1-9][0-9]*$ ]] || \
+    fail "Missing Mac release coordinates."
+  runner=$(FIND3R_REPORT=false FIND3R_UPDATE_CHECK=false FIND3R_DATA_DIR="$work/data" \
+    "$app/Contents/MacOS/Find3r" --check-runner) || fail "The signed Mac installer did not start."
+  jq -es --arg channel "${GITHUB_REF#refs/heads/}" --arg version "$label" \
+    --arg commit "$MAC_TARGET" --argjson sequence "$MAC_SEQUENCE" \
+    '. == [{channel:$channel, version:$version, target:"Mac", commit:$commit, sequence:$sequence}]' \
+    <<<"$runner" >/dev/null || fail "The signed Mac installer did not identify the release."
   mkdir .build/verified
   mv "${archive[0]}" ".build/verified/$name"
   exit 0
