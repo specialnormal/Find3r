@@ -150,6 +150,56 @@ const tree = (shop: Shop) => {
     shop.put("photo", key, key.endsWith("/") ? "" : `of ${key}`)
 }
 
+/** An object of each kind that is shown in its own way. */
+const seedKind = (shop: Shop) => {
+  const type = {
+    "p.png": "image/png",
+    "p.svg": "image/svg+xml",
+    "p.html": "text/html",
+    "p.json": "application/json",
+    "p.jpg": "",
+    "p.bin": "application/octet-stream",
+    "p.md": "binary/octet-stream",
+    "p.pdf": "application/pdf",
+    "p.mp4": "video/mp4",
+    "p.txt": "text/plain; charset=windows-874",
+    "p.m4a": "audio/x-m4a",
+    "p.mp3": "audio/mp3"
+  }
+  for (const [key, one] of Object.entries(type)) shop.put("photo", key, `content of ${key}`, one)
+  shop.put("photo", "long.txt", "0123456789".repeat(150_000))
+  shop.put("photo", "large.bin", new Uint8Array(9_000_000).fill(7), "application/zip")
+  shop.put("photo", "empty.txt", "")
+}
+
+/** Asks about each object, and for its preview within every bound. */
+const showEach = async ({ ask, note, tell }: Stage, all: ReadonlyArray<string>) => {
+  for (const key of all) {
+    await tell("ObjectStat", ref(key))
+    const shown = await tell("PreviewDescribe", ref(key))
+    for (const bound of ["look", "gallery", "none", undefined]) {
+      const version = shown.exit.value?.version
+      const found = await ask("PreviewFetch", {
+        ...ref(key),
+        ...(bound ? { bound } : {}),
+        ...(version && bound !== "none" ? { version } : {})
+      })
+      const path: string | undefined = found.exit.value?.path
+      note(
+        `fetch ${key} ${bound}`,
+        path === undefined
+          ? found.exit
+          : [
+              found.exit.value.preview,
+              path.split("/").at(-1),
+              new Bun.CryptoHasher("md5").update(await fs.readFile(path)).digest("hex"),
+              (await fs.stat(path)).mode & 0o777
+            ]
+      )
+    }
+  }
+}
+
 export const ScenarioAll: ReadonlyArray<Scenario> = [
   {
     name: "the desk",
@@ -334,34 +384,25 @@ export const ScenarioAll: ReadonlyArray<Scenario> = [
       await tell("ListingOpen", { target: { _tag: "Folder", location: at("", serial(8)) }, arrangement: byName })
     }
   },
+  // Two halves, because together they came close to the limit of one test on a slow runner.
+  {
+    name: "objects with awkward names",
+    seed: seedOdd,
+    play: async (stage) => {
+      await Connect(stage)
+      await showEach(stage, odd)
+    }
+  },
   {
     name: "objects and previews",
     seed: (shop) => {
       seedOdd(shop)
-      const type = {
-        "p.png": "image/png",
-        "p.svg": "image/svg+xml",
-        "p.html": "text/html",
-        "p.json": "application/json",
-        "p.jpg": "",
-        "p.bin": "application/octet-stream",
-        "p.md": "binary/octet-stream",
-        "p.pdf": "application/pdf",
-        "p.mp4": "video/mp4",
-        "p.txt": "text/plain; charset=windows-874",
-        "p.m4a": "audio/x-m4a",
-        "p.mp3": "audio/mp3"
-      }
-      for (const [key, one] of Object.entries(type)) shop.put("photo", key, `content of ${key}`, one)
-      shop.put("photo", "long.txt", "0123456789".repeat(150_000))
-      shop.put("photo", "large.bin", new Uint8Array(9_000_000).fill(7), "application/zip")
-      shop.put("photo", "empty.txt", "")
+      seedKind(shop)
     },
     play: async (stage) => {
-      const { ask, note, tell } = stage
+      const { tell } = stage
       await Connect(stage)
-      const all = [
-        ...odd,
+      await showEach(stage, [
         "p.png",
         "p.svg",
         "p.html",
@@ -381,31 +422,7 @@ export const ScenarioAll: ReadonlyArray<Scenario> = [
         "none/",
         "a/",
         "a/b/"
-      ]
-      for (const key of all) {
-        await tell("ObjectStat", ref(key))
-        const shown = await tell("PreviewDescribe", ref(key))
-        for (const bound of ["look", "gallery", "none", undefined]) {
-          const version = shown.exit.value?.version
-          const found = await ask("PreviewFetch", {
-            ...ref(key),
-            ...(bound ? { bound } : {}),
-            ...(version && bound !== "none" ? { version } : {})
-          })
-          const path: string | undefined = found.exit.value?.path
-          note(
-            `fetch ${key} ${bound}`,
-            path === undefined
-              ? found.exit
-              : [
-                  found.exit.value.preview,
-                  path.split("/").at(-1),
-                  new Bun.CryptoHasher("md5").update(await fs.readFile(path)).digest("hex"),
-                  (await fs.stat(path)).mode & 0o777
-                ]
-          )
-        }
-      }
+      ])
       await tell("PreviewFetch", { ...ref("p.png"), bound: "look", version: "old" })
       for (const [prefix, name] of [
         ["", "new"],
