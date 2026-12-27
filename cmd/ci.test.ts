@@ -359,15 +359,21 @@ it("saves an immutable signed ZIP and receipt before waiting, with separate cert
   }
 })
 
-it("starts the packaged helper only on a fresh Mac without the signing environment", () => {
+it("checks the packaged helper and installer against the release commit on a fresh Mac without credentials", () => {
+  const find = jobOf("notarize", "find")
+  expect(find).toContain("fetch-depth: 0")
+  expect(find).toContain('git rev-list --count --first-parent "$MAC_TARGET"')
+  expect(find).toContain("sequence: ${{ steps.target.outputs.sequence }}")
   const verify = jobOf("notarize", "verify")
-  expect(verify).toContain("needs: staple")
+  expect(verify).toContain("needs: [find, staple]")
   expect(verify).toContain("!cancelled() && needs.staple.result == 'success'")
   expect(verify).not.toMatch(/environment:|secrets\.|continue-on-error|if: always/)
   expect(verify).toContain("name: mac-stapled")
   expect(verify).toContain("APPLE_TEAM_ID: ${{ needs.staple.outputs.team }}")
   const steps = verify.split(/\n {6}- /)
   expect(steps.at(-2)).toContain("run: bash deploy/notarize.sh verify")
+  expect(steps.at(-2)).toContain("MAC_TARGET: ${{ inputs.ref }}")
+  expect(steps.at(-2)).toContain("MAC_SEQUENCE: ${{ needs.find.outputs.sequence }}")
   expect(steps.at(-1)).toContain("github.ref == 'refs/heads/edge' && 'edge-mac' || 'archive-mac'")
   expect(steps.at(-1)).toContain("path: .build/verified/*.zip")
 })

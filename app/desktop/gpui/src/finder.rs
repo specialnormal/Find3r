@@ -382,7 +382,8 @@ impl Finder {
         self.life = vec![death, job, self.remind(cx)];
         self.ask(self.client.status(), cx, |this, status, cx| {
             this.status = status.ok();
-            if this.status.is_some() {
+            // A replacement must acknowledge its first frame before the updater retires the ZIP.
+            if this.status.is_some() && !this.desktop.awaiting_frame {
                 this.begin_updates(cx);
             }
         });

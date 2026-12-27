@@ -37,15 +37,15 @@ impl Render for Finder {
             self.desktop.awaiting_frame = false;
             let finder = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
-                if let Some(finder) = finder.upgrade() {
-                    let finder = finder.read(cx);
+                let _ = finder.update(cx, |finder, cx| {
                     if let Some(status) = &finder.status
                         && !finder.dead
                         && !finder.client.service().ended()
+                        && crate::update::started(&status.version)
                     {
-                        crate::update::started(&status.version);
+                        finder.begin_updates(cx);
                     }
-                }
+                });
             });
         }
         self.offer_ready_update(cx);

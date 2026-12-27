@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      sequence: ${{ steps.target.outputs.sequence }}
       action: ${{ steps.find.outputs.action }}
       attempt: ${{ steps.find.outputs.attempt }}
       candidateRun: ${{ steps.find.outputs.candidateRun }}
@@ -43,6 +44,7 @@ jobs:
           fetch-depth: 0
       # Always use this workflow's tools, even while recovering an older introducing commit.
       - name: Check the target version and helper request against the release commit
+        id: target
         env:
           MAC_TARGET: ${{ inputs.ref }}
         run: |
@@ -51,6 +53,8 @@ jobs:
           [[ $GITHUB_REF_NAME == main || $MAC_TARGET == "$GITHUB_SHA" ]]
           [[ $(git show "$MAC_TARGET:package.json" | jq -er .version) == "$(jq -er .version package.json)" ]]
           git diff --exit-code "$MAC_TARGET" "$GITHUB_SHA" -- app/desktop/frame/app-status.in.ndjson
+          sequence=$(git rev-list --count --first-parent "$MAC_TARGET")
+          echo "sequence=$sequence" >>"$GITHUB_OUTPUT"
       - uses: ./.github/actions/prepare
       - id: find
         run: |
@@ -195,7 +199,7 @@ jobs:
           overwrite: true
 
   verify:
-    needs: staple
+    needs: [find, staple]
     # A previous run may have produced the signed ZIP and receipt, skipping sign in this run.
     if: ${{ !cancelled() && needs.staple.result == 'success' }}
     runs-on: ${{ vars.FIND3R_MAC_RUNNER || 'macos-15' }}
@@ -209,10 +213,12 @@ jobs:
         with:
           name: mac-stapled
           path: .build/stapled
-      - name: Check Gatekeeper and start the unpacked helper without signing credentials
+      - name: Check Gatekeeper and start the unpacked helper and installer without signing credentials
         run: bash deploy/notarize.sh verify
         env:
           APPLE_TEAM_ID: ${{ needs.staple.outputs.team }}
+          MAC_TARGET: ${{ inputs.ref }}
+          MAC_SEQUENCE: ${{ needs.find.outputs.sequence }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ github.ref == 'refs/heads/edge' && 'edge-mac' || 'archive-mac' }}

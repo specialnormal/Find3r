@@ -314,6 +314,11 @@ requests that go to GitHub.
 with its original name and files. Find3r follows stable releases. Find3r Edge follows Edge builds, including new
 commits with the same version number. The two keep their own data and preferences.
 
+**Mac users need one manual upgrade** if running Find3r 0.9.0, Find3r 0.9.1 or Find3r Edge 0.9.0-edge.1.
+These versions can download an update, but macOS stops their installer. Finish transfers and quit the app.
+Unpack the Mac ZIP for the same channel and replace the whole `Find3r.app` or `Find3r-Edge.app` in its current
+location. Keep your remotes and settings in the existing [data folder](#where-your-data-is).
+
 1. Open **Update** in the toolbar to see the installed and offered versions and the release notes. Choose
    **Download update** for a single download, or **Skip version** to ignore that build.
 2. A verified download is ready when **Install update** appears. Select it, then choose **Later** to keep the
@@ -357,6 +362,7 @@ the downloads of a release report anything. An app, a server or a Docker image t
 | | Folder |
 |---|---|
 | Mac and Windows app | `.config/find3r` in your home folder |
+| Find3r Edge | `.config/find3r-edge` in your home folder |
 | Docker | the volume at `/data` |
 | Any other place | what `FIND3R_DATA_DIR` names, for the desktop apps too |
 
