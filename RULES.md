@@ -521,6 +521,8 @@ The web app can reload after the administrator changes the server. It never inst
   its data and jobs. The window never asks two checkers about the same release. Preserve the choice in `update.json`.
   A withdrawal interrupts even a stalled network request. Drain pending preference writes on normal exit.
   Dismissing the offer keeps the verified download. Reclaim only an unlocked partial file in the channel cache.
+  The [cleanup test](app/desktop/gpui/src/update/test.rs) explicitly unlocks the file before simulating a restart.
+  When macOS launches another process concurrently, closing the test handle alone can leave the lock held briefly.
   Skipping refers to one commit, since Edge can reuse a label.
 - The window knows its own channel, target and first-parent position. Verify a bounded signed document against that
   channel's pinned public key before parsing the release. An adjacent checksum alone would allow the same publisher to
