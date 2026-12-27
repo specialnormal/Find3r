@@ -527,6 +527,8 @@ The web app can reload after the administrator changes the server. It never inst
   replace both files. Accept only the fixed GitHub repository, expected tag, newer build and exact package name, size
   and digest. Reject downgrades even when a version is repeated. A remote answer supplies no URL, command or path.
 - Before restarting, stop admitting new work, drain outstanding requests and ask the helper for a fresh list of jobs.
+  An `Exit` or a `ClientProtocolError` naming a request ends its wait. Dropping the caller or receiving an unscoped
+  defect cannot prove a write has stopped. [Service tests](app/desktop/gpui/tests/service.rs) cover this distinction.
   Pending work and conflicts must remain usable. Flush the desk before the helper exits. Only replace an owned, writable
   installation after checking its entire layout and the staged helper. On Mac also require Developer ID, the expected
   team and identifiers, and Gatekeeper acceptance. A mixed or read-only installation needs a manual update.
