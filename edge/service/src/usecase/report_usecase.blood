@@ -347,10 +347,13 @@ fn show_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, s
     // Otherwise it was not shown, as far as anybody will know later.
     if keeps(next) { state.with { mut held => held.known = next; held.begin() } }
 }
-/// Forgets everything, and ends what is on its way. Nothing leaves any more once this is over.
+/// Forgets everything, and tells what is on its way to end.
 fn end_report(state: std.sync.Mutex<ReportState>) needs { Signal } {
     state.with { mut held => held.forget() }
     Signal.bump(STOP_SIGNAL)
+}
+/// Waits until no request is open.
+fn wait_letter_over(state: std.sync.Mutex<ReportState>) needs { Signal } {
     while true {
         let seen = Signal.now(OVER_SIGNAL)
         if (state.with { held => held.open }) == 0 { return }
@@ -360,6 +363,12 @@ fn end_report(state: std.sync.Mutex<ReportState>) needs { Signal } {
 fn choose_report(state: std.sync.Mutex<ReportState>, choice: bool) needs { Signal, Turn, File } fails { Refusal } {
     // Before anything that can fail or take time.
     if !choice { end_report(state) }
+    let saved: Result<(), Refusal> = try save_choice(state, choice)
+    // Last, for a connection may take long to close, and the no has to outlive a Find3r that ends meanwhile.
+    if !choice { wait_letter_over(state) }
+    saved?
+}
+fn save_choice(state: std.sync.Mutex<ReportState>, choice: bool) needs { Signal, Turn, File } fails { Refusal } {
     let _ = Turn.take(REPORT_TURN, true)
     defer Turn.leave(REPORT_TURN)
     let old = state.with { held => held.known.clone() }

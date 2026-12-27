@@ -202,6 +202,11 @@ static int prepare(struct slot *own) {
     SET(CURLOPT_HTTP_CONTENT_DECODING, 0L);
     SET(CURLOPT_CONNECTTIMEOUT, CONNECT_SECOND);
     SET(CURLOPT_TCP_KEEPALIVE, 1L);
+#if LIBCURL_VERSION_NUM >= 0x075700
+    /* Otherwise the end of a request waits for its lookup of a name, and the driver with everybody else's requests too.
+     * The library that is found on Linux may be too old to know it. */
+    (void)curl_easy_setopt(easy, CURLOPT_QUICK_EXIT, 1L);
+#endif
     SET(CURLOPT_HTTPHEADER, own->list);
     SET(CURLOPT_HEADERFUNCTION, on_header);
     SET(CURLOPT_HEADERDATA, own);

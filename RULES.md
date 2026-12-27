@@ -627,8 +627,9 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 `ErrorReporter` and a finalizer do in Effect is said there by hand: `settle_call` notes how each call failed, and
 [`main.blood`](edge/service/src/main.blood) ends the task that sends, closes the jobs and only then lets the rest be written,
 while the lock is still ours. Whoever changes the record holds the turn `report`, so memory and disk cannot part, and nobody
-asks sentry.io while holding it. `STOP_SIGNAL` ends a request that is on its way when a no comes, and the no is answered only
-once that request is closed, so Settings never says off while a report still leaves.
+asks sentry.io while holding it. `STOP_SIGNAL` ends a request that is on its way when a no comes. The no is saved first and
+answered only once that request is closed, so it outlives a Find3r that ends meanwhile, and Settings never says off while a
+report still leaves.
 
 ## Help and selling
 
@@ -824,7 +825,8 @@ Below the adapters, in [`edge/service/native`](edge/service/native):
 - **HTTP is libcurl** behind `http.c`: the system's on macOS, `libcurl.so.4` found while running on Linux, because Debian
   tags its symbols and others do not, and a static one over Schannel on Windows. So TLS and its roots are the system's and
   get its updates. It follows no redirect, decodes nothing, and sends paths and headers byte for byte. One driver owns all
-  connections. A request that changes something always gets a new connection, because curl repeats a request by itself
+  connections. The end of a request does not wait for its lookup of a name (`CURLOPT_QUICK_EXIT`, from libcurl 7.87), or one
+  slow lookup would hold up all the others. A request that changes something always gets a new connection, because curl repeats a request by itself
   when a used one died without an answer. A refused certificate is tried once more with `NODE_EXTRA_CA_CERTS` or
   `SSL_CERT_FILE` when one is set; nothing was sent by then.
 - **SQLite, TF-PSA-Crypto and utf8proc** are fetched by [`native.bun.ts`](cmd/native.bun.ts), which refuses bytes other than

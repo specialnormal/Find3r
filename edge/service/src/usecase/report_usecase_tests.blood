@@ -26,7 +26,7 @@ layer Post.Held: Post {
     fn put(body: str) { state.with { mut held => held.body.push(body.clone()) } }
     fn take() -> Vec<str> { state.with { mut held => std.mem.take(mut held.body) } }
 }
-layer Sentry.Held: Sentry needs { Post, Signal, std.sys.Clock } {
+layer Sentry.Held: Sentry needs { Post, Signal, File, std.sys.Clock } {
     fn post(letter: SentryLetter) -> SentryAnswer fails { SentryError } {
         // As the real one, which gives up before anything has left.
         if std.tasks.scope_cancelled() { fail SentryError.Silent }
@@ -36,9 +36,15 @@ layer Sentry.Held: Sentry needs { Post, Signal, std.sys.Clock } {
         if mood == MOOD_SILENT { fail SentryError.Silent }
         if mood == MOOD_WAIT {
             Signal.after(STOP_SIGNAL, letter.allowed, NEVER, false)
-            // A connection takes a while to close.
-            std.sys.Clock.sleep(std.time.millis(100))
-            Post.say(MOOD_OVER)
+            // A connection may take long to close, and the no must be on the disk by then.
+            for _ in 0..200 {
+                if recall_report().choice == Option.Some(false) {
+                    std.sys.Clock.sleep(std.time.millis(50))
+                    Post.say(MOOD_OVER)
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
             fail SentryError.Stopped
         }
         SentryAnswer { status: mood, limit: .None, retry: .None }
@@ -140,7 +146,7 @@ test "a no takes back what waits and what is on its way, and nothing of it retur
         Post.say(MOOD_WAIT)
         scope {
             let panic = fork { panic_report(state, crash_at(1)) }
-            wait_for({ => state.with { held => held.known.mark.len() == 1 } })
+            wait_for({ => state.with { held => held.open == 1 } })
             let said = try choose_report(state, false)
             // Whoever reads that it is off can rely on it.
             let over = Post.mood() == MOOD_OVER
