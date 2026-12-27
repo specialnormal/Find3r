@@ -104,7 +104,8 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
       NODE_EXTRA_CA_CERTS: cert,
       FIND3R_REPORT: "true",
       ...own
-    })
+      // Its waits begin once it answers. How long a busy computer takes to start it says nothing about them.
+    }).pipe(Effect.tap((core) => core.ask("AppStatus", null)))
   type Running = Effect.Success<ReturnType<typeof start>>
   return {
     start,

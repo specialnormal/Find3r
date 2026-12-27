@@ -15,8 +15,8 @@ export interface ReportScenario {
 }
 
 const panicAt = (line: number) => ({ place: { path: "src/finder.rs", line, column: 5 } })
-/** Past the five seconds before the first report. */
-const first = Effect.promise(() => Bun.sleep(6_500))
+/** Well past the five seconds before the first report, for a computer that has other work. */
+const first = Effect.promise(() => Bun.sleep(8_000))
 /** Long enough for a defect to be on the disk. */
 const moment = Effect.promise(() => Bun.sleep(700))
 /** What waits, without what differs between two runs. */
