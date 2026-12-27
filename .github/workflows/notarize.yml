@@ -54,8 +54,11 @@ jobs:
       - uses: ./.github/actions/prepare
       - id: find
         run: |
-          bun --no-env-file cmd/mac.bun.ts >>"$GITHUB_OUTPUT"
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
+          if ! plan=$(bun --no-env-file cmd/mac.bun.ts); then
+            printf '%s\n' "$plan" >&2
+            exit 1
+          fi
+          printf '%s\n' "$plan" "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
           MAC_TARGET: ${{ inputs.ref }}
@@ -193,6 +196,8 @@ jobs:
 
   verify:
     needs: staple
+    # A previous run may have produced the signed ZIP and receipt, skipping sign in this run.
+    if: ${{ !cancelled() && needs.staple.result == 'success' }}
     runs-on: ${{ vars.FIND3R_MAC_RUNNER || 'macos-15' }}
     timeout-minutes: 10
     steps:

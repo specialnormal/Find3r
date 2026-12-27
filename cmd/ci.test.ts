@@ -272,6 +272,7 @@ it("fills the Windows cache without running anything else, and only from main", 
   const cache = readFileSync(".github/workflows/cache.yml", "utf8")
   expect(cache).toContain("if: github.ref == 'refs/heads/main'")
   expect(cache).toContain("uses: ./.github/workflows/build.yml")
+  expect(jobOf("cache", "windows")).toContain("actions: read")
   const call = readFileSync(".github/workflows/build.yml", "utf8").split("\npermissions:")[0] ?? ""
   const input = [...call.matchAll(/^ {6}(\w+):\n.*\n {8}type: boolean/gm)].map(([, name = ""]) => name)
   expect(input).toEqual(expect.arrayContaining(Object.keys(allSlow)))
@@ -304,6 +305,7 @@ it("lets no pull request from a fork ask for our own Mac", () => {
 it("looks up the exact release target in GitHub before any signing or submission", () => {
   const find = jobOf("notarize", "find")
   expect(find).toContain("bun --no-env-file cmd/mac.bun.ts")
+  expect(find).not.toContain('cmd/mac.bun.ts >>"$GITHUB_OUTPUT"')
   expect(find).toContain("MAC_TARGET: ${{ inputs.ref }}")
   expect(find).not.toMatch(/secrets\.|environment:|contents: write|continue-on-error/)
   expect(jobOf("notarize", "sign")).toContain("needs: find")
@@ -360,6 +362,7 @@ it("saves an immutable signed ZIP and receipt before waiting, with separate cert
 it("starts the packaged helper only on a fresh Mac without the signing environment", () => {
   const verify = jobOf("notarize", "verify")
   expect(verify).toContain("needs: staple")
+  expect(verify).toContain("!cancelled() && needs.staple.result == 'success'")
   expect(verify).not.toMatch(/environment:|secrets\.|continue-on-error|if: always/)
   expect(verify).toContain("name: mac-stapled")
   expect(verify).toContain("APPLE_TEAM_ID: ${{ needs.staple.outputs.team }}")
