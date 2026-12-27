@@ -136,14 +136,9 @@ fn a_preview_leaves_the_buttons_of_the_window_free(cx: &mut TestAppContext) {
 fn nothing_in_the_bar_lies_on_something_else_in_the_smallest_window(cx: &mut TestAppContext) {
     for host in BOTH {
         each_bar(host, cx, |stage, control| {
-            for offer in [false, true] {
-                let mut controls = control.to_vec();
-                if offer {
-                    stage.offer("1.2.3-edge.1 · aaaaaaa");
-                    controls.push("update");
-                }
-                let control = &controls[..];
-                let right = window::smallest(host).width;
+            let min = window::smallest(host);
+            let check = |stage: &mut Stage, control: &[&str], right| {
+                stage.cx.simulate_resize(size(right, min.height));
                 let place = seen(stage, control);
                 for (at, one) in place.iter().enumerate() {
                     assert!(
@@ -159,6 +154,14 @@ fn nothing_in_the_bar_lies_on_something_else_in_the_smallest_window(cx: &mut Tes
                         );
                     }
                 }
+            };
+            check(stage, control, min.width);
+            let mut controls = control.to_vec();
+            stage.offer("1.2.3-edge.1 · aaaaaaa");
+            controls.push("update");
+            // Where the bar switches to wider gaps with and without the offer.
+            for width in [min.width, px(972.), px(1062.)] {
+                check(stage, &controls, width);
             }
         });
     }

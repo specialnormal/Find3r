@@ -28,11 +28,11 @@ impl Finder {
         let mac = host == Host::Mac;
         let bucket = self.location().is_some() && !self.dead;
         let some = !self.selection.is_empty();
+        let has_update = self.desktop.offer().is_some() && !self.dead;
+        let room = room - if has_update { px(90.) } else { px(0.) };
         let tight = room < px(760.);
         let taken = if self.filtering { px(664.) } else { px(556.) };
         let taken = taken - if tight { px(24.) } else { px(0.) };
-        let has_update = self.desktop.offer().is_some() && !self.dead;
-        let taken = taken + if has_update { px(90.) } else { px(0.) };
         // Without the sidebar, the traffic lights are here, or the menu button.
         let lights = if self.sidebar || !mac {
             px(0.)
