@@ -1,5 +1,6 @@
 Find3r Edge uses the same desktop window as Find3r. Its service, written in Blood 0.0.22 and C, discards panic reports
-from the window. Edge sends no error reports or usage counts and does not check for updates.
+from the window. Edge sends no error reports or usage counts. After installing this build you can enable daily
+checks and background downloads separately in Settings. Edge asks before restarting and stays on the Edge channel.
 On Linux, Quick Look shows file details for PDFs, video and audio. Use Open in App to view or play them.
 
 | System            | File                       | Needs                                       |

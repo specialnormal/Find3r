@@ -4,6 +4,7 @@ import type { AppHost } from "@/shared/config/app.config"
 
 export interface RuntimeSetting {
   readonly host: AppHost
+  readonly pageBuild?: string | undefined
   /** The operator password after reading its file. None is legal only on loopback, and always on the Mac. */
   readonly password: Option.Option<Redacted.Redacted<string>>
 }

@@ -1114,6 +1114,7 @@ impl Demo {
                 now(json!({"key":key,"name":name}))
             }
             "JobPlan" | "PathPlan" => Some(self.plan(job, payload["request"].clone())),
+            "JobList" => now(self.work.iter().map(|work| work.job.clone()).collect()),
             "JobFeed" => Some(Answer::Stream(Flow::Jobs)),
             "JobStart" => {
                 let policy = payload["conflict"].clone();

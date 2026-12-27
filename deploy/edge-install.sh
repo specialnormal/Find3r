@@ -8,6 +8,20 @@ home="$data/find3r-edge"
 entry="$data/applications/find3r-edge.desktop"
 own="$(cd "$(dirname "$0")" && pwd)"
 
+# Coordinate with the running app. Never remove its backup or race the exchange.
+workspace="$data/.find3r-edge.update"
+busy() {
+  echo "Find3r Edge is updating or needs recovery. Check $workspace before trying again." >&2
+  exit 1
+}
+mkdir -p "$data"
+if [ ! -d "$workspace" ]; then mkdir -m 700 "$workspace" || busy; fi
+if [ -L "$workspace" ] || [ "$(stat -c %u:%a "$workspace")" != "$(id -u):700" ]; then busy; fi
+if [ -L "$workspace/lock" ] || { [ -e "$workspace/lock" ] && [ ! -f "$workspace/lock" ]; }; then busy; fi
+exec 9>>"$workspace/lock"
+flock -n 9 || busy
+if [ -e "$workspace/pending" ] || [ -e "$workspace/previous" ]; then busy; fi
+
 if [ "${1:-}" = remove ]; then
   rm -rf "$home" "$entry"
   echo "Removed Find3r Edge. Your remotes are still in ~/.config/find3r-edge."

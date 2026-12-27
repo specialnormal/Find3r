@@ -22,6 +22,14 @@ const status = (setting: RuntimeSetting) =>
     )
   )
 
+it.effect("identifies the served page only in an authenticated web status response", () =>
+  Effect.gen(function* () {
+    const setting = { password: Option.some(Redacted.make("a")), pageBuild: "0123456789abcdef" }
+    expect(yield* status({ ...setting, host: AppHost.WEB })).toHaveProperty("pageBuild", setting.pageBuild)
+    expect(yield* status({ ...setting, host: AppHost.DESKTOP })).not.toHaveProperty("pageBuild")
+  })
+)
+
 it.effect("names the key source and warns about a web server without a password", () =>
   Effect.gen(function* () {
     expect(yield* status({ host: AppHost.WEB, password: Option.none() })).toEqual({

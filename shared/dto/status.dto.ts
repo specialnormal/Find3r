@@ -6,8 +6,15 @@ import { AppHost, AppWarning, KeySourceName } from "@/shared/config/app.config"
 export const CacheStat = Schema.Struct({ size: Schema.NullOr(Schema.Finite) })
 export interface CacheStat extends Schema.Schema.Type<typeof CacheStat> {}
 
-export const AppStatus = Schema.Struct({
+export const PageIdentity = Schema.String.check(Schema.isPattern(/^[0-9a-f]{16}$/))
+
+export const PageVersion = Schema.Struct({
   version: Schema.String,
+  pageBuild: Schema.optionalKey(PageIdentity)
+})
+
+export const AppStatus = Schema.Struct({
+  ...PageVersion.fields,
   host: Schema.Enum(AppHost),
   /** Where the master key comes from. The key and its fingerprint are never sent. */
   keySource: Schema.Enum(KeySourceName),

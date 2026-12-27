@@ -6,7 +6,8 @@ param(
   [Parameter(Mandatory = $true)][string]$Program,
   [Parameter(Mandatory = $true)][string]$Picture,
   [Parameter(Mandatory = $true)][string]$Report,
-  [string]$Scene = ''
+  [string]$Scene = '',
+  [switch]$AfterUpdate
 )
 $ErrorActionPreference = 'Stop'
 
@@ -109,12 +110,22 @@ if ($Scene) { $play = [System.IO.File]::ReadAllText($Scene) | ConvertFrom-Json }
 
 $start = New-Object System.Diagnostics.ProcessStartInfo $Program
 $start.UseShellExecute = $false
+if ($AfterUpdate) {
+  $start.Arguments = '--updated'
+  $start.RedirectStandardOutput = $true
+}
 $app = [System.Diagnostics.Process]::Start($start)
 $shot = New-Object Shot
 $title = ''
 $seenScene = @()
 $exit = $null
 try {
+  if ($AfterUpdate) {
+    $answer = $app.StandardOutput.ReadLineAsync()
+    if (-not $answer.Wait(60000) -or $answer.Result -cne 'ready') {
+      throw 'The installed window did not confirm a healthy helper.'
+    }
+  }
   $end = (Get-Date).AddSeconds(40)
   do {
     Start-Sleep -Milliseconds 250

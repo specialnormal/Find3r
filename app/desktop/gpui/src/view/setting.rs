@@ -89,9 +89,11 @@ impl Finder {
             .justify_between()
             .child(head(word.title.as_str()).text_size(px(14.)))
             .children(self.status.as_ref().map(|status| {
-                div()
-                    .text_color(tone.dim)
-                    .child(setting::version(&status.version))
+                div().text_color(tone.dim).child(setting::version(
+                    crate::update::version()
+                        .as_deref()
+                        .unwrap_or(&status.version),
+                ))
             }));
         let body = col()
             .gap(px(12.))
@@ -101,14 +103,43 @@ impl Finder {
                     .child(
                         top(word.update.as_str())
                             .children(said(now.update_text(), now.update_fault.is_some()))
-                            .when(found && !now.checking, |d| {
+                            .when(found && !now.checking && self.desktop.native(), |d| {
+                                d.child(button(
+                                    "show-update",
+                                    "Update",
+                                    Weight::Main,
+                                    true,
+                                    tone,
+                                    cx.listener(|this, _, _, cx| this.show_update(cx)),
+                                ))
+                            })
+                            .when(found && !now.checking && !self.desktop.native(), |d| {
                                 d.child(link("setting-download", tone, cx))
                             })
                             .when(on, |d| d.child(check)),
                     )
                     .when(on, |d| {
-                        d.child(div().debug_selector(|| "daily".into()).child(daily))
-                            .child(note(setting::privacy().into()))
+                        let d = d.child(div().debug_selector(|| "daily".into()).child(daily));
+                        if self.desktop.native() {
+                            let state = self.desktop.state.as_ref();
+                            d.child(
+                                div().debug_selector(|| "auto-download".into()).child(
+                                    Checkbox::new("background")
+                                        .label("Download updates in the background")
+                                        .checked(state.is_some_and(|s| s.downloads))
+                                        .disabled(!state.is_some_and(|s| s.automatic == Some(true)))
+                                        .on_click(cx.listener(|this, on: &bool, _, _| {
+                                            this.desktop.send(crate::update::Action::Downloads(*on))
+                                        })),
+                                ),
+                            )
+                            .child(note(
+                                "GitHub sees your IP address. Find3r asks before restarting."
+                                    .into(),
+                            ))
+                        } else {
+                            d.child(note(setting::privacy().into()))
+                        }
                     }),
             )
             .child(
@@ -160,6 +191,9 @@ impl Finder {
             .setting
             .offer(!self.remote.is_empty())
             .filter(|_| !self.dead)?;
+        if self.desktop.native() && matches!(offer, Offer::Available(_)) {
+            return None;
+        }
         let word = setting::word();
         let card = col()
             .flex_none()

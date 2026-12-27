@@ -299,7 +299,7 @@ const photograph = Effect.fnUntraced(function* (
 }, Effect.timeout("3 minutes"))
 
 const look = Effect.gen(function* () {
-  const { data, seen } = yield* photograph("window", [], {})
+  const { data, seen } = yield* photograph("window", process.env["FIND3R_BUILD_COMMIT"] ? ["-AfterUpdate"] : [], {})
   yield* refuse(LookProblem(seen, data))
 })
 

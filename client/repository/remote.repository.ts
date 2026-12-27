@@ -9,6 +9,9 @@ const target = { group: WebRpc, client: FinderClient } as const
 
 export class StatusQuery extends UiRpc.QueryService<StatusQuery>()("find3r/StatusQuery", {
   ...target,
+  // A new socket can belong to a new deployment. Only the cache key changes.
+  args: { epoch: Schema.Int },
+  request: () => ({}),
   tag: "AppStatus",
   staleTime: "1 hour"
 }) {}

@@ -38,6 +38,7 @@ struct Helper {
     late: Vec<(String, String, Answer)>,
     /// Answers cross with the interrupt of their call.
     cross: bool,
+    wait_for_flush: bool,
 }
 
 fn write(frame: Value) {
@@ -105,6 +106,10 @@ impl Helper {
             "Crash" => std::process::exit(3),
             "Cross" => {
                 self.cross = payload == true;
+                succeed(id, Value::Null);
+            }
+            "WaitForFlush" => {
+                self.wait_for_flush = payload == true;
                 succeed(id, Value::Null);
             }
             // How many calls with this name wait for an answer.
@@ -220,6 +225,9 @@ impl Helper {
                 self.open.remove(&id);
                 self.held.retain(|(held, _)| *held != id);
                 if let Some(at) = self.late.iter().position(|(late, ..)| *late == id) {
+                    if self.wait_for_flush {
+                        return;
+                    }
                     let (_, _, answer) = self.late.remove(at);
                     if self.cross {
                         return self.answer(&id, answer);
@@ -306,6 +314,7 @@ fn main() {
         stall: Vec::new(),
         late: Vec::new(),
         cross: false,
+        wait_for_flush: false,
     };
     // Things happen by themselves only when nothing was asked for a while. An echo is how a test waits for that.
     let quiet = Duration::from_millis(60);

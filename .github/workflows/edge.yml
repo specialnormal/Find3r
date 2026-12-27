@@ -61,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - uses: ./.github/actions/blood
@@ -72,7 +73,10 @@ jobs:
             rustup toolchain install "$RUST" --profile minimal --no-self-update
             rustup default "$RUST"
           fi
+      - run: bash deploy/desktop-build.sh edge
       - run: bash deploy/edge-mac.sh
+      - run: bash deploy/check-desktop.sh mac
+        timeout-minutes: 2
       - run: blood test --timeout=600
         working-directory: edge/service
         env:
@@ -108,6 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - uses: ./.github/actions/blood
@@ -128,6 +133,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cache/find3r-gpui-target
           key: cargo-edge-1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
+      - run: bash deploy/desktop-build.sh edge
       - run: bash deploy/edge-linux.sh
       - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
         env:
@@ -135,6 +141,7 @@ jobs:
       - run: cargo test --locked --manifest-path app/desktop/gpui/Cargo.toml
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
+      - run: bash deploy/check-desktop.sh linux
       # On `edge` only: pull requests read that copy and cannot fill the quota.
       - if: github.ref == 'refs/heads/edge' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -175,7 +182,7 @@ jobs:
       - run: |
           mkdir -p .build/edge
           tar -C .build/edge -xzf .build/release/find3r-edge-*.tar.gz
-          bash deploy/edge-look.sh
+          FIND3R_TEST_RESTART=true bash deploy/edge-look.sh
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -194,6 +201,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - uses: ./.github/actions/blood
@@ -212,8 +220,10 @@ jobs:
             D:\t
           key: cargo-edge-1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock', '.cargo/config.toml') }}
       - run: bun --no-env-file cmd/edge.bun.ts service
+      - run: bash deploy/desktop-build.sh edge
       - run: bun cmd/windows.bun.ts build edge
       - run: bun cmd/windows.bun.ts pack edge
+      - run: bash deploy/check-desktop.sh windows
       - name: Enlarge the screen
         shell: powershell
         run: try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Not enlarged. $_" }
@@ -246,6 +256,9 @@ jobs:
 
   release:
     needs: [test, mac, notarize, linux, look, windows]
+    outputs:
+      tag: ${{ steps.prerelease.outputs.tag }}
+      version: ${{ steps.prerelease.outputs.version }}
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/edge'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -262,6 +275,7 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Publish the prerelease
+        id: prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -280,3 +294,18 @@ jobs:
           gh release create "$tag" ./* --draft --target "$GITHUB_SHA" --title "Find3r Edge $FIND3R_EDGE_VERSION" \
             --notes-file ../deploy/edge-release.md --prerelease --latest=false
           gh release edit "$tag" --draft=false
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "version=$FIND3R_EDGE_VERSION" >>"$GITHUB_OUTPUT"
+
+  announce:
+    needs: release
+    if: github.ref == 'refs/heads/edge' && needs.release.result == 'success'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/announce.yml
+    with:
+      ref: ${{ github.sha }}
+      tag: ${{ needs.release.outputs.tag }}
+      version: ${{ needs.release.outputs.version }}
+      windows: true
