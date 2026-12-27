@@ -253,7 +253,7 @@ choice!(ReportState {
     /// This build knows nobody to report to.
     Absent,
 });
-/// Error reports and usage counts.
+/// Error reports, usage counts and timings.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Report {
     pub state: ReportState,

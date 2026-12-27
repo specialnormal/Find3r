@@ -4,6 +4,7 @@ import { ParityFile, ScenarioFile, World } from "./parity"
 import { MakeScenario } from "./parity-scenario"
 import { RecordWorld } from "./parity-world"
 import { RecordProvider } from "./provider"
+import { RecordReport } from "./report-vector"
 import { RecordSection } from "./section"
 import { RecordSetting } from "./setting"
 
@@ -38,6 +39,7 @@ export const RecordParity = Effect.gen(function* () {
     [ParityFile.SCENARIO]: yield* Schema.encodeEffect(ScenarioFile)({ scenario: MakeScenario(world) }),
     [ParityFile.SECTION]: RecordSection(),
     [ParityFile.PROVIDER]: RecordProvider(),
-    [ParityFile.SETTING]: RecordSetting()
+    [ParityFile.SETTING]: RecordSetting(),
+    [ParityFile.REPORT]: RecordReport()
   }
 })

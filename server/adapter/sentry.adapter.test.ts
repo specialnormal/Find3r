@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Fiber, Layer } from "effect"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 
 import { Sentry, SentryLayer } from "./sentry.adapter"
@@ -15,6 +15,13 @@ const client = HttpClient.make((request, url) => {
     body: body._tag === "Uint8Array" ? new TextDecoder().decode(body.body) : ""
   })
   if (url.pathname === "/silent") return Effect.never
+  const code = url.searchParams.get("code")
+  if (code !== null) {
+    const cause = Object.assign(new Error("salary"), { code })
+    return Effect.fail(
+      new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, cause }) })
+    )
+  }
   const init = { status: 429, headers: { "retry-after": "7", "x-sentry-rate-limits": "9:error:key" } }
   return Effect.succeed(
     HttpClientResponse.fromWeb(request, url.pathname === "/busy" ? new Response(null, init) : new Response())
@@ -54,6 +61,23 @@ it.effect("does not wait for ever", () =>
     const { post } = yield* Sentry
     const waiting = yield* Effect.forkChild(Effect.flip(post({ address: "https://a.test/silent", key: "", body: "" })))
     yield* TestClock.adjust("5 seconds")
-    expect(yield* Fiber.join(waiting)).toMatchObject({ _tag: "SentryError", detail: "TimeoutError" })
+    expect(yield* Fiber.join(waiting)).toMatchObject({ reason: "silent", detail: "TimeoutError" })
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("tells nobody at all from somebody who fell silent", () =>
+  Effect.gen(function* () {
+    const { post } = yield* Sentry
+    const reasonOf = (code: string) =>
+      Effect.map(
+        Effect.flip(post({ address: `https://a.test/?code=${code}`, key: "", body: "" })),
+        ({ detail, reason }) => {
+          expect(detail).toBe("HttpClientError")
+          return reason
+        }
+      )
+    for (const code of ["ENOTFOUND", "ECONNREFUSED", "ConnectionRefused"]) expect(yield* reasonOf(code)).toBe("offline")
+    // The letter may have left before, or a certificate is wrong.
+    for (const code of ["ECONNRESET", "EPROTO", "CERT_HAS_EXPIRED"]) expect(yield* reasonOf(code)).toBe("silent")
   }).pipe(Effect.provide(layer))
 )

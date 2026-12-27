@@ -389,7 +389,7 @@ Move the recovery folder aside before trying another update. Leave the [data fol
 After it reconnects to a changed server or page build, the tab offers **Reload Find3r**. Finish any transfers
 first. The tab waits for your click.
 
-**Find3r sends error reports and usage counts to its developer, unless you turn it off.** It says so below the sidebar at
+**Find3r sends error reports, usage counts and timings to its developer, unless you turn it off.** It says so below the sidebar at
 the first start, with a button for each answer. Nothing is noted before that notice was on the screen, and nothing is sent
 before you press OK or an hour has passed since. You can change your mind in Settings at any time; a no also throws away
 what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and nothing else:
@@ -398,7 +398,9 @@ what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and n
   Never its message. Five a day at most, and each one once a day.
 - **Counts:** starts, days on which Find3r ran, jobs that ended by kind and result, new connections by provider and result,
   and failed requests by reason.
-- **With both:** the version of Find3r, whether it is the web or a desktop app, the system (such as `darwin`) and the
+- **Timings:** how long Find3r took to start, a folder took to open (by provider, from the cache or not, and result) and
+  a job took (by kind and result), in rounded milliseconds. Never how much was in it.
+- **With all of them:** the version of Find3r, whether it is the web or a desktop app, the system (such as `darwin`) and the
   processor (such as `arm64`).
 
 There are no names of files or buckets in it, no addresses of providers, no keys, and no number that stands for you or
@@ -425,7 +427,7 @@ Credential Manager.
 `cache.db` holds the folders, bucket lists and small previews you looked at, encrypted with the same key, so that they show at once the next time. It
 may be deleted at any time, also in Settings, and need not be in a backup. `update.json` holds your update choices
 and the last release record. `update-main` or `update-edge` holds a pending desktop download. `report.json` holds
-your choice about reports.
+your choice about reports and what could not be sent yet.
 
 On a Windows domain with roaming profiles this folder travels between computers. Set `FIND3R_DATA_DIR` to a folder below
 `%LOCALAPPDATA%` if you do not want that.
@@ -443,7 +445,7 @@ old key in the Keychain once, and never again. An older version does not open af
 | `FIND3R_PASSWORD_FILE` or `FIND3R_PASSWORD` | none | Operator password. Required unless the host is loopback. |
 | `FIND3R_MASTER_KEY_FILE` or `FIND3R_MASTER_KEY` | generated | 32-byte key, in base64 or hex, that seals S3 credentials. |
 | `FIND3R_UPDATE_CHECK` | `true` | `false` disables release checks and desktop downloads, including manual checks. It also applies to Edge. |
-| `FIND3R_REPORT` | `true` | `false` sends no error reports and usage counts, whatever anybody chooses, and Settings say so. The desktop apps read it too. |
+| `FIND3R_REPORT` | `true` | `false` sends no error reports, usage counts and timings, whatever anybody chooses, and Settings say so. The desktop apps read it too. |
 | `TZ` | this machine's zone, `UTC` in Docker | The one time zone every date is shown in. |
 
 Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.

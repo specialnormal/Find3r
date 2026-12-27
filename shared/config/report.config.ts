@@ -27,8 +27,27 @@ export const ReportLimit = {
   /** Largest line or column that is believed. The page is one long line. */
   POSITION: 9_999_999,
   PATH: 256,
-  FRAME: 30
+  FRAME: 30,
+  /** What waits longer than this is thrown away. Sentry takes no older counts. */
+  AGE: "5 days",
+  /** After nobody could be reached. Until then neither the network nor the disk is asked again. */
+  OFFLINE: "5 minutes",
+  /** Runs whose counts wait. Those of one day and version are one. */
+  BATCH: 5,
+  /** Different counts in one batch. */
+  COUNT: 100,
+  /** The longest time that is told, in milliseconds: a day. */
+  TIME: 86_400_000
 } as const
+
+/** The notice that a yes was said to. It grows whenever more is sent than the notice before it named. */
+export const ReportNotice = {
+  /** Errors and counts. Records of then have no number. */
+  COUNT: 1,
+  /** Also how long things take. */
+  TIME: 2
+} as const
+export type ReportNotice = ValueOf<typeof ReportNotice>
 
 /** Every name a report may give a defect. Any other could be a text of the user, so it becomes `Error`. */
 export const CrashName = {

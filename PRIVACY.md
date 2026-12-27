@@ -7,27 +7,31 @@ storage you add. There is no account.
 
 In the stable release, two things may leave your computer besides that. Both can be turned off in Settings.
 
-## Error reports and usage counts
+## Error reports, usage counts and timings
 
-They are **on until you turn them off**, and tell the developer what breaks and how much Find3r is used. Find3r says so
+They are **on until you turn them off**, and tell the developer what breaks, how much Find3r is used and what is slow. Find3r says so
 when it first starts. It notes nothing before that notice was on the screen, and sends nothing before you press OK or an
-hour has passed since.
+hour has passed since. If you agreed before timings were added, it shows the notice again and takes none until then.
+
+What could not be sent, because you closed Find3r or were offline, waits in `report.json` in Find3r's own folder for five
+days at most. It holds nothing but what this page lists. An error may be sent again when nobody confirmed it.
 
 | | What is sent |
 |---|---|
 | When Find3r fails | The kind of error, such as `TypeError`, and the places in Find3r's own code. Never its message. Five a day at most |
 | Usage | How often Find3r started, days on which it ran, finished jobs by kind and result, new connections by provider and result, and failed requests by reason |
-| With both | The version of Find3r, web or desktop, the system and the processor |
+| Timings | How long Find3r took to start, a folder took to open (by provider, from the cache or not, and result) and a job took (by kind and result), in rounded milliseconds |
+| With all | The version of Find3r, web or desktop, the system and the processor |
 
-**Never sent:** names of files, folders or buckets, addresses of servers, keys, passwords, the text of an error, and any
+**Never sent:** names, sizes and numbers of files, names of folders or buckets, addresses of servers, keys, passwords, the text of an error, and any
 number that stands for you or your computer. So a report cannot be traced back to a person, and for the same reason one
 that was sent cannot be found again and deleted for you.
 
 They go to [Sentry](https://sentry.io), which works for the developer and receives them at an address in its EU region.
 Like every service on the internet it sees the IP address a request comes from. Find3r asks it not to store that address.
 
-**To turn them off:** press **Turn Off** in the notice, or clear **Send error reports and usage counts** in Settings.
-What was not sent yet is thrown away. Whoever runs a server can turn them off for everybody with `FIND3R_REPORT=false`.
+**To turn them off:** press **Turn Off** in the notice, or clear **Send error reports, usage counts and timings** in
+Settings. What was not sent yet is thrown away. Whoever runs a server can turn them off for everybody with `FIND3R_REPORT=false`.
 Apps, servers and Docker images you build yourself never report anything.
 
 ## Looking for new versions

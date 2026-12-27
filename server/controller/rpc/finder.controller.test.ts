@@ -55,7 +55,7 @@ const resolution = {
 const usecase = Layer.mergeAll(
   Layer.mock(StatusUsecase, {}),
   Layer.mock(UpdateUsecase, {}),
-  Layer.mock(ReportUsecase, { note: () => {}, count: () => {} }),
+  Layer.mock(ReportUsecase, { note: () => {}, count: () => {}, time: () => {} }),
   Layer.mock(CacheUsecase, {}),
   Layer.mock(RemoteUsecase, {}),
   Layer.mock(ListingUsecase, {}),
