@@ -101,6 +101,13 @@ impl Helper {
             }
             "Interrupted" => succeed(id, json!(self.interrupted)),
             "Fail" => fail(id, json!({"_tag":"Fail","error":payload})),
+            "ProtocolError" => write(json!({
+                "_tag":"ClientProtocolError", "error":"rejected", "requestIds":[id]
+            })),
+            "UnscopedDefect" => {
+                succeed(id, Value::Null);
+                write(json!({"_tag":"Defect","defect":"bad frame"}));
+            }
             "Die" => fail(id, json!({"_tag":"Die","defect":"boom"})),
             "Garble" => println!("Listening"),
             "Crash" => std::process::exit(3),

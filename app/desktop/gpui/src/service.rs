@@ -72,7 +72,7 @@ pub type Undo = fn(&Value) -> Option<(&'static str, Value)>;
 #[derive(Default)]
 struct Table {
     open: HashMap<String, Sender<Event>>,
-    /// A dropped caller sends Interrupt but a mutation may have crossed it. Only Exit retires its id.
+    /// An interrupt can cross a write. Only a terminal reply naming its id proves the write ended.
     pending: HashSet<String>,
     restarting: bool,
     /// Interrupted requests whose answer may already be on its way.
@@ -431,8 +431,13 @@ impl Table {
                 self.finish(&id, exit)
             }
             Reply::Broken(ids, failure) => {
+                let named = ids.is_some();
                 let ids = ids.unwrap_or_else(|| self.open.keys().cloned().collect());
                 for id in ids {
+                    if named {
+                        self.pending.remove(&id);
+                        self.late.remove(&id);
+                    }
                     self.finish(&id, Err(failure.clone()));
                 }
             }
