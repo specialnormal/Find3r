@@ -63,6 +63,10 @@ pub fn bundled(program: &Path) -> bool {
 pub fn version() -> Option<String> {
     Build::compiled().map(|build| build.label())
 }
+/// Whether this is a release of the main line. Edge is not, nor is a copy that somebody built.
+pub fn is_main() -> bool {
+    Build::compiled().is_some_and(|build| build.channel == Channel::Main)
+}
 pub fn product() -> &'static str {
     if Build::compiled().is_some_and(|b| b.channel == Channel::Edge) {
         "Find3r Edge"

@@ -4,7 +4,7 @@ use crate::{
     contract::{Report, ReportState, Update},
     finder::Finder,
     state::{
-        setting::{Offer, release},
+        setting::{self, Offer, release},
         text,
     },
     view::sheet::Sheet,
@@ -201,6 +201,16 @@ impl Finder {
             .map(|offer| offer.notes.as_str())
             .unwrap_or_else(|| release());
         (self.outside.link)(url, cx);
+    }
+
+    pub fn open_help(&self, cx: &mut Context<Self>) {
+        (self.outside.link)(setting::help(), cx);
+    }
+
+    pub fn open_buy(&self, cx: &mut Context<Self>) {
+        if let Some(url) = setting::buy(self.outside.host) {
+            (self.outside.link)(url, cx);
+        }
     }
 }
 

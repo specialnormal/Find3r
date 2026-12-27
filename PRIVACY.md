@@ -39,7 +39,7 @@ address, which release channel you check and the version and operating system of
 updater sends no account, file listing, storage address or device identifier.
 
 For the web app the server checks `github.com` and GitHub sees the server's IP address. The tab learns about
-a changed build from your own server. Opening release notes in your browser takes you to GitHub.
+a changed build from your own server. Opening release notes or **Get Help** in your browser takes you to GitHub.
 
 ## On your computer
 
@@ -48,5 +48,4 @@ Remotes, keys and a cache of folders and previews stay in Find3r's own folder. T
 
 ## Questions
 
-Open an [issue](https://github.com/specialnormal/Find3r/issues). It is public, so leave out names of files, keys and
-anything else that is private.
+[Help with Find3r](SUPPORT.md#contact) says how to reach us. Issues are public, so it also says what to leave out.

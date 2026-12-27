@@ -56,6 +56,8 @@ FIND3R_DATA_DIR="$HOME/.find3r" ./find3r-server
 
 Keep the `web` folder beside `find3r-server`.
 
+**Need help?** Choose **Get Help** in the Help menu or in Settings, or read [Help with Find3r](SUPPORT.md).
+
 ## Try it
 
 Run these from this folder. Docker must be running.

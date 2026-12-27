@@ -46,6 +46,7 @@
     }
   },
   "release": "https://github.com/specialnormal/Find3r/releases/latest",
+  "support": {"text":{"HELP":"Get Help","BUY":"Buy Find3r"},"help":"https://github.com/specialnormal/Find3r/blob/main/SUPPORT.md","buy":{"mac":null,"windows":null}},
   "start": {
     "code": {"LOCKED":71,"KEY":72,"NEWER":73},
     "text": {
