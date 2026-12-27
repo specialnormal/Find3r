@@ -71,6 +71,8 @@ EACH(DECLARE)
 /* Headers of one answer. S3 allows 8 KB, and a proxy adds some. */
 #define HEADER (256 * 1024)
 #define CONNECT_SECOND 30L
+/* `CURLOPT_QUICK_EXIT` by its number: Linux is built with older headers than the library that is found there. */
+#define QUICK_EXIT ((CURLoption)322)
 
 struct store {
     uint8_t *byte;
@@ -202,11 +204,9 @@ static int prepare(struct slot *own) {
     SET(CURLOPT_HTTP_CONTENT_DECODING, 0L);
     SET(CURLOPT_CONNECTTIMEOUT, CONNECT_SECOND);
     SET(CURLOPT_TCP_KEEPALIVE, 1L);
-#if LIBCURL_VERSION_NUM >= 0x075700
     /* Otherwise the end of a request waits for its lookup of a name, and the driver with everybody else's requests too.
-     * The library that is found on Linux may be too old to know it. */
-    (void)curl_easy_setopt(easy, CURLOPT_QUICK_EXIT, 1L);
-#endif
+     * A library before 7.87 does not know it, which is no harm. */
+    (void)curl_easy_setopt(easy, QUICK_EXIT, 1L);
     SET(CURLOPT_HTTPHEADER, own->list);
     SET(CURLOPT_HEADERFUNCTION, on_header);
     SET(CURLOPT_HEADERDATA, own);

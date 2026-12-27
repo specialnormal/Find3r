@@ -628,8 +628,8 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 [`main.blood`](edge/service/src/main.blood) ends the task that sends, closes the jobs and only then lets the rest be written,
 while the lock is still ours. Whoever changes the record holds the turn `report`, so memory and disk cannot part, and nobody
 asks sentry.io while holding it. `STOP_SIGNAL` ends a request that is on its way when a no comes. The no is saved first and
-answered only once that request is closed, so it outlives a Find3r that ends meanwhile, and Settings never says off while a
-report still leaves.
+answered only once that request is closed, so it outlives a Find3r that ends meanwhile, and nothing leaves
+after the answer.
 
 ## Help and selling
 
