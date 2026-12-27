@@ -89,16 +89,23 @@ use super::{Channel, Package, hex};
 use ring::digest::{Context, SHA256};
 use std::path::PathBuf;
 
+pub(super) fn create_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(path)
+}
+
 pub(super) fn folder(data: &Path, channel: Channel) -> Result<PathBuf> {
     let dir = data.join(match channel {
         Channel::Main => "update-main",
         Channel::Edge => "update-edge",
     });
     if !dir.try_exists()? {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir)?;
+        create_dir(&dir)?;
     }
     let meta = fs::symlink_metadata(&dir)?;
     if !plain(&meta) || !meta.is_dir() {
