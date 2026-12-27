@@ -1,7 +1,7 @@
 //! One Finder window. On a Mac it has native traffic lights, a transparent title bar and the system's blur. On Windows
 //! and Linux it draws its own buttons and is opaque, because dragging a blurred window lags on Windows and Linux has no
 //! blur that every desktop knows.
-use crate::{action, finder::Finder, host::Host, view::tone};
+use crate::{action, finder::Finder, host::Host, state::setting, view::tone};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme};
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ pub fn prepare(cx: &mut App) {
     gpui_component::init(cx);
     tone::apply(cx);
     action::bind(Host::OWN, cx);
-    cx.set_menus(action::menu(Host::OWN));
+    cx.set_menus(action::menu(Host::OWN, setting::buy(Host::OWN).is_some()));
 }
 
 /// Below this the toolbar has no room for its buttons. Windows also has the window's own there.

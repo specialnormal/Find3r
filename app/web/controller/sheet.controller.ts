@@ -9,6 +9,7 @@ import { CountText, ItemText, SizeText } from "@/client/usecase/format.usecase"
 import { ConfirmationOf, PolicyText, TargetOf } from "@/client/usecase/job.usecase"
 import { FinderMessage, type Sheet } from "@/client/usecase/state.usecase"
 import { SettingText } from "@/shared/config/setting.config"
+import { SupportText, SupportUrl } from "@/shared/config/support.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 
 import { Glyph, GlyphIcon } from "./icon.controller"
@@ -190,7 +191,14 @@ export const SheetHost = Html.component({
                 SettingBody(h, { key: "setting" }),
                 h.div
                   .class("sheet-foot")
-                  .children(h.span.class("grow"), button(h, SettingText.DONE, FinderMessage.ClosedSheet(), "primary"))
+                  .children(
+                    h.a
+                      .class("link")
+                      .attrs({ href: SupportUrl.HELP, target: "_blank", rel: "noopener noreferrer" })
+                      .children(SupportText.HELP),
+                    h.span.class("grow"),
+                    button(h, SettingText.DONE, FinderMessage.ClosedSheet(), "primary")
+                  )
               ]
             case "Remove":
               return [

@@ -79,7 +79,34 @@ struct Record {
     text: Word,
     place: Place,
     release: String,
+    support: Support,
     start: Start,
+}
+#[derive(Deserialize)]
+struct Support {
+    text: SupportWord,
+    help: String,
+    buy: Sale,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub struct SupportWord {
+    pub help: String,
+    pub buy: String,
+}
+/// The page that sells Find3r, for each system it is sold for.
+#[derive(Deserialize)]
+struct Sale {
+    mac: Option<String>,
+    windows: Option<String>,
+}
+impl Sale {
+    /// Only a release of the main line is sold: not Edge, and not a copy somebody built.
+    fn page(&self, host: Host, main: bool) -> Option<&str> {
+        host.pick(&self.mac, &self.windows)
+            .as_deref()
+            .filter(|_| main)
+    }
 }
 
 static RECORD: LazyLock<Record> = LazyLock::new(|| {
@@ -93,6 +120,16 @@ pub fn word() -> &'static Word {
 /// Where a person gets the newest version. Never an address that an answer brought.
 pub fn release() -> &'static str {
     &RECORD.release
+}
+pub fn support() -> &'static SupportWord {
+    &RECORD.support.text
+}
+/// Recorded and not asked for, because a helper that cannot start could not say it.
+pub fn help() -> &'static str {
+    &RECORD.support.help
+}
+pub fn buy(host: Host) -> Option<&'static str> {
+    RECORD.support.buy.page(host, crate::update::is_main())
 }
 pub fn privacy() -> &'static str {
     &RECORD.place.privacy.desktop
@@ -270,6 +307,18 @@ mod test {
     }
     fn update(automatic: Value, state: Value) -> Value {
         json!({"enabled":true,"automatic":automatic,"state":state,"latest":"0.6.0","checked":null})
+    }
+
+    #[test]
+    fn is_sold_only_by_a_main_release_on_a_system_it_is_sold_for() {
+        let of = |mac: Value, windows: Value| {
+            serde_json::from_value::<super::Sale>(json!({"mac":mac,"windows":windows})).unwrap()
+        };
+        let mac = of(json!("https://example.com/buy"), Value::Null);
+        assert_eq!(mac.page(Host::Mac, true), Some("https://example.com/buy"));
+        assert_eq!(mac.page(Host::Windows, true), None);
+        assert_eq!(mac.page(Host::Mac, false), None);
+        assert_eq!(of(Value::Null, Value::Null).page(Host::Mac, true), None);
     }
 
     #[test]

@@ -1,5 +1,9 @@
 //! Commands, their keys and the menu bar.
-use crate::{contract::Feature, host::Host, state::setting::word};
+use crate::{
+    contract::Feature,
+    host::Host,
+    state::setting::{support, word},
+};
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input;
 
@@ -47,6 +51,8 @@ command! {
     NewRemote => RemoteAdd,
     Setting => Setting,
     About => Setting,
+    GetHelp => Setting,
+    Buy => Setting,
     Upload => Upload,
     UploadFolder => UploadFolder,
     Download => Download,
@@ -159,7 +165,8 @@ pub fn bind(host: Host, cx: &mut App) {
 }
 
 /// The menu bar of a Mac. GPUI draws none on Windows, so the window's menu button opens the same list there.
-pub fn menu(host: Host) -> Vec<Menu> {
+/// `sold` says whether this copy may lead to the page that sells Find3r.
+pub fn menu(host: Host, sold: bool) -> Vec<Menu> {
     let menu = |name: &'static str, items| Menu {
         name: name.into(),
         items,
@@ -284,6 +291,11 @@ pub fn menu(host: Host) -> Vec<Menu> {
             ],
         ),
     ]);
+    let mut help = vec![MenuItem::action(support().help.as_str(), GetHelp)];
+    if sold {
+        help.push(MenuItem::action(support().buy.as_str(), Buy));
+    }
+    list.push(menu("Help", help));
     list
 }
 
@@ -302,6 +314,7 @@ pub fn upload(host: Host) -> Vec<(&'static str, Box<dyn Action>)> {
 #[cfg(test)]
 mod test {
     use super::{Feature, GAP, GESTURE, MAP};
+    use crate::host::Host;
 
     /// The values of one object in `shared/config/feature.config.ts`, in order.
     fn shared(start: &str, end: &str) -> Vec<String> {
@@ -318,6 +331,23 @@ mod test {
             .as_str()
             .unwrap()
             .into()
+    }
+
+    #[test]
+    fn the_last_menu_helps_and_sells_only_what_is_for_sale() {
+        for host in [Host::Mac, Host::Windows] {
+            let of = |sold| {
+                let menu = super::menu(host, sold).pop().unwrap();
+                assert_eq!(menu.name.as_ref(), "Help");
+                let name = |item| match item {
+                    super::MenuItem::Action { name, .. } => name.to_string(),
+                    _ => unreachable!(),
+                };
+                menu.items.into_iter().map(name).collect::<Vec<_>>()
+            };
+            assert_eq!(of(false), ["Get Help"]);
+            assert_eq!(of(true), ["Get Help", "Buy Find3r"]);
+        }
     }
 
     #[test]
