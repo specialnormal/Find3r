@@ -124,8 +124,9 @@ pub fn keep_remote(draft: RemoteDraft) -> RemoteRecord needs { Store, Vault, Cry
     let .Some(saved) = store_remote(draft, .None)? else { fail refuse_quit() }
     saved
 }
+fn count_reach(provider: str, outcome: str) needs { Meter } { Meter.count(COUNT_REMOTE, [("provider", provider.clone()), ("outcome", outcome.clone())]) }
 /// Checks with the provider that this draft can be used, and only then saves it.
-pub fn try_remote(draft: RemoteDraft) -> RemoteRecord needs { S3, Store, Vault, Crypto, Copies, Registry, Turn } fails { Refusal } {
+pub fn try_remote(draft: RemoteDraft) -> RemoteRecord needs { S3, Meter, Store, Vault, Crypto, Copies, Registry, Turn } fails { Refusal } {
     let again = false
     while true {
         let setting = checked_draft(draft)?
@@ -134,7 +135,16 @@ pub fn try_remote(draft: RemoteDraft) -> RemoteRecord needs { S3, Store, Vault, 
         let known = false
         if !again && draft.credential.is_none() { if find_remote(setting.id) is .Some(.Ready { setting: old, .. }) { known = old.bucket == setting.bucket } }
         // Outside the turn, because a slow provider must not hold up another remote.
-        if !known { reach_remote(on, setting.bucket)? }
+        if !known {
+            try { reach_remote(on, setting.bucket)? } catch {
+                error => {
+                    // Nobody knows how one that was given up would have ended.
+                    if !error.is("Quit") { count_reach(setting.provider, error.reason) }
+                    fail error
+                }
+            }
+            count_reach(setting.provider, "ok")
+        }
         let tried: Option<str> = if known || draft.credential.is_some() { .None } else { .Some(on.scope.clone()) }
         if store_remote(draft, tried)? is .Some(saved) { return saved.clone() }
         // Another window replaced the key meanwhile, so the new one is tried.

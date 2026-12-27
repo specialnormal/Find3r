@@ -98,6 +98,7 @@ const LiveSuite = [
   "cmd/adapter.bun.test.ts",
   "cmd/gift.bun.test.ts",
   "cmd/helper.bun.test.ts",
+  "cmd/report.bun.test.ts",
   "cmd/start.bun.test.ts"
 ] as const
 

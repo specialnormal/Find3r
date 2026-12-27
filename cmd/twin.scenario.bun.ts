@@ -205,12 +205,6 @@ export const ScenarioAll: ReadonlyArray<Scenario> = [
     name: "the desk",
     play: async ({ directory, note, tell }) => {
       const save = (place: unknown, own: object = {}) => tell("DeskSave", { place, look: { ...look, ...own } })
-      // Neither was built with an address to report to.
-      await tell("ReportRecall")
-      await tell("ReportShow")
-      await tell("ReportChoose", { enabled: true })
-      await tell("ReportPanic", { place: { path: "src/finder.rs", line: 12, column: 5 } })
-      await tell("ReportPanic", { place: null })
       await tell("DeskRecall")
       await save(null)
       await save({ _tag: "Remote", remoteId: NAS })

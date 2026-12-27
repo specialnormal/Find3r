@@ -1,4 +1,4 @@
-import { Clock, Context, DateTime, Effect, Fiber, Latch, Layer, Option, Result, Semaphore, Stream } from "effect"
+import { Clock, Context, DateTime, Effect, Exit, Fiber, Latch, Layer, Option, Result, Semaphore, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
@@ -11,6 +11,7 @@ import {
   SortField,
   SortOrder
 } from "@/shared/config/listing.config"
+import type { Provider } from "@/shared/config/remote.config"
 import { ListingExpired, ManifestExpired, ProviderError, RevisionStale } from "@/shared/dto/error.dto"
 import { DisplayName, IsAddressable, KeyPrefix, NormalKey, ParentPrefix, type ObjectKey } from "@/shared/dto/key.dto"
 import {
@@ -29,7 +30,7 @@ import type { Moment } from "@/shared/dto/time.dto"
 
 import type { Call } from "../entity/call.entity"
 import { ToMoment } from "../entity/moment.entity"
-import { FaultSource, Watched } from "../entity/report.entity"
+import { Elapsed, FaultSource, Time, TimeName, Watched } from "../entity/report.entity"
 import { CacheRepository, type CacheOwner } from "../repository/cache.repository"
 import { ObjectRepository, type ObjectPage } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -144,6 +145,25 @@ interface Change {
   /** The owner whose copy is known to be gone. Replaced when one is kept, so that no late drop hides that. */
   gone: { scope?: CacheOwner["scope"] }
 }
+/** What it took to open a location. Rows that were in memory took neither, and nobody waited for them. */
+interface Trip {
+  provider: Provider | undefined
+  /** Whether they came from their copy. */
+  cache: boolean | undefined
+}
+const outcomeOf = (exit: Exit.Exit<unknown, unknown>) => {
+  if (Exit.isSuccess(exit)) return "ok"
+  return Exit.hasInterrupts(exit) ? "canceled" : "failed"
+}
+/** One that was given up counts too, or the slowest would be missing. */
+const tellTrip = (trip: Trip, start: number) =>
+  Effect.fnUntraced(function* (exit: Exit.Exit<unknown, unknown>) {
+    const { cache, provider } = trip
+    if (provider === undefined || cache === undefined) return
+    const attribute = { provider, cache: cache ? "yes" : "no", outcome: outcomeOf(exit) }
+    yield* Time(TimeName.LIST, attribute, (yield* Elapsed) - start)
+  })
+
 /** Folders whose changes are remembered one by one. */
 const remembered = 10_000
 
@@ -881,10 +901,11 @@ const make = Effect.fnUntraced(function* (cache: number) {
     }).pipe(Effect.provideService(DateTime.CurrentTimeZone, zone))
 
   /** The rows of a location, as they are held, from their copy or from the provider. */
-  const sourceOf: (target: ListingTarget) => Effect.Effect<Source, Effect.Error<ReturnType<typeof fetch>>> =
-    Effect.fnUntraced(function* (target) {
+  const sourceOf: (target: ListingTarget, trip: Trip) => Effect.Effect<Source, Effect.Error<ReturnType<typeof fetch>>> =
+    Effect.fnUntraced(function* (target, trip) {
       const { bucket, remoteId } = target.location
-      const { endpoint, scope: own } = yield* remote.connect(remoteId)
+      const { endpoint, provider, scope: own } = yield* remote.connect(remoteId)
+      trip.provider = provider
       const owner: CacheOwner = { remoteId, endpoint, ...(own === undefined ? {} : { scope: own }) }
       known.set(remoteId, owner)
       // What another credential saw is not for this one.
@@ -930,14 +951,15 @@ const make = Effect.fnUntraced(function* (cache: number) {
           : source.gate.withPermit(
               Effect.gen(function* () {
                 if (isShown(source)) return
-                if (source.loaded || source.stale || !(yield* recall(source))) yield* restart(source)
+                trip.cache = !source.loaded && !source.stale && (yield* recall(source))
+                if (!trip.cache) yield* restart(source)
               })
             )
       const read = yield* Effect.result(reading)
       // The credential may have changed while this waited. What the old one saw, or was refused, is not for whoever asks
       // now.
       const after = yield* remote.connect(remoteId)
-      if (source.ended || after.scope !== own || after.endpoint !== endpoint) return yield* sourceOf(target)
+      if (source.ended || after.scope !== own || after.endpoint !== endpoint) return yield* sourceOf(target, trip)
       return Result.isFailure(read) ? yield* read.failure : source
     })
   /** Whether a source that was waited for is still the one to show. */
@@ -949,12 +971,14 @@ const make = Effect.fnUntraced(function* (cache: number) {
 
   return ListingUsecase.of({
     open: Effect.fn("Listing.open")(function* ({ arrangement, target }) {
+      const trip: Trip = { provider: undefined, cache: undefined }
+      yield* Effect.addFinalizer(tellTrip(trip, yield* Elapsed))
       const listingId = ListingId.make(yield* random.uuidV4())
       const gate = yield* Semaphore.make(1)
       const now = yield* Clock.currentTimeMillis
-      let source = yield* sourceOf(target)
+      let source = yield* sourceOf(target, trip)
       // From the last look at this to the view nothing yields.
-      while (isOutdated(source)) source = yield* sourceOf(target)
+      while (isOutdated(source)) source = yield* sourceOf(target, trip)
       held.set(source.name, source)
       if (now - source.load.epoch > ListingLimit.REVALIDATE_MILLIS) {
         source.dirty = true
@@ -976,7 +1000,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
       source.view.add(view)
       yield* arrange(view)
       return snapshot(view)
-    }),
+    }, Effect.scoped),
 
     watch: ({ listingId }) =>
       Stream.unwrap(

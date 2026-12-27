@@ -1,0 +1,62 @@
+/// Tells sentry.io: `server/repository/signal.repository.ts`. Nothing here ever fails or tries again. Whoever asks hears
+/// what became of it.
+namespace service
+
+pub shareable service Letters {
+    /// 32 hexadecimal digits that were never used before and never are again.
+    fn id() -> str;
+    /// Whether it is worth asking: not while sentry.io wants to hear nothing, nor soon after nobody was reached.
+    fn is_open(kind: LetterKind) -> bool;
+    /// `allowed` is what `STOP_SIGNAL` stood at while it might leave.
+    fn crash(kept: KeptCrash, allowed: u64) -> LetterOutcome;
+    fn usage(batch: Batch, allowed: u64) -> LetterOutcome;
+}
+
+/// Until when to be silent, about defects and about counts.
+struct Quiet { crash: i64, usage: i64 }
+fn Quiet.hush(mut it: Quiet, crash: Option<i64>, usage: Option<i64>, now: i64) {
+    if crash is .Some(milli) { if now + milli > it.crash { it.crash = now + milli } }
+    if usage is .Some(milli) { if now + milli > it.usage { it.usage = now + milli } }
+}
+fn make_quiet() -> Quiet { Quiet { crash: 0i64, usage: 0i64 } }
+fn is_loud(quiet: std.sync.Mutex<Quiet>, kind: LetterKind, now: i64) -> bool {
+    quiet.with { held => now >= (if kind == LetterKind.Crash { held.crash } else { held.usage }) }
+}
+fn letter_id() -> str needs { Crypto } {
+    let byte = Crypto.random(16) ?? std.Vec.filled(16, 0u8)
+    hex_text(byte)
+}
+fn send_letter(quiet: std.sync.Mutex<Quiet>, target: ReportTarget, body: str, allowed: u64) -> LetterOutcome needs { Sentry, std.sys.Clock } {
+    let answer = try { Sentry.post(SentryLetter { address: target.address.clone(), key: target.key.clone(), body: body.clone(), allowed })? } catch {
+        SentryError.Offline => {
+            let now = now_epoch()
+            quiet.with { mut held => held.hush(.Some(REPORT_OFFLINE), .Some(REPORT_OFFLINE), now) }
+            return LetterOutcome.Offline
+        },
+        SentryError.Silent => return LetterOutcome.Unknown,
+        SentryError.Stopped => return LetterOutcome.Stopped,
+    }
+    let (crash, usage) = answer_pause(answer.status, answer.limit, answer.retry)
+    let now = now_epoch()
+    quiet.with { mut held => held.hush(crash, usage, now) }
+    status_outcome(answer.status)
+}
+
+/// Without a target nothing is ever sent.
+pub layer Letters.Live(move target: Option<ReportTarget>, move origin: ReportOrigin): Letters needs { Sentry, Crypto, std.sys.Clock } {
+    let quiet: std.sync.Mutex<Quiet> = std.sync.Mutex.new(make_quiet())
+    fn id() -> str { letter_id() }
+    fn is_open(kind: LetterKind) -> bool { target.is_some() && is_loud(quiet, kind, now_epoch()) }
+    fn crash(kept: KeptCrash, allowed: u64) -> LetterOutcome {
+        let .Some(to) = target else { return LetterOutcome.Limited }
+        let now = now_epoch()
+        if !is_loud(quiet, LetterKind.Crash, now) { return LetterOutcome.Limited }
+        send_letter(quiet, to, crash_envelope(kept, origin, now), allowed)
+    }
+    fn usage(batch: Batch, allowed: u64) -> LetterOutcome {
+        let .Some(to) = target else { return LetterOutcome.Limited }
+        let now = now_epoch()
+        if !is_loud(quiet, LetterKind.Usage, now) { return LetterOutcome.Limited }
+        send_letter(quiet, to, usage_envelope(batch, origin, now, letter_id()), allowed)
+    }
+}

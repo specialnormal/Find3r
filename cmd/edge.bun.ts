@@ -13,15 +13,18 @@ import {
   EdgeFileProblem,
   EdgeHost,
   EdgeNoticeProblem,
+  EdgeReportProblem,
   ServiceProblem
 } from "./edge"
 import { ReadVersion, RunIn, RunInherit } from "./git.bun"
+import { ReportBlood } from "./report"
 import { Environment } from "./stage.bun"
 
 /**
  * The part of a Find3r Edge package that is the same on every system.
  *
- *   service           builds the service and its C libraries into .build/edge/
+ *   service           builds the service and its C libraries into .build/edge/, and beside it the one that is never shipped,
+ *                     which can be told whom to report to. FIND3R_REPORT_DSN, which only a release has, goes into the first
  *   name <host>       says what the archive of FIND3R_EDGE_VERSION is called
  *   check <host> <folder>   judges what a person unpacked there: its files, its notices, and that the service, which has
  *                     no JavaScript runtime in it, answers and works as the helper of the main line does
@@ -33,10 +36,16 @@ const Place = {
   /** See `native/cc_windows.c`, which it is built from. */
   COMPILER: join(root, ".build/edge/find3r-cc.exe"),
   BUILT: join(root, ".build/edge", process.platform === "win32" ? "find3r-service.exe" : "find3r-service"),
+  /** `src/stage.blood`, for the scenarios of reports. */
+  STAGE: join(root, ".build/edge", process.platform === "win32" ? "find3r-stage.exe" : "find3r-stage"),
+  /** Where the service has whom it reports to. */
+  REPORT: join(root, "edge/service/src/entity/build_entity.blood"),
   QUESTION: join(root, "app/desktop/frame/app-status.in.ndjson")
 } as const
 /** Each compares the unpacked service with the helper from source, over the same strict S3 server. */
 const Live = ["cmd/twin.bun.test.ts", "cmd/disk.bun.test.ts", "cmd/loss.bun.test.ts", "cmd/crowd.bun.test.ts"] as const
+/** What a Find3r that reports must do, whatever it is written in. */
+const Report = ["cmd/report.bun.test.ts", "cmd/count.bun.test.ts"] as const
 const Vitest = ["x", "--bun", "vitest", "run", "--config", "vitest.live.config.ts"] as const
 
 const service = Effect.gen(function* () {
@@ -56,7 +65,17 @@ const service = Effect.gen(function* () {
     )
     process.env["BLOOD_CC"] = Place.COMPILER
   }
-  yield* RunIn(Place.SERVICE, "blood", "build", "-o", Place.BUILT, "--release")
+  yield* RunIn(Place.SERVICE, "blood", "build", "service.stage.main", "-o", Place.STAGE)
+  yield* Effect.acquireUseRelease(
+    file.readFileString(Place.REPORT),
+    (source) =>
+      Effect.gen(function* () {
+        const next = yield* ReportBlood(process.env["FIND3R_REPORT_DSN"], source)
+        if (next !== source) yield* file.writeFileString(Place.REPORT, next)
+        yield* RunIn(Place.SERVICE, "blood", "build", "-o", Place.BUILT, "--release")
+      }),
+    (source) => file.writeFileString(Place.REPORT, source)
+  )
   const { size } = yield* file.stat(Place.BUILT)
   yield* Console.log(`${Place.BUILT} ${(Number(size) / 1_000_000).toFixed(1)} MB`)
 })
@@ -107,6 +126,7 @@ const check = Effect.fnUntraced(function* (host: EdgeHost, given: string) {
   const data = yield* file.makeTempDirectoryScoped()
   const problem = [
     ...ServiceProblem(host, yield* file.readFile(program)),
+    ...EdgeReportProblem(yield* file.readFile(program), process.env["FIND3R_REPORT_DSN"]),
     ...EdgeNoticeProblem(yield* text(own.NOTICE)),
     ...((yield* text(own.LICENSE)) === (yield* file.readFileString(join(root, "LICENSE")))
       ? []
@@ -116,6 +136,7 @@ const check = Effect.fnUntraced(function* (host: EdgeHost, given: string) {
   if (problem.length > 0) return yield* new EdgeError({ message: problem.join("\n") })
   yield* Console.log("The package holds its files, and no JavaScript runtime. Now its service works.")
   yield* live(Live, { FIND3R_EDGE: program })
+  yield* live(Report, { FIND3R_STAGE: Place.STAGE })
   yield* live(["cmd/helper.bun.test.ts", "--testNamePattern", "downloads"], { FIND3R_HELPER: program })
 }, Effect.scoped)
 

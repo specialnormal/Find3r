@@ -324,6 +324,17 @@ it("publishes only the notarized Mac ZIP with the other two Edge archives", () =
   expect(release).not.toContain("mac-candidate")
 })
 
+it("lets only a release from edge build a service that reports, and its check know that", () => {
+  const edge = readFileSync(".github/workflows/edge.yml", "utf8")
+  const step = edge.split(/\n {6}- /).filter((one) => one.includes("FIND3R_REPORT_DSN"))
+  const name = ["edge-mac.sh", "edge-linux.sh", "edge.bun.ts service", "windows.bun.ts pack edge"]
+  expect(step).toHaveLength(name.length)
+  for (const [index, one] of step.entries()) {
+    expect(one).toContain(name[index])
+    expect(one).toContain("github.event_name != 'pull_request' && github.ref == 'refs/heads/edge' &&")
+  }
+})
+
 it("looks up the exact release target in GitHub before any signing or submission", () => {
   const find = jobOf("notarize", "find")
   expect(find).toContain("bun --no-env-file cmd/mac.bun.ts")

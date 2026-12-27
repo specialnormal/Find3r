@@ -1,0 +1,166 @@
+/// `report.json`, which either program can read: `server/repository/report.mapper.ts`.
+namespace service
+
+fn attribute_json(all: Vec<(str, str)>) -> str {
+    let out = Obj {}
+    for one in all { out.text(one.0, one.1) }
+    out.done()
+}
+fn read_attribute(at: std.json.Cursor) -> Vec<(str, str)> fails { Broken } {
+    let out: Vec<(str, str)> = []
+    try {
+        if !(at.kind()? is .Object) { fail broken("no attributes") }
+        let walk = at
+        while walk.next_field()? is .Some(one) {
+            let name = one.key_str()?
+            let word = as_text(one.value)?
+            if !is_tag(word) { fail broken("not a word") }
+            out.push((name, word))
+        }
+    } catch { std.json.Bad { .. } => fail broken("no attributes"), Broken { why } => fail Broken { why } }
+    out
+}
+
+pub fn crash_json(it: Crash) -> str {
+    let frame: Vec<str> = []
+    for one in it.frame {
+        let own = Obj {}
+        own.text("path", one.path)
+        own.count("line", one.line)
+        own.count("column", one.column)
+        frame.push(own.done())
+    }
+    let out = Obj {}
+    out.text("type", it.kind)
+    out.text("source", it.source)
+    out.raw("frame", array_json(frame))
+    out.done()
+}
+pub fn kept_json(it: KeptCrash) -> str {
+    let out = Obj {}
+    out.text("id", it.id)
+    out.int("epoch", it.epoch)
+    out.text("version", it.version)
+    out.maybe("tried", it.tried)
+    out.raw("crash", crash_json(it.crash))
+    out.done()
+}
+pub fn batch_json(it: Batch) -> str {
+    let count: Vec<str> = []
+    for one in it.count {
+        let own = Obj {}
+        own.text("name", one.name)
+        own.count("count", one.count)
+        own.raw("attribute", attribute_json(one.attribute))
+        count.push(own.done())
+    }
+    let time: Vec<str> = []
+    for one in it.time {
+        let own = Obj {}
+        own.text("name", one.name)
+        own.count("value", one.value)
+        own.raw("attribute", attribute_json(one.attribute))
+        time.push(own.done())
+    }
+    let out = Obj {}
+    out.int("epoch", it.epoch)
+    out.text("version", it.version)
+    out.raw("count", array_json(count))
+    out.raw("time", array_json(time))
+    out.done()
+}
+fn int_json(value: Option<i64>) -> str { if value is .Some(own) { "$own" } else { "null" } }
+pub fn record_json(it: ReportRecord) -> str {
+    let out = Obj {}
+    out.raw("choice", if it.choice is .Some(own) { if own { "true" } else { "false" } } else { "null" })
+    out.raw("shown", int_json(it.shown))
+    out.maybe("day", it.day)
+    out.raw("crash", text_list_json(it.mark))
+    out.maybe("used", it.used)
+    if it.notice is .Some(own) { out.int("notice", own) }
+    if it.seen is .Some(own) { out.int("seen", own) }
+    if !it.crash.is_empty() || !it.batch.is_empty() {
+        let crash: Vec<str> = []
+        for one in it.crash { crash.push(kept_json(one)) }
+        let batch: Vec<str> = []
+        for one in it.batch { batch.push(batch_json(one)) }
+        let pending = Obj {}
+        pending.raw("crash", array_json(crash))
+        pending.raw("batch", array_json(batch))
+        out.raw("pending", pending.done())
+    }
+    out.done()
+}
+
+pub fn read_crash(at: std.json.Cursor) -> Crash fails { Broken } {
+    let frame: Vec<CrashFrame> = []
+    for one in want_elements(at, "frame", REPORT_FRAME)? {
+        let own = std.json.Cursor.new(one)
+        frame.push(CrashFrame { path: want_text(own, "path")?, line: want_count(own, "line")?, column: want_count(own, "column")? })
+    }
+    Crash { kind: want_known(at, "type", CRASH_NAME)?, source: want_known(at, "source", FAULT_SOURCE)?, frame }
+}
+fn is_letter_id(text: str) -> bool {
+    if text.len() != 32 { return false }
+    for i in 0..text.len() { if !is_hex(text.byte(i), false) || (text.byte(i) >= 'A' && text.byte(i) <= 'F') { return false } }
+    true
+}
+pub fn read_kept(at: std.json.Cursor) -> KeptCrash fails { Broken } {
+    let id = want_text(at, "id")?
+    if !is_letter_id(id) { fail broken("id is none") }
+    KeptCrash { id, epoch: want_int(at, "epoch")?, version: want_text(at, "version")?, tried: want_maybe(at, "tried")?, crash: read_crash(want(at, "crash")?)? }
+}
+pub fn read_batch(at: std.json.Cursor) -> Batch fails { Broken } {
+    let out = Batch { epoch: want_int(at, "epoch")?, version: want_text(at, "version")?, count: [], time: [] }
+    for one in elements(want(at, "count")?)? {
+        let own = std.json.Cursor.new(one)
+        let count = want_count(own, "count")?
+        if count == 0 { fail broken("count is 0") }
+        out.count.push(Usage { name: want_known(own, "name", COUNT_NAME)?, count, attribute: read_attribute(want(own, "attribute")?)? })
+    }
+    for one in elements(want(at, "time")?)? {
+        let own = std.json.Cursor.new(one)
+        let value = want_count(own, "value")?
+        let name = want_text(own, "name")?
+        if value > REPORT_TIME || sample_of(name) == 0 { fail broken("no time") }
+        out.time.push(Timing { name, value, attribute: read_attribute(want(own, "attribute")?)? })
+    }
+    out
+}
+fn may_int(at: std.json.Cursor, name: str) -> Option<i64> fails { Broken } {
+    if may(at, name) is .Some(found) { return .Some(as_int(found)?) }
+    .None
+}
+fn null_int(at: std.json.Cursor, name: str) -> Option<i64> fails { Broken } {
+    let found = want(at, name)?
+    if is_null(found) { return .None }
+    .Some(as_int(found)?)
+}
+fn read_record(at: std.json.Cursor) -> ReportRecord fails { Broken } {
+    let said = want(at, "choice")?
+    let choice: Option<bool> = if is_null(said) { .None } else { .Some(as_flag(said)?) }
+    ReportRecord {
+        choice, shown: null_int(at, "shown")?, day: want_maybe(at, "day")?, mark: want_texts(at, "crash", 100000)?, used: want_maybe(at, "used")?,
+        notice: may_int(at, "notice")?, seen: may_int(at, "seen")?, crash: [], batch: [],
+    }
+}
+fn read_pending(at: std.json.Cursor) -> (Vec<KeptCrash>, Vec<Batch>) fails { Broken } {
+    let crash: Vec<KeptCrash> = []
+    let batch: Vec<Batch> = []
+    for one in elements(want(at, "crash")?)? { crash.push(read_kept(std.json.Cursor.new(one))?) }
+    for one in elements(want(at, "batch")?)? { batch.push(read_batch(std.json.Cursor.new(one))?) }
+    (crash, batch)
+}
+/// What waits is read apart, for damage to it says nothing about the answer.
+pub fn report_of_text(text: str) -> ReportRecord {
+    // A text that ends too early may still have every field that is asked for.
+    if (std.json.format_pretty(text) ?? "").is_empty() { return report_unreadable() }
+    let at = std.json.Cursor.new(text)
+    let out = try { read_record(at)? } catch { Broken { .. } => return report_unreadable() }
+    if may(at, "pending") is .Some(own) {
+        let (crash, batch) = try { read_pending(own)? } catch { Broken { .. } => return out }
+        out.crash = crash
+        out.batch = batch
+    }
+    out
+}

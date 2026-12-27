@@ -10,6 +10,7 @@ import {
   EdgeFileProblem,
   EdgeHost,
   EdgeNoticeProblem,
+  EdgeReportProblem,
   ServiceProblem
 } from "./edge"
 
@@ -68,6 +69,13 @@ it("wants the service to run on a Windows without Visual Studio's runtime", () =
   const body = byte("VCRUNTIME140.dll")
   expect(ServiceProblem(EdgeHost.WINDOWS, body)[0]).toContain("vcruntime140")
   expect(ServiceProblem(EdgeHost.LINUX, body)).toEqual([])
+})
+
+it("lets a release alone know whom to report to", () => {
+  const dsn = "https://abc@o1.ingest.de.sentry.io/7"
+  expect([EdgeReportProblem(byte(`..${dsn}..`), dsn), EdgeReportProblem(byte("https://a.test"), "")]).toEqual([[], []])
+  expect(EdgeReportProblem(byte("nothing"), dsn)[0]).toContain("does not know")
+  expect(EdgeReportProblem(byte(`..${dsn}..`), undefined)[0]).toContain(dsn)
 })
 
 it("wants the notices of what is inside, and of nothing else", () => {

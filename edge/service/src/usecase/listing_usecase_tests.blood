@@ -104,7 +104,7 @@ fn save_nas(endpoint: str) needs { Store, Vault, Crypto } fails { Refusal } {
 fn nas_owner() -> CacheOwner needs { Store, Vault } fails { Refusal } { owner_of(connect_remote(NAS_ID)?) }
 
 layer HallBase = { std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live, Shift.Held }
-layer HallMemory = { Signal.Live, Turn.Live, Memory.Held, S3.Memory, Drawer.Held, Copies.Memory, Told.Held }
+layer HallMemory = { Heard.Held, Meter.Heard, Signal.Live, Turn.Live, Memory.Held, S3.Memory, Drawer.Held, Copies.Memory, Told.Held }
 
 test "a small folder opens complete and in Finder order" {
     provide { std.sys.Host, HallBase } { provide { ClockShifted } {
@@ -122,6 +122,31 @@ test "a small folder opens complete and in Finder order" {
                 put_key(["trip/q/", "tribe"])
                 let found = Listings.open(search_at("tri"), by_name())?
                 assert found.row_count == 6 && Listings.locate(found.listing_id, found.revision, Seek.Key { key: "trip/q/" })?.is_none()
+            }
+        }
+    } }
+}
+
+test "how long a folder took to open is told by where its rows came from" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted } {
+        assert CryptoNative.start() == 0i32
+        let root = stage()?
+        defer unstage(root)
+        provide { HallMemory, Store.Disk(root.clone()), Vault.Held(std.Vec.filled(32, 7u8)) } {
+            save_nas("https://one.test")?
+            provide { Listings.Live(LISTING_CACHE) } {
+                put_key(["trip/a.txt"])
+                let _ = open_folder("trip/")?
+                assert Heard.take() == ["list.time provider=minio cache=no outcome=ok"]
+                // Nobody waited for rows that were in memory.
+                let _ = open_folder("trip/")?
+                assert Heard.take().is_empty()
+                Memory.trip("list_object", memory_fault("access-denied"))
+                assert (try open_folder("other/")).is_err() && Heard.take() == ["list.time provider=minio cache=no outcome=failed"]
+            }
+            provide { Listings.Live(LISTING_CACHE) } {
+                let _ = open_folder("trip/")?
+                assert Heard.take() == ["list.time provider=minio cache=yes outcome=ok"]
             }
         }
     } }

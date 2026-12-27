@@ -10,14 +10,14 @@ const SHOP_SINGLE: u64 = 2097152
 bundle Ground = { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, TextNative }
 layer ShopBase = { std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, TextNative }
 bundle World = {
-    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, Crypto, TextNative, Text, Shift, Signal, Turn, Memory, S3, Drawer, Copies,
+    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, Crypto, TextNative, Text, Shift, Heard, Meter, Signal, Turn, Memory, S3, Drawer, Copies,
     Guards, Diskette, File, Store, Vault, Budget, Cutting,
 }
 bundle Program = {
-    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, Crypto, TextNative, Text, Shift, Signal, Turn, Memory, S3, Drawer, Copies,
+    std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, Crypto, TextNative, Text, Shift, Heard, Meter, Signal, Turn, Memory, S3, Drawer, Copies,
     Guards, Diskette, File, Store, Vault, Budget, Cutting, Listings, Registry, Lane, Orders,
 }
-layer ShopWorld = { Signal.Live, Turn.Live, Memory.Held, S3.Memory, Drawer.Held, Copies.Memory, Guards.Held, Diskette.Held, File.Held }
+layer ShopWorld = { Heard.Held, Meter.Heard, Signal.Live, Turn.Live, Memory.Held, S3.Memory, Drawer.Held, Copies.Memory, Guards.Held, Diskette.Held, File.Held }
 layer ShopProgram = { Registry.Live, Lane.Live, Orders.Live }
 
 /// One case. What the numbers mean is its own business.

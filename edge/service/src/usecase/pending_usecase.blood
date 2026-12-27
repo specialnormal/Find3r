@@ -1,0 +1,101 @@
+/// What waits to be told, and how it is joined: `server/usecase/pending.usecase.ts`.
+namespace service
+
+/// Two digits of whole milliseconds, half up, and a day at most.
+pub fn round_time(milli: i64) -> u64 {
+    let whole = if milli < 0i64 { 0 } else if milli.to_u64() > REPORT_TIME { REPORT_TIME } else { milli.to_u64() }
+    let step = 1u64
+    while whole >= step * 100 { step *= 10 }
+    (whole + step / 2) / step * step
+}
+/// Also false for what a clock that ran far ahead has noted, or it would wait for ever.
+pub fn is_recent(epoch: i64, now: i64) -> bool { epoch >= now - REPORT_AGE && epoch <= now + REPORT_AGE }
+/// The local day of a moment, such as 2026-12-27.
+pub fn day_text(epoch: i64) -> str needs { std.sys.Clock } {
+    let day = day_of(local_day(epoch))
+    "${day.year}-${two(day.month.to_i64())}-${two(day.day.to_i64())}"
+}
+
+fn usage_mark(name: str, attribute: Vec<(str, str)>) -> str {
+    let all: Vec<str> = []
+    for one in attribute { all.push("${one.0}=${one.1}") }
+    all.sort_by { a, b => a.cmp(b) }
+    "$name ${join_text(all, " ")}"
+}
+/// One entry for each thing that was counted. What comes after `REPORT_COUNT` different ones is lost.
+pub fn join_count(left: [Usage], right: [Usage]) -> Vec<Usage> {
+    let out: Vec<Usage> = []
+    let mark: Vec<str> = []
+    for part in [left, right] {
+        for one in part {
+            let own = usage_mark(one.name, one.attribute)
+            let at = mark.len()
+            for i in 0..mark.len() { if mark[i] == own { at = i } }
+            if at < mark.len() { out[at].count += one.count } else if mark.len() < REPORT_COUNT { out.push(one.clone()); mark.push(own) }
+        }
+    }
+    out
+}
+fn count_named(all: [Timing], name: str) -> u64 {
+    let out = 0u64
+    for one in all { if one.name == name { out += 1 } }
+    out
+}
+/// The first ones up to what may be told of each name.
+pub fn join_time(left: [Timing], right: [Timing]) -> Vec<Timing> {
+    let out: Vec<Timing> = []
+    for part in [left, right] { for one in part { if count_named(out, one.name) < sample_of(one.name) { out.push(one.clone()) } } }
+    out
+}
+/// Adds what a run leaves behind. The runs of one day and version are one batch, or short runs would push out a long one.
+pub fn join_batch(kept: [Batch], next: Batch) -> Vec<Batch> needs { std.sys.Clock } {
+    let out: Vec<Batch> = kept.to_vec()
+    if next.is_empty() { return out }
+    if !out.is_empty() {
+        let last = out[out.len() - 1].clone()
+        if last.version == next.version && day_text(last.epoch) == day_text(next.epoch) {
+            let i = out.len() - 1
+            out[i] = Batch { epoch: last.epoch, version: last.version.clone(), count: join_count(last.count, next.count), time: join_time(last.time, next.time) }
+            return out
+        }
+    }
+    out.push(next.clone())
+    last_batch(out)
+}
+fn last_batch(all: [Batch]) -> Vec<Batch> { if all.len() > REPORT_BATCH { all[all.len() - REPORT_BATCH..].to_vec() } else { all.to_vec() } }
+
+/// Holds a few times of each name. Each that came has the same chance to be among them.
+pub struct Sampler { seen: Vec<(str, u64)> = [], timing: Vec<Timing> = [] }
+/// How many came before, and one more now.
+fn Sampler.meet(mut it: Sampler, name: str) -> u64 {
+    for i in 0..it.seen.len() { if it.seen[i].0 == name { it.seen[i].1 += 1; return it.seen[i].1 - 1 } }
+    it.seen.push((name.clone(), 1))
+    0
+}
+/// `lot` is drawn anew for each.
+pub fn Sampler.add(mut it: Sampler, name: str, attribute: Vec<(str, str)>, milli: i64, lot: u64) {
+    let before = it.meet(name)
+    let one = Timing { name: name.clone(), value: round_time(milli), attribute: attribute.clone() }
+    if count_named(it.timing, name) < sample_of(name) { it.timing.push(one); return }
+    let at = lot % (before + 1)
+    for i in 0..it.timing.len() {
+        if it.timing[i].name != name { continue }
+        if at == 0 { it.timing[i] = one; return }
+        at -= 1
+    }
+}
+/// Everything held, which then is held no more.
+pub fn Sampler.take(mut it: Sampler) -> Vec<Timing> {
+    it.seen = []
+    let all = std.mem.take(mut it.timing)
+    let out: Vec<Timing> = []
+    for name in TIME_SAMPLE { for one in all { if one.name == name.0 { out.push(one.clone()) } } }
+    out
+}
+/// Gives back what `take` gave.
+pub fn Sampler.back(mut it: Sampler, timing: [Timing]) {
+    for one in timing {
+        let _ = it.meet(one.name)
+        if count_named(it.timing, one.name) < sample_of(one.name) { it.timing.push(one.clone()) }
+    }
+}

@@ -89,11 +89,16 @@ test "a key is tried before it is saved, and a name needs no network" {
             Memory.trip("list_object", memory_fault("access-denied"))
             assert (try try_remote(named)) is .Err(error) && error.detail.contains("may not list the files in “absent”")
             assert find_remote(NAS_ID).is_none()
+            assert Heard.take() == [
+                "remote.connect provider=minio outcome=invalid-credential", "remote.connect provider=minio outcome=bucket", "remote.connect provider=minio outcome=bucket",
+                "remote.connect provider=minio outcome=bucket",
+            ]
             let _ = try_remote(nas_draft())?
+            assert Heard.take() == ["remote.connect provider=minio outcome=ok"]
             let before = list_call()
             let attic = draft_with("")
             attic.setting.name = "Attic"
-            assert try_remote(attic)? is .Ready { setting, .. } && setting.name == "Attic" && list_call() == before
+            assert try_remote(attic)? is .Ready { setting, .. } && setting.name == "Attic" && list_call() == before && Heard.take().is_empty()
             Memory.trip("list_object", memory_fault("unreachable"))
             assert why(try try_remote(draft_with("bucket"))) == "ProviderError unreachable"
             // A key that another window saved meanwhile is tried again.

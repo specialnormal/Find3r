@@ -11,22 +11,32 @@ import {
   Option,
   Predicate,
   Queue,
+  Random,
   Schema,
   SynchronizedRef,
   type Cause
 } from "effect"
 
 import { ProviderReason, RemoteReason, StateReason } from "@/shared/config/error.config"
-import { ReportLimit, ReportState } from "@/shared/config/report.config"
+import { ReportLimit, ReportNotice, ReportState } from "@/shared/config/report.config"
 import type { Report } from "@/shared/dto/report.dto"
 
 import type { Call } from "../entity/call.entity"
 import {
+  Attribute,
   CurrentCounter,
   CurrentFaultSource,
+  CurrentTimer,
+  PendingNothing,
+  SignalKind,
+  SignalOutcome,
+  Time,
+  TimeName,
   UsageName,
+  type Batch,
   type Crash,
   type FaultSource,
+  type Pending,
   type ReportRecord,
   type ReportTarget,
   type Usage
@@ -35,10 +45,12 @@ import { PageRepository } from "../repository/page.repository"
 import { ReportRepository } from "../repository/report.repository"
 import { SignalRepository } from "../repository/signal.repository"
 import { CrashMark, PageToCrash, PanicToCrash, ToCrash } from "./crash.usecase"
+import { DayOf, IsRecent, JoinBatch, JoinCount, MakeSampler } from "./pending.usecase"
 
 /**
  * Reports defects and counts to the developer of Find3r, unless the user says no. Nothing is noted before the user could
- * see the notice about it, and nothing leaves before they agreed or an hour has passed since then.
+ * see the notice about it, and nothing leaves before they agreed or an hour has passed since then. What could not leave
+ * yet waits on the disk, also for the next start.
  */
 export interface ReportUsecaseInterface {
   readonly recall: Call<"ReportRecall">
@@ -49,7 +61,9 @@ export interface ReportUsecaseInterface {
   readonly page: Call<"ReportPage">
   /** Notes how a call or a piece of work failed. It takes no time and never fails itself. */
   readonly note: (cause: Cause.Cause<unknown>, source: FaultSource) => void
-  readonly count: (name: UsageName, attribute: Usage["attribute"]) => void
+  readonly count: (name: UsageName, attribute: Attribute) => void
+  /** Notes how long something took, in milliseconds. */
+  readonly time: (name: TimeName, attribute: Attribute, millis: number) => void
 }
 
 export class ReportUsecase extends Context.Service<ReportUsecase, ReportUsecaseInterface>()("find3r/ReportUsecase") {}
@@ -59,6 +73,8 @@ export interface ReportSetting {
   readonly enabled: boolean
   /** None in every build but a release. */
   readonly target: Option.Option<ReportTarget>
+  /** Of this build. What is told later still names it. */
+  readonly version: string
 }
 
 /** Failures worth counting. What a person does wrong and what is merely out of date is not among them. */
@@ -76,13 +92,31 @@ const [grace, rest] = [Duration.toMillis(ReportLimit.GRACE), Duration.toMillis(R
 const isHeard = ({ choice, shown }: ReportRecord) => choice ?? shown !== null
 /** Whether anything may leave. A clock that was set back makes it wait longer, never shorter. */
 const isOpen = ({ choice, shown }: ReportRecord, now: number) => choice ?? (shown !== null && now - shown >= grace)
+/** Whether the yes was said to a notice that named times. */
+const isAware = ({ choice, notice }: ReportRecord) => choice === true && (notice ?? 0) >= ReportNotice.TIME
+/** The same two for times, which somebody who said yes to an older notice has not heard of yet. */
+const isTimed = (record: ReportRecord) => record.choice !== false && (isAware(record) || record.seen !== undefined)
+const isTimeOpen = (record: ReportRecord, now: number) =>
+  record.choice !== false && (isAware(record) || (record.seen !== undefined && now - record.seen >= grace))
 
-export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
+const isWord = Schema.is(Attribute)
+const isEmpty = ({ count, time }: Pick<Batch, "count" | "time">) => count.length + time.length === 0
+
+/** With what waits, or without the key when nothing does. */
+const keepIn = ({ pending: _, ...record }: ReportRecord, pending: Pending): ReportRecord =>
+  pending.crash.length + pending.batch.length === 0 ? record : { ...record, pending }
+const crashOf = (record: ReportRecord, day: string) => (record.day === day ? record.crash : [])
+
+export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =>
   Layer.effect(
     ReportUsecase,
     Effect.gen(function* () {
+      const repository = yield* ReportRepository
       const silent = Option.isNone(target) ? ReportState.ABSENT : enabled ? undefined : ReportState.OPERATOR
       if (silent !== undefined || Option.isNone(target)) {
+        // What an earlier run left would otherwise wait for one that may tell.
+        const record = yield* repository.recall
+        if (record.pending) yield* Effect.ignore(repository.save(keepIn(record, PendingNothing)))
         const none: Report = { state: silent ?? ReportState.ABSENT, notice: false }
         const answer = () => Effect.succeed(none)
         return ReportUsecase.of({
@@ -92,54 +126,74 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
           panic: () => Effect.void,
           page: () => Effect.void,
           note: () => {},
-          count: () => {}
+          count: () => {},
+          time: () => {}
         })
       }
 
       const { source: own } = target.value
-      const [repository, signal, bundle] = [yield* ReportRepository, yield* SignalRepository, yield* PageRepository]
+      const [signal, bundle] = [yield* SignalRepository, yield* PageRepository]
       const zone = yield* DateTime.CurrentTimeZone
+      const random = yield* Random.Random
       const known = yield* SynchronizedRef.make(yield* repository.recall)
       /** Open while nothing may leave. A request on its way ends when it opens. */
       const stop = yield* Latch.make(false)
       /** Somebody has something to tell before the next minute is over. */
       const wake = yield* Queue.sliding<void>(1)
+      /** A defect is not on the disk yet. */
+      const write = yield* Queue.sliding<void>(1)
 
-      let heard = isHeard(yield* SynchronizedRef.get(known))
+      const first = yield* SynchronizedRef.get(known)
+      let [heard, timed] = [isHeard(first), isTimed(first)]
       /** Grows with each no, so that what was noted before it never leaves, not even after a new yes. */
       let round = 0
-      const crash = new Map<string, Crash>()
-      const usage = new Map<string, Usage>()
+      /** Sentry has taken something since the start, so the network is there and what waits can be risked. */
+      let reached = false
+      /** A no that the disk did not take. */
+      let owed = false
+      /** Defects that are not on the disk yet. Those that are, are in `known`. */
+      const fresh = new Map<string, Crash>()
+      let usage: ReadonlyArray<Usage> = []
+      const sampler = MakeSampler(() => random.nextDoubleUnsafe())
       const reported = new WeakSet<object>()
 
       const count: ReportUsecaseInterface["count"] = (name, attribute) => {
-        if (!heard) return
-        const key = JSON.stringify([name, attribute])
-        usage.set(key, { name, attribute, count: (usage.get(key)?.count ?? 0) + 1 })
+        if (heard && isWord(attribute)) usage = JoinCount(usage, [{ name, attribute, count: 1 }])
+      }
+      const time: ReportUsecaseInterface["time"] = (name, attribute, millis) => {
+        if (timed && isWord(attribute)) sampler.add(name, attribute, millis)
       }
 
-      const begin = Effect.suspend(() => {
-        heard = true
-        return stop.close
-      })
+      const begin = (record: ReportRecord) =>
+        Effect.suspend(() => {
+          heard = true
+          timed = isTimed(record)
+          owed = false
+          return stop.close
+        })
       /** Forgets everything, and ends what is on its way. */
       const end = Effect.suspend(() => {
         heard = false
+        timed = false
         round++
-        crash.clear()
-        usage.clear()
+        fresh.clear()
+        usage = []
+        sampler.take()
         return stop.open
       })
 
-      const tell = ({ choice }: ReportRecord): Report =>
-        choice === false
+      const tell = (record: ReportRecord): Report =>
+        record.choice === false
           ? { state: ReportState.OFF, notice: false }
-          : { state: ReportState.ON, notice: choice === null }
+          : { state: ReportState.ON, notice: !isAware(record) }
       const recall = Effect.map(SynchronizedRef.get(known), tell)
 
-      const today = Effect.map(Clock.currentTimeMillis, (now) =>
-        DateTime.formatIsoDate(DateTime.makeZonedUnsafe(now, { timeZone: zone }))
-      )
+      const today = Effect.map(Clock.currentTimeMillis, (now) => DayOf(now, zone))
+      /** What waits and is not too old. */
+      const pendingOf = ({ pending = PendingNothing }: ReportRecord, now: number): Pending => ({
+        crash: pending.crash.filter((one) => IsRecent(one, now)),
+        batch: pending.batch.filter((one) => IsRecent(one, now))
+      })
       /** True when the change is on the disk. What is not cannot be counted on after a restart, so it does not happen. */
       const reserve = (from: number, change: (record: ReportRecord) => ReportRecord | undefined) =>
         SynchronizedRef.modifyEffect(known, (old) => {
@@ -150,50 +204,190 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
                 Effect.as([true, next] as const),
                 Effect.orElseSucceed(() => [false, old] as const)
               )
-        })
-      const leave = (from: number, send: Effect.Effect<void>) =>
-        Effect.suspend(() => (round === from ? Effect.raceFirst(send, stop.await) : Effect.void))
+          // What is on the disk and what is known must not part when Find3r ends in between.
+        }).pipe(Effect.uninterruptible)
+      /** Changes what waits. */
+      const alter = (from: number, change: (pending: Pending, now: number) => Pending) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          reserve(from, (old) => keepIn(old, change(pendingOf(old, now), now)))
+        )
+      /** None when a no came before, or while it was on its way. */
+      const leave = (from: number, send: Effect.Effect<SignalOutcome>) =>
+        Effect.suspend(() =>
+          round === from
+            ? Effect.raceFirst(Effect.asSome(send), Effect.as(stop.await, Option.none<SignalOutcome>()))
+            : Effect.succeedNone
+        ).pipe(
+          Effect.tap((outcome) =>
+            Effect.sync(() => {
+              if (Option.contains(outcome, SignalOutcome.DONE)) reached = true
+            })
+          )
+        )
 
       const keep = (one: Crash) => {
-        if (crash.size < ReportLimit.CRASH) crash.set(CrashMark(one), one)
+        if (fresh.size < ReportLimit.CRASH) fresh.set(CrashMark(one), one)
+        Queue.offerUnsafe(write, undefined)
         Queue.offerUnsafe(wake, undefined)
       }
-      const crashOf = (record: ReportRecord, day: string) => (record.day === day ? record.crash : [])
-      /** Counted before it leaves, so that a Find3r that fails at each start cannot use up what all others share. */
-      const tellOf = Effect.fnUntraced(function* (from: number, one: Crash) {
-        const [day, mark] = [yield* today, CrashMark(one)]
-        const isAllowed = yield* reserve(from, (old) => {
-          const before = crashOf(old, day)
-          return before.length >= ReportLimit.CRASH || before.includes(mark)
-            ? undefined
-            : { ...old, day, crash: [...before, mark] }
-        })
-        if (isAllowed) yield* leave(from, signal.crash(one))
+      /** The record with every defect in it that is not on the disk yet. */
+      const withFresh = Effect.fnUntraced(function* (old: ReportRecord) {
+        const now = yield* Clock.currentTimeMillis
+        const pending = pendingOf(old, now)
+        const crash = [...pending.crash]
+        const before = crashOf(old, DayOf(now, zone))
+        for (const [mark, one] of fresh) {
+          const isKnown = before.includes(mark) || crash.some((kept) => CrashMark(kept.crash) === mark)
+          if (isKnown || before.length >= ReportLimit.CRASH || crash.length >= ReportLimit.CRASH) continue
+          crash.push({ id: yield* signal.id, epoch: now, version, tried: null, crash: one })
+        }
+        return crash.length === pending.crash.length ? old : keepIn(old, { ...pending, crash })
       })
+      /** Puts them there, before anybody tells of them. */
+      const settle = SynchronizedRef.updateEffect(known, (old) =>
+        Effect.gen(function* () {
+          if (!heard || fresh.size === 0) return old
+          const mark = Array.from(fresh.keys())
+          const next = yield* withFresh(old)
+          if (next !== old) yield* repository.save(next)
+          for (const one of mark) fresh.delete(one)
+          return next
+        }).pipe(Effect.orElseSucceed(() => old))
+      )
+
+      /**
+       * Counted before it leaves, so that a Find3r that fails at each start cannot use up what all others share. Each
+       * leaves once a day until somebody answers, always as the same one. False when it is of no use to go on.
+       */
+      const tellOf = Effect.fnUntraced(function* (from: number, id: string) {
+        if (!(yield* signal.isOpen(SignalKind.CRASH))) return false
+        const [day, now] = [yield* today, yield* Clock.currentTimeMillis]
+        const before = yield* SynchronizedRef.get(known)
+        /** The defect, when it may leave today. */
+        const dueIn = (record: ReportRecord) => {
+          const found = pendingOf(record, now).crash.find((one) => one.id === id)
+          const spent = crashOf(record, day)
+          return found === undefined ||
+            found.tried === day ||
+            spent.length >= ReportLimit.CRASH ||
+            spent.includes(CrashMark(found.crash))
+            ? undefined
+            : found
+        }
+        const kept = dueIn(before)
+        if (kept === undefined) return true
+        const mark = CrashMark(kept.crash)
+        const change = (tried: string | null, crash: (before: ReadonlyArray<string>) => ReadonlyArray<string>) =>
+          reserve(from, (old) => {
+            // A panic and the round may both have found it due.
+            if (tried !== null && dueIn(old) === undefined) return undefined
+            const pending = pendingOf(old, now)
+            return keepIn(
+              { ...old, day, crash: crash(crashOf(old, day)) },
+              { ...pending, crash: pending.crash.map((one) => (one.id === id ? { ...one, tried } : one)) }
+            )
+          })
+        if (!(yield* change(day, (all) => [...all, mark]))) return false
+
+        const outcome = Option.getOrUndefined(yield* leave(from, signal.crash(kept)))
+        if (outcome === SignalOutcome.DONE || outcome === SignalOutcome.REFUSED) {
+          yield* alter(from, (pending) => ({ ...pending, crash: pending.crash.filter((one) => one.id !== id) }))
+        }
+        // It cannot have arrived, so the day is not spent.
+        if (outcome === SignalOutcome.OFFLINE) yield* change(null, (all) => all.filter((one) => one !== mark))
+        return outcome === SignalOutcome.DONE || outcome === SignalOutcome.REFUSED
+      })
+
+      /** Whether what could not be sent for certain is worth another time. A count that arrives twice is wrong for ever. */
+      const isBack = (outcome: Option.Option<SignalOutcome>) =>
+        Option.contains(outcome, SignalOutcome.OFFLINE) || Option.contains(outcome, SignalOutcome.LIMITED)
+
+      const flushUsage = Effect.fnUntraced(function* (from: number) {
+        const now = yield* Clock.currentTimeMillis
+        const record = yield* SynchronizedRef.get(known)
+        const batch = { epoch: now, version, count: usage, time: isTimeOpen(record, now) ? sampler.take() : [] }
+        usage = []
+        if (isEmpty(batch)) return
+        const outcome = yield* leave(from, signal.usage(batch))
+        if (round !== from || !isBack(outcome)) return
+        usage = JoinCount(batch.count, usage)
+        sampler.back(batch.time)
+      })
+
+      /** What earlier runs left. Each is off the disk before it leaves, since nobody could tell a second one from a new one. */
+      const flushBatch = Effect.fnUntraced(function* (from: number) {
+        while (reached && round === from && (yield* signal.isOpen(SignalKind.USAGE))) {
+          const now = yield* Clock.currentTimeMillis
+          const record = yield* SynchronizedRef.get(known)
+          const next = pendingOf(record, now).batch.find((one) => one.time.length === 0 || isTimeOpen(record, now))
+          if (next === undefined) return
+          const isOff = yield* alter(from, (pending) => ({
+            ...pending,
+            batch: pending.batch.filter((one) => one !== next)
+          }))
+          if (!isOff) return
+          const outcome = yield* leave(from, signal.usage(next))
+          if (isBack(outcome)) {
+            yield* alter(from, (pending) => ({ ...pending, batch: [next, ...pending.batch].slice(-ReportLimit.BATCH) }))
+          }
+          if (!Option.contains(outcome, SignalOutcome.DONE)) return
+        }
+      })
+
+      /** Counts the day once, when it may be told. */
+      const countDay = (from: number) =>
+        Effect.gen(function* () {
+          const day = yield* today
+          const isNewDay = yield* reserve(from, (old) => (old.used === day ? undefined : { ...old, used: day }))
+          if (isNewDay && round === from) count(UsageName.DAY, {})
+        })
 
       const flush = Effect.gen(function* () {
         const from = round
+        yield* settle
         if (!heard || !isOpen(yield* SynchronizedRef.get(known), yield* Clock.currentTimeMillis)) return
-        const day = yield* today
-        const isNewDay = yield* reserve(from, (old) => (old.used === day ? undefined : { ...old, used: day }))
-        if (round !== from) return
-        if (isNewDay) count(UsageName.DAY, {})
-        const batch = Array.from(usage.values())
-        usage.clear()
-        yield* leave(from, signal.usage(batch))
-
-        for (const [mark, one] of Array.from(crash)) {
-          if (round !== from) return
-          crash.delete(mark)
-          yield* tellOf(from, one)
+        yield* countDay(from)
+        if (yield* signal.isOpen(SignalKind.USAGE)) {
+          yield* flushUsage(from)
+          yield* flushBatch(from)
+        }
+        const now = yield* Clock.currentTimeMillis
+        for (const { id } of pendingOf(yield* SynchronizedRef.get(known), now).crash) {
+          if (round !== from || !(yield* tellOf(from, id))) return
         }
       })
 
       if (heard) {
-        yield* begin
+        yield* begin(first)
         count(UsageName.START, {})
         yield* Queue.offer(wake, undefined)
       }
+
+      // Before the fibers, so that it runs after they have ended. It asks nobody but the disk.
+      yield* Effect.addFinalizer(() =>
+        SynchronizedRef.updateEffect(known, (old) =>
+          Effect.gen(function* () {
+            if (owed) yield* repository.save(old)
+            if (!heard) return old
+            const now = yield* Clock.currentTimeMillis
+            const day = DayOf(now, zone)
+            const isNewDay = isOpen(old, now) && old.used !== day
+            if (isNewDay) count(UsageName.DAY, {})
+            const batch = { epoch: now, version, count: usage, time: sampler.take() }
+            if (isEmpty(batch) && fresh.size === 0) return old
+            const next = yield* withFresh(isNewDay ? { ...old, used: day } : old)
+            const pending = pendingOf(next, now)
+            const last = keepIn(next, { ...pending, batch: JoinBatch(pending.batch, batch, zone) })
+            yield* repository.save(last)
+            return last
+          }).pipe(Effect.orElseSucceed(() => old))
+        )
+      )
+      yield* Queue.take(write).pipe(
+        Effect.andThen(settle),
+        Effect.forever,
+        Effect.forkScoped({ startImmediately: true })
+      )
       yield* Queue.take(wake).pipe(
         Effect.andThen(Effect.sleep(ReportLimit.DELAY)),
         Effect.timeoutOption(rest),
@@ -206,11 +400,13 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
         recall: () => recall,
         show: Effect.fn("ReportUsecase.show")(function* () {
           yield* SynchronizedRef.updateEffect(known, (old) => {
-            if (old.choice !== null || old.shown !== null) return Effect.succeed(old)
+            const isNew = old.choice === null && old.shown === null
+            if (old.choice === false || isAware(old) || (!isNew && old.seen !== undefined)) return Effect.succeed(old)
             return Effect.gen(function* () {
-              const next = { ...old, shown: yield* Clock.currentTimeMillis }
+              const now = yield* Clock.currentTimeMillis
+              const next = { ...old, shown: old.shown ?? now, seen: now }
               yield* repository.save(next)
-              yield* begin
+              yield* begin(next)
               return next
             }).pipe(
               // Then it was not shown, as far as anybody will know later.
@@ -226,11 +422,14 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
           if (!choice) yield* end
           const saved = yield* SynchronizedRef.modifyEffect(known, (old) =>
             Effect.gen(function* () {
-              const next = { ...old, choice }
+              // One write takes the yes and all that waits.
+              const next = choice
+                ? { ...old, choice, notice: ReportNotice.TIME }
+                : { ...keepIn(old, PendingNothing), choice }
               const exit = yield* Effect.exit(repository.save(next))
               if (choice) {
                 if (Exit.isFailure(exit)) return [exit, old] as const
-                if (!heard) yield* begin
+                yield* begin(next)
                 yield* Queue.offer(wake, undefined)
                 return [exit, next] as const
               }
@@ -238,6 +437,7 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
               yield* end
               // The yes from before would come back with the next start. Without a file, the notice does.
               if (Exit.isFailure(exit)) yield* Effect.ignore(repository.forget)
+              owed = Exit.isFailure(exit)
               return [exit, next] as const
             })
           )
@@ -248,19 +448,27 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
           const from = round
           if (!heard) return
           const found = PanicToCrash(fault, own)
-          if (isOpen(yield* SynchronizedRef.get(known), yield* Clock.currentTimeMillis)) yield* tellOf(from, found)
-          // A window goes on after a panic beside its main thread. One that ends takes this with it.
-          else if (round === from) keep(found)
+          const mark = CrashMark(found)
+          keep(found)
+          // The helper ends with its window, so it is on the disk first. A window that dies at each start is told of now.
+          yield* settle
+          const now = yield* Clock.currentTimeMillis
+          const record = yield* SynchronizedRef.get(known)
+          const kept = pendingOf(record, now).crash.find((one) => CrashMark(one.crash) === mark)
+          if (kept && isOpen(record, now)) yield* tellOf(from, kept.id)
         }),
         page: Effect.fn("ReportUsecase.page")(function* (fault) {
           const from = round
+          const record = yield* SynchronizedRef.get(known)
+          const waiting = fresh.size + pendingOf(record, yield* Clock.currentTimeMillis).crash.length
           // Whoever is signed in can call this as often as they like, so nothing is looked up that would not be told.
-          if (!heard || crash.size >= ReportLimit.CRASH) return
-          if (crashOf(yield* SynchronizedRef.get(known), yield* today).length >= ReportLimit.CRASH) return
+          if (!heard || waiting >= ReportLimit.CRASH) return
+          if (crashOf(record, yield* today).length >= ReportLimit.CRASH) return
           const found = PageToCrash(fault, yield* bundle.find(fault), own)
           if (found && round === from) keep(found)
         }),
         count,
+        time,
         note: (cause, source) => {
           if (!heard || reported.has(cause)) return
           reported.add(cause)
@@ -288,9 +496,10 @@ export const ReportUsecaseFrom = ({ enabled, target }: ReportSetting) =>
  * server, because work that a call starts belongs to the call.
  */
 export const ReporterLayer = Layer.unwrap(
-  Effect.map(ReportUsecase, ({ count, note }) =>
-    Layer.merge(
+  Effect.map(ReportUsecase, ({ count, note, time }) =>
+    Layer.mergeAll(
       Layer.succeed(CurrentCounter, count),
+      Layer.succeed(CurrentTimer, time),
       Layer.succeed(
         ErrorReporter.CurrentErrorReporters,
         new Set([
@@ -304,3 +513,7 @@ export const ReporterLayer = Layer.unwrap(
     )
   )
 )
+
+/** Tells how long the start took. `uptime` is how long the program runs, in milliseconds. Build it once calls are taken. */
+export const ReadyFrom = (uptime: () => number) =>
+  Layer.effectDiscard(Effect.suspend(() => Time(TimeName.READY, {}, uptime())))

@@ -83,6 +83,15 @@ export const ServiceProblem = (host: EdgeHost, body: Uint8Array): ReadonlyArray<
   ]
 }
 
+const Address = /https:\/\/\w+@[\w.:-]+\/\d+/
+/** Whom the service reports to: whom a release names, and nobody in every other build. Either fault would show nothing. */
+export const EdgeReportProblem = (body: Uint8Array, dsn: string | undefined): ReadonlyArray<string> => {
+  const text = new TextDecoder("latin1").decode(body)
+  if (dsn) return text.includes(dsn) ? [] : ["The service does not know whom to report to."]
+  const found = Address.exec(text)?.[0]
+  return found === undefined ? [] : [`The service reports to ${found}, and this is no release.`]
+}
+
 const Part = ["C LIBRARIES", "RUST CRATES", "RUST STANDARD LIBRARY", "BLOOD RUNTIME"] as const
 const Absent = ["JAVASCRIPT PACKAGES", "BUN RUNTIME"] as const
 

@@ -1,0 +1,130 @@
+/// The main line and Edge make the same of the same things: `app/parity/report.json`, which `cmd/report-vector.ts` writes.
+namespace service
+
+/// The same values, whatever the order of the keys and however a number is written.
+fn same_value(left: std.json.Cursor, right: std.json.Cursor) -> bool fails { std.json.Bad } {
+    match left.kind()? {
+        .Object => {
+            if !(right.kind()? is .Object) { return false }
+            let count = 0u64
+            let walk = left
+            while walk.next_field()? is .Some(one) {
+                let .Some(other) = right.get_field(one.key_str()?)? else { return false }
+                if !same_value(one.value, other)? { return false }
+                count += 1
+            }
+            let rest = right
+            while rest.next_field()? is .Some(_) { if count == 0 { return false }; count -= 1 }
+            count == 0
+        },
+        .Array => {
+            if !(right.kind()? is .Array) { return false }
+            let one = left
+            let other = right
+            while true {
+                match (one.next_elem()?, other.next_elem()?) {
+                    (.Some(a), .Some(b)) => { if !same_value(a, b)? { return false } },
+                    (.None, .None) => return true,
+                    _ => return false,
+                }
+            }
+            false
+        },
+        .Str => right.kind()? is .Str && left.as_str()? == right.as_str()?,
+        .Number => right.kind()? is .Number && left.as_f64()? == right.as_f64()?,
+        _ => left.raw()? == right.raw()?,
+    }
+}
+fn assert_same(what: str, own: str, wanted: str) needs { std.sys.Stdio } fails { std.json.Bad } {
+    if same_value(std.json.Cursor.new(own), std.json.Cursor.new(wanted))? { return }
+    std.sys.Stdio.eprintln("$what\n  $own\n  $wanted")
+    assert false
+}
+fn outcome_text(it: LetterOutcome) -> str {
+    match it { .Done => "done", .Refused => "refused", .Limited => "limited", .Offline => "offline", .Unknown => "unknown", .Stopped => "stopped" }
+}
+fn pause_json(it: (Option<i64>, Option<i64>)) -> str {
+    let out = Obj {}
+    if it.0 is .Some(milli) { out.int("error", milli) }
+    if it.1 is .Some(milli) { out.int("trace_metric", milli) }
+    out.done()
+}
+fn batch_list(all: [Batch]) -> str {
+    let out: Vec<str> = []
+    for one in all { out.push(batch_json(one)) }
+    array_json(out)
+}
+/// An envelope as the list of its lines.
+fn line_json(envelope: str) -> str {
+    let out: Vec<str> = []
+    for one in envelope.split("\n") { if !one.is_empty() { out.push(one.clone()) } }
+    array_json(out)
+}
+fn raw_text(at: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } { std.text.from_utf8_slice(at.raw()?)? }
+
+test "every core makes the same of the same reports" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Shift.Held } { provide { ClockShifted } {
+        let text = std.sys.Fs.read_text("../../app/parity/report.json")?
+        let at = std.json.Cursor.new(text)
+        let now = want_int(at, "now")?
+        assert want_text(at, "zone")? == "Asia/Bangkok"
+        let origin = ReportOrigin { host: "desktop", system: "linux", processor: "x64" }
+        for one in elements(want(at, "round")?)? {
+            let own = std.json.Cursor.new(one)
+            assert round_time(want(own, "millis")?.as_f64()?.to_i64()) == want_count(own, "told")?
+        }
+        for one in elements(want(at, "recent")?)? {
+            let own = std.json.Cursor.new(one)
+            assert is_recent(want_int(own, "epoch")?, now) == want_flag(own, "recent")?
+        }
+        for one in elements(want(at, "outcome")?)? {
+            let own = std.json.Cursor.new(one)
+            assert outcome_text(status_outcome(want_count(own, "status")?)) == want_text(own, "outcome")?
+        }
+        for one in elements(want(at, "pause")?)? {
+            let own = std.json.Cursor.new(one)
+            let answer = want(own, "answer")?
+            assert_same("pause", pause_json(answer_pause(want_count(answer, "status")?, want_maybe(answer, "limit")?, want_maybe(answer, "retry")?)), raw_text(want(own, "pause")?)?)?
+        }
+        for one in elements(want(at, "read")?)? {
+            let own = std.json.Cursor.new(one)
+            let said = want_text(own, "text")?
+            assert_same("read $said", record_json(report_of_text(said)), raw_text(want(own, "record")?)?)?
+        }
+        for one in elements(want(at, "join")?)? {
+            let own = std.json.Cursor.new(one)
+            let kept: Vec<Batch> = []
+            for other in elements(want(own, "kept")?)? { kept.push(read_batch(std.json.Cursor.new(other))?) }
+            assert_same("join", batch_list(join_batch(kept, read_batch(want(own, "next")?)?)), raw_text(want(own, "batch")?)?)?
+        }
+        for one in elements(want(at, "day")?)? {
+            let own = std.json.Cursor.new(one)
+            assert day_text(want_int(own, "epoch")?) == want_text(own, "day")?
+        }
+        let envelope = want(at, "envelope")?
+        for one in elements(want(envelope, "crash")?)? {
+            let own = std.json.Cursor.new(one)
+            assert_same("crash", line_json(crash_envelope(read_kept(want(own, "kept")?)?, origin, now)), raw_text(want(own, "line")?)?)?
+        }
+        for one in elements(want(envelope, "usage")?)? {
+            let own = std.json.Cursor.new(one)
+            assert_same("usage", line_json(usage_envelope(read_batch(want(own, "batch")?)?, origin, now, want_text(own, "id")?)), raw_text(want(own, "line")?)?)?
+        }
+    } }
+}
+fn address_of(dsn: str) -> str {
+    if report_target("{\"dsn\":${q(dsn)},\"source\":[\"a.rs\"]}") is .Some(found) { "${found.address} ${found.key} ${found.source[0]}" } else { "" }
+}
+test "a build reports to the address that it was given, and to nobody without a good one" {
+    assert address_of("https://abc@o1.ingest.de.sentry.io/42") == "https://o1.ingest.de.sentry.io/api/42/envelope/ abc a.rs"
+    assert address_of("https://a_1@127.0.0.1:8080/base/7") == "https://127.0.0.1:8080/base/api/7/envelope/ a_1 a.rs"
+    for one in ["", "http://abc@host/1", "https://host/1", "https://@host/1", "https://abc@host/", "https://abc@host", "https://abc@/1", "https://a:b@host/1", "https://abc@host/x"] {
+        assert address_of(one).is_empty()
+    }
+    assert report_target("").is_none() && report_target("{}").is_none()
+}
+test "a panic names a place only when it is one of our own files" {
+    let own = ["app/desktop/gpui/src/finder.rs"]
+    assert panic_crash(.Some(PanicPlace { path: "src\\finder.rs", line: 3, column: 4 }), own) == Crash { kind: "Panic", source: "window", frame: [CrashFrame { path: own[0].clone(), line: 3, column: 4 }] }
+    assert panic_crash(.Some(PanicPlace { path: "/home/ann/finder.rs", line: 3, column: 4 }), own).frame.is_empty() && panic_crash(.None, own).frame.is_empty()
+}

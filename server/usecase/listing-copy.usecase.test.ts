@@ -11,6 +11,7 @@ import { ListingTarget, type Arrangement, type Listing } from "@/shared/dto/list
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
+import { CurrentTimer } from "../entity/report.entity"
 import { CacheMemoryRepositoryFrom, MakeCacheKept, type CacheKept } from "../repository/cache.memory.repository"
 import { CacheRepository, type CacheOwner } from "../repository/cache.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
@@ -624,3 +625,47 @@ it.effect("keeps no late rows over those that somebody else has read since", () 
     }).pipe(Effect.provide(run))
   }).pipe(Effect.provide(world))
 )
+
+it.effect("takes the time of whoever waits for rows, and says whether they came from the copy", () => {
+  const heard: unknown[] = []
+  const { MINIO: provider } = Provider
+  return Effect.gen(function* () {
+    yield* twice(
+      Effect.gen(function* () {
+        yield* seed("a")
+        const page = yield* holdPage
+        const slow = yield* Effect.forkChild(open)
+        yield* page.arrived
+        yield* TestClock.adjust("3 seconds")
+        yield* page.go
+        yield* Fiber.join(slow)
+        expect(heard.splice(0)).toEqual([["list.time", { provider, cache: "no", outcome: "ok" }, 3_000]])
+        // Its rows are in memory now, so nobody waits.
+        yield* open
+        expect(heard).toEqual([])
+      }),
+      () => open
+    )
+    expect(heard.splice(0)).toEqual([["list.time", { provider, cache: "yes", outcome: "ok" }, 0]])
+
+    yield* Effect.gen(function* () {
+      const page = yield* holdPage
+      const given = yield* Effect.forkChild(open)
+      yield* page.arrived
+      yield* TestClock.adjust("8 seconds")
+      yield* Fiber.interrupt(given)
+      expect(heard.splice(0)).toEqual([["list.time", { provider, cache: "no", outcome: "canceled" }, 8_000]])
+      yield* page.go
+      yield* (yield* S3Memory).fail({ after: 0, reason: ProviderReason.ACCESS_DENIED })
+      yield* Effect.flip(open)
+      expect(heard).toEqual([["list.time", { provider, cache: "no", outcome: "failed" }, 0]])
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(ListingUsecaseLayer).pipe(
+          Layer.provide(CacheMemoryRepositoryFrom(MakeCacheKept())),
+          Layer.provideMerge(world)
+        )
+      )
+    )
+  }).pipe(Effect.provideService(CurrentTimer, (...one) => void heard.push(one)))
+})

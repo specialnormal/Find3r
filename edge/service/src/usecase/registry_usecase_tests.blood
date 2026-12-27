@@ -15,7 +15,7 @@ fn begin_job(id: str) needs { Registry, std.sys.Clock } fails { Refusal } {
 const OTHER_ID: str = "4b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11"
 
 test "a job lives in its journal, and what may still change keeps its name" {
-    provide { std.sys.Host, std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live, Signal.Live, Turn.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live, Signal.Live, Turn.Live, Heard.Held, Meter.Heard } {
         assert CryptoNative.start() == 0i32
         let root = stage()?
         defer unstage(root)
@@ -37,7 +37,9 @@ test "a job lives in its journal, and what may still change keeps its name" {
                 let .Some(why) = Registry.reserved([taken_object()], OTHER_ID)? else { assert false; return }
                 assert why.starts_with("The provider never answered an earlier change of a b, which may still happen.")
                 assert Registry.reserved([taken_object()], JOB_ID)?.is_none() && Registry.holds(JOB_ID, 0, taken_object(), now_epoch())
+                assert Heard.take().is_empty()
                 Registry.enter(JOB_ID, STATE_FAILED, .Some("No."))?
+                assert Heard.take() == ["job.end kind=copy state=failed", "job.time kind=copy state=failed"]
                 Registry.drop(JOB_ID)?
                 assert Registry.view(JOB_ID)?.is_none() && Registry.has(JOB_ID)? && read_journal(JOB_ID)?.is_some()
                 begin_job(OTHER_ID)?
@@ -47,6 +49,10 @@ test "a job lives in its journal, and what may still change keeps its name" {
                 assert Registry.view(JOB_ID)?.is_none() && Registry.has(JOB_ID)? && Registry.reserved([taken_object()], OTHER_ID)?.is_some()
                 let .Some(view) = Registry.view(OTHER_ID)? else { assert false; return }
                 assert view.state == STATE_INTERRUPTED && view.action == ["resume", "dismiss"]
+                // It ran before, so nobody knows how long it took.
+                Registry.enter(OTHER_ID, STATE_RUNNING, .None)?
+                Registry.enter(OTHER_ID, STATE_SUCCEEDED, .None)?
+                assert Heard.take() == ["job.end kind=copy state=succeeded"]
                 Registry.drop(OTHER_ID)?
                 assert !Registry.has(OTHER_ID)? && read_journal(OTHER_ID)?.is_none()
                 Registry.close()
@@ -64,5 +70,28 @@ test "jobs on one place follow each other in the order of their start" {
         assert Lane.is_free(first) && Lane.is_free(other) && second.earlier == [first.own] && !Lane.is_free(second)
         Lane.leave(first)
         assert Lane.is_free(second)
+    }
+}
+
+test "only what the user started is counted, and a job that waited for the user has no time" {
+    provide { std.sys.Host, std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live, Signal.Live, Turn.Live, Diskette.Held, File.Held, Heard.Held, Meter.Heard } {
+        assert CryptoNative.start() == 0i32
+        provide { Registry.Live } {
+            begin_job(JOB_ID)?
+            Registry.note(JOB_ID, JobNote.Asking { question: JobQuestion { question_id: OTHER_ID, item: 0, name: "x", source_size: 1, target_size: 1, target_modified: 1i64 } })
+            Registry.note(JOB_ID, JobNote.Asked)
+            Registry.enter(JOB_ID, STATE_CANCELED, .None)?
+            assert Heard.take() == ["job.end kind=copy state=canceled"]
+            begin_job(OTHER_ID)?
+            Registry.enter(OTHER_ID, STATE_INTERRUPTED, .None)?
+            assert Heard.take().is_empty()
+            let all = plan_lines()
+            if all[0] is .Header { header } { all[0] = JournalEntry.Header { header: JobHeader { request: JobRequest.Folder { target: taken_object() }, ..header.clone() } } }
+            Registry.create(TWO_ID, all)?
+            Registry.write(TWO_ID, [JournalEntry.Started { conflict: CONFLICT_ASK, epoch: now_epoch() }])?
+            Registry.enter(TWO_ID, STATE_RUNNING, .None)?
+            Registry.enter(TWO_ID, STATE_SUCCEEDED, .None)?
+            assert Heard.take().is_empty()
+        }
     }
 }

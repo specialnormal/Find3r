@@ -22,6 +22,8 @@ if ! read -r -t 15 display <"$work/display" || [[ ! $display =~ ^[0-9]+$ ]]; the
   exit 1
 fi
 export DISPLAY=:$display
+# It may be the package of a release.
+export FIND3R_REPORT=false
 fail() { echo "$1" >&2; cat "$out/window.log" >&2; exit 1; }
 
 # With a space in the path, as people have it.

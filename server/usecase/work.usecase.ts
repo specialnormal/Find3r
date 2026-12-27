@@ -757,6 +757,7 @@ export const MakeWorker = Effect.gen(function* () {
         }
         // Not in the journal: after a restart every unfinished job is interrupted anyway.
         fold.state = JobState.WAITING
+        record.untimed = true
         yield* registry.touch(record)
         yield* Deferred.await(answer)
         run.agreed.set(claimOf(place), found)

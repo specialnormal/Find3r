@@ -1,0 +1,459 @@
+/// The same cases as `server/usecase/report.usecase.test.ts`. What only a running program shows is played by
+/// `cmd/report.scenario.bun.ts` against both cores.
+namespace service
+
+/// The place of sentry.io, which remembers every letter.
+shareable service Post {
+    /// The status of every answer from now on, or one of the moods below.
+    fn say(mood: u64);
+    fn mood() -> u64;
+    fn put(body: str);
+    /// What came since the last look.
+    fn take() -> Vec<str>;
+}
+const MOOD_AWAY: u64 = 0
+const MOOD_SILENT: u64 = 1
+/// Says nothing until nothing may leave any more.
+const MOOD_WAIT: u64 = 2
+/// The one above has ended.
+const MOOD_OVER: u64 = 3
+struct PostState { mood: u64, body: Vec<str> }
+fn make_post() -> std.sync.Mutex<PostState> { std.sync.Mutex.new(PostState { mood: 200, body: [] }) }
+layer Post.Held: Post {
+    let state: std.sync.Mutex<PostState> = make_post()
+    fn say(mood: u64) { state.with { mut held => held.mood = mood } }
+    fn mood() -> u64 { state.with { held => held.mood } }
+    fn put(body: str) { state.with { mut held => held.body.push(body.clone()) } }
+    fn take() -> Vec<str> { state.with { mut held => std.mem.take(mut held.body) } }
+}
+layer Sentry.Held: Sentry needs { Post, Signal, File, std.sys.Clock } {
+    fn post(letter: SentryLetter) -> SentryAnswer fails { SentryError } {
+        // As the real one, which gives up before anything has left.
+        if std.tasks.scope_cancelled() { fail SentryError.Silent }
+        let mood = Post.mood()
+        if mood == MOOD_AWAY { fail SentryError.Offline }
+        Post.put(letter.body)
+        if mood == MOOD_SILENT { fail SentryError.Silent }
+        if mood == MOOD_WAIT {
+            Signal.after(STOP_SIGNAL, letter.allowed, NEVER, false)
+            // A connection may take long to close, and the no must be on the disk by then.
+            for _ in 0..200 {
+                if recall_report().choice == Option.Some(false) {
+                    std.sys.Clock.sleep(std.time.millis(50))
+                    Post.say(MOOD_OVER)
+                    break
+                }
+                std.sys.Clock.sleep(std.time.millis(10))
+            }
+            fail SentryError.Stopped
+        }
+        SentryAnswer { status: mood, limit: .None, retry: .None }
+    }
+}
+
+const DAY: i64 = 86400000
+const PLACE: str = "app/desktop/gpui/src/finder.rs"
+fn crash_at(line: u64) -> Crash { Crash { kind: CRASH_PANIC, source: FAULT_WINDOW, frame: [CrashFrame { path: PLACE, line, column: 5 }] } }
+fn aware() -> ReportRecord { ReportRecord { choice: .Some(true), shown: .Some(0i64), notice: .Some(2i64), ..report_nothing() } }
+fn said_words(body: str) -> Vec<str> fails { std.json.Bad, Broken, std.Malformed } {
+    let out: Vec<str> = []
+    let line: Vec<str> = []
+    for one in body.split("\n") { line.push(one.clone()) }
+    let at = std.json.Cursor.new(line[2])
+    if may(at, "exception") is .Some(found) {
+        for one in elements(want(found, "values")?)? {
+            let own = std.json.Cursor.new(one)
+            let frame = want_elements(want(own, "stacktrace")?, "frames", 30)?
+            out.push("${want_text(own, "type")?} ${want_count(std.json.Cursor.new(frame[0]), "lineno")?}")
+        }
+        return out
+    }
+    for one in elements(want(at, "items")?)? {
+        let own = std.json.Cursor.new(one)
+        out.push("${want_text(own, "name")?} ${want_count(own, "value")?}")
+    }
+    out
+}
+/// Everything that arrived since the last look, in words.
+fn heard() -> str needs { Post } fails { std.json.Bad, Broken, std.Malformed } {
+    let out: Vec<str> = []
+    for body in Post.take() { for one in said_words(body)? { out.push(one.clone()) } }
+    join_text(out, ", ")
+}
+/// What waits on the disk, in words.
+fn waits() -> str needs { File } {
+    let it = recall_report()
+    let out: Vec<str> = []
+    for one in it.crash { out.push("${one.crash.kind} ${one.crash.frame[0].line}") }
+    for one in it.batch {
+        for own in one.count { out.push("${own.name} ${own.count}") }
+        for own in one.time { out.push("${own.name} ${own.value}") }
+    }
+    join_text(out, ", ")
+}
+/// The next start of the program.
+fn started() -> std.sync.Mutex<ReportState> needs { Signal, Turn, File } {
+    let state = report_room("")
+    begin_report(state)
+    state
+}
+fn end_room(move state: std.sync.Mutex<ReportState>) { let _ = std.sync.Mutex.into_inner(move state) }
+fn timed(state: std.sync.Mutex<ReportState>, milli: i64) { state.with { mut held => if held.timed { held.sampler.add(TIME_READY, [], milli, 0) } } }
+
+layer ReportGround = { Signal.Live, Turn.Live, Diskette.Held, File.Held, Post.Held, Sentry.Held }
+fn target_held() -> Option<ReportTarget> { .Some(ReportTarget { address: "https://host/api/1/envelope/", key: "k", source: [PLACE] }) }
+
+test "nothing is noted before the notice was seen, and nothing leaves before an answer or an hour" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        let state = started()
+        defer end_room(move state)
+        panic_report(state, crash_at(1))
+        flush_report(state)
+        assert heard()?.is_empty() && Diskette.find(DATA_REPORT).is_none()
+        show_report(state)
+        let shown = Diskette.find(DATA_REPORT)
+        show_report(state)
+        assert shown.is_some() && Diskette.find(DATA_REPORT) == shown
+        panic_report(state, crash_at(2))
+        flush_report(state)
+        assert heard()?.is_empty() && waits() == "Panic 2"
+        // A clock that was set back makes it wait longer, never shorter.
+        Shift.add(-DAY)
+        flush_report(state)
+        Shift.add(DAY + 3599999i64)
+        flush_report(state)
+        assert heard()?.is_empty()
+        Shift.add(1i64)
+        flush_report(state)
+        assert heard()? == "app.day 1, Panic 2" && waits().is_empty()
+        flush_report(state)
+        assert heard()?.is_empty()
+        Shift.add(DAY)
+        flush_report(state)
+        assert heard()? == "app.day 1"
+    } } }
+}
+
+test "a no takes back what waits and what is on its way, and nothing of it returns with a new yes" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware())?
+        let state = started()
+        defer end_room(move state)
+        Post.say(MOOD_WAIT)
+        scope {
+            let panic = fork { panic_report(state, crash_at(1)) }
+            wait_for({ => state.with { held => held.open == 1 } })
+            let said = try choose_report(state, false)
+            // Whoever reads that it is off can rely on it.
+            let over = Post.mood() == MOOD_OVER
+            std.tasks.Task.join_ok(move panic)
+            assert said.is_ok() && over
+        }
+        assert recall_report().choice == Option.Some(false) && waits().is_empty()
+        Post.say(200)
+        let _ = heard()?
+        choose_report(state, true)?
+        flush_report(state)
+        assert heard()? == "app.day 1"
+        choose_report(state, false)?
+        finish_report(state)
+        assert waits().is_empty() && recall_report().choice == Option.Some(false)
+    } } }
+}
+
+test "a no that the disk refuses still counts, and is kept at the end" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware())?
+        let state = started()
+        defer end_room(move state)
+        Diskette.cut_after(0)
+        assert (try choose_report(state, false)).is_err()
+        assert state.with({ held => told_json(held.known) }) == "{\"state\":\"off\",\"notice\":false}"
+        panic_report(state, crash_at(1))
+        flush_report(state)
+        assert heard()?.is_empty() && (try choose_report(state, true)).is_err()
+        Diskette.heal()
+        finish_report(state)
+        assert recall_report().choice == Option.Some(false)
+        // What cannot be read is a no as well.
+        Diskette.put(DATA_REPORT, "{")
+        let next = started()
+        defer end_room(move next)
+        panic_report(next, crash_at(1))
+        flush_report(next)
+        assert heard()?.is_empty() && state.with({ held => is_refused(held.known) })
+    } } }
+}
+
+test "a defect is told once a day, five at most, and not at all when that cannot be noted" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware())?
+        let state = started()
+        defer end_room(move state)
+        Diskette.cut_after(0)
+        panic_report(state, crash_at(1))
+        assert heard()?.is_empty()
+        Diskette.heal()
+        panic_report(state, crash_at(1))
+        panic_report(state, crash_at(1))
+        assert heard()? == "Panic 1"
+        let next = started()
+        defer end_room(move next)
+        for line in [1u64, 2, 3, 4, 5, 6] { panic_report(next, crash_at(line)) }
+        assert heard()? == "Panic 2, Panic 3, Panic 4, Panic 5" && waits().is_empty()
+        Shift.add(DAY)
+        panic_report(next, crash_at(1))
+        assert heard()? == "Panic 1"
+    } } }
+}
+
+test "a defect that may not have arrived waits a day, and one that cannot have arrived does not" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        for mood in [403u64, 500, MOOD_SILENT, MOOD_AWAY] {
+            save_report(aware())?
+            let state = started()
+            defer end_room(move state)
+            Post.say(mood)
+            panic_report(state, crash_at(1))
+            assert (waits() == "Panic 1") == (mood != 403)
+            assert recall_report().mark.len() == (if mood == MOOD_AWAY { 0 } else { 1 })
+            let id = if recall_report().crash.is_empty() { "" } else { recall_report().crash[0].id.clone() }
+            Post.say(200)
+            let _ = heard()?
+            Shift.add(REPORT_OFFLINE)
+            flush_report(state)
+            let same_day = heard()?
+            assert same_day.contains("Panic 1") == (mood == MOOD_AWAY)
+            Shift.add(DAY)
+            flush_report(state)
+            let body = Post.take()
+            let found = false
+            for one in body { if !id.is_empty() && one.contains(id) { found = true } }
+            assert found == (mood == 500 || mood == MOOD_SILENT) && waits().is_empty()
+        }
+    } } }
+}
+
+test "counts and times wait on the disk for the next start, and none is told twice" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware())?
+        let state = started()
+        defer end_room(move state)
+        timed(state, 412i64)
+        state.with { mut held => held.count(COUNT_JOB, [("kind", "copy")]); held.count(COUNT_JOB, [("kind", "copy")]); held.count(COUNT_JOB, [("kind", "a name.txt")]) }
+        finish_report(state)
+        assert heard()?.is_empty() && waits() == "app.start 1, job.end 2, app.day 1, app.ready 410"
+        // Nobody can be reached, so everything is still there after this run.
+        let away = started()
+        defer end_room(move away)
+        Post.say(MOOD_AWAY)
+        flush_report(away)
+        finish_report(away)
+        assert waits() == "app.start 2, job.end 2, app.day 1, app.ready 410"
+        Shift.add(REPORT_OFFLINE)
+        Post.say(200)
+        let next = started()
+        defer end_room(move next)
+        flush_report(next)
+        assert heard()? == "app.start 1, app.start 2, job.end 2, app.day 1, app.ready 410" && waits().is_empty()
+        // It may have arrived, so it is lost.
+        Post.say(500)
+        next.with { mut held => held.count(COUNT_JOB, []) }
+        flush_report(next)
+        let _ = heard()?
+        Post.say(200)
+        flush_report(next)
+        finish_report(next)
+        assert heard()?.is_empty() && waits().is_empty()
+        // Sentry wants none now, so it goes with the next.
+        Post.say(429)
+        next.with { mut held => held.count(COUNT_JOB, []) }
+        flush_report(next)
+        Post.say(200)
+        flush_report(next)
+        let _ = Post.take()
+        Shift.add(REPORT_PAUSE)
+        flush_report(next)
+        assert heard()? == "job.end 1"
+    } } }
+}
+
+test "a round that is given up before it asks leaves everything for the end" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware())?
+        let old = started()
+        defer end_room(move old)
+        finish_report(old)
+        let state = started()
+        defer end_room(move state)
+        state.with { mut held => held.reached = true }
+        scope {
+            let round = fork {
+                while pause(1000000) {}
+                flush_report(state)
+            }
+            std.tasks.Task.cancel(move round)
+        }
+        assert heard()?.is_empty() && waits() == "app.start 1, app.day 1"
+        finish_report(state)
+        assert waits() == "app.start 2, app.day 1"
+    } } }
+}
+
+test "no time is taken before a notice that names it was seen" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        let old = ReportRecord { notice: .None, ..aware() }
+        save_report(old)?
+        let state = started()
+        defer end_room(move state)
+        timed(state, 5i64)
+        show_report(state)
+        timed(state, 7i64)
+        flush_report(state)
+        // The count may leave, and the time not for an hour.
+        assert heard()? == "app.start 1, app.day 1"
+        Shift.add(REPORT_GRACE)
+        flush_report(state)
+        assert heard()? == "app.ready 7"
+        // The same for what an earlier run left.
+        save_report(ReportRecord { used: .Some(day_text(now_epoch())), batch: [Batch { epoch: now_epoch(), version: "1", count: [], time: [Timing { name: TIME_READY, value: 9, attribute: [] }] }], ..old.clone() })?
+        let next = started()
+        defer end_room(move next)
+        flush_report(next)
+        assert heard()? == "app.start 1" && waits() == "app.ready 9"
+        choose_report(next, true)?
+        flush_report(next)
+        flush_report(next)
+        assert heard()? == "app.ready 9"
+        // Who said no before is not asked again.
+        save_report(ReportRecord { choice: .Some(false), ..old })?
+        let refused = started()
+        defer end_room(move refused)
+        show_report(refused)
+        timed(refused, 5i64)
+        finish_report(refused)
+        assert recall_report().seen.is_none() && waits().is_empty()
+    } } }
+}
+
+test "what is too old, or from far ahead, is thrown away" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(20i64 * DAY)
+        let now = now_epoch()
+        let crash: Vec<KeptCrash> = []
+        // The last is the least that the disk can hold, which nothing may be taken from.
+        for epoch in [now - REPORT_AGE - 1i64, now + REPORT_AGE + 1i64, now - REPORT_AGE, -9223372036854775807i64] {
+            crash.push(KeptCrash { id: letter_id(), epoch, version: "1", tried: .None, crash: crash_at(crash.len() + 1) })
+        }
+        save_report(ReportRecord { shown: .Some(-9223372036854775807i64), crash, ..aware() })?
+        let state = started()
+        defer end_room(move state)
+        flush_report(state)
+        assert heard()?.contains("Panic 3") && waits().is_empty()
+    } } }
+}
+
+test "a program that may not report throws away what waits, and says why" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(.None, report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        for silent in [REPORT_NOBODY, REPORT_OPERATOR] {
+            save_report(ReportRecord { batch: [Batch { epoch: now_epoch(), version: "1", count: [Usage { name: COUNT_START, count: 1, attribute: [] }], time: [] }], ..aware() })?
+            provide { Reports.Live(silent.clone(), []) } {
+                Reports.begin()
+                assert waits().is_empty() && recall_report().choice == Option.Some(true)
+                let wanted = "{\"state\":\"$silent\",\"notice\":false}"
+                assert Reports.recall() == wanted && Reports.show() == wanted && Reports.choose(false)? == wanted
+                Reports.panic(.None)
+                Reports.note(Refusal { tag: "Die" })
+                Reports.count(COUNT_JOB, [])
+                Reports.time(TIME_READY, [], 5i64)
+                Reports.drive()
+                Reports.finish()
+                assert waits().is_empty() && recall_report().choice == Option.Some(true)
+            }
+        }
+        assert Post.take().is_empty()
+    } } }
+}
+
+test "failed calls are counted by their kind, and a mistake of the program is a defect" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        provide { Reports.Live("", [PLACE]) } {
+            Reports.begin()
+            assert Reports.show() == "{\"state\":\"on\",\"notice\":true}" && Reports.choose(true)? == "{\"state\":\"on\",\"notice\":false}"
+            Reports.note(refuse_provider("access-denied", "salary.xlsx", .None))
+            Reports.note(refuse_named("ObjectNotFound", "salary.xlsx"))
+            Reports.note(refuse_quit())
+            Reports.note(Refusal { tag: "Die", detail: "salary.xlsx" })
+            Reports.time(TIME_LIST, [("provider", "minio")], 1234i64)
+            Reports.finish()
+        }
+        let it = recall_report()
+        assert it.crash.len() == 1 && it.crash[0].crash == Crash { kind: CRASH_ERROR, source: FAULT_CALL, frame: [] }
+        assert it.batch.len() == 1 && it.batch[0].count[0] == Usage { name: COUNT_FAILURE, count: 1, attribute: [("type", "ProviderError"), ("reason", "access-denied")] }
+        assert it.batch[0].time == [Timing { name: TIME_LIST, value: 1200, attribute: [("provider", "minio")] }] && !(Diskette.find(DATA_REPORT) ?? "").contains("salary")
+    } } }
+}
+
+test "more times than are told are drawn by lot, and no name pushes out another" {
+    let it = Sampler {}
+    for i in 0..60 { it.add(TIME_LIST, [], i.to_i64(), 5) }
+    it.add(TIME_READY, [], 3i64, 0)
+    let all = it.take()
+    // The sixth of forty is replaced each time.
+    assert all.len() == 41 && all[0].name == TIME_READY && all[6].value == 59 && all[7].value == 6 && it.take().is_empty()
+    it.back(all)
+    it.add(TIME_READY, [], 9i64, 1)
+    assert it.take()[0].value == 3
+}
+
+/// When the next letter came. It gives up after three minutes.
+fn wait_letter() -> i64 needs { Post, std.sys.Clock } {
+    let until = std.sys.Clock.now() + 3 * REPORT_REST
+    while Post.take().is_empty() && std.sys.Clock.now() < until { let _ = pause(100000000) }
+    elapsed()
+}
+test "what may leave does so a few seconds after it came, and every minute" {
+    provide { std.sys.Host, HallBase } {
+        Shift.set(10i64 * DAY)
+        Shift.begin(std.sys.Clock.now())
+        provide { ClockQuick, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+            assert CryptoNative.start() == 0i32
+            save_report(aware())?
+            provide { Reports.Live("", [PLACE]) } {
+                Reports.begin()
+                let began = elapsed()
+                let (first, second) = scope {
+                    let driver = fork { Reports.drive() }
+                    let first = wait_letter() - began
+                    let _ = pause(1000000000)
+                    Reports.count(COUNT_JOB, [])
+                    let second = wait_letter() - began - first
+                    std.tasks.Task.cancel(move driver)
+                    Signal.ring()
+                    (first, second)
+                }
+                assert first >= 5000i64 && first < 40000i64 && second > 20000i64 && second < 100000i64
+            }
+        } }
+    }
+}

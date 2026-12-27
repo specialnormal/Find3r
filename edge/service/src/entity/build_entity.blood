@@ -1,0 +1,5 @@
+/// What a release was built with, as JSON: to whom it reports, and which files the window was made of. Every other build has
+/// none and reports to nobody. `cmd/edge.bun.ts` writes this file for a release and puts it back afterwards.
+namespace service
+
+pub const REPORT_BUILD: str = ""
