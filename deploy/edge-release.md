@@ -1,3 +1,7 @@
+**Upgrading from 0.9.0-edge.1 on Mac?** Install this update by hand once. That build downloads the ZIP, but
+macOS stops its installer. Finish transfers, quit Find3r Edge, unpack the Mac ZIP and replace the whole
+`Find3r-Edge.app`. Leave `~/.config/find3r-edge` in place to keep your remotes and settings.
+
 Find3r Edge uses the same desktop window as Find3r. Its service, written in Blood 0.0.22 and C, discards panic reports
 from the window. Edge sends no error reports or usage counts. After installing this build you can enable daily
 checks and background downloads separately in Settings. Edge asks before restarting and stays on the Edge channel.

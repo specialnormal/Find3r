@@ -144,6 +144,96 @@ it.effect("refuses to sign a release without the Apple identity, even on a relea
   })
 )
 
+// Model a stapled archive on the credential-free Mac. A working helper alone cannot prove a restart.
+const verify = (branch: "main" | "edge", answer: string, exit = 0) =>
+  Effect.sync(() =>
+    spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -eu
+        mkdir -p .eval/mac
+        work=$(mktemp -d "$PWD/.eval/mac/verify.XXXXXXXX")
+        trap 'rm -rf "$work"' EXIT
+        mkdir -p "$work/deploy" "$work/.build/stapled"
+        cp deploy/notarize.sh "$work/deploy"
+        cd "$work"
+        echo 'exit 0' >deploy/check-mac.sh
+        printf signed >".build/stapled/$PRODUCT-$LABEL-macos-arm64.zip"
+        plutil() { if [[ $2 == version ]]; then echo 1.2.3; else echo "$LABEL"; fi; }
+        xcrun() { :; }
+        spctl() { :; }
+        syspolicy_check() { :; }
+        ditto() {
+          bin="$4/$PRODUCT.app/Contents/MacOS"
+          mkdir -p "$bin" app/desktop/frame
+          touch app/desktop/frame/app-status.in.ndjson
+          printf '%s\\n' '#!/bin/bash' 'echo "$HELPER"' >"$bin/find3r-service"
+          printf '%s\\n' '#!/bin/bash' \\
+            '[[ $1 == --check-runner && $FIND3R_REPORT == false && $FIND3R_UPDATE_CHECK == false ]] || exit 2' \\
+            'echo "$ANSWER"' 'exit "$STATUS"' >"$bin/Find3r"
+          chmod +x "$bin"/*
+        }
+        set +e
+        (source deploy/notarize.sh verify)
+        status=$?
+        if [[ -d .build/verified ]]; then echo promoted; fi
+        exit "$status"
+      `,
+        "deploy/notarize.sh"
+      ],
+      {
+        encoding: "utf8",
+        timeout: 10_000,
+        env: {
+          GITHUB_REF: `refs/heads/${branch}`,
+          APPLE_TEAM_ID: "TESTTEAM11",
+          MAC_TARGET: next,
+          MAC_SEQUENCE: "24",
+          PRODUCT: branch === "edge" ? "Find3r-Edge" : "Find3r",
+          LABEL: branch === "edge" ? "1.2.3-edge.1" : "1.2.3",
+          HELPER: '{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","version":"1.2.3"}}',
+          ANSWER: answer,
+          STATUS: String(exit)
+        }
+      }
+    )
+  )
+
+it.effect("publishes only when the signed Mac installer starts and identifies the exact build", () =>
+  Effect.gen(function* () {
+    const main = { channel: "main", target: "Mac", version: "1.2.3", commit: next, sequence: 24 }
+    const edge = { ...main, channel: "edge", version: "1.2.3-edge.1" }
+    for (const build of [main, edge]) {
+      const branch = build.channel === "edge" ? "edge" : "main"
+      const result = yield* verify(branch, JSON.stringify(build))
+      expect(result.status, result.stderr).toBe(0)
+      expect(result.stdout).toContain("promoted")
+    }
+    const wrong = [
+      { channel: "edge" },
+      { target: "Windows" },
+      { version: "1.2.2" },
+      { commit: stable },
+      { sequence: 23 }
+    ]
+    for (const answer of [
+      "",
+      "invalid",
+      `{}\n${JSON.stringify(main)}`,
+      ...wrong.map((change) => JSON.stringify({ ...main, ...change }))
+    ]) {
+      const refused = yield* verify("main", answer)
+      expect(refused.status).not.toBe(0)
+      expect(refused.stdout).not.toContain("promoted")
+    }
+    const failed = yield* verify("edge", JSON.stringify(edge), 1)
+    expect(failed.status).not.toBe(0)
+    expect(failed.stdout).not.toContain("promoted")
+  })
+)
+
 // Run each release step in a fresh shell. Only the Apple tools are stand-ins.
 const uuid = "b5e4ee66-41d9-404b-91c6-156e5a663418"
 const hash = "4a3cdfae6f291c8f544daea5b72905cf9e74c1ed427d831ad0d7ca00c73c794d"
