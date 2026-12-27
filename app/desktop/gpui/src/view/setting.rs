@@ -11,16 +11,22 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_component::{Disableable as _, checkbox::Checkbox};
 
-/// Words that open the download page.
-fn link(id: &'static str, tone: Tone, cx: &mut Context<Finder>) -> Stateful<Div> {
+/// Words that open a page in the browser.
+fn link(
+    id: &'static str,
+    text: &'static str,
+    tone: Tone,
+    open: fn(&Finder, &mut Context<Finder>),
+    cx: &mut Context<Finder>,
+) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(|| id.into())
         .text_color(tone.glyph)
         .cursor_pointer()
         .hover(|d| d.underline())
-        .child(setting::word().download.as_str())
-        .on_click(cx.listener(|this, _, _, cx| this.open_release(cx)))
+        .child(text)
+        .on_click(cx.listener(move |this, _, _, cx| open(this, cx)))
 }
 
 impl Finder {
@@ -114,7 +120,13 @@ impl Finder {
                                 ))
                             })
                             .when(found && !now.checking && !self.desktop.native(), |d| {
-                                d.child(link("setting-download", tone, cx))
+                                d.child(link(
+                                    "setting-download",
+                                    word.download.as_str(),
+                                    tone,
+                                    Finder::open_release,
+                                    cx,
+                                ))
                             })
                             .when(on, |d| d.child(check)),
                     )
@@ -175,14 +187,37 @@ impl Finder {
                     .overflow_y_scroll()
                     .child(body),
             )
-            .child(row().flex_none().pt(px(6.)).justify_end().child(button(
-                "done",
-                word.done.as_str(),
-                Weight::Main,
-                true,
-                tone,
-                cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
-            )))
+            .child(
+                row()
+                    .flex_none()
+                    .pt(px(6.))
+                    .gap(px(14.))
+                    .child(link(
+                        "setting-help",
+                        setting::support().help.as_str(),
+                        tone,
+                        Finder::open_help,
+                        cx,
+                    ))
+                    .children(setting::buy(self.outside.host).map(|_| {
+                        link(
+                            "setting-buy",
+                            setting::support().buy.as_str(),
+                            tone,
+                            Finder::open_buy,
+                            cx,
+                        )
+                    }))
+                    .child(div().flex_1())
+                    .child(button(
+                        "done",
+                        word.done.as_str(),
+                        Weight::Main,
+                        true,
+                        tone,
+                        cx.listener(|this, _, window, cx| this.dismiss(window, cx)),
+                    )),
+            )
     }
 
     /// That reports are sent, whether to look for new versions, and later the one that was found.
@@ -223,7 +258,13 @@ impl Finder {
                     .child(choose("agree-reports", word.agree.as_str(), true, cx))
                     .child(choose("no-reports", word.decline.as_str(), false, cx))
             }
-            Offer::Available(text) => card.child(text).child(link("download-page", tone, cx)),
+            Offer::Available(text) => card.child(text).child(link(
+                "download-page",
+                word.download.as_str(),
+                tone,
+                Finder::open_release,
+                cx,
+            )),
             Offer::Ask => {
                 let choose = |id, text: &'static str, on, cx: &mut Context<Self>| {
                     button(

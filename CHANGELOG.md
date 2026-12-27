@@ -1,5 +1,11 @@
 # @homelab/find3r
 
+## 0.10.0
+
+### Minor Changes
+
+- 2916981: Get Help in the Help menu, in Settings and beside the message when Find3r cannot start opens a page with answers and how to reach us.
+
 ## 0.9.2
 
 ### Patch Changes
