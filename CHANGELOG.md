@@ -1,5 +1,12 @@
 # @homelab/find3r
 
+## 0.9.1
+
+### Patch Changes
+
+- 4e1f509: Allow a desktop update to restart after the helper rejects a request, once other writes finish.
+- c62bfdf: Publish signed update notices so installed desktop apps can find new releases.
+
 ## 0.9.0
 
 ### Minor Changes
