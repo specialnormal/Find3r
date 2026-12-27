@@ -1,0 +1,15 @@
+/// `report.json`: `server/repository/report.repository.ts`.
+namespace service
+
+/// Never fails: what cannot be read is a no.
+pub fn recall_report() -> ReportRecord needs { File } {
+    let found = try { File.read(DATA_REPORT)? } catch { FileError { .. } => return report_unreadable() }
+    if found is .Some(text) { report_of_text(text) } else { report_nothing() }
+}
+/// Replaces the whole document or leaves the old one.
+pub fn save_report(it: ReportRecord) needs { File } fails { Refusal } {
+    let text = std.json.format_pretty(record_json(it)) ?? record_json(it)
+    try { File.write(DATA_REPORT, text)? } catch { error => fail file_refusal(error) }
+}
+/// As if the notice had never been shown.
+pub fn forget_report() needs { File } { try { File.remove(DATA_REPORT)? } catch { FileError { .. } => {} } }

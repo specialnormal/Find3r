@@ -541,10 +541,18 @@ fn advance_room(all: Listed, i: u64, serial: u64) -> bool needs { S3, Store, Vau
     true
 }
 
+/// What it took to open a location. Rows that were in memory took neither, and nobody waited for them.
+struct Trip { provider: str = "", cache: Option<bool> = .None }
+/// One that was given up counts too, or the slowest would be missing.
+fn tell_trip(trip: Trip, outcome: str, start: i64) needs { Meter, std.sys.Clock } {
+    let .Some(cache) = trip.cache else { return }
+    Meter.time(TIME_LIST, [("provider", trip.provider.clone()), ("cache", if cache { "yes" } else { "no" }), ("outcome", outcome.clone())], elapsed() - start)
+}
 /// The rows of a location, as they are held, from their copy or from the provider.
-fn find_source(all: Listed, target: ListingTarget) -> (u64, u64) needs { S3, Store, Vault, Copies, Text, Signal, Turn, std.sys.Clock } fails { Refusal } {
+fn find_source(all: Listed, target: ListingTarget, mut trip: Trip) -> (u64, u64) needs { S3, Store, Vault, Copies, Text, Signal, Turn, std.sys.Clock } fails { Refusal } {
     while true {
         let on = connect_remote(target.location.remote_id)?
+        trip.provider = on.provider.clone()
         let owner = owner_of(on)
         let now = now_epoch()
         let old: Vec<str> = all.hall.with { mut held =>
@@ -563,8 +571,10 @@ fn find_source(all: Listed, target: ListingTarget) -> (u64, u64) needs { S3, Sto
             if !Turn.take("load $serial", false) { fail refuse_quit() }
             defer Turn.leave("load $serial")
             let (shown, loaded) = all.room[i].with { room => (room.serial != serial || is_shown(all, room, room.stale), room.loaded || room.stale) }
-            if !shown && (loaded || !recall_room(all, i, serial, target, owner)) {
-                read = try { restart_room(all, i, serial)?; Option.None } catch { error => Option.Some(error) }
+            if !shown {
+                let copy = !loaded && recall_room(all, i, serial, target, owner)
+                trip.cache = .Some(copy)
+                if !copy { read = try { restart_room(all, i, serial)?; Option.None } catch { error => Option.Some(error) } }
             }
         }
         if read is .Some(error) { if error.is("Quit") { fail error.clone() } }
@@ -757,32 +767,45 @@ fn end_listed(move all: Listed) {
 }
 
 /// Holds at most `cache` rows across every listing.
-pub layer Listings.Live(cache: u64): Listings needs { S3, Store, Vault, Copies, Text, Crypto, Signal, Turn, std.sys.Clock } {
+fn open_view(all: Listed, target: ListingTarget, arrangement: Arrangement, mut trip: Trip) -> Listing needs { S3, Store, Vault, Copies, Text, Crypto, Signal, Turn, std.sys.Clock } fails { Refusal } {
+    let id = uuid()?
+    while true {
+        let asked = now_epoch()
+        let (i, serial) = find_source(all, target, mut trip)?
+        let shown: Option<Listing> = all.room[i].with { mut room =>
+            // From the last look at this to the view nothing can come in between.
+            if room.serial != serial || (room.load.seen > 0i64 && !is_shown(all, room, room.stale)) { Option.None } else {
+                if asked - room.load.epoch > LISTING_FRESH { room.dirty = true }
+                room.view.push(ListingView { id: id.clone(), arrangement: arrangement.clone(), whole: true, order: [], group: [], until: GROUP_FOREVER, sorted: false, revision: 0, doubted: false })
+                let view = room.view.len() - 1
+                room.arrange(view, true)
+                all.hall.with { mut held => let _ = held.view.insert(id.clone(), ViewFact { room: i, serial, watching: 0, used: asked }) }
+                tell_hall(all, i, room)
+                Option.Some(room.snapshot(view))
+            }
+        }
+        if shown is .Some(listing) {
+            Signal.bump("wake $serial")
+            return listing.clone()
+        }
+    }
+    fail refuse_quit()
+}
+
+pub layer Listings.Live(cache: u64): Listings needs { S3, Store, Vault, Copies, Text, Crypto, Signal, Turn, Meter, std.sys.Clock } {
     let all: Listed = make_listed(cache)
     defer end_listed(move all)
     fn open(target: ListingTarget, arrangement: Arrangement) -> Listing fails { Refusal } {
-        let id = uuid()?
-        while true {
-            let asked = now_epoch()
-            let (i, serial) = find_source(all, target)?
-            let shown: Option<Listing> = all.room[i].with { mut room =>
-                // From the last look at this to the view nothing can come in between.
-                if room.serial != serial || (room.load.seen > 0i64 && !is_shown(all, room, room.stale)) { Option.None } else {
-                    if asked - room.load.epoch > LISTING_FRESH { room.dirty = true }
-                    room.view.push(ListingView { id: id.clone(), arrangement: arrangement.clone(), whole: true, order: [], group: [], until: GROUP_FOREVER, sorted: false, revision: 0, doubted: false })
-                    let view = room.view.len() - 1
-                    room.arrange(view, true)
-                    all.hall.with { mut held => let _ = held.view.insert(id.clone(), ViewFact { room: i, serial, watching: 0, used: asked }) }
-                    tell_hall(all, i, room)
-                    Option.Some(room.snapshot(view))
-                }
-            }
-            if shown is .Some(listing) {
-                Signal.bump("wake $serial")
-                return listing.clone()
+        let trip = Trip {}
+        let start = elapsed()
+        let out = try { open_view(all, target, arrangement, mut trip)? } catch {
+            error => {
+                tell_trip(trip, if error.is("Quit") { "canceled" } else { "failed" }, start)
+                fail error
             }
         }
-        fail refuse_quit()
+        tell_trip(trip, "ok", start)
+        out
     }
     fn snapshot(id: str) -> Listing fails { Refusal } { snapshot_of(all, id)? }
     fn enter(id: str) -> u64 fails { Refusal } {

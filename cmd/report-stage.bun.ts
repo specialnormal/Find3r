@@ -23,6 +23,11 @@ export const MainCore: Core = (dsn) => {
   return ["bun", "--no-env-file", "--define", define, "app/desktop/main.bun.ts"]
 }
 
+/** Edge's service from `src/stage.blood`, which is told at its start whom it was built for. */
+export const EdgeCore =
+  (program: string): Core =>
+  (dsn) => [program, JSON.stringify({ dsn, source: [PanicPath] })]
+
 /** A certificate for this computer alone, which both cores trust when `NODE_EXTRA_CA_CERTS` names it. */
 const Certificate = Effect.gen(function* () {
   const folder = yield* Folder

@@ -3,7 +3,7 @@ import { Effect, FileSystem, Option } from "effect"
 
 import { TargetOf } from "@/server/entity/report.entity"
 
-import { ReportDefine } from "./report"
+import { ReportBlood, ReportDefine } from "./report"
 
 const disk = FileSystem.layerNoop({
   readDirectory: (folder) =>
@@ -29,6 +29,20 @@ it.effect("tells a release to whom it reports, and which files are its own", () 
         source: ["app/desktop/gpui/src/view/mod.rs", "server/usecase/job.usecase.ts"]
       })
     )
+  }).pipe(Effect.provide(disk))
+)
+
+it.effect("tells the service of Edge the same, with the files of the window alone", () =>
+  Effect.gen(function* () {
+    const source = 'namespace service\n\npub const REPORT_BUILD: str = ""\n'
+    expect(yield* ReportBlood(undefined, source)).toBe(source)
+    const next = yield* ReportBlood("https://abc@sentry.test/7", source)
+    const text = /^pub const REPORT_BUILD: str = (".+")$/m.exec(next)?.[1] ?? ""
+    expect(TargetOf(String(JSON.parse(text)))).toMatchObject(
+      Option.some({ key: "abc", source: ["app/desktop/gpui/src/view/mod.rs"] })
+    )
+    const error = yield* Effect.flip(ReportBlood("https://abc@sentry.test/7", "namespace service\n"))
+    expect(error.message).toBe("Edge's service has no place for the address.")
   }).pipe(Effect.provide(disk))
 )
 

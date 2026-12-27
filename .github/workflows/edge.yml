@@ -75,6 +75,9 @@ jobs:
           fi
       - run: bash deploy/desktop-build.sh edge
       - run: bash deploy/edge-mac.sh
+        env:
+          # Not a secret: every program that is downloaded contains it. A pull request reports nothing.
+          FIND3R_REPORT_DSN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/edge' && vars.FIND3R_REPORT_DSN || '' }}
       - run: bash deploy/check-desktop.sh mac
         timeout-minutes: 2
       - run: blood test --timeout=600
@@ -135,6 +138,9 @@ jobs:
           key: cargo-edge-1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock') }}
       - run: bash deploy/desktop-build.sh edge
       - run: bash deploy/edge-linux.sh
+        env:
+          # Not a secret: every program that is downloaded contains it. A pull request reports nothing.
+          FIND3R_REPORT_DSN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/edge' && vars.FIND3R_REPORT_DSN || '' }}
       - run: cargo clippy --locked --all-targets --manifest-path app/desktop/gpui/Cargo.toml -- -D warnings
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -220,9 +226,15 @@ jobs:
             D:\t
           key: cargo-edge-1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST }}-${{ hashFiles('app/desktop/gpui/Cargo.lock', '.cargo/config.toml') }}
       - run: bun --no-env-file cmd/edge.bun.ts service
+        env:
+          # Not a secret: every program that is downloaded contains it. A pull request reports nothing.
+          FIND3R_REPORT_DSN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/edge' && vars.FIND3R_REPORT_DSN || '' }}
       - run: bash deploy/desktop-build.sh edge
       - run: bun cmd/windows.bun.ts build edge
       - run: bun cmd/windows.bun.ts pack edge
+        env:
+          # Not a secret: every program that is downloaded contains it. A pull request reports nothing.
+          FIND3R_REPORT_DSN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/edge' && vars.FIND3R_REPORT_DSN || '' }}
       - run: bash deploy/check-desktop.sh windows
       - name: Enlarge the screen
         shell: powershell

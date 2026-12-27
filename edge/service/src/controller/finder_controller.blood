@@ -5,7 +5,7 @@ namespace service
 
 pub bundle Finder = {
     std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, OsNative, Crypto, Text, Signal, Turn, S3, Copies, Guards, File, Store, Vault, Budget, Cutting, Listings, Registry, Lane, Orders,
-    Gifts, Previews, Status, Calls, Wire,
+    Gifts, Previews, Status, Calls, Wire, Meter, Reports,
 }
 
 fn id_in(at: std.json.Cursor, name: str) -> str { try { want_text(at, name)? } catch { Broken { .. } => "" } }
@@ -145,15 +145,30 @@ fn read_resolution(at: std.json.Cursor) -> Resolution fails { Broken } {
     Resolution { question_id: want_uuid(at, "questionId")?, choice: want_known(at, "choice", CONFLICT_CHOICE)?, every: want_flag(at, "everyItem")? }
 }
 
+fn want_position(at: std.json.Cursor, name: str) -> u64 fails { Broken } {
+    let value = want_count(at, name)?
+    if value == 0 || value > REPORT_POSITION { fail broken("$name is out of range") }
+    value
+}
+fn read_panic(at: std.json.Cursor) -> Option<PanicPlace> fails { Broken } {
+    let place = want(at, "place")?
+    if is_null(place) { return .None }
+    let path = want_text(place, "path")?
+    if wide_len(path) > REPORT_PATH { fail broken("path is too long") }
+    .Some(PanicPlace { path, line: want_position(place, "line")?, column: want_position(place, "column")? })
+}
+
 /// The value of the answer as JSON. The chunks of a stream go out before it.
 fn answer_call(call: Call) -> str needs { Finder } fails { Refusal, Broken } {
     let at = std.json.Cursor.new(call.payload)
     match call.tag {
         "AppStatus" => status_json(Status.get()),
         "UpdateRecall" | "UpdateCheck" | "UpdateChoose" => UPDATE_OFF.clone(),
-        "ReportRecall" | "ReportShow" | "ReportChoose" => REPORT_ABSENT.clone(),
+        "ReportRecall" => Reports.recall(),
+        "ReportShow" => Reports.show(),
+        "ReportChoose" => Reports.choose(want_flag(at, "enabled")?)?,
         // A window that fails waits for this answer before it ends.
-        "ReportPanic" => "null",
+        "ReportPanic" => { Reports.panic(read_panic(at)?); "null" },
         "CacheStat" => cache_json(Copies.size()),
         "CacheClear" => cache_json(clear_cache()),
         "DeskRecall" => desk_json(recall_desk()),
@@ -204,16 +219,21 @@ fn answer_call(call: Call) -> str needs { Finder } fails { Refusal, Broken } {
         _ => fail broken("Unknown request tag: ${call.tag}"),
     }
 }
+fn refused_frame(id: str, error: Refusal) -> str {
+    match error.tag {
+        "Quit" => interrupt_frame(id),
+        "Die" => defect_frame(id, error.detail),
+        _ => failure_frame(id, error),
+    }
+}
 /// The last frame of a request.
 fn settle_call(call: Call) -> str needs { Finder } {
-    try { success_frame(call.id, answer_call(call)?) } catch {
-        Broken { why } => defect_frame(call.id, why),
-        Refusal { tag, reason, detail, number, question } => match tag {
-            "Quit" => interrupt_frame(call.id),
-            "Die" => defect_frame(call.id, detail),
-            _ => failure_frame(call.id, Refusal { tag, reason, detail, number, question }),
-        },
+    let error = try { return success_frame(call.id, answer_call(call)?) } catch {
+        Broken { why } => return defect_frame(call.id, why),
+        Refusal { tag, reason, detail, number, question } => Refusal { tag, reason, detail, number, question },
     }
+    Reports.note(error)
+    refused_frame(call.id, error)
 }
 /// Waits until every earlier request of its lane is answered, and then answers this one.
 fn work_call(number: u64) -> str needs { Finder } {

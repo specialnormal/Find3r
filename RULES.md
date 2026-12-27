@@ -614,13 +614,20 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   and [`report.scenario.bun.ts`](cmd/report.scenario.bun.ts) what a person, a network and a computer do to it. They are played
   against the real program with a receiver on this computer. The address is built in, so no shipped program can be led elsewhere. A core
   that reports passes both before it gets an address.
-- **Only a release knows an address.** `release.yml` alone passes `FIND3R_REPORT_DSN` to the build, which
-  [`cmd/report.ts`](cmd/report.ts) puts into the program. `collect` would not do as a sign, since pull requests try it too. The server is
+- **Only a release knows an address.** `release.yml`, and `edge.yml` for a push to `edge`, pass `FIND3R_REPORT_DSN` to the build, which
+  [`cmd/report.ts`](cmd/report.ts) puts into the program. Blood has no flag for that, so
+  [`edge.bun.ts`](cmd/edge.bun.ts) writes it into `build_entity.blood` and puts the file back. `collect` would not do as a sign, since pull requests try it too. The server is
   compiled with `--aot` as the helper is, and without a source map, because then the stack already has our own files, lines and
   columns. Every script that starts a packed program sets `FIND3R_REPORT=false`.
 - **What we accept not to know:** the place of a panic inside a library, a crash that is no panic, an error of the page before
   login, a defect while Find3r starts or stops, the counts of a Find3r that was killed or whose network swallowed them, and
   the first start of all, which is over before anybody could agree.
+
+**In Edge** the same is in [`report_usecase.blood`](edge/service/src/usecase/report_usecase.blood) and beside it. What an
+`ErrorReporter` and a finalizer do in Effect is said there by hand: `settle_call` notes how each call failed, and
+[`main.blood`](edge/service/src/main.blood) ends the task that sends, closes the jobs and only then lets the rest be written,
+while the lock is still ours. Whoever changes the record holds the turn `report`, so memory and disk cannot part, and nobody
+asks sentry.io while holding it. `STOP_SIGNAL` ends a request that is on its way when a no comes.
 
 ## Help and selling
 
@@ -855,8 +862,9 @@ there is a recovery journal or backup. A pending restart must never lose its rol
 - Of a multipart upload whose first request was given up, the id is lost, so it cannot be aborted. A provider's own rule
   for unfinished uploads removes it.
 - The words for a mistake in the program, which only a log shows, are other ones.
-- It never reports. `ReportRecall`, `ReportShow` and `ReportChoose` answer `absent`. The shared window waits for a reply
-  when it panics, so the service answers `ReportPanic` with `null` and discards the location.
+- A mistake that Blood itself catches, such as an index beyond the end, ends the service at once and runs nothing after it,
+  so no report tells of it. The main line reports each defect and goes on. A mistake that our own code finds (`Die`) is
+  reported, without a place. All else about [reports](#reports) is the same, and its envelopes say `host: edge`.
 - On Linux, Quick Look shows the facts of a PDF, a sound or a video and Open in App. Readers for these come with macOS and
   Windows, but nothing comes with every Linux, and we ship none: a PDF engine alone is larger than all of Edge. The gap is
   declared in [`feature.config.ts`](shared/config/feature.config.ts), so any other difference still fails.
@@ -873,6 +881,11 @@ The main line is the measure. [`edge.bun.ts`](cmd/edge.bun.ts) `check` takes wha
    nonsense, the service is killed. Then it resumes. Every file must still be somewhere, whole.
 4. [`disk.bun.test.ts`](cmd/disk.bun.test.ts) lets each program go on with a directory of the other, with a job in the middle.
 5. [`crowd.bun.test.ts`](cmd/crowd.bun.test.ts) asks hundreds of things at once, takes some back and leaves early.
+6. [`report.bun.test.ts`](cmd/report.bun.test.ts) holds it to the list of what the main line does when it reports, and
+   [`count.bun.test.ts`](cmd/count.bun.test.ts) plays every question of the twin again on both with reports on: they must
+   count and time the same things. Both need a service that can be told whom to report to, which is
+   [`stage.blood`](edge/service/src/stage.blood), a second program from the same sources that is never packed. The packed one
+   is searched for the address: a release must have it, and no other build may.
 
 `blood test` runs the suites of the layers and the questions of [`corpus.ts`](cmd/corpus.ts), which the code of the main line
 answered. `corpus.test.ts` fails when that code would answer otherwise today: write them again and make Blood follow.

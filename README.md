@@ -219,7 +219,7 @@ hand.
 <img src="deploy/edge-icon.png" width="96" alt="The icon of Find3r Edge">
 
 The `edge` branch builds Find3r a second time, for macOS, Linux and Windows. It has the same window and the same features,
-except that Quick Look on Linux shows no PDF, video or sound, and that Edge never sends reports.
+except that Quick Look on Linux shows no PDF, video or sound.
 Its service is written in [Blood](https://github.com/anomalyco/blood) and C, in [`edge/service`](edge/service), and there
 is no JavaScript runtime in it, so the app takes a quarter of the space. [RULES.md](RULES.md#edge) says how it works, and
 how it is held against the main line. Blood is an alpha: use Find3r itself for what you cannot lose.
@@ -400,12 +400,12 @@ what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and n
   and failed requests by reason.
 - **Timings:** how long Find3r took to start, a folder took to open (by provider, from the cache or not, and result) and
   a job took (by kind and result), in rounded milliseconds. Never how much was in it.
-- **With all of them:** the version of Find3r, whether it is the web or a desktop app, the system (such as `darwin`) and the
+- **With all of them:** the version of Find3r, whether it is the web app, a desktop app or Find3r Edge, the system (such as `darwin`) and the
   processor (such as `arm64`).
 
 There are no names of files or buckets in it, no addresses of providers, no keys, and no number that stands for you or
 your computer. Whoever receives a request sees the IP address it comes from; Find3r asks sentry.io not to store it. Only
-the downloads of a stable release report anything. Find3r Edge and builds you make yourself never do.
+the downloads of a release report anything, also those of Find3r Edge. Builds you make yourself never do.
 
 [PRIVACY.md](PRIVACY.md) says the same for people who only use Find3r.
 

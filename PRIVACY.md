@@ -3,9 +3,8 @@
 Your files never pass through the developer of Find3r. The app, or the server you run yourself, talks directly to the
 storage you add. There is no account.
 
-**Find3r Edge never sends error reports or usage counts.** It can look for and download Edge updates with your permission.
-
-In the stable release, two things may leave your computer besides that. Both can be turned off in Settings.
+Two things may leave your computer besides that. Both can be turned off in Settings. This page is true for Find3r and for
+Find3r Edge.
 
 ## Error reports, usage counts and timings
 
@@ -21,7 +20,7 @@ days at most. It holds nothing but what this page lists. An error may be sent ag
 | When Find3r fails | The kind of error, such as `TypeError`, and the places in Find3r's own code. Never its message. Five a day at most |
 | Usage | How often Find3r started, days on which it ran, finished jobs by kind and result, new connections by provider and result, and failed requests by reason |
 | Timings | How long Find3r took to start, a folder took to open (by provider, from the cache or not, and result) and a job took (by kind and result), in rounded milliseconds |
-| With all | The version of Find3r, web or desktop, the system and the processor |
+| With all | The version of Find3r, whether it is the web app, a desktop app or Find3r Edge, the system and the processor |
 
 **Never sent:** names, sizes and numbers of files, names of folders or buckets, addresses of servers, keys, passwords, the text of an error, and any
 number that stands for you or your computer. So a report cannot be traced back to a person, and for the same reason one

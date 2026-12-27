@@ -1,0 +1,15 @@
+/// Who hears of each count and of each time: `CurrentCounter` and `CurrentTimer` of `server/entity/report.entity.ts`.
+namespace service
+
+pub shareable service Meter {
+    /// Each attribute is a word of our own code.
+    fn count(name: str, attribute: Vec<(str, str)>);
+    /// How long something took, in milliseconds.
+    fn time(name: str, attribute: Vec<(str, str)>, milli: i64);
+}
+pub layer Meter.Told: Meter needs { Reports } {
+    fn count(name: str, attribute: Vec<(str, str)>) { Reports.count(name, attribute) }
+    fn time(name: str, attribute: Vec<(str, str)>, milli: i64) { Reports.time(name, attribute, milli) }
+}
+/// Milliseconds from some moment on. Setting the clock does not change it.
+pub fn elapsed() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1000000).to_i64() }

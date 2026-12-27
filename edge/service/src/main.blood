@@ -8,6 +8,11 @@ const ENV_KEY_FILE: str = "FIND3R_MASTER_KEY_FILE"
 /// A file of certificates to trust beside those of the system, as Node and OpenSSL name it.
 const ENV_TRUST: [str; 2] = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]
 const ENV_ZONE: str = "TZ"
+/// "false" for no error reports, usage counts and timings, whatever anybody says in Settings.
+const ENV_REPORT: str = "FIND3R_REPORT"
+/// As Effect reads a switch.
+const SWITCH_ON: [str; 5] = ["true", "yes", "on", "1", "y"]
+const SWITCH_OFF: [str; 5] = ["false", "no", "off", "0", "n"]
 /// Beside the data of the main line and never the same, so that an Edge build cannot harm it.
 const FOLDER: str = ".config/find3r-edge"
 
@@ -53,18 +58,23 @@ fn watch_stop() needs { Signal, Calls, std.sys.Clock, std.sys.Process } {
     if pause(STOP_NANO) { std.sys.Process.exit(CODE_STOP) }
 }
 /// Serves the window until it closes our input.
-fn serve() needs { Finder, Http } {
+fn serve(began: i64) needs { Finder, Http } {
     scope {
         let copier = fork { Copies.drive() }
         scope {
             let tidy = fork { settle_gifts(true); sweep_copies() }
             let driver = fork { drive_jobs() }
+            let reporter = fork { Reports.drive() }
+            Meter.time(TIME_READY, [], elapsed() - began)
             serve_calls()
             std.tasks.Task.cancel(move driver)
+            std.tasks.Task.cancel(move reporter)
             wake_all()
             std.tasks.Task.join_ok(move tidy)
         }
         Registry.close()
+        // Nothing is counted any more, and the lock is still ours.
+        Reports.finish()
         Copies.stop()
         std.tasks.Task.join_ok(move copier)
     }
@@ -77,10 +87,10 @@ fn start_http() needs { HttpNative, std.sys.Env } fails { Refusal } {
     if code == -2i32 { fail refuse_state("read", "libcurl is not installed.") }
     if code != 0i32 { fail refuse_state("read", "libcurl does not start.") }
 }
-fn serve_online() needs { Finder, Http } {
+fn serve_online(began: i64) needs { Finder, Http } {
     scope {
         let line = fork { Http.drive() }
-        serve()
+        serve(began)
         Http.stop()
         std.tasks.Task.join_ok(move line)
     }
@@ -90,23 +100,36 @@ bundle Machine = {
     std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative, Crypto, Text, Signal, Turn, Calls,
 }
 /// Every later step builds on the one before it, so nothing reads the directory unlocked or serves without a key.
-fn start() needs { Machine } fails { Refusal, FileError, StoreError, CryptoError } {
+fn may_report() -> bool needs { std.sys.Env } fails { Refusal } {
+    let said = env_text(ENV_REPORT) ?? return true
+    if !known(SWITCH_ON, said) && !known(SWITCH_OFF, said) { fail refuse_state("read", "$ENV_REPORT is neither true nor false.") }
+    known(SWITCH_ON, said)
+}
+/// Why this run reports nothing. Empty when it may.
+fn silence_of(target: Option<ReportTarget>, enabled: bool) -> str { if target.is_none() { REPORT_NOBODY } else if enabled { "" } else { REPORT_OPERATOR } }
+fn source_of(target: Option<ReportTarget>) -> Vec<str> { if target is .Some(own) { own.source.clone() } else { [] } }
+fn start(build: str, began: i64) needs { Machine } fails { Refusal, FileError, StoreError, CryptoError } {
     let directory = data_directory()?
     provide { File.Disk(directory.clone()) } {
         provide { Store.Disk(directory.clone()) } {
             let unlocked = unlock(KeyOption { text: env_text(ENV_KEY), file: env_text(ENV_KEY_FILE) })?
             start_http()?
-            provide { Vault.Held(unlocked.key.clone()), Http.Live, S3.Live, Cache.Disk(directory.clone()), Copies.Sealed, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART) } {
+            let target = report_target(build)
+            let silent = silence_of(target, may_report()?)
+            provide { Vault.Held(unlocked.key.clone()), Http.Live, Sentry.Live, Letters.Live(target.clone(), report_origin()), Reports.Live(silent, source_of(target)), Meter.Told, S3.Live, Cache.Disk(directory.clone()), Copies.Sealed, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART) } {
                 provide { Listings.Live(LISTING_CACHE), Registry.Live, Lane.Live, Orders.Live, Gifts.Live(directory.clone(), GIFT_RESERVE), Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT) } {
                     Registry.load()?
-                    provide { Status.Held(unlocked.source.clone(), env_text(ENV_ZONE) ?? "Local"), Wire.Stdio } { serve_online() }
+                    provide { Status.Held(unlocked.source.clone(), env_text(ENV_ZONE) ?? "Local"), Wire.Stdio } {
+                        Reports.begin()
+                        serve_online(began)
+                    }
                 }
             }
         }
     }
 }
-fn start_told() -> u8 needs { Machine } {
-    let error = try { start()?; return 0u8 } catch {
+fn start_told(build: str, began: i64) -> u8 needs { Machine } {
+    let error = try { start(build, began)?; return 0u8 } catch {
         Refusal { tag, reason, detail, number, question } => Refusal { tag, reason, detail, number, question },
         FileError { reason, name, detail } => file_refusal(FileError { reason, name, detail }),
         StoreError { reason, detail } => store_refusal(StoreError { reason, detail }),
@@ -115,23 +138,29 @@ fn start_told() -> u8 needs { Machine } {
     std.sys.Stdio.eprintln("find3r-service: ${error.detail}")
     start_code(error)
 }
-fn run() -> u8 needs { Machine } {
+fn run(build: str) -> u8 needs { Machine } {
+    let began = elapsed()
     scope {
         let guard = fork { watch_stop() }
-        let code = start_told()
+        let code = start_told(build, began)
         std.tasks.Task.cancel(move guard)
         Signal.ring()
         code
     }
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative, Crypto.Live, Text.Live } {
+/// The machine as a program has it. Only a `main` may give it.
+pub layer Native = { std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative }
+/// `build` says to whom this program reports: see `report_target`.
+pub fn run_service(build: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative } {
+    provide { Crypto.Live, Text.Live } {
         // The window may go in the middle of a frame.
         std.sys.Process.ignore_sigpipe()
         if CryptoNative.start() != 0i32 { std.sys.Stdio.eprintln("find3r-service: the cryptography does not start"); return 1u8 }
         provide { ClockZoned(env_text(ENV_ZONE) ?? "") } {
-            provide { Signal.Live, Turn.Live, Calls.Live } { run() }
+            provide { Signal.Live, Turn.Live, Calls.Live } { run(build) }
         }
     }
 }
+
+pub fn main() -> u8 { provide { std.sys.Host, Native } { run_service(REPORT_BUILD) } }

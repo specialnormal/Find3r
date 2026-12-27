@@ -1,0 +1,55 @@
+/// One request to sentry.io, which never tries again: `server/adapter/sentry.adapter.ts`.
+namespace service
+
+@derive(Copy, Eq, Show)
+pub enum SentryError {
+    /// Nobody was reached, so nothing can have arrived.
+    Offline,
+    /// No answer came. It may have arrived.
+    Silent,
+    /// Nothing may leave any more. It may have arrived.
+    Stopped,
+}
+pub struct SentryLetter {
+    pub address: str,
+    pub key: str,
+    /// A whole envelope.
+    pub body: str,
+    /// What `STOP_SIGNAL` stood at while this was still allowed. The request ends as soon as it stands elsewhere.
+    pub allowed: u64,
+}
+pub struct SentryAnswer {
+    pub status: u64,
+    /// Both say how long to wait, and with what.
+    pub limit: Option<str>,
+    pub retry: Option<str>,
+}
+/// Moves on when nothing may leave any more.
+pub const STOP_SIGNAL: str = "report stop"
+/// How long a no may take to end a request.
+const SENTRY_GLANCE: u64 = 250000000
+/// What libcurl says when there is no such name, or nobody at the address. Anything else may come after the letter left.
+const UNREACHED: [i32; 3] = [5i32, 6i32, 7i32]
+fn sentry_fault(error: HttpError) -> SentryError {
+    if error is .Shut { code } { for one in UNREACHED { if one == code { return SentryError.Offline } } }
+    SentryError.Silent
+}
+
+pub shareable service Sentry { fn post(letter: SentryLetter) -> SentryAnswer fails { SentryError }; }
+pub layer Sentry.Live: Sentry needs { Http, Signal, std.sys.Clock } {
+    fn post(letter: SentryLetter) -> SentryAnswer fails { SentryError } {
+        let header = "content-type: application/x-sentry-envelope\nx-sentry-auth: Sentry sentry_version=7, sentry_key=${letter.key}"
+        let id = try { Http.open(HttpRequest { method: "POST", url: letter.address.clone(), header, changes: true, has_body: true }, letter.body)? } catch { error => fail sentry_fault(error) }
+        defer Http.close(id)
+        let until = std.sys.Clock.now() + REPORT_ANSWER
+        while true {
+            if Signal.now(STOP_SIGNAL) != letter.allowed { fail SentryError.Stopped }
+            let now = std.sys.Clock.now()
+            if now >= until { fail SentryError.Silent }
+            let glance = if now + SENTRY_GLANCE < until { now + SENTRY_GLANCE } else { until }
+            let head = try { Http.head(id, glance, false)? } catch { HttpError.Late => continue, error => fail sentry_fault(error) }
+            return SentryAnswer { status: head.status, limit: head.get("x-sentry-rate-limits"), retry: head.get("retry-after") }
+        }
+        fail SentryError.Silent
+    }
+}

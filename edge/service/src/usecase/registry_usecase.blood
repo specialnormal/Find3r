@@ -23,6 +23,10 @@ struct JobRecord {
     silent: u64,
     /// The file ends where the last whole line does.
     clean: bool,
+    /// When it began to run, as `elapsed` tells it.
+    began: Option<i64>,
+    /// It ran before, or waited for the user, so how long it took says nothing.
+    untimed: bool,
 }
 
 pub struct JobView {
@@ -149,11 +153,12 @@ fn RegistryState.shown(it: RegistryState, id: str) -> Option<u64> {
     let .Some(i) = it.at(id) else { return .None }
     if it.record[i].fold.dismissed { .None } else { .Some(i) }
 }
-fn RegistryState.adopt(mut it: RegistryState, move fold: JobFold, clean: bool) {
+fn RegistryState.adopt(mut it: RegistryState, move fold: JobFold, clean: bool, began: Option<i64>, untimed: bool) {
     it.serial += 1
     let serial = it.serial
     it.record.push(JobRecord {
         fold, serial, question: .None, current: .None, moving: std.BTreeMap.new(), working: false, stopping: false, warned: false, silent: 0, clean,
+        began, untimed,
     })
 }
 fn RegistryState.forget(mut it: RegistryState, id: str) { if it.at(id) is .Some(i) { let _ = it.record.remove(i) ?? return } }
@@ -226,6 +231,7 @@ fn JobRecord.take(mut it: JobRecord, note: JobNote) {
         .Asking { question } => {
             it.question = .Some(question.clone())
             it.fold.state = STATE_WAITING.clone()
+            it.untimed = true
         },
         .Asked => {
             it.question = .None
@@ -256,10 +262,38 @@ fn line_slot(held: RegistryState, id: str) -> LineSlot {
     out.clean = held.record[i].clean
     out
 }
-fn put_lines(mut held: RegistryState, id: str, entry: [JournalEntry]) needs { Text } {
-    let .Some(i) = held.at(id) else { return }
+/// How a job ended, and how long it took when that says anything.
+struct JobEnd { kind: str, state: str, milli: Option<i64> }
+/// Only what the user started: a new folder is written like a job, but is none. An interrupted job may still go on.
+fn end_of(it: JobRecord, state: str, now: i64) -> Option<JobEnd> {
+    let .Some(header) = it.fold.header else { return .None }
+    if header.request is .Folder { .. } { return .None }
+    if state == STATE_INTERRUPTED { return .None }
+    let milli: Option<i64> = if it.untimed { .None } else if it.began is .Some(began) { .Some(now - began) } else { .None }
+    .Some(JobEnd { kind: it.fold.kind(), state: state.clone(), milli })
+}
+fn put_lines(mut held: RegistryState, id: str, entry: [JournalEntry], now: i64) -> Vec<JobEnd> needs { Text } {
+    let out: Vec<JobEnd> = []
+    let .Some(i) = held.at(id) else { return out }
     held.record[i].clean = true
-    for one in entry { held.record[i].fold.apply(one) }
+    for one in entry {
+        if one is .State { state, .. } {
+            if is_active(held.record[i].fold.state) && !is_active(state) { if end_of(held.record[i], state, now) is .Some(end) { out.push(end) } }
+            if state == STATE_RUNNING {
+                if held.record[i].began.is_some() { held.record[i].untimed = true }
+                held.record[i].began = .Some(now)
+            }
+        }
+        held.record[i].fold.apply(one)
+    }
+    out
+}
+fn tell_end(all: [JobEnd]) needs { Meter } {
+    for one in all {
+        let attribute: Vec<(str, str)> = [("kind", one.kind.clone()), ("state", one.state.clone())]
+        Meter.count(COUNT_JOB, attribute.clone())
+        if one.milli is .Some(milli) { Meter.time(TIME_JOB, attribute, milli) }
+    }
 }
 /// Only what nobody waits for any more counts without the disk.
 fn lose_lines(mut held: RegistryState, id: str, entry: [JournalEntry]) needs { Text } {
@@ -332,13 +366,17 @@ fn load_registry(state: std.sync.Mutex<RegistryState>) needs { Signal, Turn, Fil
     if (state.with { held => held.loaded }) { return }
     let all = read_every()?
     state.with { mut held =>
-        while !all.is_empty() { held.adopt(all.remove(0) ?? break, false) }
+        while !all.is_empty() { 
+            let fold = all.remove(0) ?? break
+            let started = fold.conflict.is_some()
+            held.adopt(move fold, false, .None, started)
+        }
         held.loaded = true
     }
     // Another start will try again.
     try { forget_done(state)? } catch { Refusal { .. } => {} }
 }
-fn write_registry(state: std.sync.Mutex<RegistryState>, id: str, entry: [JournalEntry]) needs { Signal, Turn, File, Text } fails { Refusal } {
+fn write_registry(state: std.sync.Mutex<RegistryState>, id: str, entry: [JournalEntry]) needs { Signal, Turn, File, Text, Meter, std.sys.Clock } fails { Refusal } {
     let _ = Turn.take("write $id", true)
     defer Turn.leave("write $id")
     let slot = state.with { held => line_slot(held, id) }
@@ -348,12 +386,14 @@ fn write_registry(state: std.sync.Mutex<RegistryState>, id: str, entry: [Journal
             fail error
         }
     }
-    state.with { mut held => put_lines(mut held, id, all) }
+    let now = elapsed()
+    let end = state.with { mut held => put_lines(mut held, id, all, now) }
+    tell_end(end)
     Signal.bump("job $id")
     Signal.bump("job")
 }
 
-pub layer Registry.Live: Registry needs { Signal, Turn, File, Text, std.sys.Clock } {
+pub layer Registry.Live: Registry needs { Signal, Turn, File, Text, Meter, std.sys.Clock } {
     let state: std.sync.Mutex<RegistryState> = std.sync.Mutex.new(make_registry())
     fn load() fails { Refusal } { load_registry(state)? }
     fn write(id: str, entry: [JournalEntry]) fails { Refusal } { write_registry(state, id, entry)? }
@@ -392,7 +432,8 @@ pub layer Registry.Live: Registry needs { Signal, Turn, File, Text, std.sys.Cloc
         let fold = empty_fold(id)
         for one in entry { fold.apply(one) }
         create_journal(id, entry)?
-        state.with { mut held => held.adopt(move fold, true) }
+        let began: Option<i64> = if fold.state == STATE_RUNNING { .Some(elapsed()) } else { .None }
+        state.with { mut held => held.adopt(move fold, true, began, false) }
         Signal.bump("job $id")
         Signal.bump("job")
     }

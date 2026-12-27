@@ -1,0 +1,19 @@
+/// Remembers what was counted and timed, as text and without how long it took.
+namespace service
+
+shareable service Heard { fn note(text: str); fn take() -> Vec<str>; }
+fn make_heard() -> std.sync.Mutex<Vec<str>> { let all: Vec<str> = []; std.sync.Mutex.new(all) }
+layer Heard.Held: Heard {
+    let state: std.sync.Mutex<Vec<str>> = make_heard()
+    fn note(text: str) { state.with { mut held => held.push(text.clone()) } }
+    fn take() -> Vec<str> { state.with { mut held => std.mem.take(mut held) } }
+}
+fn word_text(attribute: [(str, str)]) -> str {
+    let out = ""
+    for one in attribute { out.push(" ${one.0}=${one.1}") }
+    out
+}
+layer Meter.Heard: Meter needs { Heard } {
+    fn count(name: str, attribute: Vec<(str, str)>) { Heard.note("$name${word_text(attribute)}") }
+    fn time(name: str, attribute: Vec<(str, str)>, milli: i64) { Heard.note("$name${word_text(attribute)}${if milli < 0i64 { " before it began" } else { "" }}") }
+}

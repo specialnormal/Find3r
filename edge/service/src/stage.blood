@@ -1,0 +1,5 @@
+/// The service as a build that reports to whom its first argument names. It is never shipped: a shipped one cannot be led
+/// elsewhere. The scenarios of `cmd/report.scenario.bun.ts` play against it.
+namespace service.stage
+
+pub fn main() -> u8 { provide { std.sys.Host, service.Native } { service.run_service(std.sys.Env.arg(0) ?? "") } }

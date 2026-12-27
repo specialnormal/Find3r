@@ -1,0 +1,195 @@
+/// What is told to the developer of Find3r, and what is remembered of it: `server/entity/report.entity.ts`. No text of a
+/// defect is in here, because a text may name a file, a bucket or a key.
+namespace service
+
+/// `shared/config/report.config.ts`.
+pub const REPORT_ON: str = "on"
+pub const REPORT_OFF: str = "off"
+pub const REPORT_OPERATOR: str = "operator"
+pub const REPORT_NOBODY: str = "absent"
+const REPORT_GRACE: i64 = 3600000
+const REPORT_REST: u64 = 60000000000
+const REPORT_DELAY: u64 = 5000000000
+const REPORT_ANSWER: u64 = 5000000000
+const REPORT_PAUSE: i64 = 60000
+const REPORT_CRASH: u64 = 5
+const REPORT_POSITION: u64 = 9999999
+const REPORT_PATH: u64 = 256
+const REPORT_FRAME: u64 = 30
+const REPORT_AGE: i64 = 432000000
+const REPORT_OFFLINE: i64 = 300000
+const REPORT_BATCH: u64 = 5
+const REPORT_COUNT: u64 = 100
+const REPORT_TIME: u64 = 86400000
+/// The notice that named times.
+const NOTICE_TIME: i64 = 2
+
+const CRASH_ERROR: str = "Error"
+const CRASH_PANIC: str = "Panic"
+const CRASH_NAME: [str; 35] = [
+    "Error", "AggregateError", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
+    "DOMException", "SQLiteError", "SchemaError", "NoSuchElementError", "IllegalArgumentError", "TimeoutError",
+    "UnknownError", "PlatformError", "CryptoError", "HttpBodyError", "HttpClientError", "HttpServerError", "CookiesError",
+    "CompressError", "DiskError", "FileError", "KeyError", "LinkError", "PlaceError", "PrivacyError", "ProviderError",
+    "S3Error", "StateError", "StoreError", "VaultError", "XmlFault", "Panic",
+]
+const FAULT_CALL: str = "call"
+const FAULT_WINDOW: str = "window"
+const FAULT_SOURCE: [str; 10] = ["call", "job", "upload", "listing", "selection", "preview", "gift", "cache", "window", "page"]
+
+pub const COUNT_START: str = "app.start"
+pub const COUNT_DAY: str = "app.day"
+pub const COUNT_JOB: str = "job.end"
+pub const COUNT_REMOTE: str = "remote.connect"
+pub const COUNT_FAILURE: str = "call.failure"
+const COUNT_NAME: [str; 5] = [COUNT_START, COUNT_DAY, COUNT_JOB, COUNT_REMOTE, COUNT_FAILURE]
+pub const TIME_READY: str = "app.ready"
+pub const TIME_LIST: str = "list.time"
+pub const TIME_JOB: str = "job.time"
+/// How many times of each are told at once.
+const TIME_SAMPLE: [(str, u64); 3] = [(TIME_READY, 1), (TIME_LIST, 40), (TIME_JOB, 9)]
+fn sample_of(name: str) -> u64 {
+    for one in TIME_SAMPLE { if one.0 == name { return one.1 } }
+    0
+}
+
+/// A name of a file or a bucket would seldom pass for one, and none is ever given.
+fn is_tag(text: str) -> bool {
+    if text.is_empty() || text.len() > 40 { return false }
+    for i in 0..text.len() { if !is_plain(text.byte(i)) && text.byte(i) != '-' { return false } }
+    true
+}
+fn is_tagged(all: [(str, str)]) -> bool {
+    for one in all { if !is_tag(one.1) { return false } }
+    true
+}
+
+@derive(Eq, Show)
+pub struct CrashFrame { pub path: str, pub line: u64, pub column: u64 }
+@derive(Eq, Show)
+pub struct Crash { pub kind: str, pub source: str, pub frame: Vec<CrashFrame> }
+/// Two defects with the same mark count as one for a day.
+pub fn crash_mark(it: Crash) -> str {
+    let place = if it.frame.is_empty() { "none" } else { "${it.frame[0].path}:${it.frame[0].line}" }
+    "${it.kind} ${it.source} $place"
+}
+
+@derive(Eq, Show)
+pub struct Usage { pub name: str, pub count: u64, pub attribute: Vec<(str, str)> }
+@derive(Eq, Show)
+pub struct Timing { pub name: str, pub value: u64, pub attribute: Vec<(str, str)> }
+/// A defect that was not told yet, or of which nobody knows whether it was.
+@derive(Eq, Show)
+pub struct KeptCrash {
+    /// The same each time it is sent, so that Sentry can tell a second one from a new one.
+    pub id: str,
+    pub epoch: i64,
+    pub version: str,
+    /// The day on which it was last sent.
+    pub tried: Option<str>,
+    pub crash: Crash,
+}
+/// The counts and times of one run, or of the runs of one day.
+@derive(Eq, Show)
+pub struct Batch { pub epoch: i64, pub version: str, pub count: Vec<Usage>, pub time: Vec<Timing> }
+pub fn Batch.is_empty(it: Batch) -> bool { it.count.is_empty() && it.time.is_empty() }
+
+/// What is remembered between two starts.
+@derive(Eq, Show)
+pub struct ReportRecord {
+    /// None until the user has said.
+    pub choice: Option<bool>,
+    /// When the notice was first seen.
+    pub shown: Option<i64>,
+    /// The day of `mark`.
+    pub day: Option<str>,
+    /// Which defects were reported that day.
+    pub mark: Vec<str>,
+    /// The last day that was counted as a day of use.
+    pub used: Option<str>,
+    /// The notice that a yes was said to.
+    pub notice: Option<i64>,
+    /// When the notice about times was first seen.
+    pub seen: Option<i64>,
+    /// What waits to be told. In the same file as the answer, so that one write takes back both.
+    pub crash: Vec<KeptCrash>,
+    pub batch: Vec<Batch>,
+}
+pub fn report_nothing() -> ReportRecord {
+    ReportRecord { choice: .None, shown: .None, day: .None, mark: [], used: .None, notice: .None, seen: .None, crash: [], batch: [] }
+}
+/// Somebody may have said no in a text that can no longer be read, so it counts as a no.
+pub fn report_unreadable() -> ReportRecord { ReportRecord { choice: .Some(false), ..report_nothing() } }
+
+/// To whom a build reports, and which files the window was made of.
+pub struct ReportTarget {
+    pub address: str,
+    /// Public by design: it only allows sending.
+    pub key: str,
+    pub source: Vec<str>,
+}
+fn is_digits(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    !text.is_empty()
+}
+/// A DSN is `https://<key>@<host>/<project>`. Anything else is nobody, as is the empty text of every build but a release.
+pub fn report_target(build: str) -> Option<ReportTarget> {
+    let at = std.json.Cursor.new(build)
+    let (dsn, source) = try { (want_text(at, "dsn")?, want_texts(at, "source", 100000)?) } catch { Broken { .. } => return .None }
+    if !dsn.starts_with("https://") { return .None }
+    let rest = dsn[8..].clone()
+    let end = rest.find("@") ?? 0
+    let path = rest.find("/") ?? 0
+    if end == 0 || path < end + 2 { return .None }
+    let key = rest[0..end].clone()
+    for i in 0..key.len() { if !is_plain(key.byte(i)) && key.byte(i) != '_' { return .None } }
+    let host = rest[end + 1..path].clone()
+    let last = path
+    for i in path..rest.len() { if rest.byte(i) == '/' { last = i } }
+    let project = rest[last + 1..].clone()
+    if !is_digits(project) { return .None }
+    .Some(ReportTarget { address: "https://$host${rest[path..last]}/api/$project/envelope/", key, source })
+}
+
+/// On what Find3r runs.
+pub struct ReportOrigin { pub host: str, pub system: str, pub processor: str }
+/// Edge is made for one processor on each system. Its name of the host keeps it apart from the main line.
+pub fn report_origin() -> ReportOrigin {
+    ReportOrigin {
+        host: "edge",
+        system: if on_mac() { "darwin" } else if on_windows() { "win32" } else { "linux" },
+        processor: if on_mac() { "arm64" } else { "x64" },
+    }
+}
+
+/// Where the window's own code begins. Rust names its files from there.
+const WINDOW_FOLDER: str = "app/desktop/gpui/"
+/// Where a window failed: the path, the line and the column.
+pub struct PanicPlace { pub path: str, pub line: u64, pub column: u64 }
+/// A panic has no name, and of its place only one of our own files gets through.
+pub fn panic_crash(place: Option<PanicPlace>, own: [str]) -> Crash {
+    let out = Crash { kind: CRASH_PANIC, source: FAULT_WINDOW, frame: [] }
+    let .Some(at) = place else { return out }
+    let path = "$WINDOW_FOLDER${at.path.replace("\\", "/")}"
+    if known(own, path) { out.frame.push(CrashFrame { path, line: at.line, column: at.column }) }
+    out
+}
+
+/// What sentry.io may refuse on its own.
+@derive(Copy, Eq, Show)
+pub enum LetterKind { Crash, Usage }
+/// What became of a letter.
+@derive(Copy, Eq, Show)
+pub enum LetterOutcome {
+    Done,
+    /// Sentry does not want it, and would not another time.
+    Refused,
+    /// Not now.
+    Limited,
+    /// It cannot have arrived.
+    Offline,
+    /// It may have arrived.
+    Unknown,
+    /// A no came before, or while it was on its way.
+    Stopped,
+}

@@ -2,6 +2,11 @@ import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { Schema } from "effect"
+
+import { ReportRecord, type Timing, type Usage } from "@/server/entity/report.entity"
+import { DataPath } from "@/shared/config/app.config"
+
 import { MakeShop, type Shop, type ShopFault } from "./shop.bun"
 import { Environment } from "./stage.bun"
 
@@ -164,8 +169,24 @@ export interface Told {
   readonly note: unknown
   readonly content: unknown
   readonly request: string[]
+  /** What it would have reported, when it was asked to. */
+  readonly report: ReadonlyArray<string>
   /** How it ended before it was told to. */
   readonly dead: unknown
+}
+
+const Kept = Schema.fromJsonString(ReportRecord)
+/** What it left on the disk because nobody could be reached. How long something took differs, and what was timed does not. */
+const readReport = async (path: string) => {
+  const { pending } = Schema.decodeSync(Kept)(await fs.readFile(path, "utf8"))
+  const word = ({ attribute, name }: Timing | Usage) =>
+    [name, ...Object.entries(attribute).map(([key, value]) => `${key}=${value}`)].join(" ")
+  return (pending?.batch ?? [])
+    .flatMap(({ count, time }) => [
+      ...count.map((one) => `${word(one)}: ${one.count}`),
+      ...time.map((one) => `${word(one)}: timed`)
+    ])
+    .sort()
 }
 
 /** Plays a scenario against one service in a world of its own. */
@@ -176,13 +197,26 @@ export const Play = async (
     readonly seed?: (shop: Shop, other: Shop) => void
     readonly fault?: Strike
     readonly otherFault?: Strike
+    /** The user has agreed to reports, and the command is of a build that knows an address. */
+    readonly report?: boolean
   } = {}
 ): Promise<Told> => {
   const directory = await fs.mkdtemp(join(await fs.realpath(tmpdir()), "find3r-twin-"))
   const shop = await MakeShop(option.fault ? { fault: option.fault } : {})
   const other = await MakeShop(option.otherFault ? { fault: option.otherFault } : {})
   option.seed?.(shop, other)
-  let service = StartService(command, directory)
+  const record = join(directory, "data", DataPath.REPORT)
+  if (option.report) {
+    await fs.mkdir(join(directory, "data"), { mode: 0o700 })
+    await fs.writeFile(
+      record,
+      JSON.stringify({ choice: true, shown: 0, day: null, crash: [], used: null, notice: 2 }),
+      { mode: 0o600 }
+    )
+  }
+  const own = option.report ? { FIND3R_REPORT: "true" } : {}
+  let report: ReadonlyArray<string> = []
+  let service = StartService(command, directory, own)
   const ask: Service["ask"] = (tag, payload, until) => service.ask(tag, payload, until)
   const all: unknown[] = []
   let dead: unknown = null
@@ -192,7 +226,7 @@ export const Play = async (
       ask,
       again: async (next, kill) => {
         const code = kill ? await service.kill() : await service.close()
-        service = StartService(next, directory)
+        service = StartService(next, directory, own)
         return code
       },
       shop,
@@ -205,6 +239,10 @@ export const Play = async (
         return said
       }
     })
+    if (option.report) {
+      await service.close()
+      report = await readReport(record)
+    }
   } finally {
     dead = service.child.signalCode ?? service.child.exitCode
     await service.kill()
@@ -226,6 +264,7 @@ export const Play = async (
     note: Plain(note_, folder),
     content,
     request: request.map((line) => line.replace(/upload-\d+-\d+/g, "upload")).sort(),
+    report,
     dead
   }
 }

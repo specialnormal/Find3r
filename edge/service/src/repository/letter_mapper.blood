@@ -1,0 +1,139 @@
+/// Envelopes for sentry.io, and what its answers mean: `server/repository/signal.mapper.ts`.
+namespace service
+
+/// Not one of Sentry's own names, for which it would guess more than it is told.
+const LETTER_SDK: str = "find3r.core"
+const LETTER_WHERE: str = "production"
+fn release_text(version: str) -> str { "find3r@$version" }
+/// Sentry has no name for Rust.
+fn platform_of(source: str) -> str { if source == FAULT_WINDOW { "other" } else if source == "page" { "javascript" } else { "node" } }
+
+pub fn status_outcome(status: u64) -> LetterOutcome {
+    if status >= 200 && status < 300 { return LetterOutcome.Done }
+    if status == 429 { return LetterOutcome.Limited }
+    if status >= 400 && status < 500 { LetterOutcome.Refused } else { LetterOutcome.Unknown }
+}
+/// Seconds. What was noted while the clock ran ahead is not from the future.
+fn second_text(epoch: i64, now: i64) -> str {
+    let milli = if epoch < now { epoch } else { now }
+    if milli < 0i64 { return "0" }
+    let rest = "${milli % 1000i64 + 1000i64}"
+    "${milli / 1000i64}.${rest[1..]}"
+}
+
+/// An envelope is lines of JSON.
+pub fn crash_envelope(it: KeptCrash, origin: ReportOrigin, now: i64) -> str {
+    let crash = it.crash
+    let sdk = Obj {}
+    sdk.text("name", LETTER_SDK)
+    sdk.text("version", it.version)
+    // Sentry would take the address of the sender for the user's otherwise.
+    sdk.raw("settings", "{\"infer_ip\":\"never\"}")
+    let tag = Obj {}
+    tag.text("source", crash.source)
+    tag.text("host", origin.host)
+    tag.text("os", origin.system)
+    tag.text("arch", origin.processor)
+    let value = Obj {}
+    value.text("type", crash.kind)
+    value.raw("mechanism", "{\"type\":\"generic\",\"handled\":false}")
+    if !crash.frame.is_empty() {
+        // Sentry wants the innermost last.
+        let frame: Vec<str> = []
+        for i in 0..crash.frame.len() {
+            let one = crash.frame[crash.frame.len() - 1 - i]
+            let own = Obj {}
+            own.text("filename", one.path)
+            own.count("lineno", one.line)
+            own.count("colno", one.column)
+            own.flag("in_app", true)
+            frame.push(own.done())
+        }
+        value.raw("stacktrace", "{\"frames\":${array_json(frame)}}")
+    }
+    let event = Obj {}
+    event.text("event_id", it.id)
+    event.raw("timestamp", second_text(it.epoch, now))
+    event.text("platform", platform_of(crash.source))
+    event.text("level", "error")
+    event.text("release", release_text(it.version))
+    event.text("environment", LETTER_WHERE)
+    event.raw("sdk", sdk.done())
+    event.raw("tags", tag.done())
+    // Without the line, so that the same defect stays one after a release has moved it.
+    event.raw("fingerprint", text_list_json([crash.kind.clone(), crash.source.clone(), if crash.frame.is_empty() { "none" } else { crash.frame[0].path.clone() }]))
+    event.raw("exception", "{\"values\":[${value.done()}]}")
+    "{\"event_id\":${q(it.id)}}\n{\"type\":\"event\",\"content_type\":\"application/json\"}\n${event.done()}\n"
+}
+
+fn word_json(word: str) -> str { "{\"value\":${q(word)},\"type\":\"string\"}" }
+fn measure_json(stamp: str, id: str, common: Vec<(str, str)>, index: u64, name: str, kind: str, value: u64, attribute: Vec<(str, str)>) -> str {
+    let all = Obj {}
+    for one in common { all.raw(one.0, word_json(one.1)) }
+    for one in attribute { all.raw(one.0, word_json(one.1)) }
+    all.raw("sentry.timestamp.sequence", "{\"value\":$index,\"type\":\"integer\"}")
+    let out = Obj {}
+    out.raw("timestamp", stamp)
+    out.text("trace_id", id)
+    out.text("name", name)
+    out.text("type", kind)
+    if kind == "distribution" { out.text("unit", "millisecond") }
+    out.count("value", value)
+    out.raw("attributes", all.done())
+    out.done()
+}
+/// `id` is required by Sentry, and new for each batch, since one for all of them would be a number for a copy.
+pub fn usage_envelope(it: Batch, origin: ReportOrigin, now: i64, id: str) -> str {
+    let common: Vec<(str, str)> = [
+        ("sentry.release", release_text(it.version)), ("sentry.environment", LETTER_WHERE), ("sentry.sdk.name", LETTER_SDK), ("sentry.sdk.version", it.version.clone()),
+        ("host", origin.host.clone()), ("os", origin.system.clone()), ("arch", origin.processor.clone()),
+    ]
+    let stamp = second_text(it.epoch, now)
+    let all: Vec<str> = []
+    for one in it.count { all.push(measure_json(stamp, id, common, all.len(), one.name, "counter", one.count, one.attribute)) }
+    for one in it.time { all.push(measure_json(stamp, id, common, all.len(), one.name, "distribution", one.value, one.attribute)) }
+    let head = "{\"type\":\"trace_metric\",\"item_count\":${all.len()},\"content_type\":\"application/vnd.sentry.items.trace-metric+json\"}"
+    let body = "{\"version\":2,\"ingest_settings\":{\"infer_ip\":\"never\",\"infer_user_agent\":\"never\"},\"items\":${array_json(all)}}"
+    "{\"sdk\":{\"name\":\"$LETTER_SDK\",\"version\":${q(it.version)}}}\n$head\n$body\n"
+}
+
+/// Seconds as text, in milliseconds. None for what is no such number.
+fn second_milli(text: str) -> Option<i64> {
+    let own = text.trim()
+    let point = own.find(".") ?? own.len()
+    let whole = own[0..point].clone()
+    if !is_digits(whole) || whole.len() > 12 { return .None }
+    let out = (std.text.parse_i64(whole) ?? return .None) * 1000i64
+    if point == own.len() { return .Some(out) }
+    let part = own[point + 1..].clone()
+    if !is_digits(part) { return .None }
+    let three = "${part}000"
+    .Some(out + (std.text.parse_i64(three[0..3]) ?? 0i64))
+}
+fn longer(old: Option<i64>, milli: i64) -> Option<i64> { if (old ?? -1i64) > milli { old } else { .Some(milli) } }
+/// No category means all of them. One that is not ours says nothing about ours.
+fn is_named(category: str, own: str) -> bool {
+    if category.is_empty() { return true }
+    for one in category.split(";") { if one == own { return true } }
+    false
+}
+/// For how many milliseconds sentry.io wants to hear no more of defects and of counts. None when it said nothing.
+pub fn answer_pause(status: u64, limit: Option<str>, retry: Option<str>) -> (Option<i64>, Option<i64>) {
+    let crash: Option<i64> = .None
+    let usage: Option<i64> = .None
+    if limit is .Some(text) {
+        for one in text.split(",") {
+            let part: Vec<str> = []
+            for own in one.trim().split(":") { part.push(own.clone()) }
+            let milli = second_milli(part[0]) ?? REPORT_PAUSE
+            let category = if part.len() > 1 { part[1].clone() } else { "" }
+            if is_named(category, "error") { crash = longer(crash, milli) }
+            if is_named(category, "trace_metric") { usage = longer(usage, milli) }
+        }
+    } else if status == 429 {
+        let milli = second_milli(retry ?? "") ?? REPORT_PAUSE
+        crash = .Some(milli)
+        usage = .Some(milli)
+    }
+    (crash, usage)
+}
