@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Fiber, Option, type Layer } from "effect"
+import { Deferred, Effect, Fiber, Option, type Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { describe } from "vitest"
 
@@ -67,15 +67,17 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
       Effect.gen(function* () {
         const file = yield* File
         const step: string[] = []
+        const ready = yield* Deferred.make<void>()
         const old = yield* Effect.scoped(
           Effect.gen(function* () {
             yield* file.lock
             yield* file.leave
+            yield* Deferred.succeed(ready, undefined)
             yield* Effect.sleep("300 millis")
             step.push("over")
           })
         ).pipe(Effect.forkChild)
-        yield* Effect.sleep("100 millis")
+        yield* Effect.raceFirst(Deferred.await(ready), Fiber.join(old))
         yield* Effect.scoped(
           Effect.andThen(
             file.lock,
@@ -91,6 +93,7 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
       Effect.gen(function* () {
         const file = yield* File
         const step: string[] = []
+        const ready = yield* Deferred.make<void>()
         const old = yield* Effect.scoped(
           Effect.gen(function* () {
             yield* file.lock
@@ -99,11 +102,12 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
             yield* Effect.sleep("300 millis")
             expect(asked.pollUnsafe()).toBeUndefined()
             step.push("offered")
+            yield* Deferred.succeed(ready, undefined)
             yield* Fiber.join(asked)
             step.push("asked")
           })
         ).pipe(Effect.forkChild)
-        yield* Effect.sleep("400 millis")
+        yield* Effect.raceFirst(Deferred.await(ready), Fiber.join(old))
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* file.lock
