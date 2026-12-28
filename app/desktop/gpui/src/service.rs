@@ -282,6 +282,10 @@ impl Service {
     pub(crate) fn ended(&self) -> bool {
         self.0.table().dead
     }
+    /// It says nothing any more, and may not have ended yet.
+    pub(crate) fn is_mute(&self) -> bool {
+        self.0.ended.load(Ordering::Acquire)
+    }
 
     pub fn reserve_restart(&self) -> Option<Restart> {
         let mut table = self.0.table();

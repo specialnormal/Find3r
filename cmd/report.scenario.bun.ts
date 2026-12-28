@@ -153,9 +153,12 @@ export const ReportScenarioAll: ReadonlyArray<ReportScenario> = [
         yield* stage.write({})
         const core = yield* stage.start()
         yield* first
+        yield* stage.heard
         yield* stage.act(core)
         yield* stage.say("silent")
         yield* stage.shut(core)
+        // The request is on its way now, and nobody answers it.
+        yield* stage.arrived
         // It fails when the directory is still in use.
         const next = yield* stage.start()
         see("no", (yield* next.ask("ReportChoose", { enabled: false })).value)

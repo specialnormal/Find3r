@@ -296,8 +296,13 @@ const makeStep = (privacy: PrivacyInterface, wait: number) => {
   /** Ends when somebody else holds the lock at this path, or when that cannot be told. */
   const wanted = (path: string) =>
     Effect.sleep(LockConfig.LOOK).pipe(
-      Effect.andThen(claim(path)),
-      Effect.tap(Option.match({ onNone: () => Effect.void, onSome: (lock) => Effect.sync(() => drop(lock)) })),
+      Effect.andThen(
+        claim(path).pipe(
+          Effect.tap(Option.match({ onNone: () => Effect.void, onSome: (lock) => Effect.sync(() => drop(lock)) })),
+          // A look that is cut short could still take the lock, and nobody would let go of it.
+          Effect.uninterruptible
+        )
+      ),
       Effect.repeat({ until: Option.isNone }),
       Effect.ignore
     )
