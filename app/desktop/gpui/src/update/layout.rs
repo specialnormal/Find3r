@@ -105,32 +105,39 @@ impl Layout {
         self.clear(root)
     }
 
-    /// As `remove`, for a tree that an earlier cleanup may have left in part. Never touches anything but our own files.
+    /// As `remove`, for a tree that an earlier cleanup may have left in part.
     pub fn clear(&self, root: &Path) -> Result<()> {
-        let mut left = Vec::new();
-        for path in std::iter::once(root.to_owned()).chain(
-            self.entries()
-                .into_iter()
-                .map(|relative| root.join(relative)),
-        ) {
-            match fs::symlink_metadata(&path) {
-                Ok(meta) if plain(&meta) => left.push((path, meta.is_dir())),
-                Ok(_) => return Err(Issue::Manual),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+        if !root.try_exists()? {
+            return Ok(());
         }
-        for (path, folder) in left.into_iter().rev() {
-            if folder {
-                fs::remove_dir(path)?;
-            } else {
+        let missing = self.missing(root)?;
+        let ours = self.entries();
+        for relative in ours.iter().rev().filter(|one| !missing.contains(*one)) {
+            let path = root.join(relative);
+            if self.is_file(relative) {
                 fs::remove_file(path)?;
+            } else {
+                fs::remove_dir(path)?;
             }
         }
+        fs::remove_dir(root)?;
         Ok(())
     }
 
     pub fn check(&self, root: &Path) -> Result<()> {
+        if self.missing(root)?.is_empty() {
+            Ok(())
+        } else {
+            Err(Issue::Manual)
+        }
+    }
+
+    fn is_file(&self, relative: &Path) -> bool {
+        self.files().any(|name| relative == Path::new(name))
+    }
+
+    /// What a tree lacks. Anything in it that is not exactly ours is an issue.
+    fn missing(&self, root: &Path) -> Result<BTreeSet<PathBuf>> {
         let mut expected = self.entries();
         let mut dirs = vec![root.to_owned()];
         while let Some(dir) = dirs.pop() {
@@ -148,7 +155,7 @@ impl Layout {
                 if !plain(&meta) {
                     return Err(Issue::Manual);
                 }
-                if self.files().any(|name| relative == Path::new(name)) {
+                if self.is_file(relative) {
                     if !meta.is_file() || meta.len() == 0 {
                         return Err(Issue::Manual);
                     }
@@ -157,10 +164,6 @@ impl Layout {
                 }
             }
         }
-        if expected.is_empty() {
-            Ok(())
-        } else {
-            Err(Issue::Manual)
-        }
+        Ok(expected)
     }
 }

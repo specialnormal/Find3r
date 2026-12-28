@@ -276,7 +276,7 @@ export const SceneProblem = (wanted: ReadonlyArray<Scene>, seen: ReadonlyArray<S
     ].map((problem) => `${name}: ${problem}`)
   })
 
-/** The two builds of the update trial. The helper says only the version before the dash, so one serves both. */
+/** The builds of the update trial. The helper says only the version before the dash, so one serves them all. */
 export const TrialBuild = (version: string, sequence: number) => ({
   version: `${version}-edge.${sequence}`,
   sequence,

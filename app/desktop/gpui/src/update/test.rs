@@ -651,6 +651,12 @@ fn a_backup_that_could_not_be_removed_holds_up_no_later_update() {
             "mine"
         );
         fs::remove_file(previous.join("trip.jpg")).unwrap();
+
+        // An empty folder where one of our files was is not ours either.
+        fs::create_dir(previous.join(layout.helper)).unwrap();
+        assert!(open().is_err());
+        assert!(previous.join(layout.helper).is_dir() && previous.join(layout.window).exists());
+        fs::remove_dir(previous.join(layout.helper)).unwrap();
         assert_eq!(open(), Ok(()));
         assert!(!previous.exists() && !journal.exists());
         assert_eq!(fs::read_to_string(root.join(layout.window)).unwrap(), "new");

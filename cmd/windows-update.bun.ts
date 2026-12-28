@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync } from "node:crypto"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Console, Effect, FileSystem, Redacted, Schedule, Schema, Stream } from "effect"
@@ -17,7 +17,7 @@ import { BuildWindow, CheckKey, Folder, HelperFlag, PlainEnv, Root, Tar, Windows
  *             old app opens again and keeps the download. Then the other one ends while the installer still tries, and the
  *             update goes through.
  *   shared    another Find3r only runs from the folder. Windows lets that be moved and not be removed, so the update goes
- *             through and leaves the old app behind. The next update removes it.
+ *             through and leaves the old app behind. The updated app then updates itself again, which removes it.
  *   broken    the update looks right and its helper does not start. The old app comes back and keeps the download.
  *
  * Both apps are of the edge channel, with the `trial` feature and a key that is made here and forgotten. Neither talks to
@@ -29,6 +29,7 @@ const Trial = { FOLDER: "Find3r-Edge", WINDOW: "Find3r-Edge.exe", HELPER: "find3
 const Kit = {
   OLD: "old.exe",
   NEW: "new.exe",
+  NEXT: "next.exe",
   HELPER: "helper.exe",
   FRAIL: "frail.exe",
   LICENSE: "LICENSE",
@@ -66,7 +67,9 @@ const buildKit = Effect.gen(function* () {
   yield* Effect.all(
     [
       // One after the other, for Cargo builds both in the same place.
-      Effect.andThen(window(Kit.OLD, TrialBuild(version, 1)), window(Kit.NEW, TrialBuild(version, 2))),
+      Effect.forEach([Kit.OLD, Kit.NEW, Kit.NEXT], (output, index) => window(output, TrialBuild(version, index + 1)), {
+        discard: true
+      }),
       RunInherit("bun", "build", ...HelperFlag, "app/desktop/main.bun.ts", "--outfile", join(kit, Kit.HELPER)),
       RunInherit("bun", "build", ...HelperFlag, "cmd/frail-helper.bun.ts", "--outfile", join(kit, Kit.FRAIL)),
       RunInherit("bun", "--no-env-file", "cmd/notice.bun.ts", "windows", join(kit, Kit.NOTICE)),
@@ -108,7 +111,7 @@ const listRunning = Effect.fnUntraced(function* (folder: string) {
     const [id = "", path = "", line = ""] = one.split("|")
     return { id, path, line }
   })
-  return all.filter((one) => one.path.toLowerCase().startsWith(folder.toLowerCase()))
+  return all.filter((one) => one.path.toLowerCase().startsWith(join(folder, sep).toLowerCase()))
 })
 
 const waitFor = <E, R>(what: string, seconds: number, seen: Effect.Effect<boolean, E, R>) =>
@@ -122,8 +125,8 @@ const waitFor = <E, R>(what: string, seconds: number, seen: Effect.Effect<boolea
 const sure = (what: string, yes: boolean) =>
   yes ? Effect.void : Effect.fail(new WindowsError({ message: `Not so: ${what}.` }))
 
-/** An installation of the old app, with an update downloaded and ready. */
-const install = Effect.fnUntraced(function* (name: string, helper: string) {
+/** An installation of the old app. */
+const install = Effect.fnUntraced(function* (name: string) {
   const file = yield* FileSystem.FileSystem
   const { pin, secret, version } = yield* Effect.flatMap(
     file.readFileString(join(kit, Kit.KEY)),
@@ -132,7 +135,7 @@ const install = Effect.fnUntraced(function* (name: string, helper: string) {
   const base = join(ground, name)
   const [data, folder] = [join(base, "data"), join(base, "app", Trial.FOLDER)]
   // Not the installer's own folder beside the app, because an update may come after another.
-  for (const one of [data, folder, join(base, "next")]) yield* file.remove(one, { recursive: true, force: true })
+  for (const one of [data, folder]) yield* file.remove(one, { recursive: true, force: true })
   const fill = Effect.fnUntraced(function* (to: string, window: string, service: string) {
     yield* file.makeDirectory(to, { recursive: true })
     yield* file.copyFile(join(kit, window), join(to, Trial.WINDOW))
@@ -140,28 +143,32 @@ const install = Effect.fnUntraced(function* (name: string, helper: string) {
     for (const one of [Kit.LICENSE, Kit.NOTICE]) yield* file.copyFile(join(kit, one), join(to, one))
   })
   yield* fill(folder, Kit.OLD, Kit.HELPER)
-  yield* fill(join(base, "next", Trial.FOLDER), Kit.NEW, helper)
-  const store = join(data, "update-edge")
-  yield* file.makeDirectory(store, { recursive: true })
-  yield* RunIn(join(base, "next"), Tar, "-a", "-c", "-f", "package.zip", Trial.FOLDER)
-  const archive = join(store, "package")
-  yield* file.rename(join(base, "next", "package.zip"), archive)
-  const { size } = yield* file.stat(archive)
-  const release = TrialRelease(TrialBuild(version, 2), { size: Number(size), sha256: yield* hashOf(archive) })
-  const document = yield* DesktopFeed(release, Redacted.make(secret), pin)
-  yield* file.writeFileString(
-    join(data, "update.json"),
-    JSON.stringify({
-      automatic: true,
-      // Asked just now, so that nobody asks GitHub.
-      asked: Date.now(),
-      found: null,
-      downloads: false,
-      skipped: null,
-      document: JSON.stringify(document),
-      highest: release.sequence
-    })
-  )
+  const archive = join(data, "update-edge", "package")
+  /** Puts an update where the download would have put it, ready to be installed. */
+  const offer = Effect.fnUntraced(function* (window: string, sequence: number, helper: string) {
+    const next = join(base, "next")
+    yield* file.remove(next, { recursive: true, force: true })
+    yield* fill(join(next, Trial.FOLDER), window, helper)
+    yield* RunIn(next, Tar, "-a", "-c", "-f", "package.zip", Trial.FOLDER)
+    yield* file.makeDirectory(join(archive, ".."), { recursive: true })
+    yield* file.rename(join(next, "package.zip"), archive)
+    const { size } = yield* file.stat(archive)
+    const release = TrialRelease(TrialBuild(version, sequence), { size: Number(size), sha256: yield* hashOf(archive) })
+    const document = yield* DesktopFeed(release, Redacted.make(secret), pin)
+    yield* file.writeFileString(
+      join(data, "update.json"),
+      JSON.stringify({
+        automatic: true,
+        // Asked just now, so that nobody asks GitHub.
+        asked: Date.now(),
+        found: null,
+        downloads: false,
+        skipped: null,
+        document: JSON.stringify(document),
+        highest: release.sequence
+      })
+    )
+  })
   const script = join(base, "script")
   yield* file.writeFileString(script, "ready\nupdate\n")
   const tried = join(base, "tried")
@@ -211,6 +218,7 @@ const install = Effect.fnUntraced(function* (name: string, helper: string) {
     work,
     folder,
     archive,
+    offer,
     tried,
     isOf,
     isRunning,
@@ -252,7 +260,7 @@ const other = (app: Installed, cwd: string) =>
   })
 
 /** The new app is open, whole, and has told the installer so. */
-const isUpdated = Effect.fnUntraced(function* (app: Installed) {
+const isUpdated = Effect.fnUntraced(function* (app: Installed, window: string = Kit.NEW) {
   const file = yield* FileSystem.FileSystem
   yield* waitFor("the new app is open", 150, app.isRunning(Start.UPDATED))
   // It keeps the download until it has told the installer that it works.
@@ -261,7 +269,7 @@ const isUpdated = Effect.fnUntraced(function* (app: Installed) {
     90,
     Effect.map(file.exists(app.archive), (yes) => !yes)
   )
-  yield* sure("the new app is installed", yield* app.isOf(Kit.NEW))
+  yield* sure("the new app is installed", yield* app.isOf(window))
   yield* waitFor(
     "the installer has ended",
     30,
@@ -272,7 +280,8 @@ const isUpdated = Effect.fnUntraced(function* (app: Installed) {
 
 const held = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
-  const app = yield* install("held", Kit.HELPER)
+  const app = yield* install("held")
+  yield* app.offer(Kit.NEW, 2, Kit.HELPER)
   yield* Effect.scoped(
     Effect.gen(function* () {
       yield* other(app, app.folder)
@@ -307,7 +316,8 @@ const held = Effect.gen(function* () {
 
 const shared = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
-  const app = yield* install("shared", Kit.HELPER)
+  const app = yield* install("shared")
+  yield* app.offer(Kit.NEW, 2, Kit.HELPER)
   yield* Effect.scoped(
     Effect.gen(function* () {
       yield* other(app, app.base)
@@ -319,18 +329,19 @@ const shared = Effect.gen(function* () {
   yield* app.close
   yield* Console.log("shared: the update went through beside another Find3r, which still had the old app.")
 
-  const again = yield* install("shared", Kit.HELPER)
-  yield* sure("the old app is still there", yield* file.exists(again.previous))
-  yield* again.restart
-  yield* isUpdated(again)
-  yield* sure("nothing is left", !(yield* file.exists(again.previous)) && !(yield* file.exists(again.pending)))
-  yield* again.close
-  yield* Console.log("shared: the next update removed what was left, and went through.")
+  yield* app.offer(Kit.NEXT, 3, Kit.HELPER)
+  yield* sure("the old app is still there", yield* file.exists(app.previous))
+  yield* app.restart
+  yield* isUpdated(app, Kit.NEXT)
+  yield* sure("nothing is left", !(yield* file.exists(app.previous)) && !(yield* file.exists(app.pending)))
+  yield* app.close
+  yield* Console.log("shared: the updated app updated itself again, which removed what was left.")
 })
 
 const broken = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
-  const app = yield* install("broken", Kit.FRAIL)
+  const app = yield* install("broken")
+  yield* app.offer(Kit.NEW, 2, Kit.FRAIL)
   yield* app.restart
   // The installer waits a minute for the new window to say that it works.
   yield* isBack(app, 180)
