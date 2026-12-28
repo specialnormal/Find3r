@@ -40,16 +40,22 @@ const told = (stage: Stage) =>
  * comes first, so that whatever arrives too much is seen as well.
  */
 const due = (stage: Stage, word: string, count = 1) =>
-  Effect.andThen(
-    Effect.andThen(first, stage.came(word, count)),
-    Effect.repeat(stage.read, {
-      until: (record) =>
-        record !== undefined &&
-        [record.pending?.crash, record.pending?.batch, record.pending?.traffic].every(
-          (one) => (one ?? []).length === 0
+  first.pipe(
+    Effect.andThen(stage.came(word, count)),
+    Effect.andThen(
+      stage.read.pipe(
+        Effect.filterOrFail(
+          (record) =>
+            record !== undefined &&
+            [record.pending?.crash, record.pending?.batch, record.pending?.traffic].every(
+              (one) => (one ?? []).length === 0
+            ),
+          () => "waits"
         ),
-      schedule: Schedule.max([Schedule.spaced("50 millis"), Schedule.recurs(100)])
-    })
+        Effect.retry(Schedule.spaced("50 millis")),
+        Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die(`${word} still waits.`) })
+      )
+    )
   )
 const begun = ["app.day 1", "app.ready distribution millisecond", "app.start 1"]
 const acted = "remote.connect 1"
