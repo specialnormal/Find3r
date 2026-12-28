@@ -95,3 +95,32 @@ test "only what the user started is counted, and a job that waited for the user 
         }
     }
 }
+
+fn arrived(outcome: str) -> JournalEntry { JournalEntry.Done { item: 0, step: STEP_TRANSFER.clone(), outcome: outcome.clone(), version: .None, detail: "" } }
+/// What is counted for each way a file can go.
+fn count_way(source: Option<Spot>, target: Option<Spot>, marker: bool) -> Vec<str> needs { Signal, Turn, File, Text, Heard, Meter, std.sys.Clock } fails { Refusal } {
+    provide { Registry.Live } {
+        let all = plan_lines()
+        if all[1] is .Item { entry } { all[1] = JournalEntry.Item { entry: ItemEntry { source: source.clone(), target: target.clone(), marker, ..entry.clone() } } }
+        Registry.create(JOB_ID, all)?
+        Registry.write(JOB_ID, [JournalEntry.Started { conflict: CONFLICT_ASK, epoch: now_epoch() }])?
+        Registry.write(JOB_ID, [arrived(OUTCOME_FAILED)])?
+        assert Heard.take().is_empty()
+        // Written twice, as after a restart that did not see the first.
+        Registry.write(JOB_ID, [arrived(OUTCOME_DONE)])?
+        Registry.write(JOB_ID, [arrived(OUTCOME_DONE)])?
+        remove_journal(JOB_ID)?
+        Heard.take()
+    }
+}
+test "a file is counted once when its copy has arrived, by the way it went" {
+    provide { std.sys.Host, std.tasks.PoolTasks, OsNative, DbNative, CryptoNative, Crypto.Live, TextNative, Text.Live, Signal.Live, Turn.Live, Diskette.Held, File.Held, Heard.Held, Meter.Heard } {
+        assert CryptoNative.start() == 0i32
+        let here: Option<Spot> = .Some(Spot.Remote { at: taken_object() })
+        let there: Option<Spot> = .Some(Spot.Remote { at: ObjectRef { remote_id: TWO_ID, bucket: "bb", key: "x" } })
+        let disk: Option<Spot> = .Some(Spot.Disk { directory: "/d", name: "x" })
+        assert count_way(here, there, false)? == ["transfer.file download 3", "transfer.file upload 3"]
+        assert count_way(here, disk, false)? == ["transfer.file download 3"] && count_way(disk, here, false)? == ["transfer.file upload 3"]
+        assert count_way(here, here, false)?.is_empty() && count_way(here, there, true)?.is_empty()
+    }
+}

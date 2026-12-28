@@ -11,7 +11,8 @@ import {
   type Batch,
   type KeptCrash,
   type ReportOrigin,
-  type ReportTarget
+  type ReportTarget,
+  type TrafficBatch
 } from "../entity/report.entity"
 import { AnswerToPause, CrashToEnvelope, StatusToOutcome, UsageToEnvelope } from "./signal.mapper"
 
@@ -22,7 +23,7 @@ export interface SignalRepositoryInterface {
   /** Whether it is worth asking: not while sentry.io wants to hear nothing, nor soon after nobody was reached. */
   readonly isOpen: (kind: SignalKind) => Effect.Effect<boolean>
   readonly crash: (kept: KeptCrash) => Effect.Effect<SignalOutcome>
-  readonly usage: (batch: Batch) => Effect.Effect<SignalOutcome>
+  readonly usage: (batch: Batch | TrafficBatch) => Effect.Effect<SignalOutcome>
 }
 
 export class SignalRepository extends Context.Service<SignalRepository, SignalRepositoryInterface>()(

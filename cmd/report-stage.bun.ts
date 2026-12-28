@@ -175,6 +175,16 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
       Effect.retry(Schedule.spaced("20 millis")),
       Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("Nothing arrived.") })
     ),
+    /** Waits until so many things have arrived since the last look whose words begin so. */
+    came: (word: string, count = 1) =>
+      Effect.suspend(() =>
+        letter.flatMap(wordOf).filter((one) => one.startsWith(word)).length >= count
+          ? Effect.void
+          : Effect.fail("nothing")
+      ).pipe(
+        Effect.retry(Schedule.spaced("20 millis")),
+        Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.die(`${word} did not arrive.`) })
+      ),
     /** What arrived since the last look. */
     heard: Effect.sync(() => letter.splice(0).flatMap(wordOf).sort()),
     /** The defects that arrived since the last look, as they were sent. */

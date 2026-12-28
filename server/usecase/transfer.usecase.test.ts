@@ -16,6 +16,7 @@ import type { UploadRequest } from "@/shared/dto/upload.dto"
 
 import { ConditionMode, S3Memory, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import type { Journal } from "../entity/job.entity"
+import { CurrentTrafficMeter } from "../entity/report.entity"
 import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { JobMemoryFrom } from "../repository/job.memory.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
@@ -1157,3 +1158,47 @@ it("reads a Range header as HTTP does", () => {
   for (const outside of ["bytes=10-", "bytes=-0"]) expect(read(outside)).toBeUndefined()
   expect(read("bytes=0-", 0)).toBeUndefined()
 })
+
+/** The files that are counted while `effect` runs, a new program included. */
+const files = <A, E, R>(effect: Effect.Effect<A, E, R | Program>, store: Map<JobId, Journal>) => {
+  const heard: string[] = []
+  return effect.pipe(
+    Effect.provide(program(store)),
+    Effect.provideService(CurrentTrafficMeter, {
+      request: () => {},
+      file: (direction, size) => void heard.push(`${direction} ${size}`)
+    }),
+    Effect.as(heard)
+  )
+}
+
+check("counts an upload once, when its object is there", (store) =>
+  Effect.gen(function* () {
+    const sent = files(Effect.andThen(start(), sendAll), store)
+    expect(yield* sent).toEqual([])
+    expect(yield* files(Effect.all([start(), finish(), finish()]), store)).toEqual([`upload ${part + 10}`])
+    expect(yield* files(finish(), store)).toEqual([])
+  })
+)
+
+check("counts a whole download once it has ended, and nothing that is only looked at or a piece", (store) =>
+  Effect.gen(function* () {
+    yield* seed(text("a.txt", "0123456789"), text("empty", ""), text("a.md", "# hi", "text/markdown"))
+    const { ATTACHMENT, INLINE } = ContentMode
+    expect(yield* files(open("a.txt"), store)).toEqual(["download 10"])
+    expect(yield* files(open("empty"), store)).toEqual(["download 0"])
+    expect(yield* files(open("a.txt", ATTACHMENT, "bytes=0-9"), store)).toEqual(["download 10"])
+    expect(yield* files(open("a.txt", ATTACHMENT, "bytes=5-"), store)).toEqual([])
+    expect(yield* files(open("a.md", INLINE), store)).toEqual([])
+    expect(yield* files(open("a.txt", INLINE, undefined, PreviewBound.LOOK), store)).toEqual([])
+    // The browser went away before it had all.
+    const cut = Effect.gen(function* () {
+      const transfer = yield* TransferUsecase
+      const query = { remote: remoteId, bucket, key: ObjectKey.make("a.txt"), mode: ATTACHMENT }
+      const version = yield* shownOf("a.txt")
+      const { body } = yield* transfer.open({ ...query, bound: PreviewBound.NONE, version }, Option.none())
+      yield* Stream.runDrain(Stream.take(body, 1))
+    })
+    expect(yield* files(Effect.scoped(cut), store)).toEqual([])
+  })
+)

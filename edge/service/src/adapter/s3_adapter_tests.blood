@@ -63,7 +63,7 @@ test "a request goes to the right address, signed, with its condition" {
         Scripted { status: 200, body: "<CopyObjectResult><ETag>\"c\"</ETag></CopyObjectResult>" },
         Scripted { status: 204 },
     ]
-    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, Traffic.Held, S3.Live } {
         assert CryptoNative.start() == 0i32
         assert reason_text(try S3.put_object(on_amazon(), PutInput { bucket: "b", key: "a%20b", header: ObjectHeader { content_type: .Some("text/plain"), metadata: [("Title", "ก")] }, if_none_match: true }, "hello")) == "ok"
         assert S3.put_object(on_nas(), PutInput { bucket: "b", key: "x" }, "")? == "\"bare\""
@@ -87,12 +87,15 @@ test "the region of a bucket is learned once and then used" {
         Scripted { status: 400 }, Scripted { status: 200, body: "<LocationConstraint>EU</LocationConstraint>" }, Scripted { status: 200, header: "${FACT}content-length: 3\n" },
         Scripted { status: 301, header: "x-amz-bucket-region: bad region\n" },
     ]
-    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, Traffic.Held, S3.Live } {
         assert CryptoNative.start() == 0i32
+        Traffic.allow(true)
         assert S3.list_object(on_amazon(), ListInput { bucket: "b", prefix: "a/ก", cursor: .Some("x=") })?.object.is_empty()
         let _ = S3.list_object(on_amazon(), ListInput { bucket: "b", delimiter: false })?
         assert S3.head_object(on_amazon(), "other", "k")?.entry.size == 3
         assert reason_text(try S3.list_object(on_nas(), ListInput { bucket: "b" })) == "wrong-region 301 listObject failed: HTTP 301"
+        // Each request that was sent, the second try too, and not the question where a bucket is.
+        assert usage_json(Traffic.take()) == "[{\"name\":\"s3.request\",\"count\":4,\"attribute\":{\"operation\":\"list\"}},{\"name\":\"s3.request\",\"count\":2,\"attribute\":{\"operation\":\"head\"}}]"
         let seen = Script.seen()
         assert seen[0].starts_with("GET https://b.s3.us-east-1.amazonaws.com/?list-type=2&encoding-type=url&max-keys=1000&prefix=a%2Fก&delimiter=%2F&continuation-token=x%3D\n")
         assert seen[1].starts_with("GET https://b.s3.eu-west-1.amazonaws.com/?") && seen[1].contains("/eu-west-1/s3/aws4_request")
@@ -113,7 +116,7 @@ test "a read is tried again, a change only when that is safe" {
         Scripted { status: 403, body: "<Error><Code>AKIAIOSFODNN7EXAMPLE</Code></Error>" },
         Scripted { status: 200 }, Scripted { status: 2 }, Scripted { status: 0 }, Scripted { status: 3, header: "etag: late\n" }, Scripted { status: 4 },
     ]
-    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, Traffic.Held, S3.Live } {
         assert CryptoNative.start() == 0i32
         let on = on_nas()
         let upload = UploadAddress { bucket: "b", key: "k", upload_id: "u/1" }
@@ -160,7 +163,7 @@ test "a body is exactly what was asked for" {
         Scripted { status: 200, header: "content-length: 5\n", body: "hello" },
         Scripted { status: 416 },
     ]
-    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, S3.Live } {
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, Traffic.Held, S3.Live } {
         assert CryptoNative.start() == 0i32
         let on = on_nas()
         assert read_body(on, .None)? == "5/5 hello" && read_body(on, range)? == "3/5 hel" && read_body(on, range)? == "3/5 hel"

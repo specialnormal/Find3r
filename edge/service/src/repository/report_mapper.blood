@@ -45,15 +45,25 @@ pub fn kept_json(it: KeptCrash) -> str {
     out.raw("crash", crash_json(it.crash))
     out.done()
 }
-pub fn batch_json(it: Batch) -> str {
-    let count: Vec<str> = []
-    for one in it.count {
+fn usage_json(all: [Usage]) -> str {
+    let out: Vec<str> = []
+    for one in all {
         let own = Obj {}
         own.text("name", one.name)
         own.count("count", one.count)
         own.raw("attribute", attribute_json(one.attribute))
-        count.push(own.done())
+        out.push(own.done())
     }
+    array_json(out)
+}
+pub fn moved_json(it: Batch) -> str {
+    let out = Obj {}
+    out.int("epoch", it.epoch)
+    out.text("version", it.version)
+    out.raw("count", usage_json(it.count))
+    out.done()
+}
+pub fn batch_json(it: Batch) -> str {
     let time: Vec<str> = []
     for one in it.time {
         let own = Obj {}
@@ -65,7 +75,7 @@ pub fn batch_json(it: Batch) -> str {
     let out = Obj {}
     out.int("epoch", it.epoch)
     out.text("version", it.version)
-    out.raw("count", array_json(count))
+    out.raw("count", usage_json(it.count))
     out.raw("time", array_json(time))
     out.done()
 }
@@ -79,7 +89,8 @@ pub fn record_json(it: ReportRecord) -> str {
     out.maybe("used", it.used)
     if it.notice is .Some(own) { out.int("notice", own) }
     if it.seen is .Some(own) { out.int("seen", own) }
-    if !it.crash.is_empty() || !it.batch.is_empty() {
+    if it.traffic is .Some(own) { out.int("traffic", own) }
+    if !it.crash.is_empty() || !it.batch.is_empty() || !it.moved.is_empty() {
         let crash: Vec<str> = []
         for one in it.crash { crash.push(kept_json(one)) }
         let batch: Vec<str> = []
@@ -87,6 +98,11 @@ pub fn record_json(it: ReportRecord) -> str {
         let pending = Obj {}
         pending.raw("crash", array_json(crash))
         pending.raw("batch", array_json(batch))
+        if !it.moved.is_empty() {
+            let moved: Vec<str> = []
+            for one in it.moved { moved.push(moved_json(one)) }
+            pending.raw("traffic", array_json(moved))
+        }
         out.raw("pending", pending.done())
     }
     out.done()
@@ -110,14 +126,24 @@ pub fn read_kept(at: std.json.Cursor) -> KeptCrash fails { Broken } {
     if !is_letter_id(id) { fail broken("id is none") }
     KeptCrash { id, epoch: want_int(at, "epoch")?, version: want_text(at, "version")?, tried: want_maybe(at, "tried")?, crash: read_crash(want(at, "crash")?)? }
 }
-pub fn read_batch(at: std.json.Cursor) -> Batch fails { Broken } {
+/// What was counted. The names are given.
+fn read_counted(at: std.json.Cursor, name: [str]) -> Batch fails { Broken } {
     let out = Batch { epoch: want_int(at, "epoch")?, version: want_text(at, "version")?, count: [], time: [] }
     for one in elements(want(at, "count")?)? {
         let own = std.json.Cursor.new(one)
         let count = want_count(own, "count")?
         if count == 0 { fail broken("count is 0") }
-        out.count.push(Usage { name: want_known(own, "name", COUNT_NAME)?, count, attribute: read_attribute(want(own, "attribute")?)? })
+        out.count.push(Usage { name: want_known(own, "name", name)?, count, attribute: read_attribute(want(own, "attribute")?)? })
     }
+    out
+}
+pub fn read_moved(at: std.json.Cursor) -> Batch fails { Broken } {
+    let out = read_counted(at, TRAFFIC_NAME)?
+    for one in out.count { if one.count > REPORT_TOTAL { fail broken("no total") } }
+    out
+}
+pub fn read_batch(at: std.json.Cursor) -> Batch fails { Broken } {
+    let out = read_counted(at, COUNT_NAME)?
     for one in elements(want(at, "time")?)? {
         let own = std.json.Cursor.new(one)
         let value = want_count(own, "value")?
@@ -141,7 +167,7 @@ fn read_record(at: std.json.Cursor) -> ReportRecord fails { Broken } {
     let choice: Option<bool> = if is_null(said) { .None } else { .Some(as_flag(said)?) }
     ReportRecord {
         choice, shown: null_int(at, "shown")?, day: want_maybe(at, "day")?, mark: want_texts(at, "crash", 100000)?, used: want_maybe(at, "used")?,
-        notice: may_int(at, "notice")?, seen: may_int(at, "seen")?, crash: [], batch: [],
+        notice: may_int(at, "notice")?, seen: may_int(at, "seen")?, traffic: may_int(at, "traffic")?, crash: [], batch: [], moved: [],
     }
 }
 fn read_pending(at: std.json.Cursor) -> (Vec<KeptCrash>, Vec<Batch>) fails { Broken } {
@@ -150,6 +176,11 @@ fn read_pending(at: std.json.Cursor) -> (Vec<KeptCrash>, Vec<Batch>) fails { Bro
     for one in elements(want(at, "crash")?)? { crash.push(read_kept(std.json.Cursor.new(one))?) }
     for one in elements(want(at, "batch")?)? { batch.push(read_batch(std.json.Cursor.new(one))?) }
     (crash, batch)
+}
+fn read_every_moved(at: std.json.Cursor) -> Vec<Batch> fails { Broken } {
+    let out: Vec<Batch> = []
+    for one in elements(at)? { out.push(read_moved(std.json.Cursor.new(one))?) }
+    out
 }
 /// What waits is read apart, for damage to it says nothing about the answer.
 pub fn report_of_text(text: str) -> ReportRecord {
@@ -161,6 +192,8 @@ pub fn report_of_text(text: str) -> ReportRecord {
         let (crash, batch) = try { read_pending(own)? } catch { Broken { .. } => return out }
         out.crash = crash
         out.batch = batch
+        // Apart again, for damage to it says nothing about the rest.
+        if may(own, "traffic") is .Some(found) { out.moved = try { read_every_moved(found)? } catch { Broken { .. } => [] } }
     }
     out
 }

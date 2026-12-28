@@ -78,6 +78,7 @@ struct Start {
 struct Record {
     text: Word,
     place: Place,
+    notice: u32,
     release: String,
     support: Support,
     start: Start,
@@ -116,6 +117,10 @@ static RECORD: LazyLock<Record> = LazyLock::new(|| {
 
 pub fn word() -> &'static Word {
     &RECORD.text
+}
+/// What the notice about reports names, so that the core knows what was agreed to.
+pub fn noticed() -> u32 {
+    RECORD.notice
 }
 /// Where a person gets the newest version. Never an address that an answer brought.
 pub fn release() -> &'static str {

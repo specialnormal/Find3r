@@ -95,10 +95,18 @@ fn waits() -> str needs { File } {
         for own in one.count { out.push("${own.name} ${own.count}") }
         for own in one.time { out.push("${own.name} ${own.value}") }
     }
+    for one in it.moved { for own in one.count { out.push("${own.name} ${own.count}") } }
     join_text(out, ", ")
 }
+/// Somebody who agreed to this version's notice, on a day that was counted.
+fn aware_now() -> ReportRecord needs { std.sys.Clock } { ReportRecord { notice: .Some(NOTICE_NOW), used: .Some(day_text(now_epoch())), ..aware() } }
+fn carried(count: u64, size: u64) needs { Traffic } { for _ in 0..count { Traffic.file(WAY_UPLOAD, size) } }
+/// An hour of the clock that nobody can set.
+fn hour_later(state: std.sync.Mutex<ReportState>) { state.with { mut held => held.taken -= REPORT_TRAFFIC } }
+/// Whether a window that shows this notice has to show it.
+fn asks(state: std.sync.Mutex<ReportState>, level: i64) -> bool { state.with { held => told_json(held.known, level) == "{\"state\":\"on\",\"notice\":true}" } }
 /// The next start of the program.
-fn started() -> std.sync.Mutex<ReportState> needs { Signal, Turn, File } {
+fn started() -> std.sync.Mutex<ReportState> needs { Traffic, Signal, Turn, File, std.sys.Clock } {
     let state = report_room("")
     begin_report(state)
     state
@@ -106,7 +114,7 @@ fn started() -> std.sync.Mutex<ReportState> needs { Signal, Turn, File } {
 fn end_room(move state: std.sync.Mutex<ReportState>) { let _ = std.sync.Mutex.into_inner(move state) }
 fn timed(state: std.sync.Mutex<ReportState>, milli: i64) { state.with { mut held => if held.timed { held.sampler.add(TIME_READY, [], milli, 0) } } }
 
-layer ReportGround = { Signal.Live, Turn.Live, Diskette.Held, File.Held, Post.Held, Sentry.Held }
+layer ReportGround = { Traffic.Held, Signal.Live, Turn.Live, Diskette.Held, File.Held, Post.Held, Sentry.Held }
 fn target_held() -> Option<ReportTarget> { .Some(ReportTarget { address: "https://host/api/1/envelope/", key: "k", source: [PLACE] }) }
 
 test "nothing is noted before the notice was seen, and nothing leaves before an answer or an hour" {
@@ -118,9 +126,9 @@ test "nothing is noted before the notice was seen, and nothing leaves before an 
         panic_report(state, crash_at(1))
         flush_report(state)
         assert heard()?.is_empty() && Diskette.find(DATA_REPORT).is_none()
-        show_report(state)
+        show_report(state, NOTICE_NOW)
         let shown = Diskette.find(DATA_REPORT)
-        show_report(state)
+        show_report(state, NOTICE_NOW)
         assert shown.is_some() && Diskette.find(DATA_REPORT) == shown
         panic_report(state, crash_at(2))
         flush_report(state)
@@ -153,7 +161,7 @@ test "a no takes back what waits and what is on its way, and nothing of it retur
         scope {
             let panic = fork { panic_report(state, crash_at(1)) }
             wait_for({ => state.with { held => held.open == 1 } })
-            let said = try choose_report(state, false)
+            let said = try choose_report(state, false, NOTICE_NOW)
             // Whoever reads that it is off can rely on it.
             let over = Post.mood() == MOOD_OVER
             std.tasks.Task.join_ok(move panic)
@@ -162,10 +170,10 @@ test "a no takes back what waits and what is on its way, and nothing of it retur
         assert recall_report().choice == Option.Some(false) && waits().is_empty()
         Post.say(200)
         let _ = heard()?
-        choose_report(state, true)?
+        choose_report(state, true, NOTICE_NOW)?
         flush_report(state)
         assert heard()? == "app.day 1"
-        choose_report(state, false)?
+        choose_report(state, false, NOTICE_NOW)?
         finish_report(state)
         assert waits().is_empty() && recall_report().choice == Option.Some(false)
     } } }
@@ -179,11 +187,11 @@ test "a no that the disk refuses still counts, and is kept at the end" {
         let state = started()
         defer end_room(move state)
         Diskette.cut_after(0)
-        assert (try choose_report(state, false)).is_err()
-        assert state.with({ held => told_json(held.known) }) == "{\"state\":\"off\",\"notice\":false}"
+        assert (try choose_report(state, false, NOTICE_NOW)).is_err()
+        assert state.with({ held => told_json(held.known, NOTICE_NOW) }) == "{\"state\":\"off\",\"notice\":false}"
         panic_report(state, crash_at(1))
         flush_report(state)
-        assert heard()?.is_empty() && (try choose_report(state, true)).is_err()
+        assert heard()?.is_empty() && (try choose_report(state, true, NOTICE_NOW)).is_err()
         Diskette.heal()
         finish_report(state)
         assert recall_report().choice == Option.Some(false)
@@ -330,12 +338,12 @@ test "the end sends nothing before an answer, nor after a no" {
         Shift.set(10i64 * DAY)
         let state = started()
         defer end_room(move state)
-        show_report(state)
+        show_report(state, NOTICE_NOW)
         state.with { mut held => held.keep(crash_at(1)); held.reached = true }
         finish_report(state)
         say_goodbye(state)
         assert heard()?.is_empty() && waits() == "Panic 1"
-        choose_report(state, false)?
+        choose_report(state, false, NOTICE_NOW)?
         finish_report(state)
         say_goodbye(state)
         assert heard()?.is_empty() && waits().is_empty()
@@ -404,7 +412,7 @@ test "no time is taken before a notice that names it was seen" {
         let state = started()
         defer end_room(move state)
         timed(state, 5i64)
-        show_report(state)
+        show_report(state, NOTICE_NOW)
         timed(state, 7i64)
         flush_report(state)
         // The count may leave, and the time not for an hour.
@@ -418,7 +426,7 @@ test "no time is taken before a notice that names it was seen" {
         defer end_room(move next)
         flush_report(next)
         assert heard()? == "app.start 1" && waits() == "app.ready 9"
-        choose_report(next, true)?
+        choose_report(next, true, NOTICE_NOW)?
         flush_report(next)
         flush_report(next)
         assert heard()? == "app.ready 9"
@@ -426,7 +434,7 @@ test "no time is taken before a notice that names it was seen" {
         save_report(ReportRecord { choice: .Some(false), ..old })?
         let refused = started()
         defer end_room(move refused)
-        show_report(refused)
+        show_report(refused, NOTICE_NOW)
         timed(refused, 5i64)
         finish_report(refused)
         assert recall_report().seen.is_none() && waits().is_empty()
@@ -460,7 +468,7 @@ test "a program that may not report throws away what waits, and says why" {
                 Reports.begin()
                 assert waits().is_empty() && recall_report().choice == Option.Some(true)
                 let wanted = "{\"state\":\"$silent\",\"notice\":false}"
-                assert Reports.recall() == wanted && Reports.show() == wanted && Reports.choose(false)? == wanted
+                assert Reports.recall(NOTICE_NOW) == wanted && Reports.show(NOTICE_NOW) == wanted && Reports.choose(false, NOTICE_NOW)? == wanted
                 Reports.panic(.None)
                 Reports.note(Refusal { tag: "Die" })
                 Reports.count(COUNT_JOB, [])
@@ -480,7 +488,7 @@ test "failed calls are counted by their kind, and a mistake of the program is a 
         Shift.set(10i64 * DAY)
         provide { Reports.Live("", [PLACE]) } {
             Reports.begin()
-            assert Reports.show() == "{\"state\":\"on\",\"notice\":true}" && Reports.choose(true)? == "{\"state\":\"on\",\"notice\":false}"
+            assert Reports.show(NOTICE_NOW) == "{\"state\":\"on\",\"notice\":true}" && Reports.choose(true, NOTICE_NOW)? == "{\"state\":\"on\",\"notice\":false}"
             Reports.note(refuse_provider("access-denied", "salary.xlsx", .None))
             Reports.note(refuse_named("ObjectNotFound", "salary.xlsx"))
             Reports.note(refuse_quit())
@@ -537,4 +545,130 @@ test "what may leave does so a few seconds after it came, and every minute" {
             }
         } }
     }
+}
+
+test "traffic is told once an hour, and its bytes only with ten transfers in them" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware_now())?
+        let state = started()
+        defer end_room(move state)
+        carried(9, 1500)
+        Traffic.request(ASK_LIST)
+        flush_report(state)
+        assert heard()? == "app.start 1"
+        hour_later(state)
+        flush_report(state)
+        assert heard()? == "transfer.file 9, s3.request 1"
+        carried(1, 1500)
+        flush_report(state)
+        assert heard()?.is_empty()
+        hour_later(state)
+        flush_report(state)
+        assert heard()? == "transfer.file 1, transfer.byte 15000"
+        // What found nobody goes once more, and what may have arrived does not.
+        Post.say(MOOD_AWAY)
+        Traffic.request(ASK_LIST)
+        hour_later(state)
+        flush_report(state)
+        Post.say(200)
+        Shift.add(REPORT_OFFLINE)
+        flush_report(state)
+        assert heard()? == "s3.request 1"
+        Post.say(500)
+        Traffic.request(ASK_LIST)
+        hour_later(state)
+        flush_report(state)
+        let _ = heard()?
+        Post.say(200)
+        hour_later(state)
+        flush_report(state)
+        assert heard()?.is_empty()
+    } } }
+}
+
+test "traffic waits on the disk without the bytes of a few files, and is told by the next start" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware_now())?
+        let state = started()
+        defer end_room(move state)
+        carried(3, 123456)
+        finish_report(state)
+        assert waits() == "app.start 1, transfer.file 3"
+        let next = started()
+        defer end_room(move next)
+        flush_report(next)
+        assert heard()? == "app.start 1, app.start 1, transfer.file 3" && waits().is_empty()
+        Traffic.request(ASK_LIST)
+        finish_report(next)
+        // Somebody was there, so it leaves when the window closes.
+        say_goodbye(next)
+        assert heard()? == "s3.request 1" && waits().is_empty()
+    } } }
+}
+
+test "no traffic is noted before a notice that names it, and a no takes back every notice" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(ReportRecord { notice: .Some(NOTICE_TIME), ..aware_now() })?
+        let state = started()
+        defer end_room(move state)
+        assert asks(state, NOTICE_NOW) && !asks(state, NOTICE_UNSAID)
+        Traffic.request(ASK_LIST)
+        // A window from before cannot say yes to what it does not show.
+        show_report(state, NOTICE_UNSAID)
+        choose_report(state, true, NOTICE_UNSAID)?
+        Traffic.request(ASK_LIST)
+        hour_later(state)
+        flush_report(state)
+        assert heard()? == "app.start 1" && asks(state, NOTICE_NOW)
+        // Seen, but not answered: it waits for an hour of its own.
+        show_report(state, NOTICE_NOW)
+        Traffic.request(ASK_LIST)
+        flush_report(state)
+        assert heard()?.is_empty()
+        Shift.add(REPORT_GRACE)
+        flush_report(state)
+        assert heard()? == "s3.request 1"
+        choose_report(state, true, 9i64)?
+        assert !asks(state, NOTICE_NOW) && recall_report().notice == Option.Some(NOTICE_NOW)
+        // An older window takes back nothing that was agreed to.
+        choose_report(state, true, NOTICE_UNSAID)?
+        assert recall_report().notice == Option.Some(NOTICE_NOW)
+        Traffic.request(ASK_LIST)
+        choose_report(state, false, NOTICE_NOW)?
+        let refused = recall_report()
+        assert refused.notice.is_none() && refused.seen.is_none() && refused.traffic.is_none()
+        choose_report(state, true, NOTICE_UNSAID)?
+        Traffic.request(ASK_LIST)
+        hour_later(state)
+        flush_report(state)
+        finish_report(state)
+        assert heard()?.is_empty() && waits().is_empty()
+    } } }
+}
+
+test "a round from before a no takes nothing of what a new yes let in" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware_now())?
+        let state = started()
+        defer end_room(move state)
+        let before = state.with { held => held.round }
+        choose_report(state, false, NOTICE_NOW)?
+        choose_report(state, true, NOTICE_NOW)?
+        Traffic.request(ASK_LIST)
+        state.with { mut held => held.count(COUNT_JOB, []) }
+        hour_later(state)
+        flush_usage(state, before)
+        flush_traffic(state, before)
+        assert heard()?.is_empty()
+        flush_report(state)
+        assert heard()? == "job.end 1, s3.request 1"
+    } } }
 }

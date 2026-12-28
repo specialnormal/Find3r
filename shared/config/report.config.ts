@@ -40,6 +40,14 @@ export const ReportLimit = {
   BATCH: 5,
   /** Different counts in one batch. */
   COUNT: 100,
+  /** Between two tellings of what was moved and asked, so that a total covers more. */
+  TRAFFIC: "1 hour",
+  /** Finished transfers that a total of bytes must cover before it is told. */
+  COVER: 10,
+  /** A total of bytes is never told finer than this. */
+  GRAIN: 1_000,
+  /** The largest total. Every core can hold it exactly. */
+  TOTAL: 9_000_000_000_000_000,
   /** The longest time that is told, in milliseconds: a day. */
   TIME: 86_400_000
 } as const
@@ -49,9 +57,15 @@ export const ReportNotice = {
   /** Errors and counts. Records of then have no number. */
   COUNT: 1,
   /** Also how long things take. */
-  TIME: 2
+  TIME: 2,
+  /** Also how many files and bytes were moved, and how many requests the storage was asked. */
+  TRAFFIC: 3
 } as const
 export type ReportNotice = ValueOf<typeof ReportNotice>
+/** What the texts of this version name. */
+export const ReportNoticeNow = ReportNotice.TRAFFIC
+/** What was named by an app that does not say. Such an app is older than the number it would say. */
+export const ReportNoticeUnsaid = ReportNotice.TIME
 
 /** Every name a report may give a defect. Any other could be a text of the user, so it becomes `Error`. */
 export const CrashName = {

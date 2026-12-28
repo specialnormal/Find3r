@@ -390,8 +390,8 @@ Move the recovery folder aside before trying another update. Leave the [data fol
 After it reconnects to a changed server or page build, the tab offers **Reload Find3r**. Finish any transfers
 first. The tab waits for your click.
 
-**Find3r sends error reports, usage counts and timings to its developer, unless you turn it off.** It says so below the sidebar at
-the first start, with a button for each answer. Nothing is noted before that notice was on the screen, and nothing is sent
+**Find3r sends error reports, usage counts, timings and transfer totals to its developer, unless you turn it off.** It says so
+below the sidebar at the first start, with a button for each answer, and again when a new version sends more. Nothing is noted before that notice was on the screen, and nothing is sent
 before you press OK or an hour has passed since. You can change your mind in Settings at any time; a no also throws away
 what was not sent yet. When you close the desktop app, its helper stays for up to three seconds to send what is left. What
 goes to [sentry.io](https://sentry.io) is this and nothing else:
@@ -401,7 +401,11 @@ goes to [sentry.io](https://sentry.io) is this and nothing else:
 - **Counts:** starts, days on which Find3r ran, jobs that ended by kind and result, new connections by provider and result,
   and failed requests by reason.
 - **Timings:** how long Find3r took to start, a folder took to open (by provider, from the cache or not, and result) and
-  a job took (by kind and result), in rounded milliseconds. Never how much was in it.
+  a job took (by kind and result), in rounded milliseconds.
+- **Transfer totals,** once an hour and when Find3r closes: how many files arrived whole by upload and by download, their bytes
+  together, and how many requests Find3r sent to storage to list something or to read what is known about an object or a bucket. A copy from one
+  storage to another is an upload and a download, and one inside a storage is neither. Bytes are rounded to two digits and to
+  1,000 at least, and are left out until ten transfers are in them.
 - **With all of them:** the version of Find3r, whether it is the web app, a desktop app or Find3r Edge, the system (such as `darwin`) and the
   processor (such as `arm64`).
 
@@ -447,7 +451,7 @@ old key in the Keychain once, and never again. An older version does not open af
 | `FIND3R_PASSWORD_FILE` or `FIND3R_PASSWORD` | none | Operator password. Required unless the host is loopback. |
 | `FIND3R_MASTER_KEY_FILE` or `FIND3R_MASTER_KEY` | generated | 32-byte key, in base64 or hex, that seals S3 credentials. |
 | `FIND3R_UPDATE_CHECK` | `true` | `false` disables release checks and desktop downloads, including manual checks. It also applies to Edge. |
-| `FIND3R_REPORT` | `true` | `false` sends no error reports, usage counts and timings, whatever anybody chooses, and Settings say so. The desktop apps read it too. |
+| `FIND3R_REPORT` | `true` | `false` sends no error reports, usage counts, timings and transfer totals, whatever anybody chooses, and Settings say so. The desktop apps read it too. |
 | `TZ` | this machine's zone, `UTC` in Docker | The one time zone every date is shown in. |
 
 Without a master key, first start creates `FIND3R_DATA_DIR/master.key`.

@@ -229,6 +229,8 @@ const shard = Effect.fnUntraced(function* (indexText: string | undefined, totalT
     "bunx",
     "vitest",
     "run",
+    // The blob alone is silent, so without this a failed shard would not say which test failed.
+    "--reporter=default",
     "--reporter=blob",
     `--outputFile=.eval/blob/shard-${index}.json`,
     "--coverage",

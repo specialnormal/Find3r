@@ -15,18 +15,17 @@ const OVER_SIGNAL: str = "report over"
 /// Failures worth counting. What a person does wrong and what is merely out of date is not among them.
 const FAILURE_TAG: [str; 3] = ["ProviderError", "StateError", "RemoteInvalid"]
 
-/// Whether anything may be noted.
-fn is_heard(it: ReportRecord) -> bool { it.choice ?? it.shown.is_some() }
 /// Whether this was seen an hour ago. A clock that was set back makes it wait longer, never shorter.
 fn is_past(seen: Option<i64>, now: i64) -> bool { if seen is .Some(epoch) { epoch <= now - REPORT_GRACE } else { false } }
-/// Whether anything may leave.
-fn may_leave(it: ReportRecord, now: i64) -> bool { it.choice ?? is_past(it.shown, now) }
-/// Whether the yes was said to a notice that named times.
-fn is_aware(it: ReportRecord) -> bool { it.choice == Option.Some(true) && (it.notice ?? 0i64) >= NOTICE_TIME }
 fn is_refused(it: ReportRecord) -> bool { it.choice == Option.Some(false) }
-/// The same two for times, which somebody who said yes to an older notice has not heard of yet.
-fn is_timed(it: ReportRecord) -> bool { !is_refused(it) && (is_aware(it) || it.seen.is_some()) }
-fn may_time(it: ReportRecord, now: i64) -> bool { !is_refused(it) && (is_aware(it) || is_past(it.seen, now)) }
+/// Whether the yes was said to a notice that named this much.
+fn is_aware(it: ReportRecord, level: i64) -> bool { it.choice == Option.Some(true) && (it.notice ?? NOTICE_COUNT) >= level }
+/// When a notice that named this was first on the screen.
+fn seen_of(it: ReportRecord, level: i64) -> Option<i64> { if level == NOTICE_COUNT { it.shown } else if level == NOTICE_TIME { it.seen } else { it.traffic } }
+/// Whether it may be noted. Somebody who said yes to an older notice has not heard of what later ones named.
+fn is_heard(it: ReportRecord, level: i64) -> bool { !is_refused(it) && (is_aware(it, level) || seen_of(it, level).is_some()) }
+/// Whether it may leave.
+fn may_leave(it: ReportRecord, now: i64, level: i64) -> bool { !is_refused(it) && (is_aware(it, level) || is_past(seen_of(it, level), now)) }
 
 fn answer_json(state: str, notice: bool) -> str {
     let out = Obj {}
@@ -34,7 +33,10 @@ fn answer_json(state: str, notice: bool) -> str {
     out.flag("notice", notice)
     out.done()
 }
-fn told_json(it: ReportRecord) -> str { if is_refused(it) { answer_json(REPORT_OFF, false) } else { answer_json(REPORT_ON, !is_aware(it)) } }
+/// An older app can only show the notice it has, so it is asked for no more than that.
+fn told_json(it: ReportRecord, level: i64) -> str {
+    if is_refused(it) { answer_json(REPORT_OFF, false) } else { answer_json(REPORT_ON, !is_aware(it, if level < NOTICE_NOW { level } else { NOTICE_NOW })) }
+}
 
 /// What waits and is not too old.
 fn pending_crash(it: ReportRecord, now: i64) -> Vec<KeptCrash> {
@@ -42,12 +44,23 @@ fn pending_crash(it: ReportRecord, now: i64) -> Vec<KeptCrash> {
     for one in it.crash { if is_recent(one.epoch, now) { out.push(one.clone()) } }
     out
 }
-fn pending_batch(it: ReportRecord, now: i64) -> Vec<Batch> {
+/// What earlier runs left of this kind.
+@derive(Copy, Eq)
+enum Left { Count, Traffic }
+fn left_of(it: ReportRecord, kind: Left) -> Vec<Batch> { if kind == Left.Count { it.batch.clone() } else { it.moved.clone() } }
+fn with_left(it: ReportRecord, kind: Left, move all: Vec<Batch>) -> ReportRecord {
+    if kind == Left.Count { ReportRecord { batch: all, ..it.clone() } } else { ReportRecord { moved: all, ..it.clone() } }
+}
+fn pending_batch(it: ReportRecord, kind: Left, now: i64) -> Vec<Batch> {
     let out: Vec<Batch> = []
-    for one in it.batch { if is_recent(one.epoch, now) { out.push(one.clone()) } }
+    for one in left_of(it, kind) { if is_recent(one.epoch, now) { out.push(one.clone()) } }
     out
 }
-fn recent_only(it: ReportRecord, now: i64) -> ReportRecord { ReportRecord { crash: pending_crash(it, now), batch: pending_batch(it, now), ..it.clone() } }
+/// The notice that must have named what is in it.
+fn level_of(it: Batch, kind: Left) -> i64 { if kind == Left.Traffic { NOTICE_TRAFFIC } else if it.time.is_empty() { NOTICE_COUNT } else { NOTICE_TIME } }
+fn recent_only(it: ReportRecord, now: i64) -> ReportRecord {
+    ReportRecord { crash: pending_crash(it, now), batch: pending_batch(it, Left.Count, now), moved: pending_batch(it, Left.Traffic, now), ..it.clone() }
+}
 /// The defects that were reported that day.
 fn spent_on(it: ReportRecord, day: str) -> Vec<str> { if it.day == Option.Some(day.clone()) { it.mark.clone() } else { [] } }
 /// The defect, when it may leave that day.
@@ -95,24 +108,31 @@ struct ReportState {
     fresh: Vec<Fresh>,
     usage: Vec<Usage>,
     sampler: Sampler,
+    /// Totals that found nobody, as they were told.
+    unsent: Vec<Usage>,
+    /// When traffic was last taken to be told: see `elapsed`.
+    taken: i64,
 }
 fn make_report(silent: str) -> ReportState {
-    ReportState { silent: silent.clone(), known: report_nothing(), heard: false, timed: false, round: 0, reached: false, owed: false, open: 0, fresh: [], usage: [], sampler: Sampler {} }
+    ReportState { silent: silent.clone(), known: report_nothing(), heard: false, timed: false, round: 0, reached: false, owed: false, open: 0, fresh: [], usage: [], sampler: Sampler {}, unsent: [], taken: 0i64 }
 }
 fn report_room(silent: str) -> std.sync.Mutex<ReportState> { std.sync.Mutex.new(make_report(silent)) }
-fn ReportState.begin(mut it: ReportState) {
+fn ReportState.begin(mut it: ReportState) needs { Traffic } {
     it.heard = true
-    it.timed = is_timed(it.known)
+    it.timed = is_heard(it.known, NOTICE_TIME)
+    Traffic.allow(is_heard(it.known, NOTICE_TRAFFIC))
     it.owed = false
 }
 /// Forgets everything.
-fn ReportState.forget(mut it: ReportState) {
+fn ReportState.forget(mut it: ReportState) needs { Traffic } {
     it.heard = false
     it.timed = false
     it.round += 1
     it.fresh = []
     it.usage = []
     let _ = it.sampler.take()
+    it.unsent = []
+    Traffic.allow(false)
 }
 fn ReportState.keep(mut it: ReportState, crash: Crash) {
     let mark = crash_mark(crash)
@@ -235,7 +255,9 @@ fn flush_usage(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Le
     if std.tasks.scope_cancelled() { return }
     let now = now_epoch()
     let batch = state.with { mut held =>
-        let time: Vec<Timing> = if may_time(held.known, now) { held.sampler.take() } else { [] }
+        // What came after a no and a new yes belongs to the next round.
+        if held.round != from { return Batch { epoch: now, version: APP_VERSION, count: [], time: [] } }
+        let time: Vec<Timing> = if may_leave(held.known, now, NOTICE_TIME) { held.sampler.take() } else { [] }
         Batch { epoch: now, version: APP_VERSION, count: std.mem.take(mut held.usage), time }
     }
     if batch.is_empty() { return }
@@ -247,14 +269,30 @@ fn flush_usage(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Le
         }
     }
 }
+/// Once an hour, so that a total covers more and a busy copy costs little.
+fn flush_traffic(state: std.sync.Mutex<ReportState>, from: u64) needs { Traffic, Signal, Letters, std.sys.Clock } {
+    if std.tasks.scope_cancelled() { return }
+    let (now, passed) = (now_epoch(), elapsed())
+    let count: Vec<Usage> = state.with { mut held =>
+        if held.round != from || !may_leave(held.known, now, NOTICE_TRAFFIC) { return [] }
+        if passed - held.taken >= REPORT_TRAFFIC {
+            held.taken = passed
+            held.unsent = join_traffic(held.unsent, Traffic.take())
+        }
+        std.mem.take(mut held.unsent)
+    }
+    if count.is_empty() { return }
+    if !is_back(leave_usage(state, from, Batch { epoch: now, version: APP_VERSION, count: count.clone(), time: [] })) { return }
+    state.with { mut held => if held.round == from { held.unsent = join_traffic(count, held.unsent) } }
+}
 /// What earlier runs left. Each is off the disk before it leaves, since nobody could tell a second one from a new one.
 /// None begins after `until`, a time of the clock.
-fn flush_batch(state: std.sync.Mutex<ReportState>, from: u64, until: u64) needs { Signal, Turn, File, Letters, std.sys.Clock } {
+fn flush_batch(state: std.sync.Mutex<ReportState>, kind: Left, from: u64, until: u64) needs { Signal, Turn, File, Letters, std.sys.Clock } {
     while !std.tasks.scope_cancelled() && (state.with { held => held.reached && held.round == from }) && Letters.is_open(LetterKind.Usage) {
         if std.sys.Clock.now() > until { return }
         let now = now_epoch()
         let found: Option<Batch> = state.with { held =>
-            for one in pending_batch(held.known, now) { if one.time.is_empty() || may_time(held.known, now) { return .Some(one.clone()) } }
+            for one in pending_batch(held.known, kind, now) { if may_leave(held.known, now, level_of(one, kind)) { return .Some(one.clone()) } }
             Option.None
         }
         let .Some(next) = found else { return }
@@ -263,9 +301,8 @@ fn flush_batch(state: std.sync.Mutex<ReportState>, from: u64, until: u64) needs 
             let rest: Vec<Batch> = []
             let gone = false
             // Two runs may have left the same.
-            for one in out.batch { if !gone && one == next { gone = true } else { rest.push(one.clone()) } }
-            out.batch = rest
-            Option.Some(out)
+            for one in left_of(out, kind) { if !gone && one == next { gone = true } else { rest.push(one.clone()) } }
+            Option.Some(with_left(out, kind, move rest))
         })
         if !off { return }
         let outcome = leave_usage(state, from, next)
@@ -273,9 +310,8 @@ fn flush_batch(state: std.sync.Mutex<ReportState>, from: u64, until: u64) needs 
             let _ = reserve(state, from, { old =>
                 let out = recent_only(old, now)
                 let all: Vec<Batch> = [next.clone()]
-                for one in out.batch { all.push(one.clone()) }
-                out.batch = last_batch(all)
-                Option.Some(out)
+                for one in left_of(out, kind) { all.push(one.clone()) }
+                Option.Some(with_left(out, kind, last_batch(all)))
             })
         }
         if outcome != LetterOutcome.Done { return }
@@ -297,20 +333,22 @@ fn flush_crash(state: std.sync.Mutex<ReportState>, from: u64) -> bool needs { Si
     }
     true
 }
-fn flush_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, Letters, std.sys.Clock } {
+fn flush_report(state: std.sync.Mutex<ReportState>) needs { Traffic, Signal, Turn, File, Letters, std.sys.Clock } {
     let from = state.with { held => held.round }
     settle_report(state)
     let now = now_epoch()
-    if !(state.with { held => held.heard && may_leave(held.known, now) }) { return }
+    if !(state.with { held => held.heard && may_leave(held.known, now, NOTICE_COUNT) }) { return }
     count_day(state, from)
     if Letters.is_open(LetterKind.Usage) {
         flush_usage(state, from)
-        flush_batch(state, from, NEVER)
+        flush_traffic(state, from)
+        flush_batch(state, Left.Count, from, NEVER)
+        flush_batch(state, Left.Traffic, from, NEVER)
     }
     let _ = flush_crash(state, from)
 }
 /// Sends what there is a few seconds after somebody asked for it, and every minute, until its task is given up.
-fn drive_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, Letters, std.sys.Clock } {
+fn drive_report(state: std.sync.Mutex<ReportState>) needs { Traffic, Signal, Turn, File, Letters, std.sys.Clock } {
     // Somebody who was heard from the start has something to tell at once.
     let seen = if (state.with { held => held.heard }) { 0 } else { Signal.now(WAKE_SIGNAL) }
     while !std.tasks.scope_cancelled() {
@@ -325,38 +363,46 @@ fn drive_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, 
 }
 
 /// Reads what earlier runs left. What nobody will ever send does not stay.
-fn begin_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File } {
+fn begin_report(state: std.sync.Mutex<ReportState>) needs { Traffic, Signal, Turn, File, std.sys.Clock } {
     let _ = Turn.take(REPORT_TURN, true)
     defer Turn.leave(REPORT_TURN)
     let found = recall_report()
     if !(state.with { held => held.silent.is_empty() }) {
-        if !found.crash.is_empty() || !found.batch.is_empty() { let _ = keeps(ReportRecord { crash: [], batch: [], ..found.clone() }) }
+        if !found.crash.is_empty() || !found.batch.is_empty() || !found.moved.is_empty() { let _ = keeps(ReportRecord { crash: [], batch: [], moved: [], ..found.clone() }) }
         return
     }
     // A signal that was never given has no number of its own.
     Signal.bump(STOP_SIGNAL)
     Signal.bump(WAKE_SIGNAL)
+    let passed = elapsed()
     state.with { mut held =>
         held.known = found
-        if is_heard(held.known) {
+        held.taken = passed
+        if is_heard(held.known, NOTICE_COUNT) {
             held.begin()
             held.count(COUNT_START, [])
         }
     }
 }
-fn show_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, std.sys.Clock } {
+/// `level` is the notice that is on the screen.
+fn show_report(state: std.sync.Mutex<ReportState>, level: i64) needs { Traffic, Signal, Turn, File, std.sys.Clock } {
     let _ = Turn.take(REPORT_TURN, true)
     defer Turn.leave(REPORT_TURN)
     let old = state.with { held => held.known.clone() }
     let new = old.choice.is_none() && old.shown.is_none()
-    if is_refused(old) || is_aware(old) || (!new && old.seen.is_some()) { return }
+    let told = true
+    for one in [NOTICE_COUNT, NOTICE_TIME, NOTICE_TRAFFIC] { if one <= level && seen_of(old, one).is_none() { told = false } }
+    if is_refused(old) || is_aware(old, level) || (!new && told) { return }
     let now = now_epoch()
-    let next = ReportRecord { shown: .Some(old.shown ?? now), seen: .Some(now), ..old.clone() }
+    let next = ReportRecord { shown: .Some(old.shown ?? now), ..old.clone() }
+    // What an earlier notice named keeps the hour that began with it.
+    if level >= NOTICE_TIME { next.seen = .Some(if new { now } else { old.seen ?? now }) }
+    if level >= NOTICE_TRAFFIC { next.traffic = .Some(if new { now } else { old.traffic ?? now }) }
     // Otherwise it was not shown, as far as anybody will know later.
     if keeps(next) { state.with { mut held => held.known = next; held.begin() } }
 }
 /// Forgets everything, and tells what is on its way to end.
-fn end_report(state: std.sync.Mutex<ReportState>) needs { Signal } {
+fn end_report(state: std.sync.Mutex<ReportState>) needs { Traffic, Signal } {
     state.with { mut held => held.forget() }
     Signal.bump(STOP_SIGNAL)
 }
@@ -368,27 +414,31 @@ fn wait_letter_over(state: std.sync.Mutex<ReportState>) needs { Signal } {
         Signal.after(OVER_SIGNAL, seen, NEVER, true)
     }
 }
-fn choose_report(state: std.sync.Mutex<ReportState>, choice: bool) needs { Signal, Turn, File } fails { Refusal } {
+fn choose_report(state: std.sync.Mutex<ReportState>, choice: bool, level: i64) needs { Traffic, Signal, Turn, File } fails { Refusal } {
     // Before anything that can fail or take time.
     if !choice { end_report(state) }
-    let saved: Result<(), Refusal> = try save_choice(state, choice)
+    let saved: Result<(), Refusal> = try save_choice(state, choice, level)
     // Last, for a connection may take long to close, and the no has to outlive a Find3r that ends meanwhile.
     if !choice { wait_letter_over(state) }
     saved?
 }
-fn save_choice(state: std.sync.Mutex<ReportState>, choice: bool) needs { Signal, Turn, File } fails { Refusal } {
+fn save_choice(state: std.sync.Mutex<ReportState>, choice: bool, level: i64) needs { Traffic, Signal, Turn, File } fails { Refusal } {
     let _ = Turn.take(REPORT_TURN, true)
     defer Turn.leave(REPORT_TURN)
     let old = state.with { held => held.known.clone() }
     if choice {
-        let next = ReportRecord { choice: .Some(true), notice: .Some(NOTICE_TIME), ..old.clone() }
+        // A window that is older than its helper agrees to its own words, and takes back nothing that was agreed to.
+        let agreed = if old.choice == Option.Some(true) { old.notice ?? NOTICE_COUNT } else { NOTICE_COUNT }
+        let said = if level < NOTICE_NOW { level } else { NOTICE_NOW }
+        let next = ReportRecord { choice: .Some(true), notice: .Some(if said > agreed { said } else { agreed }), ..old.clone() }
         save_report(next)?
         state.with { mut held => held.known = next; held.begin() }
         Signal.bump(WAKE_SIGNAL)
         return
     }
-    // One write takes the yes and all that waits.
-    let next = ReportRecord { choice: .Some(false), crash: [], batch: [], ..old.clone() }
+    // One write takes the yes and all that waits. Nothing is left of what was agreed to, or a yes to an older notice would
+    // bring all of it back.
+    let next = ReportRecord { choice: .Some(false), notice: .None, seen: .None, traffic: .None, crash: [], batch: [], moved: [], ..old.clone() }
     let saved: Result<(), Refusal> = try save_report(next)
     // Again, for another window may have shown the notice or said yes meanwhile.
     end_report(state)
@@ -406,14 +456,14 @@ fn panic_report(state: std.sync.Mutex<ReportState>, crash: Crash) needs { Signal
     settle_report(state)
     let now = now_epoch()
     let id: Option<str> = state.with { held =>
-        if !may_leave(held.known, now) { return .None }
+        if !may_leave(held.known, now, NOTICE_COUNT) { return .None }
         for one in pending_crash(held.known, now) { if crash_mark(one.crash) == mark { return .Some(one.id.clone()) } }
         Option.None
     }
     if id is .Some(own) { let _ = tell_crash(state, from, own) }
 }
 /// Asks nobody but the disk.
-fn finish_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, Letters, std.sys.Clock } {
+fn finish_report(state: std.sync.Mutex<ReportState>) needs { Traffic, Signal, Turn, File, Letters, std.sys.Clock } {
     let _ = Turn.take(REPORT_TURN, true)
     defer Turn.leave(REPORT_TURN)
     let (old, owed, heard) = state.with { held => (held.known.clone(), held.owed, held.heard) }
@@ -421,21 +471,28 @@ fn finish_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File,
     if !heard { return }
     let now = now_epoch()
     let day = day_text(now)
-    let new = may_leave(old, now) && old.used != Option.Some(day.clone())
-    let (batch, fresh) = state.with { mut held =>
+    let new = may_leave(old, now, NOTICE_COUNT) && old.used != Option.Some(day.clone())
+    let (batch, moved, fresh) = state.with { mut held =>
         if new { held.count(COUNT_DAY, []) }
-        (Batch { epoch: now, version: APP_VERSION, count: std.mem.take(mut held.usage), time: held.sampler.take() }, held.fresh.clone())
+        let count = join_traffic(held.unsent, Traffic.take())
+        held.unsent = []
+        (
+            Batch { epoch: now, version: APP_VERSION, count: std.mem.take(mut held.usage), time: held.sampler.take() },
+            Batch { epoch: now, version: APP_VERSION, count, time: [] },
+            held.fresh.clone(),
+        )
     }
-    if batch.is_empty() && fresh.is_empty() { return }
+    if batch.is_empty() && moved.is_empty() && fresh.is_empty() { return }
     let base = if new { ReportRecord { used: .Some(day), ..old.clone() } } else { old.clone() }
     let (found, _) = with_fresh(base, fresh, now)
     let next = recent_only(found, now)
     next.batch = join_batch(next.batch, batch)
+    next.moved = join_moved(next.moved, moved)
     if keeps(next) { state.with { mut held => held.known = next } }
 }
 
 /// Lets nothing leave any more once the time is over, or another process waits for the directory.
-fn watch_last(state: std.sync.Mutex<ReportState>, until: u64) needs { Signal, File, std.sys.Clock } {
+fn watch_last(state: std.sync.Mutex<ReportState>, until: u64) needs { Traffic, Signal, File, std.sys.Clock } {
     while pause(REPORT_LOOK) {
         if std.sys.Clock.now() < until && !File.is_wanted() { continue }
         end_report(state)
@@ -445,17 +502,20 @@ fn watch_last(state: std.sync.Mutex<ReportState>, until: u64) needs { Signal, Fi
 /// What may still leave once the window has closed, all of it from the disk. Defects first: one that arrives twice does no
 /// harm, so they show whether anybody is there. Ends at once when the next Find3r wants the directory, which stays held
 /// meanwhile, so that nothing of this one can leave after a no to that one.
-fn say_goodbye(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, Letters, std.sys.Clock, std.tasks.Tasks } {
+fn say_goodbye(state: std.sync.Mutex<ReportState>) needs { Traffic, Signal, Turn, File, Letters, std.sys.Clock, std.tasks.Tasks } {
     let now = now_epoch()
     let (from, due) = state.with { held =>
-        let some = !pending_crash(held.known, now).is_empty() || (held.reached && !pending_batch(held.known, now).is_empty())
-        (held.round, some && held.heard && may_leave(held.known, now))
+        let some = !pending_crash(held.known, now).is_empty() || (held.reached && (!pending_batch(held.known, Left.Count, now).is_empty() || !pending_batch(held.known, Left.Traffic, now).is_empty()))
+        (held.round, some && held.heard && may_leave(held.known, now, NOTICE_COUNT))
     }
     if !due { return }
     let until = std.sys.Clock.now() + REPORT_LINGER
     scope {
         let watch = fork { watch_last(state, until) }
-        if flush_crash(state, from) { flush_batch(state, from, until - REPORT_LEAST) }
+        if flush_crash(state, from) {
+            flush_batch(state, Left.Count, from, until - REPORT_LEAST)
+            flush_batch(state, Left.Traffic, from, until - REPORT_LEAST)
+        }
         std.tasks.Task.cancel(move watch)
     }
 }
@@ -463,10 +523,11 @@ fn say_goodbye(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, L
 pub shareable service Reports {
     /// Reads what earlier runs left. Nothing is noted before.
     fn begin();
-    fn recall() -> str;
+    /// `level` is the notice that the window shows, here and below.
+    fn recall(level: i64) -> str;
     /// The notice is in front of the user now.
-    fn show() -> str;
-    fn choose(enabled: bool) -> str fails { Refusal };
+    fn show(level: i64) -> str;
+    fn choose(enabled: bool, level: i64) -> str fails { Refusal };
     /// A panic of the window.
     fn panic(place: Option<PanicPlace>);
     /// Notes how a call failed.
@@ -482,18 +543,18 @@ pub shareable service Reports {
     fn say_goodbye();
 }
 /// `silent` says why nothing is ever noted, and is empty when it may be. `own` names the files of the window.
-pub layer Reports.Live(move silent: str, move own: Vec<str>): Reports needs { Signal, Turn, File, Letters, Crypto, std.sys.Clock, std.tasks.Tasks } {
+pub layer Reports.Live(move silent: str, move own: Vec<str>): Reports needs { Traffic, Signal, Turn, File, Letters, Crypto, std.sys.Clock, std.tasks.Tasks } {
     let state: std.sync.Mutex<ReportState> = report_room(silent)
     fn begin() { begin_report(state) }
-    fn recall() -> str { if !silent.is_empty() { answer_json(silent, false) } else { state.with { held => told_json(held.known) } } }
-    fn show() -> str {
-        if silent.is_empty() { show_report(state) }
-        if !silent.is_empty() { answer_json(silent, false) } else { state.with { held => told_json(held.known) } }
+    fn recall(level: i64) -> str { if !silent.is_empty() { answer_json(silent, false) } else { state.with { held => told_json(held.known, level) } } }
+    fn show(level: i64) -> str {
+        if silent.is_empty() { show_report(state, level) }
+        if !silent.is_empty() { answer_json(silent, false) } else { state.with { held => told_json(held.known, level) } }
     }
-    fn choose(enabled: bool) -> str fails { Refusal } {
+    fn choose(enabled: bool, level: i64) -> str fails { Refusal } {
         if !silent.is_empty() { return answer_json(silent, false) }
-        choose_report(state, enabled)?
-        state.with { held => told_json(held.known) }
+        choose_report(state, enabled, level)?
+        state.with { held => told_json(held.known, level) }
     }
     fn panic(place: Option<PanicPlace>) { panic_report(state, panic_crash(place, own)) }
     fn note(refusal: Refusal) {

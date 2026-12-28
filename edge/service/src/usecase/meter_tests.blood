@@ -16,4 +16,5 @@ fn word_text(attribute: [(str, str)]) -> str {
 layer Meter.Heard: Meter needs { Heard } {
     fn count(name: str, attribute: Vec<(str, str)>) { Heard.note("$name${word_text(attribute)}") }
     fn time(name: str, attribute: Vec<(str, str)>, milli: i64) { Heard.note("$name${word_text(attribute)}${if milli < 0i64 { " before it began" } else { "" }}") }
+    fn file(way: str, size: u64) { Heard.note("$TRAFFIC_FILE $way $size") }
 }

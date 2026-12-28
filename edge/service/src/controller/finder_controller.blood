@@ -158,15 +158,24 @@ fn read_panic(at: std.json.Cursor) -> Option<PanicPlace> fails { Broken } {
     .Some(PanicPlace { path, line: want_position(place, "line")?, column: want_position(place, "column")? })
 }
 
+/// The notice that the window shows. One from before this was asked says nothing at all.
+fn read_notice(at: std.json.Cursor, name: str) -> i64 fails { Broken } {
+    let value = want_int(at, name)?
+    if value < 1i64 { fail broken("$name is out of range") }
+    value
+}
+fn read_reader(at: std.json.Cursor) -> i64 fails { Broken } { if is_null(at) { NOTICE_UNSAID } else { read_notice(at, "notice")? } }
+fn read_choice_notice(at: std.json.Cursor) -> i64 fails { Broken } { if may(at, "notice").is_none() { NOTICE_UNSAID } else { read_notice(at, "notice")? } }
+
 /// The value of the answer as JSON. The chunks of a stream go out before it.
 fn answer_call(call: Call) -> str needs { Finder } fails { Refusal, Broken } {
     let at = std.json.Cursor.new(call.payload)
     match call.tag {
         "AppStatus" => status_json(Status.get()),
         "UpdateRecall" | "UpdateCheck" | "UpdateChoose" => UPDATE_OFF.clone(),
-        "ReportRecall" => Reports.recall(),
-        "ReportShow" => Reports.show(),
-        "ReportChoose" => Reports.choose(want_flag(at, "enabled")?)?,
+        "ReportRecall" => Reports.recall(read_reader(at)?),
+        "ReportShow" => Reports.show(read_reader(at)?),
+        "ReportChoose" => Reports.choose(want_flag(at, "enabled")?, read_choice_notice(at)?)?,
         // A window that fails waits for this answer before it ends.
         "ReportPanic" => { Reports.panic(read_panic(at)?); "null" },
         "CacheStat" => cache_json(Copies.size()),

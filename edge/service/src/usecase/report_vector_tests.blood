@@ -54,6 +54,11 @@ fn batch_list(all: [Batch]) -> str {
     for one in all { out.push(batch_json(one)) }
     array_json(out)
 }
+fn moved_list(all: [Batch]) -> str {
+    let out: Vec<str> = []
+    for one in all { out.push(moved_json(one)) }
+    array_json(out)
+}
 /// An envelope as the list of its lines.
 fn line_json(envelope: str) -> str {
     let out: Vec<str> = []
@@ -72,6 +77,24 @@ test "every core makes the same of the same reports" {
         for one in elements(want(at, "round")?)? {
             let own = std.json.Cursor.new(one)
             assert round_time(want(own, "millis")?.as_f64()?.to_i64()) == want_count(own, "told")?
+        }
+        for one in elements(want(at, "byte")?)? {
+            let own = std.json.Cursor.new(one)
+            assert round_byte(want_count(own, "size")?) == want_count(own, "told")?
+        }
+        for all in elements(want(at, "traffic")?)? {
+            let haul = make_haul()
+            for turn in elements(std.json.Cursor.new(all))? {
+                let own = std.json.Cursor.new(turn)
+                for step in elements(want(own, "move")?)? {
+                    let part = elements(std.json.Cursor.new(step))?
+                    let what = as_text(std.json.Cursor.new(part[0]))?
+                    let size = as_count(std.json.Cursor.new(part[1]))?
+                    // Each knows its own words and passes over the other's.
+                    for _ in 0..as_count(std.json.Cursor.new(part[2]))? { haul.file(what, size); haul.request(what) }
+                }
+                assert_same("traffic", usage_json(haul.take()), raw_text(want(own, "told")?)?)?
+            }
         }
         for one in elements(want(at, "recent")?)? {
             let own = std.json.Cursor.new(one)
@@ -97,6 +120,12 @@ test "every core makes the same of the same reports" {
             for other in elements(want(own, "kept")?)? { kept.push(read_batch(std.json.Cursor.new(other))?) }
             assert_same("join", batch_list(join_batch(kept, read_batch(want(own, "next")?)?)), raw_text(want(own, "batch")?)?)?
         }
+        for one in elements(want(at, "joinTraffic")?)? {
+            let own = std.json.Cursor.new(one)
+            let kept: Vec<Batch> = []
+            for other in elements(want(own, "kept")?)? { kept.push(read_moved(std.json.Cursor.new(other))?) }
+            assert_same("joinTraffic", moved_list(join_moved(kept, read_moved(want(own, "next")?)?)), raw_text(want(own, "batch")?)?)?
+        }
         for one in elements(want(at, "day")?)? {
             let own = std.json.Cursor.new(one)
             assert day_text(want_int(own, "epoch")?) == want_text(own, "day")?
@@ -109,6 +138,10 @@ test "every core makes the same of the same reports" {
         for one in elements(want(envelope, "usage")?)? {
             let own = std.json.Cursor.new(one)
             assert_same("usage", line_json(usage_envelope(read_batch(want(own, "batch")?)?, origin, now, want_text(own, "id")?)), raw_text(want(own, "line")?)?)?
+        }
+        for one in elements(want(envelope, "traffic")?)? {
+            let own = std.json.Cursor.new(one)
+            assert_same("traffic", line_json(usage_envelope(read_moved(want(own, "batch")?)?, origin, now, want_text(own, "id")?)), raw_text(want(own, "line")?)?)?
         }
     } }
 }

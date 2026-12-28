@@ -33,7 +33,7 @@ import { DescribeUpload } from "@/client/repository/upload.repository"
 import { JobAction, JobState } from "@/shared/config/job.config"
 import { ListingLimit, ListingPhase, RowKind, SortOrder } from "@/shared/config/listing.config"
 import { DefaultOrder, ViewMode } from "@/shared/config/look.config"
-import { ReportState } from "@/shared/config/report.config"
+import { ReportNoticeNow, ReportState } from "@/shared/config/report.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 import { JobRequest } from "@/shared/dto/job.dto"
 import { EntryName, ObjectKey } from "@/shared/dto/key.dto"
@@ -196,7 +196,10 @@ const changedReport = (report: Report): FinderMessage => FinderMessage.ChangedRe
 const missedReport = (isNo: boolean) => (failure: FinderFailure) =>
   failed(failure, ({ text }) => FinderMessage.MissedReport({ text, refused: isNo && failure._tag === "StateError" }))
 export const AskReport = (): Order =>
-  Command.match(RecallReport.make(), { onSuccess: changedReport, onFailure: missedReport(false) })
+  Command.match(RecallReport.make({ payload: { notice: ReportNoticeNow } }), {
+    onSuccess: changedReport,
+    onFailure: missedReport(false)
+  })
 
 const edit = (model: FinderModel, at: number, change: (pane: Pane) => Pane): FinderModel => ({
   ...model,
@@ -1568,7 +1571,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return [
         model,
         [
-          Command.match(ShowReport.make(), {
+          Command.match(ShowReport.make({ payload: { notice: ReportNoticeNow } }), {
             onSuccess: changedReport,
             onFailure: (failure) => (failure._tag === "SessionExpired" ? missedReport(false)(failure) : Component.noop)
           })
@@ -1578,7 +1581,7 @@ const respond = (model: FinderModel, message: FinderMessage): Next => {
       return [
         model,
         [
-          Command.match(ChooseReport.make({ enabled: message.enabled }), {
+          Command.match(ChooseReport.make({ enabled: message.enabled, notice: ReportNoticeNow }), {
             onSuccess: changedReport,
             onFailure: missedReport(!message.enabled)
           })
