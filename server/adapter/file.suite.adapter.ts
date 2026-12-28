@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Option, type Layer } from "effect"
+import { Effect, Fiber, Option, type Layer } from "effect"
+import { TestClock } from "effect/testing"
 import { describe } from "vitest"
 
 import { File, FileReason } from "./file.adapter"
@@ -60,5 +61,58 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
         )
         yield* Effect.scoped(file.lock)
       }).pipe(Effect.provide(layer))
+    )
+
+    it.effect("lets the next holder wait for one that has left", () =>
+      Effect.gen(function* () {
+        const file = yield* File
+        const step: string[] = []
+        const old = yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* file.lock
+            yield* file.leave
+            yield* Effect.sleep("300 millis")
+            step.push("over")
+          })
+        ).pipe(Effect.forkChild)
+        yield* Effect.sleep("100 millis")
+        yield* Effect.scoped(
+          Effect.andThen(
+            file.lock,
+            Effect.sync(() => step.push("next"))
+          )
+        )
+        yield* Fiber.join(old)
+        expect(step).toEqual(["over", "next"])
+      }).pipe(TestClock.withLive, Effect.provide(layer))
+    )
+
+    it.effect("lets the next holder in as soon as one that is about to end hears of it", () =>
+      Effect.gen(function* () {
+        const file = yield* File
+        const step: string[] = []
+        const old = yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* file.lock
+            const asked = yield* Effect.forkChild(file.wanted)
+            // Its own look at the lock must not pass for a wish.
+            yield* Effect.sleep("300 millis")
+            expect(asked.pollUnsafe()).toBeUndefined()
+            step.push("offered")
+            yield* Fiber.join(asked)
+            step.push("asked")
+          })
+        ).pipe(Effect.forkChild)
+        yield* Effect.sleep("400 millis")
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* file.lock
+            step.push("next")
+            expect((yield* RefusalOf(Effect.scoped(file.lock))).reason).toBe(FileReason.LOCKED)
+          })
+        )
+        yield* Fiber.join(old)
+        expect(step).toEqual(["offered", "asked", "next"])
+      }).pipe(TestClock.withLive, Effect.provide(layer))
     )
   })

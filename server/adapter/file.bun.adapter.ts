@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 
-import { Effect, Layer, Option } from "effect"
+import { Clock, Effect, Layer, Option } from "effect"
 
 import { DataFolder, DataPath } from "@/shared/config/app.config"
 import { HostName } from "@/shared/config/host.config"
@@ -124,8 +124,26 @@ const remove = async (path: string) => {
   await SyncFolder(dirname(path))
 }
 
-/** Directories this process holds. SQLite's lock does not exclude a second holder within one process everywhere. */
+/** Files this process has locked. SQLite's lock does not exclude a second holder within one process everywhere. */
 const held = new Set<string>()
+
+/** In milliseconds. */
+const LockConfig = {
+  /** For a holder that only looks whether somebody else wants the directory, and lets go at once. */
+  BLINK: 50,
+  LOOK: 25,
+  /** For one that is about to end. An orderly end takes eight seconds at most (`stop.bun.adapter.ts`). */
+  WAIT: 9_000
+} as const
+
+interface Lock {
+  readonly path: string
+  readonly database: Database
+}
+const drop = ({ database, path }: Lock) => {
+  database.close()
+  held.delete(path)
+}
 
 /** Removes what a killed process left. Such files can hold a master key or sealed credentials. */
 const sweep = async (folder: string) => {
@@ -136,7 +154,7 @@ const sweep = async (folder: string) => {
 const locked = () =>
   new FileError({ reason: FileReason.LOCKED, name: "", detail: "Another Find3r process uses this data directory." })
 
-const makeStep = (privacy: PrivacyInterface) => {
+const makeStep = (privacy: PrivacyInterface, wait: number) => {
   const create = (path: string, kind: PrivacyKind) => coded(privacy.create(path, kind))
 
   /** Creates missing folders and makes their entries durable, from the first new one down. */
@@ -207,38 +225,30 @@ const makeStep = (privacy: PrivacyInterface) => {
   })
 
   /**
-   * The kernel drops the lock with the process, however it ends, so there is no stale lock to judge. A file with a
+   * The kernel drops a lock with the process, however it ends, so there is no stale lock to judge. A file with a
    * process id could not tell a dead holder from a new process with the same id, and in a container every id is 1.
    * SQLite is used only for its portable lock call. The file stays empty. None when somebody else holds it.
    */
-  const acquire = Effect.fnUntraced(function* (directory: string) {
-    yield* ensureFolder(directory)
-    const real = yield* step(() => fs.realpath(directory))
-    if (held.has(real)) return Option.none()
-    held.add(real)
+  const claim = Effect.fnUntraced(function* (path: string) {
+    if (held.has(path)) return Option.none()
+    held.add(path)
     let database: Database | undefined
     return yield* Effect.gen(function* () {
-      const path = join(real, DataPath.LOCK)
-      if (!(yield* step(() => isThere(path)))) yield* orThere(create(path, PrivacyKind.FILE))
-      const left = yield* close(real)
       const opened = yield* step(async () => {
         // SQLite would be content to read a file it may not write, and then its lock keeps nobody out.
         await (await fs.open(path, "a")).close()
         database = new Database(path)
-        database.run("PRAGMA busy_timeout = 0")
+        database.run(`PRAGMA busy_timeout = ${LockConfig.BLINK}`)
         database.run("PRAGMA journal_mode = MEMORY")
         database.run("BEGIN EXCLUSIVE")
-        // Only the holder may do this: elsewhere a temporary file can be a write in progress.
-        const place = [DataPath.REMOTE, DataPath.JOB, DataPath.GIFT].map((name) => join(real, name))
-        for (const folder of [real, ...place]) await sweep(folder)
         return database
       })
-      return Option.some({ real, database: opened, keyIsOpen: left.includes(DataPath.MASTER_KEY) })
+      return Option.some<Lock>({ path, database: opened })
     }).pipe(
       Effect.onError(() =>
         Effect.sync(() => {
           database?.close()
-          held.delete(real)
+          held.delete(path)
         })
       ),
       Effect.catchIf(
@@ -247,16 +257,70 @@ const makeStep = (privacy: PrivacyInterface) => {
       )
     )
   })
-  return { store, append, acquire }
+
+  /**
+   * Two locks, always in this order. A Find3r at work holds both, so another fails at the first. One that is about to
+   * end has given that up, and sees by it that the directory is wanted. Older versions take only the second.
+   */
+  const acquire = Effect.fnUntraced(function* (directory: string) {
+    yield* ensureFolder(directory)
+    const real = yield* step(() => fs.realpath(directory))
+    for (const name of [DataPath.LIVE, DataPath.LOCK]) {
+      if (!(yield* step(() => isThere(join(real, name))))) yield* orThere(create(join(real, name), PrivacyKind.FILE))
+    }
+    // First, for a lock file from a backup may be one that cannot be written.
+    const left = yield* close(real)
+    const live = yield* claim(join(real, DataPath.LIVE))
+    if (Option.isNone(live)) return Option.none()
+    return yield* Effect.gen(function* () {
+      const until = (yield* Clock.currentTimeMillis) + wait
+      let lock = yield* claim(join(real, DataPath.LOCK))
+      while (Option.isNone(lock) && (yield* Clock.currentTimeMillis) < until) {
+        yield* Effect.sleep(LockConfig.LOOK)
+        lock = yield* claim(join(real, DataPath.LOCK))
+      }
+      if (Option.isNone(lock)) {
+        drop(live.value)
+        return Option.none()
+      }
+      const data = lock.value
+      yield* step(async () => {
+        // Only the holder may do this: elsewhere a temporary file can be a write in progress.
+        const place = [DataPath.REMOTE, DataPath.JOB, DataPath.GIFT].map((name) => join(real, name))
+        for (const folder of [real, ...place]) await sweep(folder)
+      }).pipe(Effect.onError(() => Effect.sync(() => drop(data))))
+      return Option.some({ real, live: live.value, data, keyIsOpen: left.includes(DataPath.MASTER_KEY) })
+    }).pipe(Effect.onError(() => Effect.sync(() => drop(live.value))))
+  })
+
+  /** Ends when somebody else holds the lock at this path, or when that cannot be told. */
+  const wanted = (path: string) =>
+    Effect.sleep(LockConfig.LOOK).pipe(
+      Effect.andThen(claim(path)),
+      Effect.tap(Option.match({ onNone: () => Effect.void, onSome: (lock) => Effect.sync(() => drop(lock)) })),
+      Effect.repeat({ until: Option.isNone }),
+      Effect.ignore
+    )
+  return { store, append, acquire, wanted }
 }
 
-/** `privacy` decides how the files are kept to the user. An entrypoint takes `FileBunFrom`. */
-export const FileFrom = (directory: string) =>
+/**
+ * `privacy` decides how the files are kept to the user. `wait` is for a holder that is about to end, in milliseconds. An
+ * entrypoint takes `FileBunFrom`.
+ */
+export const FileFrom = (directory: string, wait: number = LockConfig.WAIT) =>
   Layer.effect(
     File,
     Effect.map(Privacy, (privacy) => {
       const root = resolve(directory)
-      const { acquire, append, store } = makeStep(privacy)
+      const { acquire, append, store, wanted } = makeStep(privacy, wait)
+      /** The first of the two locks, while this holder is not about to end. */
+      let live: Lock | undefined
+      let path: string | undefined
+      const leave = Effect.sync(() => {
+        if (live) drop(live)
+        live = undefined
+      })
       /** Runs to the end once started, so an interrupted fiber never leaves a half-done write behind. */
       const at = <A>(name: string, reason: FileError["reason"], work: (path: string) => Effect.Effect<A, string>) =>
         Effect.suspend(() =>
@@ -302,14 +366,25 @@ export const FileFrom = (directory: string) =>
             Effect.flatMap(
               Option.match({ onNone: () => Effect.fail(locked()), onSome: (lock) => Effect.succeed(lock) })
             ),
+            Effect.tap((lock) =>
+              Effect.sync(() => {
+                live = lock.live
+                path = lock.live.path
+              })
+            ),
             Effect.tap(({ keyIsOpen, real }) => (keyIsOpen ? warnOfKey(real) : Effect.void))
           ),
-          ({ database, real }) =>
-            Effect.sync(() => {
-              database.close()
-              held.delete(real)
-            })
+          ({ data }) =>
+            Effect.andThen(
+              Effect.sync(() => drop(data)),
+              leave
+            )
         ).pipe(Effect.asVoid),
+        leave,
+        wanted: Effect.andThen(
+          leave,
+          Effect.suspend(() => (path === undefined ? Effect.never : wanted(path)))
+        ),
         read: (name) =>
           name === DataPath.MASTER_KEY ? readKey : at(name, FileReason.READ, (path) => step(() => read(path))),
         modified: (name) => at(name, FileReason.READ, (path) => step(() => modified(path))),

@@ -114,7 +114,7 @@ const MainLayer = Layer.unwrap(
       system: process.platform,
       processor: process.arch
     }
-    const report = ReportUsecaseFrom({ enabled: env.report, target, version }).pipe(
+    const report = ReportUsecaseFrom({ enabled: env.report, linger: env.linger, target, version }).pipe(
       Layer.provide([ReportRepositoryLayer, PageAbsentLayer]),
       Layer.provide(
         SignalRepositoryFrom(target, origin).pipe(Layer.provide(SentryLayer), Layer.provide(LinkHttpLayer))
@@ -139,7 +139,13 @@ const MainLayer = Layer.unwrap(
       Layer.provideMerge(report)
     )
 
-    return ReadyFrom(() => performance.now()).pipe(
+    // Built last, so that it is the first to end. A window that opens again then waits for this helper.
+    const leave = Layer.effectDiscard(Effect.flatMap(File, (file) => Effect.addFinalizer(() => file.leave))).pipe(
+      Layer.provide(unlocked)
+    )
+
+    return leave.pipe(
+      Layer.provideMerge(ReadyFrom(() => performance.now())),
       Layer.provideMerge(RpcServer.layer(HelperRpc)),
       Layer.provide(RpcServer.layerProtocolStdio({ onStdinEnd: "interrupt" })),
       Layer.provide([RpcSerialization.layerNdjson, FinderControllerLayer, NativeControllerLayer]),

@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Option } from "effect"
+import { Effect, Fiber, Option } from "effect"
+import { TestClock } from "effect/testing"
 
 import { File, FileReason } from "./file.adapter"
 import { FileMemory, FileMemoryFrom, FileMemoryLayer } from "./file.memory.adapter"
@@ -26,5 +27,23 @@ it.effect("fails writes on request and keeps the old content", () =>
     expect(yield* memory.content).toEqual({ a: "old", b: "1" })
     yield* memory.heal
     yield* file.write("a", "new")
+  }).pipe(Effect.provide(FileMemoryLayer))
+)
+
+it.effect("gives up on a holder that has left and does not end", () =>
+  Effect.gen(function* () {
+    const file = yield* File
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* file.lock
+        yield* file.leave
+        const next = yield* Effect.scoped(file.lock).pipe(Effect.flip, Effect.forkChild)
+        yield* TestClock.adjust("8 seconds")
+        expect(next.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("2 seconds")
+        expect((yield* Fiber.join(next)).reason).toBe(FileReason.LOCKED)
+      })
+    )
+    yield* Effect.scoped(file.lock)
   }).pipe(Effect.provide(FileMemoryLayer))
 )

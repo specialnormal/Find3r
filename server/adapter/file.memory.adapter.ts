@@ -20,6 +20,9 @@ export class FileMemory extends Context.Service<FileMemory, FileMemoryInterface>
 
 const isInside = (name: string) => name !== "" && !name.split("/").some((part) => part === "" || /^\.{1,2}$/.test(part))
 const holder = new WeakSet<Map<string, string>>()
+/** Those whose holder is not about to end. */
+const live = new WeakSet<Map<string, string>>()
+const look = Effect.sleep("25 millis")
 
 /** Two layers built from one map are two processes on one data directory, so a restart can be tested. */
 export const FileMemoryFrom = (store: Map<string, string>) =>
@@ -27,7 +30,13 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
     Effect.sync(() => {
       let budget = Number.POSITIVE_INFINITY
       let slow = Duration.zero
+      /** Whether `live` names this one. */
+      let own = false
       const blocked = new Set<string>()
+      const leave = Effect.sync(() => {
+        if (own) live.delete(store)
+        own = false
+      })
       const failure = (reason: FileError["reason"], name: string) =>
         new FileError({ reason, name, detail: `${reason} ${name}` })
       const inside = <A>(name: string, work: () => A | FileError) =>
@@ -40,13 +49,26 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
 
       const file = File.of({
         lock: Effect.acquireRelease(
-          Effect.suspend(() => {
-            if (holder.has(store)) return Effect.fail(failure(FileReason.LOCKED, ""))
+          Effect.gen(function* () {
+            if (live.has(store)) return yield* failure(FileReason.LOCKED, "")
+            live.add(store)
+            for (let left = 360; holder.has(store); left--) {
+              if (left === 0) {
+                live.delete(store)
+                return yield* failure(FileReason.LOCKED, "")
+              }
+              yield* look
+            }
             holder.add(store)
-            return Effect.void
+            own = true
           }),
-          () => Effect.sync(() => holder.delete(store))
+          () =>
+            Effect.sync(() => {
+              holder.delete(store)
+            }).pipe(Effect.andThen(leave))
         ),
+        leave,
+        wanted: Effect.andThen(leave, Effect.asVoid(Effect.repeat(look, { until: () => live.has(store) }))),
         read: (name) =>
           inside(name, () =>
             blocked.has(name) ? failure(FileReason.READ, name) : Option.fromUndefinedOr(store.get(name))
@@ -93,5 +115,9 @@ export const FileMemoryFrom = (store: Map<string, string>) =>
       return Context.empty().pipe(Context.add(File, file), Context.add(FileMemory, memory))
     })
   )
+
+/** As the helper has it: the directory is held until everything above has ended. */
+export const FileHeldFrom = (store: Map<string, string>) =>
+  Layer.effectDiscard(Effect.flatMap(File, (file) => file.lock)).pipe(Layer.provideMerge(FileMemoryFrom(store)))
 
 export const FileMemoryLayer = Layer.suspend(() => FileMemoryFrom(new Map()))

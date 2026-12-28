@@ -6,6 +6,7 @@ import {
   Effect,
   ErrorReporter,
   Exit,
+  Fiber,
   Latch,
   Layer,
   Option,
@@ -75,6 +76,8 @@ export interface ReportSetting {
   readonly target: Option.Option<ReportTarget>
   /** Of this build. What is told later still names it. */
   readonly version: string
+  /** Whether it stays a moment when it ends, for what may still leave. Nobody must be waiting for its end. */
+  readonly linger: boolean
 }
 
 /** Failures worth counting. What a person does wrong and what is merely out of date is not among them. */
@@ -87,6 +90,7 @@ const isFailure = Schema.is(
 )
 
 const [grace, rest] = [Duration.toMillis(ReportLimit.GRACE), Duration.toMillis(ReportLimit.REST)]
+const [stay, least] = [Duration.toMillis(ReportLimit.LINGER), Duration.toMillis(ReportLimit.LEAST)]
 
 /** Whether anything may be noted. */
 const isHeard = ({ choice, shown }: ReportRecord) => choice ?? shown !== null
@@ -107,7 +111,7 @@ const keepIn = ({ pending: _, ...record }: ReportRecord, pending: Pending): Repo
   pending.crash.length + pending.batch.length === 0 ? record : { ...record, pending }
 const crashOf = (record: ReportRecord, day: string) => (record.day === day ? record.crash : [])
 
-export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =>
+export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSetting) =>
   Layer.effect(
     ReportUsecase,
     Effect.gen(function* () {
@@ -315,9 +319,10 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
       })
 
       /** What earlier runs left. Each is off the disk before it leaves, since nobody could tell a second one from a new one. */
-      const flushBatch = Effect.fnUntraced(function* (from: number) {
+      const flushBatch = Effect.fnUntraced(function* (from: number, until = Number.POSITIVE_INFINITY) {
         while (reached && round === from && (yield* signal.isOpen(SignalKind.USAGE))) {
           const now = yield* Clock.currentTimeMillis
+          if (now > until) return
           const record = yield* SynchronizedRef.get(known)
           const next = pendingOf(record, now).batch.find((one) => one.time.length === 0 || isTimeOpen(record, now))
           if (next === undefined) return
@@ -342,6 +347,15 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
           if (isNewDay && round === from) count(UsageName.DAY, {})
         })
 
+      /** False when it is of no use to go on. */
+      const flushCrash = Effect.fnUntraced(function* (from: number) {
+        const now = yield* Clock.currentTimeMillis
+        for (const { id } of pendingOf(yield* SynchronizedRef.get(known), now).crash) {
+          if (round !== from || !(yield* tellOf(from, id))) return false
+        }
+        return true
+      })
+
       const flush = Effect.gen(function* () {
         const from = round
         yield* settle
@@ -351,10 +365,28 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
           yield* flushUsage(from)
           yield* flushBatch(from)
         }
-        const now = yield* Clock.currentTimeMillis
-        for (const { id } of pendingOf(yield* SynchronizedRef.get(known), now).crash) {
-          if (round !== from || !(yield* tellOf(from, id))) return
-        }
+        yield* flushCrash(from)
+      })
+
+      /**
+       * What may still leave once the window has closed, all of it from the disk. Defects first: one that arrives twice
+       * does no harm, so they show whether anybody is there. Ends at once when the next Find3r wants the directory, which
+       * stays held meanwhile, so that nothing of this one can leave after a no to that one.
+       */
+      const sayGoodbye = Effect.gen(function* () {
+        const [from, now] = [round, yield* Clock.currentTimeMillis]
+        const record = yield* SynchronizedRef.get(known)
+        const { batch, crash } = pendingOf(record, now)
+        if (!linger || !heard || !isOpen(record, now) || (crash.length === 0 && !(reached && batch.length > 0))) return
+        yield* flushCrash(from).pipe(
+          Effect.flatMap((isDone) => (isDone ? flushBatch(from, now + stay - least) : Effect.void)),
+          Effect.raceFirst(repository.wanted),
+          Effect.timeoutOption(stay),
+          // Whoever ends Find3r has interrupted the fiber that this runs in.
+          Effect.interruptible,
+          Effect.forkDetach({ startImmediately: true }),
+          Effect.flatMap(Fiber.await)
+        )
       })
 
       if (heard) {
@@ -363,7 +395,8 @@ export const ReportUsecaseFrom = ({ enabled, target, version }: ReportSetting) =
         yield* Queue.offer(wake, undefined)
       }
 
-      // Before the fibers, so that it runs after they have ended. It asks nobody but the disk.
+      // Before the fibers, so that it runs after they have ended. The disk first, which asks nobody else.
+      yield* Effect.addFinalizer(() => sayGoodbye)
       yield* Effect.addFinalizer(() =>
         SynchronizedRef.updateEffect(known, (old) =>
           Effect.gen(function* () {
