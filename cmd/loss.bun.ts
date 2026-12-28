@@ -148,7 +148,7 @@ export const PlayLoss = async (
         return
       }
       // On a slow computer it lands between the look at the copy and the delete of its original, which then stays.
-      if (state === "failed" && fault === LossFault.LATE && isKept(way, shop, other, report)) {
+      if (state === "failed" && fault === LossFault.LATE && job.struck && isKept(way, shop, other, report)) {
         out = { count: job.count, problem: undefined, state: "kept" }
         return
       }
