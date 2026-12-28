@@ -33,16 +33,22 @@ use widget::{TEXT, col};
 impl Render for Finder {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tone = Tone::of(cx);
-        if self.desktop.awaiting_frame && self.status.is_some() && !self.dead {
-            self.desktop.awaiting_frame = false;
+        if self
+            .desktop
+            .opening
+            .ask(self.status.is_some() && !self.dead)
+        {
             let finder = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
                 let _ = finder.update(cx, |finder, cx| {
-                    if let Some(status) = &finder.status
-                        && !finder.dead
+                    let told = !finder.dead
                         && !finder.client.service().ended()
-                        && crate::update::started(&status.version)
-                    {
+                        && finder
+                            .status
+                            .as_ref()
+                            .is_some_and(|status| crate::update::started(&status.version));
+                    finder.desktop.opening.drawn(told);
+                    if told {
                         finder.begin_updates(cx);
                     }
                 });
