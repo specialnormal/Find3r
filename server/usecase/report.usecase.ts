@@ -345,7 +345,8 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
           const day = yield* today
           const isNewDay = yield* reserve(from, (old) => (old.used === day ? undefined : { ...old, used: day }))
           if (isNewDay && round === from) count(UsageName.DAY, {})
-        })
+          // A day that the disk has counted is not counted again, so closing may not come in between.
+        }).pipe(Effect.uninterruptible)
 
       /** False when it is of no use to go on. */
       const flushCrash = Effect.fnUntraced(function* (from: number) {
