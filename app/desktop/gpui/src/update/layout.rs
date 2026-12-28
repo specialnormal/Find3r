@@ -99,6 +99,7 @@ impl Layout {
     }
 
     /// A new file arriving after the check must survive cleanup of a backup or installer.
+    #[cfg(target_os = "macos")]
     pub fn remove(&self, root: &Path) -> Result<()> {
         self.check(root)?;
         self.clear(root)
