@@ -24,6 +24,9 @@ test = false
 [features]
 # Plays a script in the window, for `deploy/drive.sh`. Never part of a release.
 drive = []
+# An app that takes updates signed by the key in FIND3R_TRIAL_PIN, for `bun run update:windows`. It refuses to be built
+# for the main channel. Never part of a release.
+trial = ["drive"]
 
 [dependencies]
 async-channel = "2"

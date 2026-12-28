@@ -2,7 +2,7 @@
 //! Keep the old app and the journal outside both trees until the new window has a healthy helper.
 use super::{
     Issue, Layout, Result,
-    storage::{create_dir, plain, sync_folder, write},
+    storage::{create_dir, plain, read, sync_folder, write},
 };
 use std::{
     fs,
@@ -10,6 +10,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// What the journal says once the new app has opened. From then on nothing needs the old one any more.
+const STARTED: &[u8] = b"Started. The backup can now be removed.\n";
 
 pub(super) struct Transaction {
     layout: Layout,
@@ -61,15 +64,31 @@ impl Transaction {
             .truncate(false)
             .open(path)?;
         lock.try_lock().map_err(|_| Issue::Busy)?;
-        if folder.join("previous").try_exists()? || folder.join("pending").try_exists()? {
-            return Err(Issue::Manual);
-        }
-        Ok(Self {
+        let transaction = Self {
             layout,
             root: root.to_owned(),
             folder,
             _lock: lock,
-        })
+        };
+        let (previous, journal) = transaction.trace();
+        if read(&journal, STARTED.len()).is_ok_and(|text| text == STARTED) {
+            transaction.discard()?;
+        }
+        if previous.try_exists()? || journal.try_exists()? {
+            return Err(Issue::Manual);
+        }
+        Ok(transaction)
+    }
+    /// What an exchange leaves while it is not over: the old app, and the journal.
+    fn trace(&self) -> (PathBuf, PathBuf) {
+        (self.folder.join("previous"), self.folder.join("pending"))
+    }
+    /// Removes the old app after the new one has opened.
+    fn discard(&self) -> Result<()> {
+        let (previous, journal) = self.trace();
+        self.layout.clear(&previous)?;
+        fs::remove_file(journal)?;
+        sync_folder(&self.folder)
     }
     pub fn folder(&self) -> &Path {
         &self.folder
@@ -78,8 +97,7 @@ impl Transaction {
     pub fn replace(&self, staged: &Path, start: impl FnOnce(&Path) -> bool) -> Result<()> {
         let layout = self.layout;
         let root = &self.root;
-        let previous = self.folder.join("previous");
-        let journal = self.folder.join("pending");
+        let (previous, journal) = self.trace();
         if previous.try_exists()?
             || journal.try_exists()?
             || !staged.starts_with(&self.folder)
@@ -121,10 +139,11 @@ impl Transaction {
             return Err(Issue::Start);
         }
         sync_folder(parent)?;
-        write(&journal, b"Started. The backup can now be removed.\n")?;
-        layout.remove(&previous)?;
-        fs::remove_file(journal)?;
-        sync_folder(&self.folder)
+        write(&journal, STARTED)?;
+        // Windows moves a program that runs and does not remove it, so another window of the old app may keep it here.
+        // The update has worked all the same, and the next one tries again.
+        let _ = self.discard();
+        Ok(())
     }
 }
 
