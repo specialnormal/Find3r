@@ -200,6 +200,8 @@ it("adds up requests, and forgets everything when told to", () => {
 
 it("joins traffic by day and version, up to what every core can hold", () => {
   expect(JoinTraffic([byte(9e15)], [byte(1_000), byte(2_000, DOWNLOAD)])).toEqual([byte(9e15), byte(2_000, DOWNLOAD)])
+  // Two digits are promised, whatever was added to them.
+  expect(JoinTraffic([byte(120_000), file(120)], [byte(6_000), file(6)])).toEqual([byte(130_000), file(126)])
   const zone = DateTime.zoneMakeNamedUnsafe("UTC")
   const at = (epoch: number, version = "1.0.0") => ({ epoch, version, count: [file(1)] })
   const day = 86_400_000

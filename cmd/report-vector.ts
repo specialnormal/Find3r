@@ -66,12 +66,12 @@ const small = (epoch: number, version = "1.0.0"): Batch => ({
 })
 
 const { DOWNLOAD, UPLOAD } = TrafficDirection
-const moved = (epoch: number, version = "1.0.0", count = 12): TrafficBatch => ({
+const moved = (epoch: number, version = "1.0.0", count = 12, byte = 9_000_000_000_000_000): TrafficBatch => ({
   epoch,
   version,
   count: [
     { name: TrafficName.FILE, count, attribute: { direction: UPLOAD } },
-    { name: TrafficName.BYTE, count: 9_000_000_000_000_000, attribute: { direction: UPLOAD } },
+    { name: TrafficName.BYTE, count: byte, attribute: { direction: UPLOAD } },
     { name: TrafficName.REQUEST, count: 3, attribute: { operation: TrafficRequest.HEAD } }
   ]
 })
@@ -176,6 +176,7 @@ export const RecordReport = () => ({
     { kept: [], next: moved(now) },
     { kept: [moved(now)], next: { ...moved(now), count: [] } },
     { kept: [moved(now)], next: moved(now + 1_000) },
+    { kept: [moved(now, "1.0.0", 12, 120_000)], next: moved(now, "1.0.0", 12, 6_000) },
     { kept: [moved(now)], next: moved(now, "2.0.0") },
     { kept: [1, 2, 3, 4, 5].map((ago) => moved(now - (6 - ago) * day)), next: moved(now) }
   ].map(({ kept, next }) => ({ kept, next, batch: JoinTrafficBatch(kept, next, DateTime.zoneMakeNamedUnsafe(zone)) })),

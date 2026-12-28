@@ -397,6 +397,39 @@
           "version": "1.0.0",
           "count": [
             {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":120000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
+      ],
+      "next": {
+        "epoch": 1798340400000,
+        "version": "1.0.0",
+        "count": [
+          {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+          {"name":"transfer.byte","count":6000,"attribute":{"direction":"upload"}},
+          {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+        ]
+      },
+      "batch": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":24,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":130000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":6,"attribute":{"operation":"head"}}
+          ]
+        }
+      ]
+    },
+    {
+      "kept": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
             {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
             {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
           ]

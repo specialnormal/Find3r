@@ -353,7 +353,7 @@ goes to [sentry.io](https://sentry.io) is this and nothing else:
 - **Timings:** how long Find3r took to start, a folder took to open (by provider, from the cache or not, and result) and
   a job took (by kind and result), in rounded milliseconds.
 - **Transfer totals,** once an hour and when Find3r closes: how many files arrived whole by upload and by download, their bytes
-  together, and how many requests Find3r sent to storage to list something or to read what is known about one object. A copy from one
+  together, and how many requests Find3r sent to storage to list something or to read what is known about an object or a bucket. A copy from one
   storage to another is an upload and a download, and one inside a storage is neither. Bytes are rounded to two digits and to
   1,000 at least, and are left out until ten transfers are in them.
 - **With all of them:** the version of Find3r, whether it is the web or a desktop app, the system (such as `darwin`) and the

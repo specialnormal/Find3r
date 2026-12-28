@@ -571,14 +571,14 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   as distributions of milliseconds, rounded to two digits. At most 1, 40 and 9 of them are told at once, drawn by lot, so
   that a busy copy costs little and none pushes out another ([`pending.usecase.ts`](server/usecase/pending.usecase.ts)).
 - **Traffic is only ever a total** ([`MakeTraffic`](server/usecase/pending.usecase.ts)): `transfer.file` and `transfer.byte` by direction, and
-  `s3.request` for `list` and `head`. HEAD is how S3 tells an object's metadata, so there is no third one. Requests are counted where
+  `s3.request` for `list` and `head`. HEAD is how S3 tells an object's metadata, and whether a bucket is there, so there is no third one. Requests are counted where
   they are sent, so repeats and pages count and what came from the cache does not. A file counts once its copy has arrived: in
   the journal's `Done` (`countItem`), or when a gift or a whole download in the browser has ended. So its bytes are its size, without repeats, previews and
   checks. A copy between two remotes is both directions; one inside a remote moves nothing through us.
 - **A total of bytes must not be the size of a file.** It is told only with ten transfers in it, in two digits and never finer than
   1,000. Fewer wait in memory, and are dropped at the end, so that `report.json` holds only what may be told. Whoever knew that all ten were
-  one file could still work out about how large it is; nothing we send says so, and `PRIVACY.md` promises no more than that. So bytes are a
-  lower bound, and dividing them by files is wrong. Rejected: distinct names instead of transfers, which would bring keys into the one
+  one file could still work out about how large it is; nothing we send says so, and `PRIVACY.md` promises no more than that. Totals that are joined are rounded again, since
+  two digits are promised. So bytes are about right and rather too low, and dividing them by files is wrong. Rejected: distinct names instead of transfers, which would bring keys into the one
   place that must hold none; bytes on the wire, which belong to no file; a distribution, whose values are single files.
 - **Traffic leaves once an hour**, so that a total covers more and a busy copy costs little.
 - **A yes is worth what its notice named.** `notice` in `report.json` says which one that was. Whoever agreed before times or

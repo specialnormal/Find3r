@@ -78,11 +78,13 @@ export const RoundByte = (size: number): number => {
 
 const addTotal = (left: number, right: number) => Math.min(left + right, ReportLimit.TOTAL)
 
+/** Two digits of bytes are promised, so what was rounded before is rounded again. */
 export const JoinTraffic = (...list: ReadonlyArray<ReadonlyArray<Traffic>>): ReadonlyArray<Traffic> => {
   const all = new Map<string, Traffic>()
   for (const one of list.flat()) {
     const key = keyOf(one)
-    all.set(key, { ...one, count: addTotal(one.count, all.get(key)?.count ?? 0) })
+    const total = addTotal(one.count, all.get(key)?.count ?? 0)
+    all.set(key, { ...one, count: one.name === TrafficName.BYTE ? RoundByte(total) : total })
   }
   return Array.from(all.values())
 }

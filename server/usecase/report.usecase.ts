@@ -191,7 +191,7 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
       let usage: ReadonlyArray<Usage> = []
       const sampler = MakeSampler(() => random.nextDoubleUnsafe())
       const tally = MakeTraffic()
-      /** Totals that found nobody. They stay as they were told, for rounding them again would make them wrong. */
+      /** Totals that found nobody, as they were told. */
       let unsent: ReadonlyArray<Traffic> = []
       /** When traffic was last taken to be told. Setting the clock does not change it. */
       let taken = yield* Elapsed

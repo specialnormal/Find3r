@@ -1171,6 +1171,41 @@ it.effect("a no takes back every notice, so that an older yes brings no traffic 
   )
 })
 
+it.effect("a no holds against a yes that the disk is still busy with, also for what waits", () => {
+  const moved = {
+    epoch: 0,
+    version: "1.0.0",
+    count: [{ name: "s3.request", count: 3, attribute: { operation: "list" } }]
+  }
+  const { disk, left, run } = world(
+    {},
+    recordOf({ choice: null, shown: null, pending: { crash: [], batch: [], traffic: [moved] } })
+  )
+  return run(
+    Effect.gen(function* () {
+      const [report, memory] = [yield* ReportUsecase, yield* FileMemory]
+      yield* memory.delay("20 seconds")
+      const yes = yield* Effect.forkChild(report.choose({ enabled: true, ...newest }))
+      yield* TestClock.adjust("1 second")
+      const no = yield* Effect.forkChild(report.choose({ enabled: false, ...newest }))
+      // The yes is on the disk now, and the no will be in 20 seconds.
+      yield* TestClock.adjust("20 seconds")
+      const isYes = (yield* Schema.decodeEffect(Kept)(disk.get(DataPath.REPORT) ?? "")).choice === true
+      yield* list
+      yield* fail(new TypeError("between"))
+      yield* TestClock.adjust("18 seconds")
+      const between = left()
+      yield* TestClock.adjust("2 minutes")
+      yield* memory.delay(0)
+      yield* Effect.all([Fiber.join(yes), Fiber.join(no)])
+      yield* TestClock.adjust("2 hours")
+      expect([isYes, between, left()]).toEqual([true, [], []])
+      expect(yield* report.recall(newest)).toEqual({ state: ReportState.OFF, notice: false })
+      expect(waitingTraffic(disk)).toEqual([])
+    })
+  )
+})
+
 it.effect("keeps a total that found nobody as it was told, and never repeats one that may have arrived", () => {
   const { left, run, sentry } = world({}, agreedNow())
   return run(

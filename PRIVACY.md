@@ -21,7 +21,7 @@ days at most. It holds nothing but what this page lists. An error may be sent ag
 | When Find3r fails | The kind of error, such as `TypeError`, and the places in Find3r's own code. Never its message. Five a day at most |
 | Usage | How often Find3r started, days on which it ran, finished jobs by kind and result, new connections by provider and result, and failed requests by reason |
 | Timings | How long Find3r took to start, a folder took to open (by provider, from the cache or not, and result) and a job took (by kind and result), in rounded milliseconds |
-| Transfer totals | How many files arrived whole by upload and by download, their bytes together, and how many requests were sent to storage to list something or to read what is known about one object. Once an hour and when Find3r closes. Bytes are rounded to two digits and to 1,000 at least, and are only sent for ten transfers or more |
+| Transfer totals | How many files arrived whole by upload and by download, their bytes together, and how many requests were sent to storage to list something or to read what is known about an object or a bucket. Once an hour and when Find3r closes. Bytes are rounded to two digits and to 1,000 at least, and are only sent for ten transfers or more |
 | With all | The version of Find3r, web or desktop, the system and the processor |
 
 **Never sent:** names of files, folders or buckets, what a single file is or how large it is, addresses of servers, keys, passwords, the text of an error, and any
