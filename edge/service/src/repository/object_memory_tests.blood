@@ -433,6 +433,11 @@ layer S3.Memory: S3 needs { Memory, std.sys.Clock } {
         Body { id: Memory.open(byte.clone()), head: found.head.clone(), length: byte.len(), left: byte.len(), excess: false, status: 200 }
     }
     fn read_object(mut body: Body, most: u64) -> Vec<u8> fails { S3Fault } {
+        // It takes its turn as well, or somebody else could act between the look and the write of another call. A gate
+        // counts calls of `begin_call` only.
+        let gated = Memory.is_gated()
+        if !gated { Memory.enter() }
+        defer { if !gated { Memory.leave() } }
         if Memory.begin("read_object", "", "", "") is .Some(fault) { fail fault }
         let out = Memory.take(body.id, most)
         if Memory.has_flaw("short") && !out.is_empty() { fail S3Fault { reason: "byte-count", detail: "expected more bytes", status: .Some(200) } }
