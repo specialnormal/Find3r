@@ -943,6 +943,12 @@ only call them and the scripts in `deploy/`.
   to draw itself ([`window.ps1`](deploy/window.ps1)), refuses a blank picture, and closes it. The app must end with 0 and
   take its helper with it. The helper's lock in the data folder proves that the window really started it, since a window
   that shows an error is not blank either.
+- **An installed app really updates itself there.** Only Windows refuses to move a folder whose program runs, so no test on
+  another system can stand for it. [`update:windows`](cmd/windows-update.bun.ts) lets the window restart into a package that
+  lies where the download would be. It checks what is left when another Find3r holds the folder for longer than the
+  installer tries, when it lets go in time, and when the new helper does not start. Both apps have the Cargo feature
+  `trial`, which trusts a key made for that run. It cannot be built for the main channel, and
+  [`ci.test.ts`](cmd/ci.test.ts) lets nothing else use a feature.
 - **More pictures are for a person to look at.** `scene:windows` opens the unpacked app with `find3r-fake`, walks through
   `Scene` in [`windows.ts`](cmd/windows.ts) and takes a picture after each step.
   `HealthyScene` comes first and makes `readme.png`: it has no frame and no warning, because the fake then runs under a name

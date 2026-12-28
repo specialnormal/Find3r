@@ -1,6 +1,9 @@
-import { expect, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { generateKeyPairSync } from "node:crypto"
 
+import { expect, it } from "@effect/vitest"
+import { Effect, Redacted } from "effect"
+
+import { DesktopFeed } from "./desktop"
 import {
   AnswerProblem,
   FileProblem,
@@ -14,7 +17,9 @@ import {
   ReadProgram,
   Scene,
   SceneProblem,
-  ScenePlay
+  ScenePlay,
+  TrialBuild,
+  TrialRelease
 } from "./windows"
 
 /** The parts of a Windows program that the checks read: its headers, and its version somewhere behind them. */
@@ -170,3 +175,21 @@ it("doubts a scene that is blank, looks like the one before it or has another wi
   expect(SceneProblem(wanted, [{ ...scene, change: 0.0001 }])).toEqual(["menu: it looks like the picture before it."])
   expect(SceneProblem(wanted, [{ ...scene, client: 1080 }])).toEqual(["menu: the window is 1080 wide and not 960."])
 })
+
+it.effect("makes a trial release that the installed app takes for the next one", () =>
+  Effect.gen(function* () {
+    const pair = generateKeyPairSync("ed25519")
+    const pin = pair.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex")
+    const secret = Redacted.make(pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString())
+    const [old, next] = [TrialBuild("1.2.3", 1), TrialBuild("1.2.3", 2)]
+    const file = { size: 5, sha256: "a".repeat(64) }
+    const { payload } = yield* DesktopFeed(TrialRelease(next, file), secret, pin)
+    expect(JSON.parse(payload)).toMatchObject({
+      channel: "edge",
+      version: "1.2.3-edge.2",
+      sequence: old.sequence + 1,
+      files: expect.arrayContaining([{ name: "Find3r-Edge-1.2.3-edge.2-windows-x64.zip", ...file }])
+    })
+    expect(next.commit).not.toBe(old.commit)
+  })
+)
