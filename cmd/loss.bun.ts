@@ -54,6 +54,18 @@ const lost = (shop: Shop, other: Shop) => {
   return Object.values(text).filter((one) => !all.includes(one))
 }
 
+/** Every copy is there, and besides them only originals. */
+const isKept = (way: LossWay, shop: Shop, other: Shop) => {
+  const [here, there] = goal[way].map((all) => new Set<string>(all))
+  const [own, far] = [shop.content("photo"), other.content("photo")]
+  const original = new Set(Object.entries(text).map(([key, one]) => `${key}=${one}`))
+  return (
+    [...(here ?? [])].every((one) => own.includes(one)) &&
+    own.every((one) => here?.has(one) || original.has(one)) &&
+    JSON.stringify(far) === JSON.stringify([...(there ?? [])])
+  )
+}
+
 export interface Loss {
   /** How many requests the job made in all. */
   readonly count: number
@@ -122,6 +134,16 @@ export const PlayLoss = async (
       // Nobody knows when it lands, so the name stays reserved for an hour, and the job says so.
       if (state === "failed" && fault === LossFault.LATE && /may still/.test(detail)) {
         out = { count: job.count, problem: undefined, state: "reserved" }
+        return
+      }
+      // On a slow computer it lands between the look at the copy and the delete of its original, which then stays.
+      if (
+        state === "failed" &&
+        fault === LossFault.LATE &&
+        /so the original stays/.test(detail) &&
+        isKept(way, shop, other)
+      ) {
+        out = { count: job.count, problem: undefined, state: "kept" }
         return
       }
       const wanted = JSON.stringify(goal[way])
