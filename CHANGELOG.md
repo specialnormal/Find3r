@@ -1,5 +1,17 @@
 # @homelab/find3r
 
+## 0.11.0
+
+### Minor Changes
+
+- 8c8448c: Keep error reports and usage counts that could not be sent, and send them with the next start. Also measure how long Find3r takes to start, to open a folder and to finish a job. Whoever agreed to reports before sees the notice once more, and no time is taken until then. Turning reports off throws away everything that waits.
+- e7a4b46: Send waiting error reports and usage counts for a moment after the desktop app has closed, for up to three seconds. An app that you open again meanwhile waits for that instead of saying that its folder is in use.
+
+### Patch Changes
+
+- 923246d: Keep a downloaded update when Find3r's helper dies just as the updated app opens, so that it is not downloaded again.
+- 982de91: On Windows, an update that went through while another Find3r window was open no longer makes every later update fail.
+
 ## 0.10.0
 
 ### Minor Changes
