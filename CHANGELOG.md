@@ -1,5 +1,11 @@
 # @homelab/find3r
 
+## 0.12.1
+
+### Patch Changes
+
+- 3ea45e0: Settings show switches instead of checkboxes.
+
 ## 0.12.0
 
 ### Minor Changes

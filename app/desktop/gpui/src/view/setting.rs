@@ -1,7 +1,7 @@
 //! Settings, which also tell the version, and what the sidebar says about newer ones and about reports.
 use super::{
     tone::Tone,
-    widget::{SMALL, Weight, button, col, row, sheet},
+    widget::{SMALL, Weight, button, col, row, sheet, switch},
 };
 use crate::{
     contract::{ReportState, UpdateState},
@@ -9,7 +9,6 @@ use crate::{
     state::setting::{self, Offer},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{Disableable as _, checkbox::Checkbox};
 
 /// Words that open a page in the browser.
 fn link(
@@ -56,16 +55,22 @@ impl Finder {
                 .justify_between()
                 .child(head(text).flex_none())
         };
-        let daily = Checkbox::new("daily")
-            .label(word.daily.as_str())
-            .checked(update.and_then(|update| update.automatic) == Some(true))
-            .disabled(update.is_none())
-            .on_click(cx.listener(|this, on: &bool, _, cx| this.choose_update(*on, cx)));
-        let send = Checkbox::new("send")
-            .label(word.send.as_str())
-            .checked(now.report.as_ref().map(|report| report.state) == Some(ReportState::On))
-            .disabled(now.report.is_none())
-            .on_click(cx.listener(|this, on: &bool, _, cx| this.choose_report(*on, cx)));
+        let daily = switch(
+            "daily",
+            word.daily.as_str(),
+            update.and_then(|update| update.automatic) == Some(true),
+            update.is_some(),
+            tone,
+            cx.listener(|this, on: &bool, _, cx| this.choose_update(*on, cx)),
+        );
+        let send = switch(
+            "send",
+            word.send.as_str(),
+            now.report.as_ref().map(|report| report.state) == Some(ReportState::On),
+            now.report.is_some(),
+            tone,
+            cx.listener(|this, on: &bool, _, cx| this.choose_report(*on, cx)),
+        );
         let check = button(
             "check-update",
             if now.checking {
@@ -131,20 +136,19 @@ impl Finder {
                             .when(on, |d| d.child(check)),
                     )
                     .when(on, |d| {
-                        let d = d.child(div().debug_selector(|| "daily".into()).child(daily));
+                        let d = d.child(daily);
                         if self.desktop.native() {
                             let state = self.desktop.state.as_ref();
-                            d.child(
-                                div().debug_selector(|| "auto-download".into()).child(
-                                    Checkbox::new("background")
-                                        .label("Download updates in the background")
-                                        .checked(state.is_some_and(|s| s.downloads))
-                                        .disabled(!state.is_some_and(|s| s.automatic == Some(true)))
-                                        .on_click(cx.listener(|this, on: &bool, _, _| {
-                                            this.desktop.send(crate::update::Action::Downloads(*on))
-                                        })),
-                                ),
-                            )
+                            d.child(switch(
+                                "auto-download",
+                                "Download updates in the background",
+                                state.is_some_and(|s| s.downloads),
+                                state.is_some_and(|s| s.automatic == Some(true)),
+                                tone,
+                                cx.listener(|this, on: &bool, _, _| {
+                                    this.desktop.send(crate::update::Action::Downloads(*on))
+                                }),
+                            ))
                             .child(note(
                                 "GitHub sees your IP address. Find3r asks before restarting."
                                     .into(),
@@ -162,8 +166,7 @@ impl Finder {
                             .children(said(now.report_text(), now.report_fault.is_some())),
                     )
                     .when(now.may_report(), |d| {
-                        d.child(div().debug_selector(|| "send".into()).child(send))
-                            .child(note(setting::promise().into()))
+                        d.child(send).child(note(setting::promise().into()))
                     }),
             )
             .child(

@@ -131,14 +131,14 @@ export const SettingBody = Html.component({
         update?.enabled !== false && [
           h.label
             .key("daily")
-            .class("check")
+            .class("switch")
             .children(
+              SettingText.DAILY,
               h.input
-                .attrs({ type: "checkbox" })
+                .attrs({ type: "checkbox", role: "switch" })
                 .disabled(update === null)
                 .checked(update?.automatic === true)
-                .on("change", ({ checked }) => FinderMessage.ChoseUpdate({ automatic: checked })),
-              SettingText.DAILY
+                .on("change", ({ checked }) => FinderMessage.ChoseUpdate({ automatic: checked }))
             ),
           h.p.key("privacy").class("form-note").children(SettingPlaceText.PRIVACY.web)
         ],
@@ -161,14 +161,14 @@ export const SettingBody = Html.component({
         mayReport && [
           h.label
             .key("send")
-            .class("check")
+            .class("switch")
             .children(
+              SettingText.SEND,
               h.input
-                .attrs({ type: "checkbox" })
+                .attrs({ type: "checkbox", role: "switch" })
                 .disabled(report === null)
                 .checked(report?.state === ReportState.ON)
-                .on("change", ({ checked }) => FinderMessage.ChoseReport({ enabled: checked })),
-              SettingText.SEND
+                .on("change", ({ checked }) => FinderMessage.ChoseReport({ enabled: checked }))
             ),
           h.p.key("promise").class("form-note").children(promise)
         ],
