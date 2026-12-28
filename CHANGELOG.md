@@ -1,5 +1,11 @@
 # @homelab/find3r
 
+## 0.11.1
+
+### Patch Changes
+
+- 3f8fa30: Find3r no longer loses the count of a day when it closes while it is saving that.
+
 ## 0.11.0
 
 ### Minor Changes
