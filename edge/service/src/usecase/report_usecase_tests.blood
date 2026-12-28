@@ -17,6 +17,8 @@ const MOOD_SILENT: u64 = 1
 const MOOD_WAIT: u64 = 2
 /// The one above has ended.
 const MOOD_OVER: u64 = 3
+/// Says nothing for as long as something may leave.
+const MOOD_HANG: u64 = 4
 struct PostState { mood: u64, body: Vec<str> }
 fn make_post() -> std.sync.Mutex<PostState> { std.sync.Mutex.new(PostState { mood: 200, body: [] }) }
 layer Post.Held: Post {
@@ -34,6 +36,10 @@ layer Sentry.Held: Sentry needs { Post, Signal, File, std.sys.Clock } {
         if mood == MOOD_AWAY { fail SentryError.Offline }
         Post.put(letter.body)
         if mood == MOOD_SILENT { fail SentryError.Silent }
+        if mood == MOOD_HANG {
+            Signal.after(STOP_SIGNAL, letter.allowed, NEVER, false)
+            fail SentryError.Stopped
+        }
         if mood == MOOD_WAIT {
             Signal.after(STOP_SIGNAL, letter.allowed, NEVER, false)
             // A connection may take long to close, and the no must be on the disk by then.
@@ -287,6 +293,81 @@ test "counts and times wait on the disk for the next start, and none is told twi
         Shift.add(REPORT_PAUSE)
         flush_report(next)
         assert heard()? == "job.end 1"
+    } } }
+}
+
+test "what waits leaves at the end, defects first, and counts only when somebody is there" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware())?
+        let state = started()
+        defer end_room(move state)
+        finish_report(state)
+        // Nothing was heard of Sentry in this run, so a count would be risked.
+        say_goodbye(state)
+        assert heard()?.is_empty() && waits() == "app.start 1, app.day 1"
+        let next = started()
+        defer end_room(move next)
+        next.with { mut held => held.keep(crash_at(1)) }
+        finish_report(next)
+        say_goodbye(next)
+        assert heard()? == "Panic 1, app.start 2, app.day 1" && waits().is_empty()
+        // Nobody can be reached, so nothing is risked.
+        Post.say(MOOD_AWAY)
+        let away = started()
+        defer end_room(move away)
+        away.with { mut held => held.keep(crash_at(2)); held.reached = true }
+        finish_report(away)
+        say_goodbye(away)
+        assert heard()?.is_empty() && waits() == "Panic 2, app.start 1"
+    } } }
+}
+
+test "the end sends nothing before an answer, nor after a no" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        let state = started()
+        defer end_room(move state)
+        show_report(state)
+        state.with { mut held => held.keep(crash_at(1)); held.reached = true }
+        finish_report(state)
+        say_goodbye(state)
+        assert heard()?.is_empty() && waits() == "Panic 1"
+        choose_report(state, false)?
+        finish_report(state)
+        say_goodbye(state)
+        assert heard()?.is_empty() && waits().is_empty()
+    } } }
+}
+
+test "the end is over soon, sooner when the next one waits, and what was cut off is not told again that day" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        for wanted in [false, true] {
+            save_report(aware())?
+            Post.say(200)
+            let state = started()
+            defer end_room(move state)
+            state.with { mut held => held.keep(crash_at(1)); held.keep(crash_at(2)); held.reached = true }
+            finish_report(state)
+            Post.say(MOOD_HANG)
+            if wanted { Diskette.want() }
+            let began = std.sys.Clock.now()
+            say_goodbye(state)
+            let took = std.sys.Clock.now() - began
+            assert if wanted { took < 1500000000 } else { took >= REPORT_LINGER && took < REPORT_LINGER + 1500000000 }
+            assert heard()? == "Panic 1" && waits() == "Panic 1, Panic 2, app.start 1, app.day 1"
+            Post.say(200)
+            let next = started()
+            defer end_room(move next)
+            finish_report(next)
+            Diskette.heal()
+            let _ = flush_crash(next, next.with { held => held.round })
+            assert heard()? == "Panic 2"
+        }
     } } }
 }
 

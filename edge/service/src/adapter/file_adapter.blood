@@ -21,6 +21,11 @@ const SECRET_BYTE: u64 = 4096
 /// Names are relative, such as `job/<id>.ndjson`; absolute names and `..` fail with `Name`. Everything is private. A
 /// write that returned survives a power cut.
 pub shareable service File {
+    /// For a holder that is about to end. From now on another process waits for the directory instead of failing. It
+    /// stays held for as long as this is provided.
+    fn leave();
+    /// Leaves, and says whether another process waits.
+    fn is_wanted() -> bool;
     fn read(name: str) -> Option<str> fails { FileError };
     /// When the content last changed, as an epoch in milliseconds.
     fn modified(name: str) -> Option<i64> fails { FileError };
@@ -174,18 +179,19 @@ fn sweep(directory: str) needs { OsNative } {
 
 fn lock_error(code: str) -> FileError { file_error(false, DATA_LOCK, code) }
 
-/// The kernel drops the lock with the process, however it ends, so there is no stale lock to judge. SQLite is used only
-/// for its portable lock call. The file stays empty. Fails with `Locked` at once, no waiting. Every version of Find3r
-/// takes the same lock, so none of them works beside another.
-pub fn lock_data(directory: str) -> u64 needs { OsNative, DbNative, std.sys.Stdio } fails { FileError } {
-    let real = try {
-        ensure_folder(directory)?
-        real_path(directory)?
-    } catch { OsError { code } => fail lock_error(code) }
-    let path = join_path(real, DATA_LOCK)
-    let made = OsNative.create_private(path, 0i32)
-    if made < 0i32 && os_code(made.to_i64()) != "EEXIST" { fail lock_error(os_code(made.to_i64())) }
-    if close_all(real) { warn_of_key(real) }
+/// For a holder that only looks whether somebody else wants the directory, and lets go at once. In milliseconds.
+const LOCK_BLINK: u64 = 50
+const LOCK_LOOK: u64 = 25000000
+/// For one that is about to end. An orderly end takes eight seconds at most (`STOP_NANO`).
+const LOCK_WAIT: u64 = 9000000000
+
+fn locked_error() -> FileError {
+    FileError { reason: FileReason.Locked, name: "", detail: "Another Find3r process uses this data directory." }
+}
+
+/// The kernel drops a lock with the process, however it ends, so there is no stale lock to judge. SQLite is used only
+/// for its portable lock call. The file stays empty. None when somebody else holds it.
+fn claim_lock(path: str) -> Option<u64> needs { OsNative, DbNative } fails { FileError } {
     // SQLite would be content to read a file it may not write, and then its lock keeps nobody out.
     let handle = OsNative.open(path, 2i32)
     if handle < 0i64 { fail lock_error(os_code(handle)) }
@@ -193,18 +199,71 @@ pub fn lock_data(directory: str) -> u64 needs { OsNative, DbNative, std.sys.Stdi
     let db = try { open_db(path, 1i32)? } catch { DbError { code } => fail lock_error(DbError { code }.name()) }
     errdefer close_db(db)
     try {
-        run_db(db, "PRAGMA busy_timeout = 0; PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE")?
+        run_db(db, "PRAGMA busy_timeout = $LOCK_BLINK; PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE")?
     } catch {
         DbError { code } => {
             let error = DbError { code }
-            if error.is_busy() {
-                fail FileError { reason: FileReason.Locked, name: "", detail: "Another Find3r process uses this data directory." }
-            }
-            fail lock_error(error.name())
+            if !error.is_busy() { fail lock_error(error.name()) }
+            close_db(db)
+            return .None
         }
     }
+    .Some(db)
+}
+
+/// Both locks of a Find3r at work.
+@derive(Copy)
+pub struct DataLock { pub live: u64, pub data: u64 }
+
+/// Two locks, always in this order. A Find3r at work holds both, so another fails at the first with `Locked`, at once.
+/// One that is about to end has given that up, and sees by it that the directory is wanted, so the next one waits so many
+/// nanoseconds for the second. Older versions take only that one, so none of them works beside another.
+pub fn lock_data(directory: str, wait: u64) -> DataLock needs { OsNative, DbNative, std.sys.Clock, std.sys.Stdio } fails { FileError } {
+    let real = try {
+        ensure_folder(directory)?
+        real_path(directory)?
+    } catch { OsError { code } => fail lock_error(code) }
+    for name in [DATA_LIVE, DATA_LOCK] {
+        let made = OsNative.create_private(join_path(real, name), 0i32)
+        if made < 0i32 && os_code(made.to_i64()) != "EEXIST" { fail lock_error(os_code(made.to_i64())) }
+    }
+    // First, for a lock file from a backup may be one that cannot be written.
+    let is_open = close_all(real)
+    let .Some(live) = claim_lock(join_path(real, DATA_LIVE))? else { fail locked_error() }
+    errdefer close_db(live)
+    let until = std.sys.Clock.now() + wait
+    let found = claim_lock(join_path(real, DATA_LOCK))?
+    while found.is_none() && std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.nanos(LOCK_LOOK))
+        found = claim_lock(join_path(real, DATA_LOCK))?
+    }
+    let .Some(data) = found else { fail locked_error() }
+    if is_open { warn_of_key(real) }
     sweep(real)
-    db
+    DataLock { live, data }
+}
+/// Whether somebody else holds the lock at this path, or that cannot be told.
+fn is_claimed(path: str) -> bool needs { OsNative, DbNative } {
+    let found = try { claim_lock(path)? } catch { FileError { .. } => return true }
+    if found is .Some(db) { close_db(db); false } else { true }
+}
+struct HeldLock { live: Option<u64>, data: u64 }
+fn hold_data(directory: str) -> std.sync.Mutex<HeldLock> needs { OsNative, DbNative, std.sys.Clock, std.sys.Stdio } fails { FileError } {
+    let lock = lock_data(directory, LOCK_WAIT)?
+    std.sync.Mutex.new(HeldLock { live: .Some(lock.live), data: lock.data })
+}
+fn drop_live(lock: std.sync.Mutex<HeldLock>) needs { DbNative } {
+    let found = lock.with { mut held =>
+        let old = held.live
+        held.live = .None
+        old
+    }
+    if found is .Some(db) { close_db(db) }
+}
+fn end_lock(move lock: std.sync.Mutex<HeldLock>) needs { DbNative } {
+    let held = std.sync.Mutex.into_inner(move lock)
+    close_db(held.data)
+    if held.live is .Some(db) { close_db(db) }
 }
 
 fn path_in(root: str, name: str) -> str fails { FileError } {
@@ -215,9 +274,15 @@ fn path_in(root: str, name: str) -> str fails { FileError } {
 }
 
 /// Holds the data directory for as long as it is provided.
-pub layer File.Disk(move directory: str): File needs { OsNative, DbNative, Crypto, std.sys.Stdio } fails { FileError } {
-    let lock: u64 = lock_data(directory)?
-    defer close_db(lock)
+pub layer File.Disk(move directory: str): File needs { OsNative, DbNative, Crypto, std.sys.Clock, std.sys.Stdio } fails { FileError } {
+    let lock: std.sync.Mutex<HeldLock> = hold_data(directory)?
+    defer end_lock(move lock)
+
+    fn leave() { drop_live(lock) }
+    fn is_wanted() -> bool {
+        drop_live(lock)
+        is_claimed(join_path(directory, DATA_LIVE))
+    }
 
     fn read(name: str) -> Option<str> fails { FileError } {
         if name == DATA_MASTER_KEY { return read_key(directory)? }

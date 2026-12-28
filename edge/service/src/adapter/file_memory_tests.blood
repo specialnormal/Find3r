@@ -11,9 +11,12 @@ shareable service Diskette {
     fn heal();
     /// Whether a write still works. `one` counts it.
     fn spend(one: bool) -> bool;
+    /// Another process waits from now on.
+    fn want();
+    fn is_wanted() -> bool;
 }
-struct DisketteState { file: std.BTreeMap<str, str>, left: u64 }
-fn make_diskette() -> DisketteState { DisketteState { file: std.BTreeMap.new(), left: NEVER } }
+struct DisketteState { file: std.BTreeMap<str, str>, left: u64, wanted: bool }
+fn make_diskette() -> DisketteState { DisketteState { file: std.BTreeMap.new(), left: NEVER, wanted: false } }
 layer Diskette.Held: Diskette {
     let state: std.sync.Mutex<DisketteState> = std.sync.Mutex.new(make_diskette())
     fn find(name: str) -> Option<str> { state.with { held => held.file.get_cloned(name) } }
@@ -35,9 +38,13 @@ layer Diskette.Held: Diskette {
             true
         }
     }
+    fn want() { state.with { mut held => held.wanted = true } }
+    fn is_wanted() -> bool { state.with { held => held.wanted } }
 }
 fn full(name: str) -> FileError { FileError { reason: FileReason.Write, name: name.clone(), detail: "The disk is full." } }
 layer File.Held: File needs { Diskette } {
+    fn leave() {}
+    fn is_wanted() -> bool { Diskette.is_wanted() }
     fn read(name: str) -> Option<str> fails { FileError } { Diskette.find(name) }
     fn modified(name: str) -> Option<i64> fails { FileError } { if Diskette.find(name).is_some() { .Some(1000000i64) } else { .None } }
     fn write(name: str, content: str) fails { FileError } {

@@ -11,6 +11,12 @@ const REPORT_GRACE: i64 = 3600000
 const REPORT_REST: u64 = 60000000000
 const REPORT_DELAY: u64 = 5000000000
 const REPORT_ANSWER: u64 = 5000000000
+/// After the window has closed, for what may still leave.
+const REPORT_LINGER: u64 = 2500000000
+/// What must be left of that for a count to leave, for one that is cut off is lost.
+const REPORT_LEAST: u64 = 1000000000
+/// How often one that is about to end looks whether the next Find3r waits.
+const REPORT_LOOK: u64 = 25000000
 const REPORT_PAUSE: i64 = 60000
 const REPORT_CRASH: u64 = 5
 const REPORT_POSITION: u64 = 9999999

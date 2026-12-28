@@ -10,6 +10,8 @@ const ENV_TRUST: [str; 2] = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]
 const ENV_ZONE: str = "TZ"
 /// "false" for no error reports, usage counts and timings, whatever anybody says in Settings.
 const ENV_REPORT: str = "FIND3R_REPORT"
+/// "false" for a program that must end with its window. Set by the window alone.
+const ENV_LINGER: str = "FIND3R_LINGER"
 /// As Effect reads a switch.
 const SWITCH_ON: [str; 5] = ["true", "yes", "on", "1", "y"]
 const SWITCH_OFF: [str; 5] = ["false", "no", "off", "0", "n"]
@@ -24,6 +26,8 @@ const CODE_NEWER: u8 = 73
 /// start reserves its object.
 const STOP_NANO: u64 = 8000000000
 const CODE_STOP: u8 = 130
+/// The last reports have ended by then, or a connection takes too long to close.
+const GOODBYE_NANO: u64 = 3000000000
 
 fn env_text(name: str) -> Option<str> needs { std.sys.Env } {
     let found = std.sys.Env.var(name) ?? ""
@@ -87,10 +91,20 @@ fn start_http() needs { HttpNative, std.sys.Env } fails { Refusal } {
     if code == -2i32 { fail refuse_state("read", "libcurl is not installed.") }
     if code != 0i32 { fail refuse_state("read", "libcurl does not start.") }
 }
-fn serve_online(began: i64) needs { Finder, Http } {
+/// Ends the program when the last reports take too long. Nothing is left to do by then but to close.
+fn watch_goodbye() needs { std.sys.Clock, std.sys.Process } { if pause(GOODBYE_NANO) { std.sys.Process.exit(0u8) } }
+fn say_last() needs { Reports, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    scope {
+        let guard = fork { watch_goodbye() }
+        Reports.say_goodbye()
+        std.tasks.Task.cancel(move guard)
+    }
+}
+fn serve_online(began: i64, linger: bool) needs { Finder, Http, std.sys.Process } {
     scope {
         let line = fork { Http.drive() }
         serve(began)
+        if linger { say_last() }
         Http.stop()
         std.tasks.Task.join_ok(move line)
     }
@@ -100,9 +114,9 @@ bundle Machine = {
     std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, OsNative, DbNative, CryptoNative, HttpNative, TextNative, Crypto, Text, Signal, Turn, Calls,
 }
 /// Every later step builds on the one before it, so nothing reads the directory unlocked or serves without a key.
-fn may_report() -> bool needs { std.sys.Env } fails { Refusal } {
-    let said = env_text(ENV_REPORT) ?? return true
-    if !known(SWITCH_ON, said) && !known(SWITCH_OFF, said) { fail refuse_state("read", "$ENV_REPORT is neither true nor false.") }
+fn is_enabled(name: str) -> bool needs { std.sys.Env } fails { Refusal } {
+    let said = env_text(name) ?? return true
+    if !known(SWITCH_ON, said) && !known(SWITCH_OFF, said) { fail refuse_state("read", "$name is neither true nor false.") }
     known(SWITCH_ON, said)
 }
 /// Why this run reports nothing. Empty when it may.
@@ -115,13 +129,14 @@ fn start(build: str, began: i64) needs { Machine } fails { Refusal, FileError, S
             let unlocked = unlock(KeyOption { text: env_text(ENV_KEY), file: env_text(ENV_KEY_FILE) })?
             start_http()?
             let target = report_target(build)
-            let silent = silence_of(target, may_report()?)
+            let silent = silence_of(target, is_enabled(ENV_REPORT)?)
+            let linger = is_enabled(ENV_LINGER)?
             provide { Vault.Held(unlocked.key.clone()), Http.Live, Sentry.Live, Letters.Live(target.clone(), report_origin()), Reports.Live(silent, source_of(target)), Meter.Told, S3.Live, Cache.Disk(directory.clone()), Copies.Sealed, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART) } {
                 provide { Listings.Live(LISTING_CACHE), Registry.Live, Lane.Live, Orders.Live, Gifts.Live(directory.clone(), GIFT_RESERVE), Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT) } {
                     Registry.load()?
                     provide { Status.Held(unlocked.source.clone(), env_text(ENV_ZONE) ?? "Local"), Wire.Stdio } {
                         Reports.begin()
-                        serve_online(began)
+                        serve_online(began, linger)
                     }
                 }
             }
