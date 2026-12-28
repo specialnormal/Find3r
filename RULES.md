@@ -1084,7 +1084,7 @@ only call them and the scripts in `deploy/`.
   lies where the download would be. It checks what is left when another Find3r holds the folder for longer than the
   installer tries, when it lets go in time, when it only runs from there, and when the new helper does not start. Once the
   new app has opened, a backup that cannot be removed is no failure. The next update removes it first; until this was so,
-  it refused every later one. Both apps have the Cargo feature
+  it refused every later one. These apps have the Cargo feature
   `trial`, which trusts a key made for that run. It cannot be built for the main channel, and
   [`ci.test.ts`](cmd/ci.test.ts) lets nothing else use a feature. `edge.yml` plays the same with the Blood service, as `bun cmd/windows-update.bun.ts edge`.
 - **More pictures are for a person to look at.** `scene:windows` opens the unpacked app with `find3r-fake`, walks through
