@@ -13,7 +13,7 @@ use find3r_gpui::{
     view::{form::Outcome, look::Scene, sheet::Sheet},
     window,
 };
-use gpui::{TestAppContext, px, size};
+use gpui::{KeyUpEvent, Keystroke, TestAppContext, point, px, size};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -1372,6 +1372,48 @@ fn settings_look_for_a_newer_version_and_clear_the_cache(cx: &mut TestAppContext
             && finder.setting.update_fault.is_some()
     });
     assert!(stage.has("clear-cache off") && !stage.has("clear-cache"));
+}
+
+#[gpui::test]
+fn a_setting_turns_by_its_words_its_switch_and_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::open(cx);
+    stage.key("secondary-,");
+    stage.until("the choice", |finder| finder.setting.report.is_some());
+    let on = |finder: &Finder| {
+        finder
+            .setting
+            .report
+            .as_ref()
+            .is_some_and(|report| report.state == ReportState::On)
+    };
+    let mut now = stage.read(on);
+    let mut turned = |stage: &mut Stage, how: &str| {
+        now = !now;
+        stage.until(how, move |finder| on(finder) == now);
+    };
+    let line = stage.seen(&["send".to_owned()])[0].expect("the line");
+    for (how, x) in [
+        ("words", line.left() + px(8.)),
+        ("switch", line.right() - px(8.)),
+    ] {
+        stage
+            .cx
+            .simulate_click(point(x, line.center().y), Default::default());
+        turned(&mut stage, how);
+    }
+    // Tab comes to it in the end, whatever else it stops at.
+    let mut found = false;
+    for _ in 0..12 {
+        stage.key("tab space");
+        let keystroke = Keystroke::parse("space").unwrap();
+        stage.cx.simulate_event(KeyUpEvent { keystroke });
+        let next = stage.read(on);
+        if next != now {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "the keyboard does not reach it");
 }
 
 /// Notes every address the window opens.
