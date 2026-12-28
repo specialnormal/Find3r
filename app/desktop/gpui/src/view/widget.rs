@@ -119,6 +119,99 @@ pub fn button(
         })
 }
 
+/// Hears whether it is on from now on.
+type Turn = Box<dyn Fn(&bool, &mut Window, &mut App)>;
+/// A setting that applies at once: its words, and a switch at the far end. The whole line can be pressed, and the keyboard
+/// reaches it, which it does not with the switch of `gpui_component`.
+#[derive(IntoElement)]
+pub struct Switch {
+    id: &'static str,
+    text: SharedString,
+    on: bool,
+    enabled: bool,
+    tone: Tone,
+    turn: Turn,
+}
+pub fn switch(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    on: bool,
+    enabled: bool,
+    tone: Tone,
+    turn: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Switch {
+    Switch {
+        id,
+        text: text.into(),
+        on,
+        enabled,
+        tone,
+        turn: Box::new(turn),
+    }
+}
+impl RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id, on, tone, turn, ..
+        } = self;
+        let focus = window
+            .use_keyed_state(id, cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let focused = focus.is_focused(window);
+        // Inside, because a scrolled sheet cuts off what stands out of it.
+        let edge = div()
+            .absolute()
+            .inset_0()
+            .rounded_full()
+            .map(|d| if focused { d.border_2() } else { d.border_1() })
+            .border_color(match (focused, on) {
+                (true, _) => tone.text,
+                (false, true) => tone.accent,
+                (false, false) => tone.dim,
+            });
+        let track = row()
+            .flex_none()
+            .w(px(28.))
+            .h(px(16.))
+            .my(px(-1.5))
+            .p(px(2.))
+            .relative()
+            .rounded_full()
+            .bg(if on { tone.accent } else { tone.idle })
+            .when(on, |d| d.justify_end())
+            .when(!self.enabled, |d| d.opacity(0.45))
+            .child(
+                div()
+                    .size(px(12.))
+                    .rounded_full()
+                    .bg(tone.on_accent)
+                    .shadow_sm(),
+            )
+            .child(edge);
+        row()
+            .id(id)
+            .debug_selector(|| id.into())
+            .gap(px(12.))
+            // As low as a line of text, for all settings have to fit the smallest window.
+            .line_height(relative(1.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(!self.enabled, |d| d.text_color(tone.dim))
+                    .child(self.text),
+            )
+            .child(track)
+            .when(self.enabled, |d| {
+                d.track_focus(&focus.tab_stop(true))
+                    // A press does not take the focus from where it is.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, window, cx| turn(&!on, window, cx))
+            })
+    }
+}
+
 /// One choice of a few that stand side by side.
 pub fn part(id: &'static str, text: &'static str, on: bool, tone: Tone) -> Stateful<Div> {
     row()
