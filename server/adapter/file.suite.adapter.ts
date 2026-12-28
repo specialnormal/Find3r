@@ -77,7 +77,7 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
             step.push("over")
           })
         ).pipe(Effect.forkChild)
-        yield* Deferred.await(ready)
+        yield* Effect.raceFirst(Deferred.await(ready), Fiber.join(old))
         yield* Effect.scoped(
           Effect.andThen(
             file.lock,
@@ -107,7 +107,7 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
             step.push("asked")
           })
         ).pipe(Effect.forkChild)
-        yield* Deferred.await(ready)
+        yield* Effect.raceFirst(Deferred.await(ready), Fiber.join(old))
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* file.lock
