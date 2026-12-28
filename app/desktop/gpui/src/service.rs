@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     io::{BufRead, BufReader, ErrorKind, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
@@ -62,6 +62,21 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
     std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
     let _alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
     command.spawn()
+}
+
+/// A helper sends its last reports for a moment after its window has closed. One of a window that an update has just
+/// opened does not: if the update is taken back, the version before starts at once and does not know to wait for it.
+fn helper(program: &Path, updated: bool) -> Command {
+    let mut command = Command::new(program);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // Diagnostics go where the app's own go, never into the window.
+        .stderr(Stdio::inherit());
+    if updated {
+        command.env("FIND3R_LINGER", "false");
+    }
+    command
 }
 
 type Event = Result<Vec<Value>, Result<Value, Failure>>;
@@ -207,13 +222,7 @@ impl Service {
             ended: AtomicBool::new(false),
         });
         *LATEST.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&shared);
-        let child = spawn(
-            Command::new(&program)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                // Diagnostics go where the app's own go, never into the window.
-                .stderr(Stdio::inherit()),
-        );
+        let child = spawn(&mut helper(&program, crate::update::awaiting_frame()));
         match child {
             Ok(mut child) => {
                 if let Some(mut stdin) = child.stdin.take() {
@@ -272,6 +281,10 @@ impl Service {
 
     pub(crate) fn ended(&self) -> bool {
         self.0.table().dead
+    }
+    /// It says nothing any more, and may not have ended yet.
+    pub(crate) fn is_mute(&self) -> bool {
+        self.0.ended.load(Ordering::Acquire)
     }
 
     pub fn reserve_restart(&self) -> Option<Restart> {
@@ -487,4 +500,21 @@ fn read(child: &mut Child, mut route: impl FnMut(Reply)) -> String {
     };
     let _ = child.kill();
     reason
+}
+
+#[cfg(test)]
+mod test {
+    use super::helper;
+    use std::path::Path;
+
+    #[test]
+    fn only_a_helper_that_an_update_may_replace_ends_with_its_window() {
+        let said = |updated| {
+            let command = helper(Path::new("find3r-service"), updated);
+            let mut own = command.get_envs();
+            own.any(|(name, value)| name == "FIND3R_LINGER" && value == Some("false".as_ref()))
+        };
+        assert!(said(true));
+        assert!(!said(false));
+    }
 }

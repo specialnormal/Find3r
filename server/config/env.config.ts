@@ -27,6 +27,8 @@ export const EnvConfig = Config.all({
   masterKeyFile: Config.String(EnvName.MASTER_KEY_FILE).pipe(Config.option),
   updateCheck: Config.Boolean(EnvName.UPDATE_CHECK).pipe(Config.withDefault(true)),
   report: Config.Boolean(EnvName.REPORT).pipe(Config.withDefault(true)),
+  /** The window that an update has just opened says no, for the old helper may have to follow at once. */
+  linger: Config.Boolean(EnvName.LINGER).pipe(Config.withDefault(true)),
   /** The zone of this machine unless `TZ` names one. The Docker image sets `TZ`, since a container has no zone. */
   timeZone: Config.String(EnvName.TIME_ZONE).pipe(
     Config.withDefault(new Intl.DateTimeFormat().resolvedOptions().timeZone)

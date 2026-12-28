@@ -9,7 +9,7 @@ import { ProviderReason, StateReason } from "@/shared/config/error.config"
 import { CrashName, ReportState } from "@/shared/config/report.config"
 import { ProviderError, RevisionStale } from "@/shared/dto/error.dto"
 
-import { FileMemory, FileMemoryFrom } from "../adapter/file.memory.adapter"
+import { FileHeldFrom, FileMemory } from "../adapter/file.memory.adapter"
 import {
   MakeSentryMemory,
   SentryFine,
@@ -41,7 +41,7 @@ const panicAt = (line: number) => ({ place: { path: "src/finder.rs", line, colum
 /** Worlds that share a `disk` are one data directory after a restart. */
 const world = (option: Partial<ReportSetting> = {}, disk = new Map<string, string>(), zone = "UTC") => {
   const sentry = MakeSentryMemory()
-  const setting = { enabled: true, target: Option.some(target), version: "1.0.0", ...option }
+  const setting = { enabled: true, linger: false, target: Option.some(target), version: "1.0.0", ...option }
   const layer = ReporterLayer.pipe(
     Layer.provideMerge(ReportUsecaseFrom(setting)),
     Layer.provide([
@@ -51,7 +51,7 @@ const world = (option: Partial<ReportSetting> = {}, disk = new Map<string, strin
         Layer.provide([SentryMemoryFrom(sentry), SecureRandom.layerWebCrypto])
       )
     ]),
-    Layer.provideMerge(FileMemoryFrom(disk)),
+    Layer.provideMerge(FileHeldFrom(disk)),
     Layer.provide(DateTime.layerCurrentZoneNamed(zone))
   )
   /** What left, in words: the kind of each defect and the name and number of each count. */
@@ -663,6 +663,116 @@ it.effect("leaves counts and times on the disk when it ends, and tells them with
         expect(waiting(disk).batch).toEqual([])
       })
     )
+  })
+})
+
+const lingering = (disk = agreed()) => world({ linger: true }, disk)
+/** Sentry was reached, and since then something happened. */
+const busy = Effect.gen(function* () {
+  yield* Count(UsageName.JOB, { kind: "copy" })
+  yield* fail(new TypeError("x"))
+})
+
+it.effect("tells what is left before it ends, defects first, and leaves nothing on the disk", () => {
+  const { disk, left, run, sentry } = lingering()
+  return Effect.gen(function* () {
+    yield* run(
+      Effect.gen(function* () {
+        yield* TestClock.adjust("5 seconds")
+        left()
+        yield* busy
+      })
+    )
+    expect(sentry.letter[0]?.body).toContain("TypeError")
+    expect(left()).toEqual(["TypeError", "job.end 1"])
+    expect(waiting(disk)).toEqual({ crash: [], batch: [] })
+  })
+})
+
+it.effect("stays no moment for what may not leave", () =>
+  Effect.gen(function* () {
+    // Nobody was reached in this run, so its counts are not risked.
+    const unproved = lingering()
+    yield* unproved.run(Effect.void)
+    expect(unproved.left()).toEqual([])
+    expect(waiting(unproved.disk).batch).toEqual([["app.day 1", "app.start 1"]])
+    // The hour is not over.
+    const early = lingering(new Map())
+    yield* early.run(
+      Effect.gen(function* () {
+        yield* (yield* ReportUsecase).show(undefined)
+        yield* busy
+      })
+    )
+    expect(early.left()).toEqual([])
+    expect(waiting(early.disk).crash).toEqual(["TypeError"])
+    const refused = lingering()
+    yield* refused.run(
+      Effect.gen(function* () {
+        yield* TestClock.adjust("5 seconds")
+        refused.left()
+        yield* busy
+        yield* (yield* ReportUsecase).choose({ enabled: false })
+      })
+    )
+    expect(refused.left()).toEqual([])
+  })
+)
+
+/** A run that ends six seconds after its start, while the test goes on. */
+const ended = ({ left, run }: ReturnType<typeof world>, last: () => void) =>
+  Effect.gen(function* () {
+    const fiber = yield* run(
+      Effect.gen(function* () {
+        yield* Effect.sleep("6 seconds")
+        left()
+        yield* busy
+        last()
+      })
+    ).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* TestClock.adjust("6 seconds")
+    return fiber
+  })
+
+it.effect("ends in time when nobody answers, and keeps what may be told again", () => {
+  const own = lingering()
+  return Effect.gen(function* () {
+    const fiber = yield* ended(own, () => void (own.sentry.answer = "never"))
+    yield* TestClock.adjust("2400 millis")
+    expect(fiber.pollUnsafe()).toBeUndefined()
+    yield* TestClock.adjust("200 millis")
+    yield* Fiber.join(fiber)
+    expect(own.left()).toEqual(["TypeError"])
+    expect(own.sentry.given).toBe(1)
+    expect(waiting(own.disk)).toEqual({ crash: ["TypeError"], batch: [["job.end 1"]] })
+  })
+})
+
+it.effect("ends at once when the next Find3r wants the directory", () => {
+  const own = lingering()
+  return Effect.gen(function* () {
+    const fiber = yield* ended(own, () => void (own.sentry.answer = "never"))
+    yield* TestClock.adjust("500 millis")
+    expect(own.left()).toEqual(["TypeError"])
+    expect(fiber.pollUnsafe()).toBeUndefined()
+    const next = Effect.scoped(Layer.build(FileHeldFrom(own.disk)))
+    const other = yield* Effect.forkChild(next, { startImmediately: true })
+    yield* TestClock.adjust("60 millis")
+    yield* Fiber.join(fiber)
+    yield* Fiber.join(other)
+    expect(own.sentry.given).toBe(1)
+    expect(waiting(own.disk)).toEqual({ crash: ["TypeError"], batch: [["job.end 1"]] })
+  })
+})
+
+it.effect("begins no count that it could not wait for", () => {
+  const own = lingering()
+  return Effect.gen(function* () {
+    const fiber = yield* ended(own, () => void (own.sentry.delay = "1600 millis"))
+    yield* TestClock.adjust("1700 millis")
+    yield* Fiber.join(fiber)
+    expect(own.left()).toEqual(["TypeError"])
+    expect(waiting(own.disk)).toEqual({ crash: [], batch: [["job.end 1"]] })
   })
 })
 

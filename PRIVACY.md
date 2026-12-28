@@ -11,7 +11,8 @@ They are **on until you turn them off**, and tell the developer what breaks, how
 when it first starts. It notes nothing before that notice was on the screen, and sends nothing before you press OK or an
 hour has passed since. If you agreed before timings were added, it shows the notice again and takes none until then.
 
-What could not be sent, because you closed Find3r or were offline, waits in `report.json` in Find3r's own folder for five
+When you close the app, its helper stays for up to three seconds to send what is left. What could not be sent, because
+that was too short or you were offline, waits in `report.json` in Find3r's own folder for five
 days at most. It holds nothing but what this page lists. An error may be sent again when nobody confirmed it.
 
 | | What is sent |

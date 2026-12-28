@@ -383,7 +383,7 @@ impl Finder {
         self.ask(self.client.status(), cx, |this, status, cx| {
             this.status = status.ok();
             // A replacement must acknowledge its first frame before the updater retires the ZIP.
-            if this.status.is_some() && !this.desktop.awaiting_frame {
+            if this.status.is_some() && this.desktop.opening.is_told() {
                 this.begin_updates(cx);
             }
         });
@@ -474,6 +474,10 @@ impl Finder {
         let (service, died) = Service::start(self.program.clone());
         self.client = Client::new(service);
         self.dead = false;
+        if !self.desktop.opening.is_told() {
+            // What the helper before said does not vouch for this one.
+            self.status = None;
+        }
         self.note = None;
         self.clip = None;
         self.catalog.clear();

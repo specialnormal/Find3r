@@ -28,11 +28,44 @@ async fn in_time(reply: impl Future<Output = bool>, limit: impl Future<Output = 
     .await
 }
 
+/// How far a window that an update has just opened is with telling the installer that it works.
+///
+/// The installer still holds the old app until it hears that, and so must this window hold the verified download. A
+/// helper that dies before the frame is drawn has proved nothing, not even when the user starts the next one at once.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) enum Opening {
+    Awaiting,
+    Asked,
+    #[default]
+    Told,
+}
+
+impl Opening {
+    fn of(updated: bool) -> Self {
+        if updated { Self::Awaiting } else { Self::Told }
+    }
+    /// Whether the next frame has to be watched. Each frame asks, and one is enough.
+    pub(crate) fn ask(&mut self, healthy: bool) -> bool {
+        let first = healthy && *self == Self::Awaiting;
+        if first {
+            *self = Self::Asked;
+        }
+        first
+    }
+    /// The frame is drawn. `told` when the installer heard so.
+    pub(crate) fn drawn(&mut self, told: bool) {
+        *self = Self::of(!told);
+    }
+    pub(crate) fn is_told(&self) -> bool {
+        *self == Self::Told
+    }
+}
+
 #[derive(Default)]
 pub struct Desktop {
     bundled: bool,
     worker: Option<Worker>,
-    pub(crate) awaiting_frame: bool,
+    pub(crate) opening: Opening,
     pub(crate) recovered: bool,
     pending_prompt: bool,
     pub state: Option<Snapshot>,
@@ -46,7 +79,7 @@ impl Desktop {
     pub(crate) fn new(program: &Path) -> Self {
         Self {
             bundled: update::bundled(program),
-            awaiting_frame: update::awaiting_frame(),
+            opening: Opening::of(update::awaiting_frame()),
             recovered: update::recovered(),
             ..Self::default()
         }
@@ -260,11 +293,40 @@ impl Finder {
 
 #[cfg(test)]
 mod test {
+    use super::Opening;
     use std::{
         future::{pending, ready},
         pin::pin,
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn an_update_keeps_its_download_until_a_drawn_frame_was_told() {
+        let mut opening = Opening::of(true);
+        assert!(!opening.ask(false), "no healthy helper yet");
+        assert!(opening.ask(true));
+        assert!(!opening.ask(true), "one frame is enough");
+        assert!(!opening.is_told());
+
+        // The helper died before that frame, and the user started another.
+        opening.drawn(false);
+        assert!(!opening.is_told());
+        assert!(
+            opening.ask(true),
+            "the next helper is asked for a frame too"
+        );
+        opening.drawn(true);
+        assert!(opening.is_told());
+        assert!(!opening.ask(true));
+    }
+
+    #[test]
+    fn a_window_that_no_update_opened_has_nobody_to_tell() {
+        let mut opening = Opening::of(false);
+        assert!(opening.is_told());
+        assert!(!opening.ask(true));
+        assert!(Opening::default().is_told());
+    }
 
     #[test]
     fn an_unanswered_restart_check_never_holds_the_window_or_counts_as_success() {

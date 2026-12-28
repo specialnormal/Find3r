@@ -1,12 +1,12 @@
 import fs from "node:fs/promises"
 import { join } from "node:path"
 
-import { Effect, Schema } from "effect"
+import { Effect, Schedule, Schema } from "effect"
 
 import { ReportRecord } from "@/server/entity/report.entity"
 import { DataPath } from "@/shared/config/app.config"
 
-import { Folder, Helper } from "./stage.bun"
+import { Folder, Helper, SettingOf } from "./stage.bun"
 
 /** Plays what is reported against a real core and a receiver in the place of sentry.io. Nothing here knows which core. */
 
@@ -34,6 +34,8 @@ const Certificate = Effect.gen(function* () {
   )
   return { key, cert }
 })
+
+const EmptyBucket = `<?xml version="1.0"?><ListBucketResult><Name>photo</Name><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>`
 
 /** The status of an answer. "reset" cuts the line once the letter is there, and "silent" says nothing. */
 export type Mood = number | "reset" | "silent"
@@ -107,6 +109,10 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
       // Its waits begin once it answers. How long a busy computer takes to start it says nothing about them.
     }).pipe(Effect.tap((core) => core.ask("AppStatus", null)))
   type Running = Effect.Success<ReturnType<typeof start>>
+  const storage = yield* Effect.acquireRelease(
+    Effect.sync(() => Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(EmptyBucket) })),
+    (server) => Effect.promise(() => server.stop(true))
+  )
   return {
     start,
     /** As the window ends it. */
@@ -114,6 +120,14 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
       Effect.promise(async () => {
         await child.stdin.end()
         return child.exited
+      }),
+    /** As `close`, without waiting for its end. */
+    shut: ({ child }: Running) => Effect.promise(async () => void (await child.stdin.end())),
+    /** Something that is counted once: `remote.connect 1`. */
+    act: ({ ask }: Running) =>
+      ask("RemoteConnect", {
+        setting: { ...SettingOf("00000000-0000-4000-8000-000000000001", storage.port), bucket: ["photo"] },
+        credential: { accessKeyId: "key", secretAccessKey: "secret" }
       }),
     kill: ({ child }: Running) =>
       Effect.promise(async () => {
@@ -125,6 +139,11 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
     leave: Effect.promise(() => receiver.stop(true)),
     /** Somebody does again, at the same address. */
     arrive: Effect.sync(() => void (receiver = open(port))),
+    /** Waits until something arrives. */
+    arrived: Effect.suspend(() => (letter.length > 0 ? Effect.void : Effect.fail("nothing"))).pipe(
+      Effect.retry(Schedule.spaced("20 millis")),
+      Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("Nothing arrived.") })
+    ),
     /** What arrived since the last look. */
     heard: Effect.sync(() => letter.splice(0).flatMap(wordOf).sort()),
     /** The defects that arrived since the last look, as they were sent. */

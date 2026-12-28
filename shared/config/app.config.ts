@@ -23,6 +23,8 @@ export const EnvName = {
   UPDATE_CHECK: "FIND3R_UPDATE_CHECK",
   /** "false" for no error reports, usage counts and timings, whatever anybody says in Settings. */
   REPORT: "FIND3R_REPORT",
+  /** "false" for a helper that must end with its window. Set by the window alone. */
+  LINGER: "FIND3R_LINGER",
   /** Set by Windows. Versions before 0.4 kept their data below it. */
   LOCAL_DATA: "LOCALAPPDATA"
 } as const
@@ -85,6 +87,8 @@ export const DataPath = {
   KEPT: "kept",
   MASTER_KEY: "master.key",
   LOCK: "find3r.lock",
+  /** Held beside the lock until Find3r is about to end. Whoever takes it meanwhile asks for the lock. */
+  LIVE: "find3r.live",
   /** Keeps the default folder, with the key in it, out of a repository of somebody's settings. */
   IGNORE: ".gitignore"
 } as const

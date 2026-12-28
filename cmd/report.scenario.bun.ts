@@ -28,6 +28,7 @@ const waits = (record: ReportRecord | undefined) => ({
 })
 const nothing = { crash: [], batch: [] }
 const begun = ["app.day 1", "app.ready distribution millisecond", "app.start 1"]
+const acted = "remote.connect 1"
 const left = ["app.day 1", "app.ready", "app.start 1"]
 const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
 
@@ -107,6 +108,97 @@ export const ReportScenarioAll: ReadonlyArray<ReportScenario> = [
       ),
       waits: nothing
     }
+  },
+  {
+    name: "tells what is left when its window closes, and keeps nothing",
+    play: (stage, see) =>
+      Effect.gen(function* () {
+        yield* stage.write({})
+        const core = yield* stage.start()
+        yield* first
+        see("before", yield* stage.heard)
+        yield* stage.act(core)
+        yield* stage.close(core)
+        see("heard", yield* stage.heard)
+        see("waits", waits(yield* stage.read))
+      }).pipe(Effect.scoped),
+    want: { before: begun, heard: [acted], waits: nothing }
+  },
+  {
+    name: "ends soon although nobody answers, and never tells that count again",
+    play: (stage, see) =>
+      Effect.gen(function* () {
+        yield* stage.write({})
+        const core = yield* stage.start()
+        yield* first
+        yield* stage.heard
+        yield* stage.act(core)
+        yield* stage.say("silent")
+        const from = Date.now()
+        see("code", yield* stage.close(core))
+        // Two and a half seconds, and what a busy computer needs. An answer may take five.
+        see("soon", Date.now() - from < 4_500)
+        see("heard", yield* stage.heard)
+        yield* stage.say(200)
+        yield* stage.start()
+        yield* first
+        see("later", yield* stage.heard)
+      }).pipe(Effect.scoped),
+    want: { code: 0, soon: true, heard: [acted], later: ["app.ready distribution millisecond", "app.start 1"] }
+  },
+  {
+    name: "lets a window in that opens again while it still sends, whose no is the last word",
+    play: (stage, see) =>
+      Effect.gen(function* () {
+        yield* stage.write({})
+        const core = yield* stage.start()
+        yield* first
+        yield* stage.heard
+        yield* stage.act(core)
+        yield* stage.say("silent")
+        yield* stage.shut(core)
+        // The request is on its way now, and nobody answers it.
+        yield* stage.arrived
+        // It fails when the directory is still in use.
+        const next = yield* stage.start()
+        see("no", (yield* next.ask("ReportChoose", { enabled: false })).value)
+        yield* stage.heard
+        yield* stage.say(200)
+        yield* first
+        yield* stage.close(next)
+        see("heard", yield* stage.heard)
+        const { choice, pending } = (yield* stage.read) ?? {}
+        see("kept", { choice, pending })
+      }).pipe(Effect.scoped),
+    want: { no: { state: "off", notice: false }, heard: [], kept: { choice: false, pending: undefined } }
+  },
+  {
+    name: "sends nothing when it closes before anybody has answered the notice",
+    play: (stage, see) =>
+      Effect.gen(function* () {
+        yield* stage.write({ choice: null, notice: undefined, shown: Date.now(), seen: Date.now() })
+        const core = yield* stage.start()
+        yield* core.ask("ReportPanic", panicAt(1))
+        yield* stage.close(core)
+        see("heard", yield* stage.heard)
+        see("waits", waits(yield* stage.read).crash)
+      }).pipe(Effect.scoped),
+    want: { heard: [], waits: ["Panic"] }
+  },
+  {
+    name: "ends with its window when an update has just opened that",
+    play: (stage, see) =>
+      Effect.gen(function* () {
+        yield* stage.write({})
+        const core = yield* stage.start({ FIND3R_LINGER: "false" })
+        yield* first
+        yield* stage.heard
+        yield* stage.act(core)
+        yield* stage.close(core)
+        see("heard", yield* stage.heard)
+        see("waits", waits(yield* stage.read))
+      }).pipe(Effect.scoped),
+    want: { heard: [], waits: { crash: [], batch: [[acted]] } }
   },
   {
     name: "loses nothing while nobody can be reached, and tells a defect as the one it was",
