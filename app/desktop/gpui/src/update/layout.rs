@@ -99,20 +99,45 @@ impl Layout {
     }
 
     /// A new file arriving after the check must survive cleanup of a backup or installer.
+    #[cfg(target_os = "macos")]
     pub fn remove(&self, root: &Path) -> Result<()> {
         self.check(root)?;
-        for relative in self.entries().into_iter().rev() {
-            let name = root.join(relative);
-            if fs::symlink_metadata(&name)?.is_dir() {
-                fs::remove_dir(name)?;
+        self.clear(root)
+    }
+
+    /// As `remove`, for a tree that an earlier cleanup may have left in part.
+    pub fn clear(&self, root: &Path) -> Result<()> {
+        if !root.try_exists()? {
+            return Ok(());
+        }
+        let missing = self.missing(root)?;
+        let ours = self.entries();
+        for relative in ours.iter().rev().filter(|one| !missing.contains(*one)) {
+            let path = root.join(relative);
+            if self.is_file(relative) {
+                fs::remove_file(path)?;
             } else {
-                fs::remove_file(name)?;
+                fs::remove_dir(path)?;
             }
         }
-        Ok(fs::remove_dir(root)?)
+        fs::remove_dir(root)?;
+        Ok(())
     }
 
     pub fn check(&self, root: &Path) -> Result<()> {
+        if self.missing(root)?.is_empty() {
+            Ok(())
+        } else {
+            Err(Issue::Manual)
+        }
+    }
+
+    fn is_file(&self, relative: &Path) -> bool {
+        self.files().any(|name| relative == Path::new(name))
+    }
+
+    /// What a tree lacks. Anything in it that is not exactly ours is an issue.
+    fn missing(&self, root: &Path) -> Result<BTreeSet<PathBuf>> {
         let mut expected = self.entries();
         let mut dirs = vec![root.to_owned()];
         while let Some(dir) = dirs.pop() {
@@ -130,7 +155,7 @@ impl Layout {
                 if !plain(&meta) {
                     return Err(Issue::Manual);
                 }
-                if self.files().any(|name| relative == Path::new(name)) {
+                if self.is_file(relative) {
                     if !meta.is_file() || meta.len() == 0 {
                         return Err(Issue::Manual);
                     }
@@ -139,10 +164,6 @@ impl Layout {
                 }
             }
         }
-        if expected.is_empty() {
-            Ok(())
-        } else {
-            Err(Issue::Manual)
-        }
+        Ok(expected)
     }
 }

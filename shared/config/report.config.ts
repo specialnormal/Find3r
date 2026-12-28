@@ -20,6 +20,10 @@ export const ReportLimit = {
   /** From a defect, or from the moment reports may leave, to the report. */
   DELAY: "5 seconds",
   ANSWER: "5 seconds",
+  /** After the window has closed, for what may still leave. */
+  LINGER: "2500 millis",
+  /** What must be left of that for a count to leave, for one that is cut off is lost. */
+  LEAST: "1 second",
   /** Without a word from sentry.io on how long to wait. */
   PAUSE: "60 seconds",
   /** Defects of one day. Sentry's free plan takes 5,000 a month from everybody together. */

@@ -463,7 +463,7 @@ helper, [`helper.bun.test.ts`](cmd/helper.bun.test.ts).
 
 The lock is one the kernel drops when its process dies, taken through
 [SQLite](server/adapter/file.bun.adapter.ts), which must be able to write the file: on one it may only read, its
-exclusive lock keeps nobody out. A file with a process id cannot be judged stale in a container, where
+exclusive lock keeps nobody out. There are two such files, see "Reports" for why. A file with a process id cannot be judged stale in a container, where
 every id is 1. Everything in the directory is private from its first byte, whatever the umask or the folder above says.
 Whoever holds the lock closes what is already there and open to others, such as a restored backup. A
 `master.key` that another user owns cannot be closed. On macOS and Linux Find3r starts all the same, because refusing would lock people out
@@ -543,6 +543,8 @@ The web app can reload after the administrator changes the server. It never inst
   window. Keep a backup until the new window paints a frame with a healthy helper. The replacement starts its update
   worker only after sending that acknowledgement. Starting on helper status alone could discard the verified download
   before a failed start, forcing the restored app to download it again. If startup fails, restore the old tree.
+  A helper that died before that frame has proved nothing, even when the user starts the next one at once: `Opening` in
+  [`upgrade.rs`](app/desktop/gpui/src/upgrade.rs) lets go of the download only once the installer was told.
   Downloads, installation and rollback never replace the user data directory.
 
 ## Reports
@@ -593,6 +595,19 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 - **A defect is written at once, counts and times when Find3r ends.** The finalizer is registered before the work that
   sends, so it runs after that has ended, asks only the disk, and is over before the directory is unlocked for the next
   helper. A killed Find3r loses its counts and no defect.
+- **Then the helper of a desktop app stays for a moment and sends from the disk**, for 2.5 seconds at most and only when
+  something is due, because many people open such an app once a week. Defects go first, as one that arrives twice does no
+  harm. Counts follow only if Sentry took something in this run, and none begins in the last second. A disk that refused
+  the write has nothing to send. The web server does not do it: it seldom ends, and somebody waits for that.
+- **The directory stays held until nothing can leave any more**, or a no to the next Find3r could be overtaken by a
+  letter of the last one. So that nobody meets "in use" for opening Find3r again at once, there are two locks.
+  `find3r.live` is given up as soon as the window has gone. Whoever starts takes it and waits for `find3r.lock`, for 9
+  seconds at most. The helper that ends sees `live` taken, drops its request and goes. Beside a Find3r at work the first
+  lock is refused at once, as before. Versions that know only `find3r.lock` are refused by it.
+- **A window that an update opened ends its helper at once** (`FIND3R_LINGER=false`, set by the window alone). If the
+  update is taken back, the old version starts right away and does not know to wait.
+- Rejected: a background process or a login item, which would outlive the app for a few counts. Unlocking early. Another
+  message to the helper, which older windows would not send.
 - **A defect may be told twice, a count never.** A defect keeps its id and time, so Sentry can tell. It leaves once a day
   until somebody takes it, for five days. A count that nobody confirmed is lost, because one that arrives twice is
   wrong for ever. Only what certainly found nobody (no such name, nobody at the address) goes back; a network that swallows
@@ -1063,6 +1078,15 @@ only call them and the scripts in `deploy/`.
   to draw itself ([`window.ps1`](deploy/window.ps1)), refuses a blank picture, and closes it. The app must end with 0 and
   take its helper with it. The helper's lock in the data folder proves that the window really started it, since a window
   that shows an error is not blank either.
+- **An installed app really updates itself there.** What Windows does with a folder in use is its own, so no test on another
+  system can stand for it. Measured there: a program that runs lets its folder be moved and not be removed, and one that
+  was opened with a double click works in that folder, which then cannot even be moved. [`update:windows`](cmd/windows-update.bun.ts) lets the window restart into a package that
+  lies where the download would be. It checks what is left when another Find3r holds the folder for longer than the
+  installer tries, when it lets go in time, when it only runs from there, and when the new helper does not start. Once the
+  new app has opened, a backup that cannot be removed is no failure. The next update removes it first; until this was so,
+  it refused every later one. These apps have the Cargo feature
+  `trial`, which trusts a key made for that run. It cannot be built for the main channel, and
+  [`ci.test.ts`](cmd/ci.test.ts) lets nothing else use a feature. `edge.yml` plays the same with the Blood service, as `bun cmd/windows-update.bun.ts edge`.
 - **More pictures are for a person to look at.** `scene:windows` opens the unpacked app with `find3r-fake`, walks through
   `Scene` in [`windows.ts`](cmd/windows.ts) and takes a picture after each step.
   `HealthyScene` comes first and makes `readme.png`: it has no frame and no warning, because the fake then runs under a name

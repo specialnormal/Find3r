@@ -248,8 +248,10 @@ fn flush_usage(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Le
     }
 }
 /// What earlier runs left. Each is off the disk before it leaves, since nobody could tell a second one from a new one.
-fn flush_batch(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Turn, File, Letters, std.sys.Clock } {
+/// None begins after `until`, a time of the clock.
+fn flush_batch(state: std.sync.Mutex<ReportState>, from: u64, until: u64) needs { Signal, Turn, File, Letters, std.sys.Clock } {
     while !std.tasks.scope_cancelled() && (state.with { held => held.reached && held.round == from }) && Letters.is_open(LetterKind.Usage) {
+        if std.sys.Clock.now() > until { return }
         let now = now_epoch()
         let found: Option<Batch> = state.with { held =>
             for one in pending_batch(held.known, now) { if one.time.is_empty() || may_time(held.known, now) { return .Some(one.clone()) } }
@@ -285,6 +287,16 @@ fn count_day(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Turn
     let new = reserve(state, from, { old => if old.used == Option.Some(day.clone()) { Option.None } else { Option.Some(ReportRecord { used: Option.Some(day.clone()), ..old.clone() }) } })
     if new { state.with { mut held => if held.round == from { held.count(COUNT_DAY, []) } } }
 }
+/// False when it is of no use to go on.
+fn flush_crash(state: std.sync.Mutex<ReportState>, from: u64) -> bool needs { Signal, Turn, File, Letters, std.sys.Clock } {
+    let now = now_epoch()
+    let all = state.with { held => pending_crash(held.known, now) }
+    for one in all {
+        if std.tasks.scope_cancelled() || (state.with { held => held.round }) != from { return false }
+        if !tell_crash(state, from, one.id) { return false }
+    }
+    true
+}
 fn flush_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, Letters, std.sys.Clock } {
     let from = state.with { held => held.round }
     settle_report(state)
@@ -293,13 +305,9 @@ fn flush_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, 
     count_day(state, from)
     if Letters.is_open(LetterKind.Usage) {
         flush_usage(state, from)
-        flush_batch(state, from)
+        flush_batch(state, from, NEVER)
     }
-    let all = state.with { held => pending_crash(held.known, now) }
-    for one in all {
-        if std.tasks.scope_cancelled() || (state.with { held => held.round }) != from { return }
-        if !tell_crash(state, from, one.id) { return }
-    }
+    let _ = flush_crash(state, from)
 }
 /// Sends what there is a few seconds after somebody asked for it, and every minute, until its task is given up.
 fn drive_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, Letters, std.sys.Clock } {
@@ -426,6 +434,32 @@ fn finish_report(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File,
     if keeps(next) { state.with { mut held => held.known = next } }
 }
 
+/// Lets nothing leave any more once the time is over, or another process waits for the directory.
+fn watch_last(state: std.sync.Mutex<ReportState>, until: u64) needs { Signal, File, std.sys.Clock } {
+    while pause(REPORT_LOOK) {
+        if std.sys.Clock.now() < until && !File.is_wanted() { continue }
+        end_report(state)
+        return
+    }
+}
+/// What may still leave once the window has closed, all of it from the disk. Defects first: one that arrives twice does no
+/// harm, so they show whether anybody is there. Ends at once when the next Find3r wants the directory, which stays held
+/// meanwhile, so that nothing of this one can leave after a no to that one.
+fn say_goodbye(state: std.sync.Mutex<ReportState>) needs { Signal, Turn, File, Letters, std.sys.Clock, std.tasks.Tasks } {
+    let now = now_epoch()
+    let (from, due) = state.with { held =>
+        let some = !pending_crash(held.known, now).is_empty() || (held.reached && !pending_batch(held.known, now).is_empty())
+        (held.round, some && held.heard && may_leave(held.known, now))
+    }
+    if !due { return }
+    let until = std.sys.Clock.now() + REPORT_LINGER
+    scope {
+        let watch = fork { watch_last(state, until) }
+        if flush_crash(state, from) { flush_batch(state, from, until - REPORT_LEAST) }
+        std.tasks.Task.cancel(move watch)
+    }
+}
+
 pub shareable service Reports {
     /// Reads what earlier runs left. Nothing is noted before.
     fn begin();
@@ -444,9 +478,11 @@ pub shareable service Reports {
     fn drive();
     /// Leaves on the disk what was not sent. Nothing may be noted after it.
     fn finish();
+    /// Sends for a moment what may still leave, after `finish`. Nobody must be waiting for the end of this program.
+    fn say_goodbye();
 }
 /// `silent` says why nothing is ever noted, and is empty when it may be. `own` names the files of the window.
-pub layer Reports.Live(move silent: str, move own: Vec<str>): Reports needs { Signal, Turn, File, Letters, Crypto, std.sys.Clock } {
+pub layer Reports.Live(move silent: str, move own: Vec<str>): Reports needs { Signal, Turn, File, Letters, Crypto, std.sys.Clock, std.tasks.Tasks } {
     let state: std.sync.Mutex<ReportState> = report_room(silent)
     fn begin() { begin_report(state) }
     fn recall() -> str { if !silent.is_empty() { answer_json(silent, false) } else { state.with { held => told_json(held.known) } } }
@@ -479,6 +515,7 @@ pub layer Reports.Live(move silent: str, move own: Vec<str>): Reports needs { Si
     }
     fn drive() { if silent.is_empty() { drive_report(state) } }
     fn finish() { if silent.is_empty() { finish_report(state) } }
+    fn say_goodbye() { if silent.is_empty() { say_goodbye(state) } }
 }
 fn number_in(byte: [u8]) -> u64 {
     let out = 0u64

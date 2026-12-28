@@ -252,7 +252,8 @@ it("plays every Windows check whatever failed before it, and excuses none", () =
     "bun run build:windows": "rust",
     "bun run pack:windows": "build",
     "bun run smoke:windows": "build",
-    "bun run scene:windows": "build"
+    "bun run scene:windows": "build",
+    "bun run update:windows": "build"
   } as const
   for (const [command, id] of Object.entries(need)) {
     expect(job).toContain(`id: ${id}\n`)
@@ -267,6 +268,18 @@ it("plays every Windows check whatever failed before it, and excuses none", () =
   expect(stepOf("name: windows-picture")).toMatch(/^if: always\(\)/)
   // What goes into a release still needs every step before it.
   expect(stepOf("archive-windows")).not.toMatch(/always\(\)|cancelled\(\)|failure\(\)/)
+})
+
+it("lets nothing that makes a release build what only a test may have", () => {
+  const maker = [...walkFiles("deploy"), ...walkFiles(".github"), ...walkFiles("cmd")].filter(
+    (path) =>
+      /\.(?:sh|yml|ts)$/.test(path) &&
+      !path.endsWith(".test.ts") &&
+      /--(?:all-)?features/.test(readRepoFile(path) ?? "")
+  )
+  expect(maker).toEqual(["deploy/drive.sh", "cmd/windows-update.bun.ts"])
+  const app = jobOf("build", "windows")
+  expect(app).not.toMatch(/features|FIND3R_TRIAL/)
 })
 
 it("fills the Windows cache without running anything else, and only from main", () => {

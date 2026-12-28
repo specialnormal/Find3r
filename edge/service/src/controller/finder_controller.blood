@@ -335,6 +335,8 @@ pub fn serve_calls() needs { Finder, Http } {
             }
             if all.len() > CALL_REST { all = put_away(move all) }
         }
+        // A window that opens again waits for this program from now on.
+        File.leave()
         wait_settled()
         Calls.stop_all()
         end_tasks(move all)

@@ -47,17 +47,42 @@ test "one holder at a time, and the next one sweeps and closes what the last lef
         assert CryptoNative.start() == 0
         let root = stage()?
         defer unstage(root)
-        let first = lock_data(root)?
-        let .Err(error) = try lock_data(root) else { assert false; return }
-        assert error.reason == FileReason.Locked
-        close_db(first)
+        let first = lock_data(root, 0)?
+        // At once, however long the next one would wait for one that is about to end.
+        let began = std.sys.Clock.now()
+        let .Err(error) = try lock_data(root, NEVER / 4) else { assert false; return }
+        assert error.reason == FileReason.Locked && std.sys.Clock.now() - began < 2000000000
+        close_db(first.live)
+        close_db(first.data)
         let left = join_path(root, ".find3r-tmp-1")
         let open = join_path(root, "desk.json")
         for path in [left.clone(), open.clone()] { shut_quiet(sure_of(OsNative.open(path, 1i32))?.to_i64()) }
-        let second = lock_data(root)?
-        defer close_db(second)
+        let second = lock_data(root, 0)?
+        defer { close_db(second.live); close_db(second.data) }
         assert look_for(left)?.is_none()
         assert OsNative.is_private(open) == 1i32
+    }
+}
+
+test "who opens again waits for one that is about to end, and is seen by it" {
+    provide { std.sys.Host, OsNative, DbNative, CryptoNative, Crypto.Live } {
+        assert CryptoNative.start() == 0
+        let root = stage()?
+        defer unstage(root)
+        provide { File.Disk(root.clone()) } {
+            File.leave()
+            assert !File.is_wanted() && !File.is_wanted()
+            // It is still held, and nobody waits any more once the next one has given up.
+            let .Err(error) = try lock_data(root, 100000000) else { assert false; return }
+            assert error.reason == FileReason.Locked && !File.is_wanted()
+            let live = claim_lock(join_path(root, DATA_LIVE))?
+            assert live.is_some() && File.is_wanted()
+            if live is .Some(db) { close_db(db) }
+            File.write("a", "1")?
+        }
+        let next = lock_data(root, 0)?
+        close_db(next.live)
+        close_db(next.data)
     }
 }
 

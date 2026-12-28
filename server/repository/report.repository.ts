@@ -15,6 +15,8 @@ export interface ReportRepositoryInterface {
   readonly save: (record: ReportRecord) => Effect.Effect<void, StateError>
   /** As if the notice had never been shown. */
   readonly forget: Effect.Effect<void, StateError>
+  /** Ends as soon as the next Find3r wants the directory, which it may from now on. See `File.wanted`. */
+  readonly wanted: Effect.Effect<void>
 }
 
 export class ReportRepository extends Context.Service<ReportRepository, ReportRepositoryInterface>()(
@@ -36,7 +38,8 @@ export const ReportRepositoryLayer = Layer.effect(
         const text = yield* Effect.orDie(Schema.encodeEffect(ReportText)(record))
         yield* Effect.mapError(file.write(DataPath.REPORT, text), FileToState)
       }),
-      forget: Effect.mapError(file.remove(DataPath.REPORT), FileToState)
+      forget: Effect.mapError(file.remove(DataPath.REPORT), FileToState),
+      wanted: file.wanted
     })
   )
 )

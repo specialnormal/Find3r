@@ -134,6 +134,7 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 | `bun run pack:windows` | Packs that folder into `.build/release` and checks the unpacked copy, with a download by its helper. |
 | `bun run smoke:windows` | On Windows, opens the unpacked app and takes its picture. Evidence goes to `.eval/windows`. |
 | `bun run scene:windows` | After that, uses the app with the scripted helper and takes a picture of each step: one for this README (`readme.png`), then the sidebar, the narrowest window, the menu, two questions, four previews and Settings. It moves the real pointer and presses real keys. |
+| `bun run update:windows` | On Windows, builds three trial apps and lets one update itself to the next: while another Find3r holds the folder, after that, and to a helper that does not start. |
 | `bun run pack:server` | On Linux, compiles and packs the web server for this processor, and runs it. |
 | `bun run build:docker` | Builds the image `find3r:local`. |
 | `bun run test:live` | Runs the shared suites against the real disk and password store, under Bun, on macOS, Linux and Windows. It also compiles the desktop helper and downloads with it; `FIND3R_HELPER` names a helper that is built already. |
@@ -392,7 +393,8 @@ first. The tab waits for your click.
 **Find3r sends error reports, usage counts and timings to its developer, unless you turn it off.** It says so below the sidebar at
 the first start, with a button for each answer. Nothing is noted before that notice was on the screen, and nothing is sent
 before you press OK or an hour has passed since. You can change your mind in Settings at any time; a no also throws away
-what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and nothing else:
+what was not sent yet. When you close the desktop app, its helper stays for up to three seconds to send what is left. What
+goes to [sentry.io](https://sentry.io) is this and nothing else:
 
 - **When Find3r, its window or its web page has a bug:** the kind of error, such as `TypeError`, and the places in Find3r's own code that led to it.
   Never its message. Five a day at most, and each one once a day.
