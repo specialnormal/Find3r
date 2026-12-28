@@ -42,7 +42,7 @@ impl Render for Finder {
             window.on_next_frame(move |_, cx| {
                 let _ = finder.update(cx, |finder, cx| {
                     let told = !finder.dead
-                        && !finder.client.service().ended()
+                        && !finder.client.service().is_mute()
                         && finder
                             .status
                             .as_ref()

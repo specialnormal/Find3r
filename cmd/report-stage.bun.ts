@@ -1,7 +1,7 @@
 import fs from "node:fs/promises"
 import { join } from "node:path"
 
-import { Effect, Schema } from "effect"
+import { Effect, Schedule, Schema } from "effect"
 
 import { ReportRecord } from "@/server/entity/report.entity"
 import { DataPath } from "@/shared/config/app.config"
@@ -139,6 +139,11 @@ export const Stage = Effect.fnUntraced(function* (core: Core) {
     leave: Effect.promise(() => receiver.stop(true)),
     /** Somebody does again, at the same address. */
     arrive: Effect.sync(() => void (receiver = open(port))),
+    /** Waits until something arrives. */
+    arrived: Effect.suspend(() => (letter.length > 0 ? Effect.void : Effect.fail("nothing"))).pipe(
+      Effect.retry(Schedule.spaced("20 millis")),
+      Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.die("Nothing arrived.") })
+    ),
     /** What arrived since the last look. */
     heard: Effect.sync(() => letter.splice(0).flatMap(wordOf).sort()),
     /** The defects that arrived since the last look, as they were sent. */
