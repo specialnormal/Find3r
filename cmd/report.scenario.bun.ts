@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Schedule } from "effect"
 
 import type { ReportRecord } from "@/server/entity/report.entity"
 
@@ -27,6 +27,16 @@ const waits = (record: ReportRecord | undefined) => ({
   )
 })
 const nothing = { crash: [], batch: [] }
+/** What waits once no defect does, or after five seconds. One arrives before the core knows it and forgets it. */
+const told = (stage: Stage) =>
+  stage.read.pipe(
+    // A file that cannot be read says nothing.
+    Effect.map((record) => (record === undefined ? undefined : waits(record))),
+    Effect.repeat({
+      until: (left) => left?.crash.length === 0,
+      schedule: Schedule.max([Schedule.spaced("50 millis"), Schedule.recurs(100)])
+    })
+  )
 const begun = ["app.day 1", "app.ready distribution millisecond", "app.start 1"]
 const acted = "remote.connect 1"
 const left = ["app.day 1", "app.ready", "app.start 1"]
@@ -219,7 +229,7 @@ export const ReportScenarioAll: ReadonlyArray<ReportScenario> = [
         const [event, ...more] = yield* stage.event
         const [kept] = record?.pending?.crash ?? []
         see("same", [event?.event_id === kept?.id, event?.timestamp === (kept?.epoch ?? 0) / 1_000, more.length])
-        see("after", waits(yield* stage.read))
+        see("after", yield* told(stage))
       }).pipe(Effect.scoped),
     want: { waits: { crash: ["Panic"], batch: [left] }, day: [], same: [true, true, 0], after: nothing }
   },
