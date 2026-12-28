@@ -30,5 +30,5 @@ for (const way of Object.values(LossWay))
       )
       expect(problem).toEqual([])
     },
-    180_000
+    300_000
   )

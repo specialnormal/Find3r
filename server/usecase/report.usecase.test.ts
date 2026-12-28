@@ -1032,3 +1032,21 @@ it.effect("tells how long the start took", () => {
     })
   )
 })
+
+it.effect("counts the day although it closes while the disk is still busy with it", () => {
+  const { disk, left, run } = world({}, agreed())
+  return Effect.gen(function* () {
+    const fiber = yield* run(
+      Effect.gen(function* () {
+        yield* (yield* FileMemory).delay("1 second")
+        // The round begins after five.
+        yield* Effect.sleep("5500 millis")
+      })
+    ).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* TestClock.adjust("5500 millis")
+    yield* TestClock.adjust("10 seconds")
+    yield* Fiber.join(fiber)
+    expect(left()).toEqual([])
+    expect(waiting(disk).batch).toEqual([["app.day 1", "app.start 1"]])
+  })
+})

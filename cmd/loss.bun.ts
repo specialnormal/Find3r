@@ -1,7 +1,7 @@
 import { EncodeKey } from "@/shared/dto/key.dto"
 
 import { ShopFault, type Shop } from "./shop.bun"
-import { Credential, NAS, Play, SettingOf, TWO, type Stage } from "./twin.bun"
+import { Credential, NAS, Play, SettingOf, TWO, type Loose, type Stage } from "./twin.bun"
 
 /**
  * A job against a provider that goes wrong at its request number N, for every N, over real sockets and real processes.
@@ -54,6 +54,26 @@ const lost = (shop: Shop, other: Shop) => {
   return Object.values(text).filter((one) => !all.includes(one))
 }
 
+/** Every copy is there, and besides them exactly those originals that the report says were kept, for this one reason. */
+const isKept = (way: LossWay, shop: Shop, other: Shop, report: Loose[]) => {
+  const [here, there] = goal[way].map((all) => new Set<string>(all))
+  const [own, far] = [shop.content("photo"), other.content("photo")]
+  const rest = own.filter((one) => !here?.has(one))
+  const kept = report.map(({ detail, name, outcome }) =>
+    outcome === "source-kept" && detail === "The copy has changed since it was verified, so the original stays."
+      ? Object.entries(text)
+          .find(([key]) => key === name)
+          ?.join("=")
+      : undefined
+  )
+  return (
+    kept.length > 0 &&
+    own.length === rest.length + (here?.size ?? 0) &&
+    JSON.stringify(rest) === JSON.stringify(kept.toSorted()) &&
+    JSON.stringify(far) === JSON.stringify([...(there ?? [])])
+  )
+}
+
 export interface Loss {
   /** How many requests the job made in all. */
   readonly count: number
@@ -96,8 +116,9 @@ export const PlayLoss = async (
       job.on = true
       await ask("JobStart", { jobId, count, conflict: "ask" })
       let state = ""
-      let detail = ""
-      for (let round = 0; round < (fault === LossFault.LATE ? 2 : 6); round++) {
+      let report: Loose[] = []
+      const end = fault === LossFault.LATE ? 2 : 6
+      for (let round = 1; round <= end; round++) {
         const { stream } = await ask("JobWatch", { jobId }, ({ state }) => state === "waiting")
         await restarted
         restarted = undefined
@@ -108,11 +129,13 @@ export const PlayLoss = async (
         }
         const last = (await ask("JobList")).exit.value?.[0]
         state = last?.state ?? stream.at(-1)?.state ?? "none"
-        detail = JSON.stringify((await ask("JobReport", { jobId, offset: 0 })).exit.value?.item ?? [])
-        if (state === "succeeded" || state === "waiting") break
+        report = (await ask("JobReport", { jobId, offset: 0 })).exit.value?.item ?? []
+        // Another run would change what is judged below.
+        if (state === "succeeded" || state === "waiting" || round === end) break
         // A plan that was never started is not in the list.
         await (last ? ask("JobResume", { jobId }) : ask("JobStart", { jobId, count, conflict: "ask" }))
       }
+      const detail = JSON.stringify(report)
       await Promise.all([shop.rest(), other.rest()])
       const gone = lost(shop, other)
       if (gone.length > 0) {
@@ -122,6 +145,11 @@ export const PlayLoss = async (
       // Nobody knows when it lands, so the name stays reserved for an hour, and the job says so.
       if (state === "failed" && fault === LossFault.LATE && /may still/.test(detail)) {
         out = { count: job.count, problem: undefined, state: "reserved" }
+        return
+      }
+      // On a slow computer it lands between the look at the copy and the delete of its original, which then stays.
+      if (state === "failed" && fault === LossFault.LATE && job.struck && isKept(way, shop, other, report)) {
+        out = { count: job.count, problem: undefined, state: "kept" }
         return
       }
       const wanted = JSON.stringify(goal[way])

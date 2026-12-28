@@ -31,6 +31,8 @@ fn panicked(run: impl FnOnce() + Send + 'static) -> Duration {
 
 #[test]
 fn a_panic_is_told_by_its_place_alone_and_never_holds_the_window_up() {
+    // The time is ours alone. A second panic prints a backtrace, and Windows first reads all symbols for that.
+    std::panic::set_hook(Box::new(|_| {}));
     fault::watch();
 
     // Before there is a helper.

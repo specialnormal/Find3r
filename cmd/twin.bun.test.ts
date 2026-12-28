@@ -19,5 +19,6 @@ for (const { name, play, seed } of ScenarioAll)
       expect(edge.content).toEqual(main.content)
       expect(edge.request).toEqual(main.request)
     },
-    120_000
+    // A slow Windows runner has needed more than 120 seconds.
+    300_000
   )
