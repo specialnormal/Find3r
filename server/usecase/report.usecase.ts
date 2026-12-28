@@ -326,27 +326,15 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
           const record = yield* SynchronizedRef.get(known)
           const next = pendingOf(record, now).batch.find((one) => one.time.length === 0 || isTimeOpen(record, now))
           if (next === undefined) return
-          const back = alter(from, (pending) => ({
+          const isOff = yield* alter(from, (pending) => ({
             ...pending,
-            batch: [next, ...pending.batch].slice(-ReportLimit.BATCH)
+            batch: pending.batch.filter((one) => one !== next)
           }))
-          let begun = false
-          const send = Effect.suspend(() => {
-            begun = true
-            return leave(from, signal.usage(next))
-          })
-          const outcome = yield* Effect.uninterruptibleMask((restore) =>
-            Effect.gen(function* () {
-              const isOff = yield* alter(from, (pending) => ({
-                ...pending,
-                batch: pending.batch.filter((one) => one !== next)
-              }))
-              if (!isOff) return Option.none<SignalOutcome>()
-              // Find3r may have closed while the disk was busy. Then nothing has left.
-              return yield* Effect.onInterrupt(restore(send), () => Effect.suspend(() => (begun ? Effect.void : back)))
-            })
-          )
-          if (isBack(outcome)) yield* back
+          if (!isOff) return
+          const outcome = yield* leave(from, signal.usage(next))
+          if (isBack(outcome)) {
+            yield* alter(from, (pending) => ({ ...pending, batch: [next, ...pending.batch].slice(-ReportLimit.BATCH) }))
+          }
           if (!Option.contains(outcome, SignalOutcome.DONE)) return
         }
       })

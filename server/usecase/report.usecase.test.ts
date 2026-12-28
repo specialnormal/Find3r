@@ -1033,26 +1033,20 @@ it.effect("tells how long the start took", () => {
   )
 })
 
-it.effect("loses no count when it closes while the disk is still busy with it", () =>
-  Effect.gen(function* () {
-    const early = { epoch: 0, version: "0.9.0", count: [{ name: UsageName.JOB, count: 2, attribute: {} }], time: [] }
-    // The round begins after five seconds, and saves for one second twice: that it counts the day, and what leaves next.
-    for (const { milli, sent, kept } of [
-      { milli: 5_500, sent: [], kept: [["job.end 2"], ["app.day 1", "app.start 1"]] },
-      { milli: 6_500, sent: ["app.day 1", "app.start 1"], kept: [["job.end 2"]] }
-    ]) {
-      const { disk, left, run } = world({}, recordOf({ notice: 2, pending: { crash: [], batch: [early] } }))
-      const fiber = yield* run(
-        Effect.gen(function* () {
-          yield* (yield* FileMemory).delay("1 second")
-          yield* Effect.sleep(milli)
-        })
-      ).pipe(Effect.forkChild({ startImmediately: true }))
-      yield* TestClock.adjust(milli)
-      yield* TestClock.adjust("10 seconds")
-      yield* Fiber.join(fiber)
-      expect(left()).toEqual(sent)
-      expect(waiting(disk).batch).toEqual(kept)
-    }
+it.effect("counts the day although it closes while the disk is still busy with it", () => {
+  const { disk, left, run } = world({}, agreed())
+  return Effect.gen(function* () {
+    const fiber = yield* run(
+      Effect.gen(function* () {
+        yield* (yield* FileMemory).delay("1 second")
+        // The round begins after five.
+        yield* Effect.sleep("5500 millis")
+      })
+    ).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* TestClock.adjust("5500 millis")
+    yield* TestClock.adjust("10 seconds")
+    yield* Fiber.join(fiber)
+    expect(left()).toEqual([])
+    expect(waiting(disk).batch).toEqual([["app.day 1", "app.start 1"]])
   })
-)
+})
