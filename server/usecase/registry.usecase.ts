@@ -1,7 +1,7 @@
 import { Clock, Context, DateTime, Effect, Layer, Semaphore, type Deferred, type Fiber, Stream } from "effect"
 
 import { StateReason } from "@/shared/config/error.config"
-import { JobKind, JobLimit, JobState } from "@/shared/config/job.config"
+import { ItemOutcome, JobKind, JobLimit, JobState, JournalStep } from "@/shared/config/job.config"
 import type { ConflictChoice } from "@/shared/config/transfer.config"
 import { StateError } from "@/shared/dto/error.dto"
 import type { Job, JobId, JobQuestion } from "@/shared/dto/job.dto"
@@ -10,7 +10,7 @@ import { DisplayKey } from "@/shared/dto/key.dto"
 import { JournalEntry, ToLine } from "../entity/job.entity"
 import { ToMoment } from "../entity/moment.entity"
 import type { ObjectAddress } from "../entity/object.entity"
-import { Count, Elapsed, Time, TimeName, UsageName } from "../entity/report.entity"
+import { Count, CountFile, Elapsed, Time, TimeName, TrafficDirection, UsageName } from "../entity/report.entity"
 import { JobRepository } from "../repository/job.repository"
 import {
   ActionOf,
@@ -190,6 +190,20 @@ const make = Effect.gen(function* () {
           Effect.flatMap(Elapsed, (now) => Time(TimeName.JOB, attribute, now - began))
         )
   }
+  /** A file whose copy has arrived, once. What stays inside one remote does not pass through here. */
+  const countItem = ({ fold }: JobRecord, line: JournalEntry) => {
+    if (line._tag !== "Done" || line.step !== JournalStep.TRANSFER || line.outcome !== ItemOutcome.DONE) return []
+    const item = fold.item[line.item]
+    if (!item || item.entry.marker || item.transfer?.outcome === ItemOutcome.DONE) return []
+    const { size, source, target } = item.entry
+    const from = source?._tag === "Remote" ? source.ref.remoteId : undefined
+    const to = target?._tag === "Remote" ? target.ref.remoteId : undefined
+    if (from === to) return []
+    return [
+      ...(from === undefined ? [] : [CountFile(TrafficDirection.DOWNLOAD, size)]),
+      ...(to === undefined ? [] : [CountFile(TrafficDirection.UPLOAD, size)])
+    ]
+  }
   const begin = (record: JobRecord) =>
     Effect.map(Elapsed, (now) => {
       if (record.began !== undefined) record.untimed = true
@@ -218,6 +232,7 @@ const make = Effect.gen(function* () {
           if (line._tag === "State" && IsActive(record.fold) && !IsActive(line))
             ended.push(countEnd(record, line.state))
           if (line._tag === "State" && line.state === JobState.RUNNING) ended.push(begin(record))
+          ended.push(...countItem(record, line))
           ApplyEntry(record.fold, line)
         }
         return Effect.andThen(Effect.all(ended, { discard: true }), touch(record))

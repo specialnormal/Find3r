@@ -17,8 +17,6 @@ export interface ReportScenario {
 const panicAt = (line: number) => ({ place: { path: "src/finder.rs", line, column: 5 } })
 /** Well past the five seconds before the first report, for a computer that has other work. */
 const first = Effect.promise(() => Bun.sleep(8_000))
-/** Long enough for a defect to be on the disk. */
-const moment = Effect.promise(() => Bun.sleep(700))
 /** What waits, without what differs between two runs. */
 const waits = (record: ReportRecord | undefined) => ({
   crash: (record?.pending?.crash ?? []).map(({ crash }) => crash.type),
@@ -70,7 +68,8 @@ export const ReportScenarioAll: ReadonlyArray<ReportScenario> = [
         see("heard", yield* stage.heard)
         yield* stage.say("silent")
         yield* core.ask("ReportPanic", panicAt(2)).pipe(Effect.timeoutOption("1 second"), Effect.forkChild)
-        yield* moment
+        // It is on the disk before it goes out, however slow the computer is.
+        yield* stage.arrived
         yield* stage.heard
         see("waits", waits(yield* stage.read))
         yield* stage.kill(core)
@@ -351,5 +350,53 @@ export const ReportScenarioAll: ReadonlyArray<ReportScenario> = [
         see("file", /salary|ann/.test(JSON.stringify(yield* stage.read)))
       }).pipe(Effect.scoped),
     want: { heard: ["Panic", ...begun], leak: false, file: false }
+  },
+  {
+    name: "adds up traffic only for somebody who was told of it, and never again after a no",
+    play: (stage, see) =>
+      Effect.gen(function* () {
+        const newest = { notice: 3 }
+        const total = Effect.map(stage.read, (record) =>
+          (record?.pending?.traffic ?? []).map(({ count }) =>
+            count.map((one) => `${one.name} ${Object.values(one.attribute).join()} ${one.count > 0}`)
+          )
+        )
+        yield* stage.write({})
+        const old = yield* stage.start()
+        see("asks", (yield* old.ask("ReportRecall", newest)).value)
+        see("older", (yield* old.ask("ReportRecall", null)).value)
+        yield* stage.act(old)
+        yield* stage.close(old)
+        see("before", yield* total)
+
+        const told = yield* stage.start()
+        yield* told.ask("ReportShow", newest)
+        see("yes", (yield* told.ask("ReportChoose", { enabled: true, ...newest })).value)
+        yield* stage.act(told)
+        yield* stage.close(told)
+        see("after", yield* total)
+        yield* stage.heard
+
+        const last = yield* stage.start()
+        yield* first
+        see("heard", (yield* stage.heard).filter((one) => one.startsWith("s3.")).length)
+        see("left", yield* total)
+        yield* last.ask("ReportChoose", { enabled: false, ...newest })
+        see("again", (yield* last.ask("ReportChoose", { enabled: true })).value)
+        yield* stage.act(last)
+        yield* stage.close(last)
+        see("silence", yield* total)
+      }).pipe(Effect.scoped),
+    want: {
+      asks: { state: "on", notice: true },
+      older: { state: "on", notice: false },
+      before: [],
+      yes: { state: "on", notice: false },
+      after: [["s3.request list true"]],
+      heard: 1,
+      left: [],
+      again: { state: "on", notice: false },
+      silence: []
+    }
   }
 ]

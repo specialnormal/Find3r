@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Layer, Logger, Option, Redacted, Ref, Stream, Tracer } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, Option, Redacted, Ref, Stream, Tracer, type Scope } from "effect"
 import { Digest, Mac, SecureRandom } from "effect/crypto"
 import { HttpClient, HttpClientError, HttpClientResponse, type HttpClientRequest } from "effect/http"
 import { TestClock } from "effect/testing"
@@ -10,6 +10,7 @@ import { BucketName, KeyPrefix, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import type { Connection } from "../entity/connection.entity"
+import { CurrentTrafficMeter } from "../entity/report.entity"
 import { S3, S3Layer, type S3Error } from "./s3.adapter"
 import { MetadataForm, S3Memory, S3MemoryLayer } from "./s3.memory.adapter"
 import { S3Suite } from "./s3.suite.adapter"
@@ -611,4 +612,30 @@ it.effect("the memory server answers metadata exactly as Amazon S3 and Cloudflar
     expect(yield* answer(MetadataForm.WORD_Q, "café")).toBe("=?utf-8?Q?caf=C3=A9?=")
     expect(yield* answer(MetadataForm.RAW, "plain")).toBe("plain")
   }).pipe(Effect.provide(Layer.fresh(seeded)))
+)
+
+it.effect("counts each list and head that is sent, repeats too, and nothing else", () =>
+  Effect.gen(function* () {
+    const asked = <A>(layer: Layer.Layer<S3>, call: (s3: S3["Service"]) => Effect.Effect<A, S3Error, Scope.Scope>) => {
+      const heard: string[] = []
+      return Effect.flatMap(S3, call).pipe(
+        Effect.exit,
+        Effect.scoped,
+        patient,
+        Effect.provide(layer),
+        Effect.provideService(CurrentTrafficMeter, { request: (kind) => void heard.push(kind), file: () => {} }),
+        Effect.as(heard)
+      )
+    }
+    const list = asked(scripted(failed("SlowDown", 503), page()).layer, (s3) => s3.listObject(connection, listing))
+    expect(yield* list).toEqual(["list", "list"])
+    expect(yield* asked(scripted(empty(200, headHeader)).layer, (s3) => s3.headObject(connection, a))).toEqual(["head"])
+    // Where the bucket is, is asked in between.
+    const located = scripted(empty(400), text("<LocationConstraint>garage</LocationConstraint>"), empty(200))
+    expect(yield* asked(located.layer, (s3) => s3.headBucket(connection, bucket))).toEqual(["head", "head"])
+    expect(yield* asked(scripted(empty(200, headHeader)).layer, (s3) => s3.getObject(connection, a))).toEqual([])
+    // It was never sent.
+    const wrong = { bucket, key: ObjectKey.make("a/../b") }
+    expect(yield* asked(scripted(empty(200)).layer, (s3) => s3.headObject(connection, wrong))).toEqual([])
+  })
 )

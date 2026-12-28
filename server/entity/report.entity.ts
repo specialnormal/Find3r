@@ -67,6 +67,25 @@ export const TimeName = {
 } as const
 export type TimeName = ValueOf<typeof TimeName>
 
+/** What is added up of the work with storages. Only totals, and never what one file or one request was. */
+export const TrafficName = {
+  /** Files that arrived whole. */
+  FILE: "transfer.file",
+  /** Their bytes. */
+  BYTE: "transfer.byte",
+  /** Requests that were sent, whatever became of them. */
+  REQUEST: "s3.request"
+} as const
+export type TrafficName = ValueOf<typeof TrafficName>
+
+/** As Find3r sees it. A copy from one storage to another is both. */
+export const TrafficDirection = { UPLOAD: "upload", DOWNLOAD: "download" } as const
+export type TrafficDirection = ValueOf<typeof TrafficDirection>
+
+/** The requests that are counted. What S3 knows about one object, its metadata too, is asked with HEAD. */
+export const TrafficRequest = { LIST: "list", HEAD: "head" } as const
+export type TrafficRequest = ValueOf<typeof TrafficRequest>
+
 /** How many times of each are told at once. More are drawn by lot, and none can push out another. */
 export const TimeSample: Readonly<Record<TimeName, number>> = {
   [TimeName.READY]: 1,
@@ -94,6 +113,13 @@ export const Timing = Schema.Struct({
 })
 export interface Timing extends Schema.Schema.Type<typeof Timing> {}
 
+export const Traffic = Schema.Struct({
+  name: Schema.Enum(TrafficName),
+  count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: ReportLimit.TOTAL })),
+  attribute: Attribute
+})
+export interface Traffic extends Schema.Schema.Type<typeof Traffic> {}
+
 /** A defect that was not told yet, or of which nobody knows whether it was. */
 export const KeptCrash = Schema.Struct({
   /** 32 hexadecimal digits. The same each time it is sent, so that Sentry can tell a second one from a new one. */
@@ -116,7 +142,20 @@ export const Batch = Schema.Struct({
 })
 export interface Batch extends Schema.Schema.Type<typeof Batch> {}
 
-export const Pending = Schema.Struct({ crash: Schema.Array(KeptCrash), batch: Schema.Array(Batch) })
+/** The totals of one run, or of the runs of one day. Each is as it will be told, so the disk holds nothing finer. */
+export const TrafficBatch = Schema.Struct({
+  epoch: Schema.Finite,
+  version: Schema.String,
+  count: Schema.Array(Traffic)
+})
+export interface TrafficBatch extends Schema.Schema.Type<typeof TrafficBatch> {}
+
+export const Pending = Schema.Struct({
+  crash: Schema.Array(KeptCrash),
+  batch: Schema.Array(Batch),
+  /** Apart from `batch`, since a version that knows none of its names would throw away the defects as well. */
+  traffic: Schema.optionalKey(Schema.Array(TrafficBatch))
+})
 export interface Pending extends Schema.Schema.Type<typeof Pending> {}
 export const PendingNothing: Pending = { crash: [], batch: [] }
 
@@ -136,6 +175,8 @@ export const ReportRecord = Schema.Struct({
   notice: Schema.optionalKey(Schema.Int),
   /** When the notice about times was first seen. */
   seen: Schema.optionalKey(Schema.Finite),
+  /** When the notice about traffic was first seen. */
+  traffic: Schema.optionalKey(Schema.Finite),
   /** What waits to be told. In the same file as the answer, so that one write takes back both. */
   pending: Schema.optionalKey(Pending)
 })
@@ -178,6 +219,20 @@ export const CurrentTimer = Context.Reference<(name: TimeName, attribute: Attrib
 )
 export const Time = (name: TimeName, attribute: Attribute, millis: number): Effect.Effect<void> =>
   Effect.map(CurrentTimer, (time) => time(name, attribute, millis))
+
+/** Adds up traffic. It holds no name of anything. */
+export interface TrafficMeter {
+  readonly request: (kind: TrafficRequest) => void
+  readonly file: (direction: TrafficDirection, size: number) => void
+}
+export const CurrentTrafficMeter = Context.Reference<TrafficMeter>("find3r/CurrentTrafficMeter", {
+  defaultValue: () => ({ request: () => {}, file: () => {} })
+})
+export const CountRequest = (kind: TrafficRequest): Effect.Effect<void> =>
+  Effect.map(CurrentTrafficMeter, (meter) => meter.request(kind))
+/** For a whole file that has arrived. */
+export const CountFile = (direction: TrafficDirection, size: number): Effect.Effect<void> =>
+  Effect.map(CurrentTrafficMeter, (meter) => meter.file(direction, size))
 
 /** Milliseconds from some moment on. Setting the clock does not change it. */
 export const Elapsed = Effect.map(Clock.currentTimeNanos, (nano) => Number(nano) / 1e6)

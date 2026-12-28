@@ -3,14 +3,26 @@ import { DateTime } from "effect"
 import {
   FaultSource,
   TimeName,
+  TrafficDirection,
+  TrafficName,
+  TrafficRequest,
   UsageName,
   type Batch,
   type KeptCrash,
-  type ReportOrigin
+  type ReportOrigin,
+  type TrafficBatch
 } from "@/server/entity/report.entity"
 import { TextToReport } from "@/server/repository/report.mapper"
 import { AnswerToPause, CrashToEnvelope, StatusToOutcome, UsageToEnvelope } from "@/server/repository/signal.mapper"
-import { DayOf, IsRecent, JoinBatch, RoundTime } from "@/server/usecase/pending.usecase"
+import {
+  DayOf,
+  IsRecent,
+  JoinBatch,
+  JoinTrafficBatch,
+  MakeTraffic,
+  RoundByte,
+  RoundTime
+} from "@/server/usecase/pending.usecase"
 import { CrashName } from "@/shared/config/report.config"
 
 /**
@@ -53,6 +65,30 @@ const small = (epoch: number, version = "1.0.0"): Batch => ({
   time: [{ name: TimeName.JOB, value: 5, attribute: { kind: "copy", state: "succeeded" } }]
 })
 
+const { DOWNLOAD, UPLOAD } = TrafficDirection
+const moved = (epoch: number, version = "1.0.0", count = 12, byte = 9_000_000_000_000_000): TrafficBatch => ({
+  epoch,
+  version,
+  count: [
+    { name: TrafficName.FILE, count, attribute: { direction: UPLOAD } },
+    { name: TrafficName.BYTE, count: byte, attribute: { direction: UPLOAD } },
+    { name: TrafficName.REQUEST, count: 3, attribute: { operation: TrafficRequest.HEAD } }
+  ]
+})
+/** Files and requests in turns. What each turn ends with is what may be told then. */
+const tallyOf = (turn: ReadonlyArray<ReadonlyArray<readonly [what: string, size: number, times: number]>>) => {
+  const traffic = MakeTraffic()
+  return turn.map((all) => {
+    for (const [what, size, times] of all) {
+      for (let index = 0; index < times; index++) {
+        if (what === UPLOAD || what === DOWNLOAD) traffic.file(what, size)
+        if (what === TrafficRequest.LIST || what === TrafficRequest.HEAD) traffic.request(what)
+      }
+    }
+    return { move: all, told: traffic.take() }
+  })
+}
+
 const linesOf = (envelope: string): ReadonlyArray<unknown> =>
   envelope
     .trimEnd()
@@ -71,6 +107,27 @@ export const RecordReport = () => ({
     millis,
     told: RoundTime(millis)
   })),
+  /** A total of bytes, and what is told of it. */
+  byte: [0, 70, 499, 500, 99_499, 99_500, 104_999, 105_000, 12_345_678, 8_949_999_999_999_999, 9e15].map((size) => ({
+    size,
+    told: RoundByte(size)
+  })),
+  /** What may be told of traffic, one turn after another. Each move is what, how large and how often. */
+  traffic: [
+    tallyOf([
+      [
+        [UPLOAD, 1_234_567, 9],
+        [UPLOAD, 0, 1],
+        [DOWNLOAD, 5_000, 1],
+        [TrafficRequest.HEAD, 0, 2],
+        [TrafficRequest.LIST, 0, 1]
+      ],
+      [],
+      [[UPLOAD, 1, 1]],
+      [[UPLOAD, 9_999, 1]]
+    ]),
+    tallyOf([[[DOWNLOAD, 7, 10]], [[DOWNLOAD, 900, 1]]])
+  ],
   recent: [0, 5 * day, 5 * day + 1, -5 * day, -5 * day - 1].map((age) => ({
     epoch: now - age,
     recent: IsRecent({ epoch: now - age }, now)
@@ -98,6 +155,10 @@ export const RecordReport = () => ({
     JSON.stringify(record),
     JSON.stringify({ ...record, notice: 2, seen: 9, pending }),
     JSON.stringify({ ...record, notice: 3, more: true }),
+    JSON.stringify({ ...record, notice: 3, seen: 9, traffic: 11, pending: { ...pending, traffic: [moved(now)] } }),
+    JSON.stringify({ ...record, pending: { crash: [], batch: [], traffic: [moved(now)] } }),
+    JSON.stringify({ ...record, pending: { ...pending, traffic: [{ ...moved(now), version: 1 }] } }),
+    JSON.stringify({ ...record, pending: { ...pending, traffic: [moved(now, "1.0.0", 0)] } }),
     JSON.stringify({ ...record, pending: { crash: [] } }),
     JSON.stringify({ ...record, pending: { ...pending, crash: [{ ...crash, id: "../x" }] } }),
     JSON.stringify({ ...record, pending: { ...pending, batch: [{ ...batch, version: 1 }] } })
@@ -111,6 +172,14 @@ export const RecordReport = () => ({
     { kept: [small(now)], next: small(now + day) },
     { kept: [1, 2, 3, 4, 5].map((ago) => small(now - (6 - ago) * day)), next: small(now) }
   ].map(({ kept, next }) => ({ kept, next, batch: JoinBatch(kept, next, DateTime.zoneMakeNamedUnsafe(zone)) })),
+  joinTraffic: [
+    { kept: [], next: moved(now) },
+    { kept: [moved(now)], next: { ...moved(now), count: [] } },
+    { kept: [moved(now)], next: moved(now + 1_000) },
+    { kept: [moved(now, "1.0.0", 12, 120_000)], next: moved(now, "1.0.0", 12, 6_000) },
+    { kept: [moved(now)], next: moved(now, "2.0.0") },
+    { kept: [1, 2, 3, 4, 5].map((ago) => moved(now - (6 - ago) * day)), next: moved(now) }
+  ].map(({ kept, next }) => ({ kept, next, batch: JoinTrafficBatch(kept, next, DateTime.zoneMakeNamedUnsafe(zone)) })),
   day: [Date.UTC(2026, 11, 26, 16, 59, 59), Date.UTC(2026, 11, 26, 17)].map((epoch) => ({
     epoch,
     day: DayOf(epoch, DateTime.zoneMakeNamedUnsafe(zone))
@@ -122,6 +191,11 @@ export const RecordReport = () => ({
       { ...crash, crash: { type: CrashName.TYPE, source: FaultSource.JOB, frame: [] } }
     ].map((kept) => ({ kept, line: linesOf(CrashToEnvelope(kept, origin, now)) })),
     usage: [batch, { ...batch, epoch: now + day, time: [] }].map((one) => ({
+      id,
+      batch: one,
+      line: linesOf(UsageToEnvelope(one, origin, now, id))
+    })),
+    traffic: [moved(now - day)].map((one) => ({
       id,
       batch: one,
       line: linesOf(UsageToEnvelope(one, origin, now, id))

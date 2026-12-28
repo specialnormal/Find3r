@@ -18,6 +18,7 @@ import type {
   UploadAddress,
   UploadedPart
 } from "../entity/object.entity"
+import { CountRequest, TrafficRequest } from "../entity/report.entity"
 import { IsUnopened, ReasonOf } from "./fault.adapter"
 import {
   EncodeQuery,
@@ -230,6 +231,17 @@ interface Call {
   readonly header?: Readonly<Record<string, string>>
   readonly body?: Uint8Array
   readonly conditional?: boolean
+  /** Asks where a bucket is, in the middle of another call. */
+  readonly aside?: boolean
+}
+
+/** The calls whose requests are counted. */
+const countedAs: Partial<Record<keyof S3Interface, TrafficRequest>> = {
+  listBucket: TrafficRequest.LIST,
+  listObject: TrafficRequest.LIST,
+  listPart: TrafficRequest.LIST,
+  headBucket: TrafficRequest.HEAD,
+  headObject: TrafficRequest.HEAD
 }
 
 const regionPattern = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -379,6 +391,8 @@ const makeS3 = Effect.gen(function* () {
       // Not signed, because proxies rewrite it. It keeps them from handing over a transcoded object.
       HttpClientRequest.setHeader("accept-encoding", "identity")
     )
+    const kind = countedAs[call.operation]
+    if (kind !== undefined && !call.aside) yield* CountRequest(kind)
     return yield* client.execute(request).pipe(
       Effect.mapError(({ reason }) =>
         IsUnopened(reason.cause)
@@ -428,7 +442,7 @@ const makeS3 = Effect.gen(function* () {
 
   /** Asks where a bucket is, for providers whose HEAD fails without saying why. */
   const askLocation = Effect.fnUntraced(function* (connection: Connection, call: Call, region: string) {
-    const question: Call = { ...call, method: "GET", query: [["location", ""]], header: {} }
+    const question: Call = { ...call, method: "GET", query: [["location", ""]], header: {}, aside: true }
     const { key: _, ...bucketOnly } = question
     const response = yield* send(connection, bucketOnly, region)
     if (response.status !== 200) return (yield* explain(connection, bucketOnly, response)).hint
