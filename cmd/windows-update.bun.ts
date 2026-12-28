@@ -20,7 +20,7 @@ import { BuildWindow, CheckKey, Folder, HelperFlag, PlainEnv, Root, Tar, Windows
  *             through and leaves the old app behind. The updated app then updates itself again, which removes it.
  *   broken    the update looks right and its helper does not start. The old app comes back and keeps the download.
  *
- * Both apps are of the edge channel, with the `trial` feature and a key that is made here and forgotten. Neither talks to
+ * All of them are of the edge channel, with the `trial` feature and a key that is made here and forgotten. Neither talks to
  * GitHub: the signed document and the package lie where the download would have put them. `FIND3R_TRIAL_KIT` names a folder
  * with what an earlier run has built, so that another computer can play it without building anything.
  */
