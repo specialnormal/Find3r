@@ -11,7 +11,7 @@ import type { PreviewRequest } from "@/shared/dto/preview.dto"
 import type { Call } from "../entity/call.entity"
 import { DiskReason, type DiskError } from "../entity/disk.entity"
 import { IsStrongEtag } from "../entity/object.entity"
-import { FaultSource, Watched } from "../entity/report.entity"
+import { CountFile, FaultSource, TrafficDirection, Watched } from "../entity/report.entity"
 import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -159,6 +159,7 @@ const make = Effect.fnUntraced(function* (cache: PreviewCache) {
         Effect.map(({ body }) => body)
       )
       const { directory } = yield* give(name, size, read)
+      yield* CountFile(TrafficDirection.DOWNLOAD, size)
       return { path: JoinPath(directory, name), preview }
     }
 

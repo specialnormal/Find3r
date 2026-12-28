@@ -19,8 +19,8 @@ import {
 } from "effect"
 
 import { ProviderReason, RemoteReason, StateReason } from "@/shared/config/error.config"
-import { ReportLimit, ReportNotice, ReportState } from "@/shared/config/report.config"
-import type { Report } from "@/shared/dto/report.dto"
+import { ReportLimit, ReportNotice, ReportNoticeNow, ReportState } from "@/shared/config/report.config"
+import { NoticeOf, type Report } from "@/shared/dto/report.dto"
 
 import type { Call } from "../entity/call.entity"
 import {
@@ -28,6 +28,8 @@ import {
   CurrentCounter,
   CurrentFaultSource,
   CurrentTimer,
+  CurrentTrafficMeter,
+  Elapsed,
   PendingNothing,
   SignalKind,
   SignalOutcome,
@@ -40,13 +42,25 @@ import {
   type Pending,
   type ReportRecord,
   type ReportTarget,
+  type Traffic,
+  type TrafficBatch,
+  type TrafficMeter,
   type Usage
 } from "../entity/report.entity"
 import { PageRepository } from "../repository/page.repository"
 import { ReportRepository } from "../repository/report.repository"
 import { SignalRepository } from "../repository/signal.repository"
 import { CrashMark, PageToCrash, PanicToCrash, ToCrash } from "./crash.usecase"
-import { DayOf, IsRecent, JoinBatch, JoinCount, MakeSampler } from "./pending.usecase"
+import {
+  DayOf,
+  IsRecent,
+  JoinBatch,
+  JoinCount,
+  JoinTraffic,
+  JoinTrafficBatch,
+  MakeSampler,
+  MakeTraffic
+} from "./pending.usecase"
 
 /**
  * Reports defects and counts to the developer of Find3r, unless the user says no. Nothing is noted before the user could
@@ -65,6 +79,8 @@ export interface ReportUsecaseInterface {
   readonly count: (name: UsageName, attribute: Attribute) => void
   /** Notes how long something took, in milliseconds. */
   readonly time: (name: TimeName, attribute: Attribute, millis: number) => void
+  /** Adds up what is moved and asked. */
+  readonly traffic: TrafficMeter
 }
 
 export class ReportUsecase extends Context.Service<ReportUsecase, ReportUsecaseInterface>()("find3r/ReportUsecase") {}
@@ -90,25 +106,37 @@ const isFailure = Schema.is(
 )
 
 const [grace, rest] = [Duration.toMillis(ReportLimit.GRACE), Duration.toMillis(ReportLimit.REST)]
+const pace = Duration.toMillis(ReportLimit.TRAFFIC)
 const [stay, least] = [Duration.toMillis(ReportLimit.LINGER), Duration.toMillis(ReportLimit.LEAST)]
 
-/** Whether anything may be noted. */
-const isHeard = ({ choice, shown }: ReportRecord) => choice ?? shown !== null
-/** Whether anything may leave. A clock that was set back makes it wait longer, never shorter. */
-const isOpen = ({ choice, shown }: ReportRecord, now: number) => choice ?? (shown !== null && now - shown >= grace)
-/** Whether the yes was said to a notice that named times. */
-const isAware = ({ choice, notice }: ReportRecord) => choice === true && (notice ?? 0) >= ReportNotice.TIME
-/** The same two for times, which somebody who said yes to an older notice has not heard of yet. */
-const isTimed = (record: ReportRecord) => record.choice !== false && (isAware(record) || record.seen !== undefined)
-const isTimeOpen = (record: ReportRecord, now: number) =>
-  record.choice !== false && (isAware(record) || (record.seen !== undefined && now - record.seen >= grace))
+/** Whether the yes was said to a notice that named this much. */
+const isAware = ({ choice, notice }: ReportRecord, level: number) =>
+  choice === true && (notice ?? ReportNotice.COUNT) >= level
+/** When a notice that named this was first on the screen. */
+const seenOf = ({ seen, shown, traffic }: ReportRecord, level: ReportNotice) =>
+  level === ReportNotice.COUNT ? shown : ((level === ReportNotice.TIME ? seen : traffic) ?? null)
+/** Whether it may be noted. Somebody who said yes to an older notice has not heard of what later ones named. */
+const isHeard = (record: ReportRecord, level: ReportNotice = ReportNotice.COUNT) =>
+  record.choice !== false && (isAware(record, level) || seenOf(record, level) !== null)
+/** Whether it may leave. A clock that was set back makes it wait longer, never shorter. */
+const isOpen = (record: ReportRecord, now: number, level: ReportNotice = ReportNotice.COUNT) => {
+  const seen = seenOf(record, level)
+  return record.choice !== false && (isAware(record, level) || (seen !== null && now - seen >= grace))
+}
+/** After a no nothing is left of what was agreed to, or a yes to an older notice would bring all of it back. */
+const refuse = ({ notice: _, seen: __, traffic: ___, ...record }: ReportRecord): ReportRecord => ({
+  ...record,
+  choice: false
+})
 
 const isWord = Schema.is(Attribute)
 const isEmpty = ({ count, time }: Pick<Batch, "count" | "time">) => count.length + time.length === 0
 
 /** With what waits, or without the key when nothing does. */
-const keepIn = ({ pending: _, ...record }: ReportRecord, pending: Pending): ReportRecord =>
-  pending.crash.length + pending.batch.length === 0 ? record : { ...record, pending }
+const keepIn = ({ pending: _, ...record }: ReportRecord, { batch, crash, traffic = [] }: Pending): ReportRecord =>
+  crash.length + batch.length + traffic.length === 0
+    ? record
+    : { ...record, pending: { crash, batch, ...(traffic.length > 0 && { traffic }) } }
 const crashOf = (record: ReportRecord, day: string) => (record.day === day ? record.crash : [])
 
 export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSetting) =>
@@ -131,7 +159,8 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
           page: () => Effect.void,
           note: () => {},
           count: () => {},
-          time: () => {}
+          time: () => {},
+          traffic: { request: () => {}, file: () => {} }
         })
       }
 
@@ -148,7 +177,9 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
       const write = yield* Queue.sliding<void>(1)
 
       const first = yield* SynchronizedRef.get(known)
-      let [heard, timed] = [isHeard(first), isTimed(first)]
+      let heard = isHeard(first)
+      let timed = isHeard(first, ReportNotice.TIME)
+      let metered = isHeard(first, ReportNotice.TRAFFIC)
       /** Grows with each no, so that what was noted before it never leaves, not even after a new yes. */
       let round = 0
       /** Sentry has taken something since the start, so the network is there and what waits can be risked. */
@@ -159,6 +190,11 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
       const fresh = new Map<string, Crash>()
       let usage: ReadonlyArray<Usage> = []
       const sampler = MakeSampler(() => random.nextDoubleUnsafe())
+      const tally = MakeTraffic()
+      /** Totals that found nobody. They stay as they were told, for rounding them again would make them wrong. */
+      let unsent: ReadonlyArray<Traffic> = []
+      /** When traffic was last taken to be told. Setting the clock does not change it. */
+      let taken = yield* Elapsed
       const reported = new WeakSet<object>()
 
       const count: ReportUsecaseInterface["count"] = (name, attribute) => {
@@ -167,11 +203,20 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
       const time: ReportUsecaseInterface["time"] = (name, attribute, millis) => {
         if (timed && isWord(attribute)) sampler.add(name, attribute, millis)
       }
+      const traffic: TrafficMeter = {
+        request: (kind) => {
+          if (metered) tally.request(kind)
+        },
+        file: (direction, size) => {
+          if (metered) tally.file(direction, size)
+        }
+      }
 
       const begin = (record: ReportRecord) =>
         Effect.suspend(() => {
           heard = true
-          timed = isTimed(record)
+          timed = isHeard(record, ReportNotice.TIME)
+          metered = isHeard(record, ReportNotice.TRAFFIC)
           owed = false
           return stop.close
         })
@@ -179,24 +224,29 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
       const end = Effect.suspend(() => {
         heard = false
         timed = false
+        metered = false
         round++
         fresh.clear()
         usage = []
         sampler.take()
+        tally.clear()
+        unsent = []
         return stop.open
       })
 
-      const tell = (record: ReportRecord): Report =>
+      /** An older app can only show the notice it has, so it is asked for no more than that. */
+      const tell = (record: ReportRecord, level: number): Report =>
         record.choice === false
           ? { state: ReportState.OFF, notice: false }
-          : { state: ReportState.ON, notice: !isAware(record) }
-      const recall = Effect.map(SynchronizedRef.get(known), tell)
+          : { state: ReportState.ON, notice: !isAware(record, Math.min(level, ReportNoticeNow)) }
+      const recall = (level: number) => Effect.map(SynchronizedRef.get(known), (record) => tell(record, level))
 
       const today = Effect.map(Clock.currentTimeMillis, (now) => DayOf(now, zone))
       /** What waits and is not too old. */
       const pendingOf = ({ pending = PendingNothing }: ReportRecord, now: number): Pending => ({
         crash: pending.crash.filter((one) => IsRecent(one, now)),
-        batch: pending.batch.filter((one) => IsRecent(one, now))
+        batch: pending.batch.filter((one) => IsRecent(one, now)),
+        traffic: (pending.traffic ?? []).filter((one) => IsRecent(one, now))
       })
       /** True when the change is on the disk. What is not cannot be counted on after a restart, so it does not happen. */
       const reserve = (from: number, change: (record: ReportRecord) => ReportRecord | undefined) =>
@@ -309,7 +359,12 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
       const flushUsage = Effect.fnUntraced(function* (from: number) {
         const now = yield* Clock.currentTimeMillis
         const record = yield* SynchronizedRef.get(known)
-        const batch = { epoch: now, version, count: usage, time: isTimeOpen(record, now) ? sampler.take() : [] }
+        const batch = {
+          epoch: now,
+          version,
+          count: usage,
+          time: isOpen(record, now, ReportNotice.TIME) ? sampler.take() : []
+        }
         usage = []
         if (isEmpty(batch)) return
         const outcome = yield* leave(from, signal.usage(batch))
@@ -324,7 +379,9 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
           const now = yield* Clock.currentTimeMillis
           if (now > until) return
           const record = yield* SynchronizedRef.get(known)
-          const next = pendingOf(record, now).batch.find((one) => one.time.length === 0 || isTimeOpen(record, now))
+          const next = pendingOf(record, now).batch.find(
+            (one) => one.time.length === 0 || isOpen(record, now, ReportNotice.TIME)
+          )
           if (next === undefined) return
           const isOff = yield* alter(from, (pending) => ({
             ...pending,
@@ -335,6 +392,39 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
           if (isBack(outcome)) {
             yield* alter(from, (pending) => ({ ...pending, batch: [next, ...pending.batch].slice(-ReportLimit.BATCH) }))
           }
+          if (!Option.contains(outcome, SignalOutcome.DONE)) return
+        }
+      })
+
+      /** Once an hour, so that a total covers more and a busy copy costs little. */
+      const flushTraffic = Effect.fnUntraced(function* (from: number) {
+        const now = yield* Clock.currentTimeMillis
+        if (!isOpen(yield* SynchronizedRef.get(known), now, ReportNotice.TRAFFIC)) return
+        const elapsed = yield* Elapsed
+        if (elapsed - taken >= pace) {
+          taken = elapsed
+          unsent = JoinTraffic(unsent, tally.take())
+        }
+        if (unsent.length === 0) return
+        const batch: TrafficBatch = { epoch: now, version, count: unsent }
+        unsent = []
+        const outcome = yield* leave(from, signal.usage(batch))
+        if (round === from && isBack(outcome)) unsent = JoinTraffic(batch.count, unsent)
+      })
+
+      /** As `flushBatch`, for the traffic of earlier runs. */
+      const flushKeptTraffic = Effect.fnUntraced(function* (from: number, until = Number.POSITIVE_INFINITY) {
+        while (reached && round === from && (yield* signal.isOpen(SignalKind.USAGE))) {
+          const now = yield* Clock.currentTimeMillis
+          const record = yield* SynchronizedRef.get(known)
+          if (now > until || !isOpen(record, now, ReportNotice.TRAFFIC)) return
+          const [next] = pendingOf(record, now).traffic ?? []
+          if (next === undefined) return
+          const change = (to: (all: ReadonlyArray<TrafficBatch>) => ReadonlyArray<TrafficBatch>) =>
+            alter(from, (pending) => ({ ...pending, traffic: to(pending.traffic ?? []) }))
+          if (!(yield* change((all) => all.filter((one) => one !== next)))) return
+          const outcome = yield* leave(from, signal.usage(next))
+          if (isBack(outcome)) yield* change((all) => [next, ...all].slice(-ReportLimit.BATCH))
           if (!Option.contains(outcome, SignalOutcome.DONE)) return
         }
       })
@@ -364,7 +454,9 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
         yield* countDay(from)
         if (yield* signal.isOpen(SignalKind.USAGE)) {
           yield* flushUsage(from)
+          yield* flushTraffic(from)
           yield* flushBatch(from)
+          yield* flushKeptTraffic(from)
         }
         yield* flushCrash(from)
       })
@@ -377,10 +469,14 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
       const sayGoodbye = Effect.gen(function* () {
         const [from, now] = [round, yield* Clock.currentTimeMillis]
         const record = yield* SynchronizedRef.get(known)
-        const { batch, crash } = pendingOf(record, now)
-        if (!linger || !heard || !isOpen(record, now) || (crash.length === 0 && !(reached && batch.length > 0))) return
+        const { batch, crash, traffic: moved = [] } = pendingOf(record, now)
+        const isDue = crash.length > 0 || (reached && batch.length + moved.length > 0)
+        if (!linger || !heard || !isOpen(record, now) || !isDue) return
+        const until = now + stay - least
         yield* flushCrash(from).pipe(
-          Effect.flatMap((isDone) => (isDone ? flushBatch(from, now + stay - least) : Effect.void)),
+          Effect.flatMap((isDone) =>
+            isDone ? Effect.andThen(flushBatch(from, until), flushKeptTraffic(from, until)) : Effect.void
+          ),
           Effect.raceFirst(repository.wanted),
           Effect.timeoutOption(stay),
           // Whoever ends Find3r has interrupted the fiber that this runs in.
@@ -408,10 +504,15 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
             const isNewDay = isOpen(old, now) && old.used !== day
             if (isNewDay) count(UsageName.DAY, {})
             const batch = { epoch: now, version, count: usage, time: sampler.take() }
-            if (isEmpty(batch) && fresh.size === 0) return old
+            const moved = { epoch: now, version, count: JoinTraffic(unsent, tally.take()) }
+            if (isEmpty(batch) && moved.count.length === 0 && fresh.size === 0) return old
             const next = yield* withFresh(isNewDay ? { ...old, used: day } : old)
             const pending = pendingOf(next, now)
-            const last = keepIn(next, { ...pending, batch: JoinBatch(pending.batch, batch, zone) })
+            const last = keepIn(next, {
+              ...pending,
+              batch: JoinBatch(pending.batch, batch, zone),
+              traffic: JoinTrafficBatch(pending.traffic ?? [], moved, zone)
+            })
             yield* repository.save(last)
             return last
           }).pipe(Effect.orElseSucceed(() => old))
@@ -431,14 +532,23 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
       )
 
       return ReportUsecase.of({
-        recall: () => recall,
-        show: Effect.fn("ReportUsecase.show")(function* () {
+        recall: (reader) => recall(NoticeOf(reader)),
+        show: Effect.fn("ReportUsecase.show")(function* (reader) {
+          const level = NoticeOf(reader)
           yield* SynchronizedRef.updateEffect(known, (old) => {
             const isNew = old.choice === null && old.shown === null
-            if (old.choice === false || isAware(old) || (!isNew && old.seen !== undefined)) return Effect.succeed(old)
+            const isTold = Object.values(ReportNotice).every((one) => one > level || seenOf(old, one) !== null)
+            if (old.choice === false || isAware(old, level) || (!isNew && isTold)) return Effect.succeed(old)
             return Effect.gen(function* () {
               const now = yield* Clock.currentTimeMillis
-              const next = { ...old, shown: old.shown ?? now, seen: now }
+              // What an earlier notice named keeps the hour that began with it.
+              const { seen, traffic: moved } = isNew ? {} : old
+              const next: ReportRecord = {
+                ...old,
+                shown: old.shown ?? now,
+                ...(level >= ReportNotice.TIME && { seen: seen ?? now }),
+                ...(level >= ReportNotice.TRAFFIC && { traffic: moved ?? now })
+              }
               yield* repository.save(next)
               yield* begin(next)
               return next
@@ -449,17 +559,20 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
               )
             )
           })
-          return yield* recall
+          return yield* recall(level)
         }),
-        choose: Effect.fn("ReportUsecase.choose")(function* ({ enabled: choice }) {
+        choose: Effect.fn("ReportUsecase.choose")(function* ({ enabled: choice, ...reader }) {
+          const level = Math.min(NoticeOf(reader), ReportNoticeNow)
           // Before anything that can fail or take time.
           if (!choice) yield* end
           const saved = yield* SynchronizedRef.modifyEffect(known, (old) =>
             Effect.gen(function* () {
               // One write takes the yes and all that waits.
+              // A tab that is older than its server agrees to its own words, and takes back nothing that was agreed to.
+              const agreed = old.choice === true ? (old.notice ?? ReportNotice.COUNT) : ReportNotice.COUNT
               const next = choice
-                ? { ...old, choice, notice: ReportNotice.TIME }
-                : { ...keepIn(old, PendingNothing), choice }
+                ? { ...old, choice, notice: Math.max(level, agreed) }
+                : refuse(keepIn(old, PendingNothing))
               const exit = yield* Effect.exit(repository.save(next))
               if (choice) {
                 if (Exit.isFailure(exit)) return [exit, old] as const
@@ -476,7 +589,7 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
             })
           )
           yield* saved
-          return yield* recall
+          return yield* recall(level)
         }, Effect.uninterruptible),
         panic: Effect.fn("ReportUsecase.panic")(function* (fault) {
           const from = round
@@ -503,6 +616,7 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
         }),
         count,
         time,
+        traffic,
         note: (cause, source) => {
           if (!heard || reported.has(cause)) return
           reported.add(cause)
@@ -530,10 +644,11 @@ export const ReportUsecaseFrom = ({ enabled, linger, target, version }: ReportSe
  * server, because work that a call starts belongs to the call.
  */
 export const ReporterLayer = Layer.unwrap(
-  Effect.map(ReportUsecase, ({ count, note, time }) =>
+  Effect.map(ReportUsecase, ({ count, note, time, traffic }) =>
     Layer.mergeAll(
       Layer.succeed(CurrentCounter, count),
       Layer.succeed(CurrentTimer, time),
+      Layer.succeed(CurrentTrafficMeter, traffic),
       Layer.succeed(
         ErrorReporter.CurrentErrorReporters,
         new Set([

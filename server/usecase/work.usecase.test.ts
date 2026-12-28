@@ -14,6 +14,7 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
 import { ConditionMode, S3Memory, type S3Fault, type S3Operation, type S3Seed } from "../adapter/s3.memory.adapter"
 import type { Journal } from "../entity/job.entity"
+import { CurrentTrafficMeter } from "../entity/report.entity"
 import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { CacheRepository } from "../repository/cache.repository"
 import { JobMemory, JobMemoryFrom } from "../repository/job.memory.repository"
@@ -1495,3 +1496,67 @@ it.effect(
     }),
   60_000
 )
+
+it.effect("counts each file whose copy has arrived, by the way it went, and once however often the job goes on", () => {
+  const played = <A, E>(
+    store: Map<JobId, Journal>,
+    effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof whole>>>
+  ) => {
+    const heard: string[] = []
+    return effect.pipe(
+      Effect.provide(whole(store)),
+      Effect.provideService(CurrentTrafficMeter, {
+        request: () => {},
+        file: (direction, size) => void heard.push(`${direction} ${size}`)
+      }),
+      Effect.map((result) => ({ heard: heard.sort(), result }))
+    )
+  }
+  const moving = (target: RemoteId) =>
+    Effect.gen(function* () {
+      yield* seed(one, tree)
+      yield* seed(two, {})
+      yield* TestClock.adjust(60_000)
+      yield* start(yield* plan(move(target)))
+      return (yield* settle).state
+    })
+  return Effect.gen(function* () {
+    // Between two remotes everything passes through here, in both directions. Folders are no files.
+    expect(yield* played(new Map(), moving(two))).toEqual({
+      heard: ["download 5", "download 5", "download 6", "upload 5", "upload 5", "upload 6"],
+      result: JobState.SUCCEEDED
+    })
+    expect(yield* played(new Map(), moving(one))).toEqual({ heard: [], result: JobState.SUCCEEDED })
+
+    const down = Effect.gen(function* () {
+      yield* seed(one, tree)
+      yield* start(yield* planPath(downloadPath))
+      return (yield* settle).state
+    })
+    expect((yield* played(new Map(), down)).heard).toEqual(["download 5", "download 5", "download 6"])
+
+    // One file fails, and is counted when the user goes on and it arrives.
+    const again = Effect.gen(function* () {
+      const disk = yield* DiskMemory
+      yield* seed(one, {})
+      yield* disk.plant("/Users/h/web/a.txt", text("first"))
+      yield* disk.plant("/Users/h/web/b.txt", text("second"))
+      const memory = yield* S3Memory
+      yield* memory.fail({
+        after: 1,
+        operation: ["putObject"],
+        applied: false,
+        count: 1,
+        reason: ProviderReason.ACCESS_DENIED
+      })
+      yield* start(yield* planPath(uploadPath("/Users/h/web")))
+      const failed = (yield* settle).state
+      yield* Effect.flatMap(JobUsecase, (job) => job.resume({ jobId }))
+      return [failed, (yield* settle).state]
+    })
+    expect(yield* played(new Map(), again)).toEqual({
+      heard: ["upload 5", "upload 6"],
+      result: [JobState.FAILED, JobState.SUCCEEDED]
+    })
+  })
+})

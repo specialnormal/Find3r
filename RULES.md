@@ -570,9 +570,23 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
   counts, or the slowest would be missing) and `job.time` (only of a job that ran in one go and asked nothing). They go out
   as distributions of milliseconds, rounded to two digits. At most 1, 40 and 9 of them are told at once, drawn by lot, so
   that a busy copy costs little and none pushes out another ([`pending.usecase.ts`](server/usecase/pending.usecase.ts)).
-- **A yes is worth what its notice named.** `notice` in `report.json` says which one that was. Whoever agreed before times
-  were named sees the notice again; errors and counts go on, and no time is taken before that. A no stays a no. Raise
-  `ReportNotice` whenever more is sent.
+- **Traffic is only ever a total** ([`MakeTraffic`](server/usecase/pending.usecase.ts)): `transfer.file` and `transfer.byte` by direction, and
+  `s3.request` for `list` and `head`. HEAD is how S3 tells an object's metadata, so there is no third one. Requests are counted where
+  they are sent, so repeats and pages count and what came from the cache does not. A file counts once its copy has arrived: in
+  the journal's `Done` (`countItem`), or when a gift or a whole download in the browser has ended. So its bytes are its size, without repeats, previews and
+  checks. A copy between two remotes is both directions; one inside a remote moves nothing through us.
+- **A total of bytes must not be the size of a file.** It is told only with ten transfers in it, in two digits and never finer than
+  1,000. Fewer wait in memory, and are dropped at the end, so that `report.json` holds only what may be told. Whoever knew that all ten were
+  one file could still work out about how large it is; nothing we send says so, and `PRIVACY.md` promises no more than that. So bytes are a
+  lower bound, and dividing them by files is wrong. Rejected: distinct names instead of transfers, which would bring keys into the one
+  place that must hold none; bytes on the wire, which belong to no file; a distribution, whose values are single files.
+- **Traffic leaves once an hour**, so that a total covers more and a busy copy costs little.
+- **A yes is worth what its notice named.** `notice` in `report.json` says which one that was. Whoever agreed before times or
+  traffic were named sees the notice again; the rest goes on, and nothing of the new is noted before that. Each level has its own moment
+  (`shown`, `seen`, `traffic`), so that a new notice does not begin the hour of an old one again. A no stays a no, and takes back every level.
+  Raise `ReportNotice` whenever more is sent.
+- **The app says which notice it shows.** A tab may be older than its server, and nobody agrees to words they were not shown. Without a
+  number it is `ReportNotice.TIME`, the last one before apps said so, and it is asked for no more than that.
 - **An attribute is a word of ours.** What is no plain word is not noted, so a name that gets there by mistake stays here.
 - **No text of an error ever leaves**, because it may name a file, a bucket or a key. The kind comes from a closed list in
   [`crash.usecase.ts`](server/usecase/crash.usecase.ts). A place in the stack counts only if its file is among those the build was made of, and the message
@@ -591,7 +605,8 @@ anybody turns such a thing on, and then a bug stays unknown. In exchange it says
 - **What was not told waits on the disk**, in `pending` of `report.json`. A desktop app is closed often, and lost its last
   minute each time. It lies in the file of the answer, so that one write takes back the yes and all that waits; a version
   that knows none of this drops it too. Rejected: a second file, which could disagree with the first. Damage to it
-  changes no answer. Where nobody may report any more it is thrown away at the start.
+  changes no answer. Traffic is a list of its own in there: an older version throws away all of `pending` for one name of a
+  count that it does not know, defects too, and would send an empty letter for a batch with nothing else in it. Where nobody may report any more it is thrown away at the start.
 - **A defect is written at once, counts and times when Find3r ends.** The finalizer is registered before the work that
   sends, so it runs after that has ended, asks only the disk, and is over before the directory is unlocked for the next
   helper. A killed Find3r loses its counts and no defect.

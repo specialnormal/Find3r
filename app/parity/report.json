@@ -18,6 +18,39 @@
     {"millis":1000000000000,"told":86000000},
     {"millis":-5,"told":0}
   ],
+  "byte": [
+    {"size":0,"told":0},
+    {"size":70,"told":0},
+    {"size":499,"told":0},
+    {"size":500,"told":1000},
+    {"size":99499,"told":99000},
+    {"size":99500,"told":100000},
+    {"size":104999,"told":100000},
+    {"size":105000,"told":110000},
+    {"size":12345678,"told":12000000},
+    {"size":8949999999999999,"told":8900000000000000},
+    {"size":9000000000000000,"told":9000000000000000}
+  ],
+  "traffic": [
+    [
+      {
+        "move": [["upload",1234567,9],["upload",0,1],["download",5000,1],["head",0,2],["list",0,1]],
+        "told": [
+          {"name":"transfer.file","count":10,"attribute":{"direction":"upload"}},
+          {"name":"transfer.file","count":1,"attribute":{"direction":"download"}},
+          {"name":"s3.request","count":1,"attribute":{"operation":"list"}},
+          {"name":"s3.request","count":2,"attribute":{"operation":"head"}}
+        ]
+      },
+      {"move":[],"told":[]},
+      {"move":[["upload",1,1]],"told":[{"name":"transfer.file","count":1,"attribute":{"direction":"upload"}},{"name":"transfer.byte","count":11000000,"attribute":{"direction":"upload"}}]},
+      {"move":[["upload",9999,1]],"told":[{"name":"transfer.file","count":1,"attribute":{"direction":"upload"}}]}
+    ],
+    [
+      {"move":[["download",7,10]],"told":[{"name":"transfer.file","count":10,"attribute":{"direction":"download"}}]},
+      {"move":[["download",900,1]],"told":[{"name":"transfer.file","count":1,"attribute":{"direction":"download"}},{"name":"transfer.byte","count":1000,"attribute":{"direction":"download"}}]}
+    ]
+  ],
   "recent": [{"epoch":1798340400000,"recent":true},{"epoch":1797908400000,"recent":true},{"epoch":1797908399999,"recent":false},{"epoch":1798772400000,"recent":true},{"epoch":1798772400001,"recent":false}],
   "outcome": [
     {"status":200,"outcome":"done"},
@@ -78,6 +111,132 @@
     {
       "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"notice\":3,\"more\":true}",
       "record": {"choice":true,"shown":7,"day":"2026-12-27","crash":["one"],"used":"2026-12-27","notice":3}
+    },
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"notice\":3,\"seen\":9,\"traffic\":11,\"pending\":{\"crash\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"epoch\":1798254000000,\"version\":\"1.0.0\",\"tried\":null,\"crash\":{\"type\":\"Panic\",\"source\":\"window\",\"frame\":[{\"path\":\"app/desktop/gpui/src/finder.rs\",\"line\":12,\"column\":5}]}}],\"batch\":[{\"epoch\":1798254000000,\"version\":\"1.0.0\",\"count\":[{\"name\":\"app.day\",\"count\":1,\"attribute\":{}},{\"name\":\"job.end\",\"count\":3,\"attribute\":{\"kind\":\"copy\",\"state\":\"succeeded\"}}],\"time\":[{\"name\":\"app.ready\",\"value\":410,\"attribute\":{}},{\"name\":\"list.time\",\"value\":1200,\"attribute\":{\"provider\":\"minio\",\"cache\":\"no\",\"outcome\":\"ok\"}}]}],\"traffic\":[{\"epoch\":1798340400000,\"version\":\"1.0.0\",\"count\":[{\"name\":\"transfer.file\",\"count\":12,\"attribute\":{\"direction\":\"upload\"}},{\"name\":\"transfer.byte\",\"count\":9000000000000000,\"attribute\":{\"direction\":\"upload\"}},{\"name\":\"s3.request\",\"count\":3,\"attribute\":{\"operation\":\"head\"}}]}]}}",
+      "record": {
+        "choice": true,
+        "shown": 7,
+        "day": "2026-12-27",
+        "crash": ["one"],
+        "used": "2026-12-27",
+        "notice": 3,
+        "seen": 9,
+        "traffic": 11,
+        "pending": {
+          "crash": [
+            {
+              "id": "0123456789abcdef0123456789abcdef",
+              "epoch": 1798254000000,
+              "version": "1.0.0",
+              "tried": null,
+              "crash": {"type":"Panic","source":"window","frame":[{"path":"app/desktop/gpui/src/finder.rs","line":12,"column":5}]}
+            }
+          ],
+          "batch": [
+            {
+              "epoch": 1798254000000,
+              "version": "1.0.0",
+              "count": [{"name":"app.day","count":1,"attribute":{}},{"name":"job.end","count":3,"attribute":{"kind":"copy","state":"succeeded"}}],
+              "time": [{"name":"app.ready","value":410,"attribute":{}},{"name":"list.time","value":1200,"attribute":{"provider":"minio","cache":"no","outcome":"ok"}}]
+            }
+          ],
+          "traffic": [
+            {
+              "epoch": 1798340400000,
+              "version": "1.0.0",
+              "count": [
+                {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+                {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+                {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"pending\":{\"crash\":[],\"batch\":[],\"traffic\":[{\"epoch\":1798340400000,\"version\":\"1.0.0\",\"count\":[{\"name\":\"transfer.file\",\"count\":12,\"attribute\":{\"direction\":\"upload\"}},{\"name\":\"transfer.byte\",\"count\":9000000000000000,\"attribute\":{\"direction\":\"upload\"}},{\"name\":\"s3.request\",\"count\":3,\"attribute\":{\"operation\":\"head\"}}]}]}}",
+      "record": {
+        "choice": true,
+        "shown": 7,
+        "day": "2026-12-27",
+        "crash": ["one"],
+        "used": "2026-12-27",
+        "pending": {
+          "crash": [],
+          "batch": [],
+          "traffic": [
+            {
+              "epoch": 1798340400000,
+              "version": "1.0.0",
+              "count": [
+                {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+                {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+                {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"pending\":{\"crash\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"epoch\":1798254000000,\"version\":\"1.0.0\",\"tried\":null,\"crash\":{\"type\":\"Panic\",\"source\":\"window\",\"frame\":[{\"path\":\"app/desktop/gpui/src/finder.rs\",\"line\":12,\"column\":5}]}}],\"batch\":[{\"epoch\":1798254000000,\"version\":\"1.0.0\",\"count\":[{\"name\":\"app.day\",\"count\":1,\"attribute\":{}},{\"name\":\"job.end\",\"count\":3,\"attribute\":{\"kind\":\"copy\",\"state\":\"succeeded\"}}],\"time\":[{\"name\":\"app.ready\",\"value\":410,\"attribute\":{}},{\"name\":\"list.time\",\"value\":1200,\"attribute\":{\"provider\":\"minio\",\"cache\":\"no\",\"outcome\":\"ok\"}}]}],\"traffic\":[{\"epoch\":1798340400000,\"version\":1,\"count\":[{\"name\":\"transfer.file\",\"count\":12,\"attribute\":{\"direction\":\"upload\"}},{\"name\":\"transfer.byte\",\"count\":9000000000000000,\"attribute\":{\"direction\":\"upload\"}},{\"name\":\"s3.request\",\"count\":3,\"attribute\":{\"operation\":\"head\"}}]}]}}",
+      "record": {
+        "choice": true,
+        "shown": 7,
+        "day": "2026-12-27",
+        "crash": ["one"],
+        "used": "2026-12-27",
+        "pending": {
+          "crash": [
+            {
+              "id": "0123456789abcdef0123456789abcdef",
+              "epoch": 1798254000000,
+              "version": "1.0.0",
+              "tried": null,
+              "crash": {"type":"Panic","source":"window","frame":[{"path":"app/desktop/gpui/src/finder.rs","line":12,"column":5}]}
+            }
+          ],
+          "batch": [
+            {
+              "epoch": 1798254000000,
+              "version": "1.0.0",
+              "count": [{"name":"app.day","count":1,"attribute":{}},{"name":"job.end","count":3,"attribute":{"kind":"copy","state":"succeeded"}}],
+              "time": [{"name":"app.ready","value":410,"attribute":{}},{"name":"list.time","value":1200,"attribute":{"provider":"minio","cache":"no","outcome":"ok"}}]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"pending\":{\"crash\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"epoch\":1798254000000,\"version\":\"1.0.0\",\"tried\":null,\"crash\":{\"type\":\"Panic\",\"source\":\"window\",\"frame\":[{\"path\":\"app/desktop/gpui/src/finder.rs\",\"line\":12,\"column\":5}]}}],\"batch\":[{\"epoch\":1798254000000,\"version\":\"1.0.0\",\"count\":[{\"name\":\"app.day\",\"count\":1,\"attribute\":{}},{\"name\":\"job.end\",\"count\":3,\"attribute\":{\"kind\":\"copy\",\"state\":\"succeeded\"}}],\"time\":[{\"name\":\"app.ready\",\"value\":410,\"attribute\":{}},{\"name\":\"list.time\",\"value\":1200,\"attribute\":{\"provider\":\"minio\",\"cache\":\"no\",\"outcome\":\"ok\"}}]}],\"traffic\":[{\"epoch\":1798340400000,\"version\":\"1.0.0\",\"count\":[{\"name\":\"transfer.file\",\"count\":0,\"attribute\":{\"direction\":\"upload\"}},{\"name\":\"transfer.byte\",\"count\":9000000000000000,\"attribute\":{\"direction\":\"upload\"}},{\"name\":\"s3.request\",\"count\":3,\"attribute\":{\"operation\":\"head\"}}]}]}}",
+      "record": {
+        "choice": true,
+        "shown": 7,
+        "day": "2026-12-27",
+        "crash": ["one"],
+        "used": "2026-12-27",
+        "pending": {
+          "crash": [
+            {
+              "id": "0123456789abcdef0123456789abcdef",
+              "epoch": 1798254000000,
+              "version": "1.0.0",
+              "tried": null,
+              "crash": {"type":"Panic","source":"window","frame":[{"path":"app/desktop/gpui/src/finder.rs","line":12,"column":5}]}
+            }
+          ],
+          "batch": [
+            {
+              "epoch": 1798254000000,
+              "version": "1.0.0",
+              "count": [{"name":"app.day","count":1,"attribute":{}},{"name":"job.end","count":3,"attribute":{"kind":"copy","state":"succeeded"}}],
+              "time": [{"name":"app.ready","value":410,"attribute":{}},{"name":"list.time","value":1200,"attribute":{"provider":"minio","cache":"no","outcome":"ok"}}]
+            }
+          ]
+        }
+      }
     },
     {
       "text": "{\"choice\":true,\"shown\":7,\"day\":\"2026-12-27\",\"crash\":[\"one\"],\"used\":\"2026-12-27\",\"pending\":{\"crash\":[]}}",
@@ -146,6 +305,236 @@
         {"epoch":1798167600000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
         {"epoch":1798254000000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]},
         {"epoch":1798340400000,"version":"1.0.0","count":[{"name":"app.start","count":1,"attribute":{}}],"time":[{"name":"job.time","value":5,"attribute":{"kind":"copy","state":"succeeded"}}]}
+      ]
+    }
+  ],
+  "joinTraffic": [
+    {
+      "kept": [],
+      "next": {
+        "epoch": 1798340400000,
+        "version": "1.0.0",
+        "count": [
+          {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+          {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+          {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+        ]
+      },
+      "batch": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
+      ]
+    },
+    {
+      "kept": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
+      ],
+      "next": {"epoch":1798340400000,"version":"1.0.0","count":[]},
+      "batch": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
+      ]
+    },
+    {
+      "kept": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
+      ],
+      "next": {
+        "epoch": 1798340401000,
+        "version": "1.0.0",
+        "count": [
+          {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+          {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+          {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+        ]
+      },
+      "batch": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":24,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":6,"attribute":{"operation":"head"}}
+          ]
+        }
+      ]
+    },
+    {
+      "kept": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
+      ],
+      "next": {
+        "epoch": 1798340400000,
+        "version": "2.0.0",
+        "count": [
+          {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+          {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+          {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+        ]
+      },
+      "batch": [
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1798340400000,
+          "version": "2.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
+      ]
+    },
+    {
+      "kept": [
+        {
+          "epoch": 1797908400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1797994800000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1798081200000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1798167600000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1798254000000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
+      ],
+      "next": {
+        "epoch": 1798340400000,
+        "version": "1.0.0",
+        "count": [
+          {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+          {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+          {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+        ]
+      },
+      "batch": [
+        {
+          "epoch": 1797994800000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1798081200000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1798167600000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1798254000000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        {
+          "epoch": 1798340400000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        }
       ]
     }
   ],
@@ -361,6 +750,84 @@
                   "kind": {"value":"copy","type":"string"},
                   "state": {"value":"succeeded","type":"string"},
                   "sentry.timestamp.sequence": {"value":1,"type":"integer"}
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "traffic": [
+      {
+        "id": "0123456789abcdef0123456789abcdef",
+        "batch": {
+          "epoch": 1798254000000,
+          "version": "1.0.0",
+          "count": [
+            {"name":"transfer.file","count":12,"attribute":{"direction":"upload"}},
+            {"name":"transfer.byte","count":9000000000000000,"attribute":{"direction":"upload"}},
+            {"name":"s3.request","count":3,"attribute":{"operation":"head"}}
+          ]
+        },
+        "line": [
+          {"sdk":{"name":"find3r.core","version":"1.0.0"}},
+          {"type":"trace_metric","item_count":3,"content_type":"application/vnd.sentry.items.trace-metric+json"},
+          {
+            "version": 2,
+            "ingest_settings": {"infer_ip":"never","infer_user_agent":"never"},
+            "items": [
+              {
+                "timestamp": 1798254000,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "transfer.file",
+                "type": "counter",
+                "value": 12,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "direction": {"value":"upload","type":"string"},
+                  "sentry.timestamp.sequence": {"value":0,"type":"integer"}
+                }
+              },
+              {
+                "timestamp": 1798254000,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "transfer.byte",
+                "type": "counter",
+                "value": 9000000000000000,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "direction": {"value":"upload","type":"string"},
+                  "sentry.timestamp.sequence": {"value":1,"type":"integer"}
+                }
+              },
+              {
+                "timestamp": 1798254000,
+                "trace_id": "0123456789abcdef0123456789abcdef",
+                "name": "s3.request",
+                "type": "counter",
+                "value": 3,
+                "attributes": {
+                  "sentry.release": {"value":"find3r@1.0.0","type":"string"},
+                  "sentry.environment": {"value":"production","type":"string"},
+                  "sentry.sdk.name": {"value":"find3r.core","type":"string"},
+                  "sentry.sdk.version": {"value":"1.0.0","type":"string"},
+                  "host": {"value":"desktop","type":"string"},
+                  "os": {"value":"linux","type":"string"},
+                  "arch": {"value":"x64","type":"string"},
+                  "operation": {"value":"head","type":"string"},
+                  "sentry.timestamp.sequence": {"value":2,"type":"integer"}
                 }
               }
             ]

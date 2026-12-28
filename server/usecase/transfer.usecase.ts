@@ -35,7 +35,7 @@ import {
   type ObjectHeader,
   type Version
 } from "../entity/object.entity"
-import { FaultSource, Watched } from "../entity/report.entity"
+import { CountFile, FaultSource, TrafficDirection, Watched } from "../entity/report.entity"
 import { Expectation, ObjectRepository, type Attempt, type Receipt } from "../repository/object.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { BoundSize, DescribePreview, SameMeaning } from "./bound.usecase"
@@ -802,6 +802,8 @@ const make = Effect.gen(function* () {
     }
     const name = DisplayName(key)
     const inline = mode === ContentMode.INLINE ? InlineTypeOf(name, header.contentType) : undefined
+    // What is only looked at, and a piece of a file, is no download.
+    const isWhole = query.bound === PreviewBound.NONE && inline === undefined && length === sent.size
     return {
       contentType: inline ?? "application/octet-stream",
       disposition: Disposition(name, inline !== undefined),
@@ -811,7 +813,7 @@ const make = Effect.gen(function* () {
       size,
       range: wanted,
       length,
-      body
+      body: isWhole ? Stream.onEnd(body, CountFile(TrafficDirection.DOWNLOAD, length)) : body
     }
   })
 

@@ -10,6 +10,7 @@ import {
 } from "@/client/adapter/finder.memory.adapter"
 import { LookDefault } from "@/shared/config/look.config"
 import { PreviewBound, PreviewKind } from "@/shared/config/preview.config"
+import { ReportNoticeNow } from "@/shared/config/report.config"
 import type { Desk } from "@/shared/dto/desk.dto"
 import { ObjectChanged } from "@/shared/dto/error.dto"
 import { HelperRpc, NativeRpc } from "@/shared/dto/finder.dto"
@@ -54,9 +55,9 @@ export const FrameCase: Readonly<Record<string, ReadonlyArray<Step>>> = {
   "update-recall": [{ send: request("1", "UpdateRecall") }, { wait: 1 }],
   "update-check": [{ send: request("1", "UpdateCheck", { due: false }) }, { wait: 1 }],
   "update-choose": [{ send: request("1", "UpdateChoose", { automatic: true }) }, { wait: 1 }],
-  "report-recall": [{ send: request("1", "ReportRecall") }, { wait: 1 }],
-  "report-show": [{ send: request("1", "ReportShow") }, { wait: 1 }],
-  "report-choose": [{ send: request("1", "ReportChoose", { enabled: false }) }, { wait: 1 }],
+  "report-recall": [{ send: request("1", "ReportRecall", { notice: ReportNoticeNow }) }, { wait: 1 }],
+  "report-show": [{ send: request("1", "ReportShow", { notice: ReportNoticeNow }) }, { wait: 1 }],
+  "report-choose": [{ send: request("1", "ReportChoose", { enabled: false, notice: ReportNoticeNow }) }, { wait: 1 }],
   "report-panic": [
     { send: request("1", "ReportPanic", { place: { path: "src/finder.rs", line: 12, column: 5 } }) },
     { wait: 1 },

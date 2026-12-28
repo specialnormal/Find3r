@@ -494,7 +494,7 @@ test("the web window", (it) => {
   )
 
   const report = role("group", { name: "Reports" })
-  const send = HtmlLocator.label("Send error reports, usage counts and timings")
+  const send = HtmlLocator.label("Send error reports, usage counts, timings and transfer totals")
 
   it.effect("tells that reports are sent before it asks anything, and only then may the server note any", () =>
     Effect.gen(function* () {

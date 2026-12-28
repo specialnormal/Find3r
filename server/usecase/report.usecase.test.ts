@@ -17,7 +17,19 @@ import {
   SentryOffline,
   SentrySilent
 } from "../adapter/sentry.memory.adapter"
-import { Count, FaultSource, ReportRecord, Time, TimeName, UsageName, Watched } from "../entity/report.entity"
+import {
+  Count,
+  CountFile,
+  CountRequest,
+  FaultSource,
+  ReportRecord,
+  Time,
+  TimeName,
+  TrafficDirection,
+  TrafficRequest,
+  UsageName,
+  Watched
+} from "../entity/report.entity"
 import { PageRepository } from "../repository/page.repository"
 import { ReportRepositoryLayer } from "../repository/report.repository"
 import { SignalRepositoryFrom } from "../repository/signal.repository"
@@ -1050,3 +1062,188 @@ it.effect("counts the day although it closes while the disk is still busy with i
     expect(waiting(disk).batch).toEqual([["app.day 1", "app.start 1"]])
   })
 })
+
+const newest = { notice: 3 }
+const agreedNow = (own: object = {}) => recordOf({ notice: 3, ...own })
+const list = CountRequest(TrafficRequest.LIST)
+const move = (times: number, size = 1_500) =>
+  Effect.replicateEffect(CountFile(TrafficDirection.UPLOAD, size), times, { discard: true })
+/** The totals that wait on the disk. */
+const waitingTraffic = (disk: ReadonlyMap<string, string>) =>
+  (Schema.decodeSync(Kept)(disk.get(DataPath.REPORT) ?? "").pending?.traffic ?? []).map(({ count }) =>
+    count.map((one) => `${one.name} ${one.count}`)
+  )
+const traffic = (left: () => ReadonlyArray<string>) => left().filter((one) => /^(transfer|s3)/.test(one))
+
+it.effect("tells traffic once an hour, and bytes only with ten transfers in them", () => {
+  const { left, run } = world({}, agreedNow())
+  return run(
+    Effect.gen(function* () {
+      yield* move(9)
+      yield* list
+      yield* TestClock.adjust("59 minutes")
+      expect(traffic(left)).toEqual([])
+      yield* TestClock.adjust("2 minutes")
+      expect(traffic(left)).toEqual(["s3.request 1", "transfer.file 9"])
+      yield* move(1)
+      yield* TestClock.adjust("61 minutes")
+      expect(traffic(left)).toEqual(["transfer.byte 15000", "transfer.file 1"])
+      yield* TestClock.adjust("5 hours")
+      expect(traffic(left)).toEqual([])
+    })
+  )
+})
+
+it.effect("notes no traffic of somebody who agreed to less, and goes on with the rest", () => {
+  const { left, run } = world({}, agreed())
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      yield* move(10)
+      yield* Count(UsageName.JOB, { kind: "copy" })
+      yield* Time(TimeName.JOB, {}, 5)
+      yield* TestClock.adjust("61 minutes")
+      expect(left()).toEqual(["app.day 1", "app.start 1", "job.end 1", "job.time 5"])
+      expect(yield* report.recall(newest)).toEqual({ state: ReportState.ON, notice: true })
+
+      yield* report.show(newest)
+      yield* list
+      yield* Time(TimeName.JOB, {}, 6)
+      yield* TestClock.adjust("59 minutes")
+      // The hour of what was agreed to does not begin again.
+      expect(left()).toEqual(["job.time 6"])
+      yield* TestClock.adjust("2 minutes")
+      expect(left()).toEqual(["s3.request 1"])
+      expect((yield* report.recall(newest)).notice).toBe(true)
+      expect(yield* report.choose({ enabled: true, ...newest })).toEqual({ state: ReportState.ON, notice: false })
+    })
+  )
+})
+
+it.effect("an app that shows an older notice agrees to no more than that, and is not asked again", () => {
+  const { disk, left, run } = world()
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      yield* report.show(undefined)
+      expect(yield* report.choose({ enabled: true })).toEqual({ state: ReportState.ON, notice: false })
+      expect((yield* report.recall(undefined)).notice).toBe(false)
+      expect((yield* report.recall(newest)).notice).toBe(true)
+      yield* move(10)
+      yield* TestClock.adjust("3 hours")
+      expect(traffic(left)).toEqual([])
+
+      yield* report.choose({ enabled: true, ...newest })
+      // The old tab beside it says yes once more, which takes nothing back.
+      yield* report.choose({ enabled: true })
+      expect((yield* report.recall(newest)).notice).toBe(false)
+      yield* list
+      yield* TestClock.adjust("61 minutes")
+      expect(traffic(left)).toEqual(["s3.request 1"])
+      // A page of a later version can name more than this server knows.
+      expect((yield* report.recall({ notice: 9 })).notice).toBe(false)
+      yield* report.choose({ enabled: true, notice: 9 })
+      expect(disk.get(DataPath.REPORT)).toContain('"notice": 3')
+    })
+  )
+})
+
+it.effect("a no takes back every notice, so that an older yes brings no traffic back", () => {
+  const { disk, left, run } = world({}, agreedNow({ seen: 0, traffic: 0 }))
+  return run(
+    Effect.gen(function* () {
+      const report = yield* ReportUsecase
+      yield* move(10)
+      yield* report.choose({ enabled: false, ...newest })
+      expect(Object.keys(JSON.parse(disk.get(DataPath.REPORT) ?? "")).sort()).toEqual(
+        ["choice", "crash", "day", "shown", "used"].sort()
+      )
+      yield* move(10)
+      yield* report.choose({ enabled: true })
+      yield* move(10)
+      yield* TestClock.adjust("3 hours")
+      expect(traffic(left)).toEqual([])
+      yield* report.choose({ enabled: true, ...newest })
+      yield* list
+      yield* TestClock.adjust("61 minutes")
+      expect(traffic(left)).toEqual(["s3.request 1"])
+    })
+  )
+})
+
+it.effect("keeps a total that found nobody as it was told, and never repeats one that may have arrived", () => {
+  const { left, run, sentry } = world({}, agreedNow())
+  return run(
+    Effect.gen(function* () {
+      yield* lookAway
+      left()
+      sentry.answer = SentryOffline
+      yield* move(10, 1_049)
+      yield* TestClock.adjust("61 minutes")
+      left()
+      sentry.answer = SentryFine
+      yield* TestClock.adjust("6 minutes")
+      expect(traffic(left)).toEqual(["transfer.byte 10000", "transfer.file 10"])
+      sentry.answer = SentrySilent
+      yield* list
+      yield* TestClock.adjust("61 minutes")
+      left()
+      sentry.answer = SentryFine
+      yield* TestClock.adjust("3 hours")
+      expect(traffic(left)).toEqual([])
+    })
+  )
+})
+
+it.effect("leaves traffic on the disk when it ends, without the bytes of a few files, and tells it later", () =>
+  Effect.gen(function* () {
+    const disk = agreedNow()
+    const first = world({}, disk)
+    yield* first.run(Effect.andThen(move(9), list))
+    expect(waitingTraffic(disk)).toEqual([["transfer.file 9", "s3.request 1"]])
+    const second = world({}, disk)
+    yield* second.run(move(10))
+    // The nine of before are gone for good, or somebody could tell them by what was added.
+    expect(waitingTraffic(disk)).toEqual([["transfer.file 19", "s3.request 1", "transfer.byte 15000"]])
+    const third = world({}, disk)
+    yield* third.run(
+      Effect.gen(function* () {
+        yield* lookAway
+        expect(traffic(third.left)).toEqual(["s3.request 1", "transfer.byte 15000", "transfer.file 19"])
+      })
+    )
+    expect(waitingTraffic(disk)).toEqual([])
+  })
+)
+
+it.effect("lets kept traffic wait for its own hour, while the other counts leave", () =>
+  Effect.gen(function* () {
+    const disk = recordOf({ notice: 2, traffic: 0 })
+    yield* world({}, disk).run(list)
+    const { left, run } = world({}, disk)
+    yield* run(
+      Effect.gen(function* () {
+        yield* lookAway
+        expect(left()).toContain("app.start 1")
+        expect(waitingTraffic(disk)).toEqual([["s3.request 1"]])
+        yield* TestClock.adjust("1 hour")
+        expect(traffic(left)).toEqual(["s3.request 1"])
+      })
+    )
+  })
+)
+
+it.effect("tells kept traffic when its window closes, if somebody is there", () =>
+  Effect.gen(function* () {
+    const { disk, left, run } = world({ linger: true }, agreedNow())
+    yield* run(
+      Effect.gen(function* () {
+        yield* lookAway
+        left()
+        yield* list
+      })
+    )
+    expect(left()).toEqual(["s3.request 1"])
+    expect(waitingTraffic(disk)).toEqual([])
+  })
+)

@@ -10,7 +10,8 @@ import {
   SignalOutcome,
   type Batch,
   type KeptCrash,
-  type ReportOrigin
+  type ReportOrigin,
+  type TrafficBatch
 } from "../entity/report.entity"
 
 const Json = Schema.fromJsonString(Schema.Unknown)
@@ -78,8 +79,9 @@ export const CrashToEnvelope = (
     }
   )
 
+/** Counts and times, or traffic. A counter has no unit at Sentry, so the name says what is counted. */
 export const UsageToEnvelope = (
-  { count, epoch, time, version }: Batch,
+  { epoch, version, ...told }: Batch | TrafficBatch,
   origin: ReportOrigin,
   now: number,
   /** Required by Sentry, and new for each batch, since one for all of them would be a number for a copy. */
@@ -96,8 +98,8 @@ export const UsageToEnvelope = (
     arch: origin.processor
   }
   const measure = [
-    ...count.map((one) => ({ ...one, value: one.count, kind: { type: "counter" } })),
-    ...time.map((one) => ({ ...one, kind: { type: "distribution", unit: "millisecond" } }))
+    ...told.count.map((one) => ({ ...one, value: one.count, kind: { type: "counter" } })),
+    ...("time" in told ? told.time : []).map((one) => ({ ...one, kind: { type: "distribution", unit: "millisecond" } }))
   ]
   const items = measure.map(({ attribute, kind, name, value }, index) => ({
     timestamp: secondOf(epoch, now),

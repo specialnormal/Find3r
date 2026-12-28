@@ -2,7 +2,7 @@
 use crate::{
     contract::*,
     service::{Service, Stream},
-    state::place::Place,
+    state::{place::Place, setting::noticed},
     wire::Failure,
 };
 use serde::de::DeserializeOwned;
@@ -74,14 +74,17 @@ impl Client {
         self.ask("UpdateChoose", json!({"automatic":automatic}))
     }
     pub fn report_recall(&self) -> Ask<Report> {
-        self.ask("ReportRecall", Value::Null)
+        self.ask("ReportRecall", json!({"notice":noticed()}))
     }
     /// Says that the notice about reports is on the screen. Before that nothing is even noted.
     pub fn report_show(&self) -> Ask<Report> {
-        self.ask("ReportShow", Value::Null)
+        self.ask("ReportShow", json!({"notice":noticed()}))
     }
     pub fn report_choose(&self, enabled: bool) -> Ask<Report> {
-        self.ask("ReportChoose", json!({"enabled":enabled}))
+        self.ask(
+            "ReportChoose",
+            json!({"enabled":enabled,"notice":noticed()}),
+        )
     }
     pub fn cache_stat(&self) -> Ask<CacheStat> {
         self.ask("CacheStat", Value::Null)
