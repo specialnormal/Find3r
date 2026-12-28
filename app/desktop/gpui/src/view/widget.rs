@@ -158,16 +158,25 @@ impl RenderOnce for Switch {
             .use_keyed_state(id, cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let ring = if focus.is_focused(window) {
-            tone.glyph
-        } else {
-            transparent_black()
-        };
+        let focused = focus.is_focused(window);
+        // Inside, because a scrolled sheet cuts off what stands out of it.
+        let edge = div()
+            .absolute()
+            .inset_0()
+            .rounded_full()
+            .map(|d| if focused { d.border_2() } else { d.border_1() })
+            .border_color(match (focused, on) {
+                (true, _) => tone.text,
+                (false, true) => tone.accent,
+                (false, false) => tone.dim,
+            });
         let track = row()
             .flex_none()
             .w(px(28.))
             .h(px(16.))
+            .my(px(-1.5))
             .p(px(2.))
+            .relative()
             .rounded_full()
             .bg(if on { tone.accent } else { tone.idle })
             .when(on, |d| d.justify_end())
@@ -178,13 +187,14 @@ impl RenderOnce for Switch {
                     .rounded_full()
                     .bg(tone.on_accent)
                     .shadow_sm(),
-            );
+            )
+            .child(edge);
         row()
             .id(id)
             .debug_selector(|| id.into())
             .gap(px(12.))
             // As low as a line of text, for all settings have to fit the smallest window.
-            .line_height(relative(1.2))
+            .line_height(relative(1.))
             .child(
                 div()
                     .flex_1()
@@ -192,17 +202,7 @@ impl RenderOnce for Switch {
                     .when(!self.enabled, |d| d.text_color(tone.dim))
                     .child(self.text),
             )
-            .child(
-                div().relative().flex_none().child(track).child(
-                    // Around it, so that it takes no room.
-                    div()
-                        .absolute()
-                        .inset(px(-3.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(ring),
-                ),
-            )
+            .child(track)
             .when(self.enabled, |d| {
                 d.track_focus(&focus.tab_stop(true))
                     // A press does not take the focus from where it is.

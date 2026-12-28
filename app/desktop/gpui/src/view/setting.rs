@@ -187,9 +187,6 @@ impl Finder {
                 div()
                     .id("setting-body")
                     .min_h_0()
-                    // Room for the ring around a switch, which would be cut off.
-                    .mx(px(-4.))
-                    .px(px(4.))
                     .overflow_y_scroll()
                     .child(body),
             )
