@@ -230,6 +230,11 @@ const makeStep = (privacy: PrivacyInterface, wait: number) => {
    * SQLite is used only for its portable lock call. The file stays empty. None when somebody else holds it.
    */
   const claim = Effect.fnUntraced(function* (path: string) {
+    // As long as SQLite waits for another process.
+    yield* step(async () => {
+      const until = performance.now() + LockConfig.BLINK
+      while (held.has(path) && performance.now() < until) await Bun.sleep(5)
+    })
     if (held.has(path)) return Option.none()
     held.add(path)
     let database: Database | undefined
