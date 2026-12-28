@@ -392,7 +392,8 @@ first. The tab waits for your click.
 **Find3r sends error reports, usage counts and timings to its developer, unless you turn it off.** It says so below the sidebar at
 the first start, with a button for each answer. Nothing is noted before that notice was on the screen, and nothing is sent
 before you press OK or an hour has passed since. You can change your mind in Settings at any time; a no also throws away
-what was not sent yet. What goes to [sentry.io](https://sentry.io) is this and nothing else:
+what was not sent yet. When you close the desktop app, its helper stays for up to three seconds to send what is left. What
+goes to [sentry.io](https://sentry.io) is this and nothing else:
 
 - **When Find3r, its window or its web page has a bug:** the kind of error, such as `TypeError`, and the places in Find3r's own code that led to it.
   Never its message. Five a day at most, and each one once a day.
