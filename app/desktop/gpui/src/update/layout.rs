@@ -101,15 +101,32 @@ impl Layout {
     /// A new file arriving after the check must survive cleanup of a backup or installer.
     pub fn remove(&self, root: &Path) -> Result<()> {
         self.check(root)?;
-        for relative in self.entries().into_iter().rev() {
-            let name = root.join(relative);
-            if fs::symlink_metadata(&name)?.is_dir() {
-                fs::remove_dir(name)?;
-            } else {
-                fs::remove_file(name)?;
+        self.clear(root)
+    }
+
+    /// As `remove`, for a tree that an earlier cleanup may have left in part. Never touches anything but our own files.
+    pub fn clear(&self, root: &Path) -> Result<()> {
+        let mut left = Vec::new();
+        for path in std::iter::once(root.to_owned()).chain(
+            self.entries()
+                .into_iter()
+                .map(|relative| root.join(relative)),
+        ) {
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if plain(&meta) => left.push((path, meta.is_dir())),
+                Ok(_) => return Err(Issue::Manual),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
         }
-        Ok(fs::remove_dir(root)?)
+        for (path, folder) in left.into_iter().rev() {
+            if folder {
+                fs::remove_dir(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn check(&self, root: &Path) -> Result<()> {

@@ -13,8 +13,11 @@ import { BuildWindow, CheckKey, Folder, HelperFlag, PlainEnv, Root, Tar, Windows
 /**
  * Updates an installed app on Windows from its own window, as a person does, and looks at what is left:
  *
- *   held      another Find3r runs from the same folder, so nothing can be exchanged. The old app opens again and keeps the
- *             download. Then the other one ends while the installer still tries, and the update goes through.
+ *   held      another Find3r was opened with a double click, so it works in the folder and nothing can be exchanged. The
+ *             old app opens again and keeps the download. Then the other one ends while the installer still tries, and the
+ *             update goes through.
+ *   shared    another Find3r only runs from the folder. Windows lets that be moved and not be removed, so the update goes
+ *             through and leaves the old app behind. The next update removes it.
  *   broken    the update looks right and its helper does not start. The old app comes back and keeps the download.
  *
  * Both apps are of the edge channel, with the `trial` feature and a key that is made here and forgotten. Neither talks to
@@ -38,7 +41,9 @@ const KeyFile = Schema.fromJsonString(
 /** What the installer calls the old app that starts again, and the new one. */
 const Start = { UPDATED: "--updated", RESTORED: "--restored" } as const
 
-const kit = process.env["FIND3R_TRIAL_KIT"] ?? join(Folder.WORK, "trial-kit")
+const given = process.env["FIND3R_TRIAL_KIT"]
+const kit = given ?? join(Folder.WORK, "trial-kit")
+const evidence = given === undefined ? Folder.EVIDENCE : join(kit, "..", "evidence")
 /** People have spaces and other scripts in their folder names. */
 const ground = join(kit, "..", "ลอง update")
 
@@ -126,7 +131,8 @@ const install = Effect.fnUntraced(function* (name: string, helper: string) {
   )
   const base = join(ground, name)
   const [data, folder] = [join(base, "data"), join(base, "app", Trial.FOLDER)]
-  yield* file.remove(base, { recursive: true, force: true })
+  // Not the installer's own folder beside the app, because an update may come after another.
+  for (const one of [data, folder, join(base, "next")]) yield* file.remove(one, { recursive: true, force: true })
   const fill = Effect.fnUntraced(function* (to: string, window: string, service: string) {
     yield* file.makeDirectory(to, { recursive: true })
     yield* file.copyFile(join(kit, window), join(to, Trial.WINDOW))
@@ -168,6 +174,8 @@ const install = Effect.fnUntraced(function* (name: string, helper: string) {
   const isRunning = (how: string) => Effect.map(listRunning(folder), (all) => all.some((one) => one.line.includes(how)))
   /** Opens the window, which then restarts into the update by itself. */
   const restart = ChildProcess.make(join(folder, Trial.WINDOW), [], {
+    // As a double click does.
+    cwd: folder,
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
@@ -200,6 +208,7 @@ const install = Effect.fnUntraced(function* (name: string, helper: string) {
   })
   return {
     base,
+    work,
     folder,
     archive,
     tried,
@@ -229,23 +238,44 @@ const photograph = (name: string) =>
   ask(
     `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $a=[Windows.Forms.SystemInformation]::VirtualScreen; ` +
       `$b=New-Object Drawing.Bitmap $a.Width,$a.Height; $g=[Drawing.Graphics]::FromImage($b); ` +
-      `$g.CopyFromScreen($a.Location,[Drawing.Point]::Empty,$a.Size); $b.Save('${join(Folder.EVIDENCE, name)}')`
+      `$g.CopyFromScreen($a.Location,[Drawing.Point]::Empty,$a.Size); $b.Save('${join(evidence, name)}')`
   )
+
+/** A second Find3r with a folder of its own for its data. Its helper runs until its input ends. */
+const other = (app: Installed, cwd: string) =>
+  ChildProcess.make(join(app.folder, Trial.HELPER), [], {
+    cwd,
+    stdin: Stream.never,
+    stdout: "ignore",
+    stderr: "inherit",
+    env: PlainEnv({ FIND3R_DATA_DIR: join(app.base, "other"), FIND3R_MASTER_KEY: CheckKey })
+  })
+
+/** The new app is open, whole, and has told the installer so. */
+const isUpdated = Effect.fnUntraced(function* (app: Installed) {
+  const file = yield* FileSystem.FileSystem
+  yield* waitFor("the new app is open", 150, app.isRunning(Start.UPDATED))
+  // It keeps the download until it has told the installer that it works.
+  yield* waitFor(
+    "the download is used up",
+    90,
+    Effect.map(file.exists(app.archive), (yes) => !yes)
+  )
+  yield* sure("the new app is installed", yield* app.isOf(Kit.NEW))
+  yield* waitFor(
+    "the installer has ended",
+    30,
+    Effect.map(file.readDirectory(app.work), (all) => all.every((one) => !one.startsWith("apply-")))
+  )
+  yield* sure("the new app still runs", yield* app.isRunning(Start.UPDATED))
+})
 
 const held = Effect.gen(function* () {
   const file = yield* FileSystem.FileSystem
   const app = yield* install("held", Kit.HELPER)
-  /** A second Find3r with a folder of its own for its data. Its helper runs until its input ends. */
-  const other = (name: string) =>
-    ChildProcess.make(join(app.folder, Trial.HELPER), [], {
-      stdin: Stream.never,
-      stdout: "ignore",
-      stderr: "inherit",
-      env: PlainEnv({ FIND3R_DATA_DIR: join(app.base, name), FIND3R_MASTER_KEY: CheckKey })
-    })
   yield* Effect.scoped(
     Effect.gen(function* () {
-      yield* other("other")
+      yield* other(app, app.folder)
       yield* app.restart
       yield* isBack(app, 120)
       yield* app.isRunning("find3r-service").pipe(Effect.flatMap((yes) => sure("the other one still runs", yes)))
@@ -256,7 +286,7 @@ const held = Effect.gen(function* () {
 
   yield* Effect.scoped(
     Effect.gen(function* () {
-      const child = yield* other("other")
+      const child = yield* other(app, app.folder)
       yield* app.restart
       yield* waitFor("the installer has begun", 120, file.exists(app.pending))
       yield* Effect.sleep("3 seconds")
@@ -264,24 +294,38 @@ const held = Effect.gen(function* () {
       yield* child.kill()
     })
   )
-  yield* waitFor("the new app is open", 90, app.isRunning(Start.UPDATED))
-  yield* waitFor(
-    "the installer has ended",
-    70,
-    Effect.map(file.exists(app.pending), (yes) => !yes)
-  )
-  yield* sure("the new app is installed", yield* app.isOf(Kit.NEW))
-  yield* sure("the old app is gone", !(yield* file.exists(app.previous)))
-  yield* waitFor(
-    "the download is used up",
-    30,
-    Effect.map(file.exists(app.archive), (yes) => !yes)
+  yield* isUpdated(app)
+  yield* sure(
+    "nothing is left of the old app",
+    !(yield* file.exists(app.previous)) && !(yield* file.exists(app.pending))
   )
   yield* Effect.sleep("3 seconds")
   yield* photograph("updated.png")
-  yield* sure("the new app still runs", yield* app.isRunning(Start.UPDATED))
   yield* app.close
   yield* Console.log("held: once the folder was free, the update went through.")
+})
+
+const shared = Effect.gen(function* () {
+  const file = yield* FileSystem.FileSystem
+  const app = yield* install("shared", Kit.HELPER)
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      yield* other(app, app.base)
+      yield* app.restart
+      yield* isUpdated(app)
+      yield* sure("the old app is still in use", yield* file.exists(app.previous))
+    })
+  )
+  yield* app.close
+  yield* Console.log("shared: the update went through beside another Find3r, which still had the old app.")
+
+  const again = yield* install("shared", Kit.HELPER)
+  yield* sure("the old app is still there", yield* file.exists(again.previous))
+  yield* again.restart
+  yield* isUpdated(again)
+  yield* sure("nothing is left", !(yield* file.exists(again.previous)) && !(yield* file.exists(again.pending)))
+  yield* again.close
+  yield* Console.log("shared: the next update removed what was left, and went through.")
 })
 
 const broken = Effect.gen(function* () {
@@ -298,9 +342,9 @@ const broken = Effect.gen(function* () {
 const program = Effect.gen(function* () {
   yield* WindowsOnly
   const file = yield* FileSystem.FileSystem
-  if (process.env["FIND3R_TRIAL_KIT"] === undefined) yield* buildKit
-  yield* file.makeDirectory(Folder.EVIDENCE, { recursive: true })
-  yield* Effect.all([held, broken], { concurrency: "unbounded", discard: true }).pipe(
+  if (given === undefined) yield* buildKit
+  yield* file.makeDirectory(evidence, { recursive: true })
+  yield* Effect.all([held, shared, broken], { concurrency: "unbounded", discard: true }).pipe(
     // Whatever went wrong, nothing keeps running on the computer of whoever tried it.
     Effect.ensuring(
       Effect.flatMap(listRunning(ground), (all) =>

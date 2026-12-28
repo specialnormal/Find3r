@@ -943,10 +943,13 @@ only call them and the scripts in `deploy/`.
   to draw itself ([`window.ps1`](deploy/window.ps1)), refuses a blank picture, and closes it. The app must end with 0 and
   take its helper with it. The helper's lock in the data folder proves that the window really started it, since a window
   that shows an error is not blank either.
-- **An installed app really updates itself there.** Only Windows refuses to move a folder whose program runs, so no test on
-  another system can stand for it. [`update:windows`](cmd/windows-update.bun.ts) lets the window restart into a package that
+- **An installed app really updates itself there.** What Windows does with a folder in use is its own, so no test on another
+  system can stand for it. Measured there: a program that runs lets its folder be moved and not be removed, and one that
+  was opened with a double click works in that folder, which then cannot even be moved. [`update:windows`](cmd/windows-update.bun.ts) lets the window restart into a package that
   lies where the download would be. It checks what is left when another Find3r holds the folder for longer than the
-  installer tries, when it lets go in time, and when the new helper does not start. Both apps have the Cargo feature
+  installer tries, when it lets go in time, when it only runs from there, and when the new helper does not start. Once the
+  new app has opened, a backup that cannot be removed is no failure. The next update removes it first; until this was so,
+  it refused every later one. Both apps have the Cargo feature
   `trial`, which trusts a key made for that run. It cannot be built for the main channel, and
   [`ci.test.ts`](cmd/ci.test.ts) lets nothing else use a feature.
 - **More pictures are for a person to look at.** `scene:windows` opens the unpacked app with `find3r-fake`, walks through

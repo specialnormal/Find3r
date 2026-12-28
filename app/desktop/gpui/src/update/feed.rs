@@ -303,17 +303,18 @@ impl Build {
         )
     }
 
-    #[cfg(feature = "trial")]
-    pub fn pin(&self) -> Result<[u8; 32]> {
-        decode(trial::PIN)
-    }
-    #[cfg(not(feature = "trial"))]
     pub fn pin(&self) -> Result<[u8; 32]> {
         let keys = keys()?;
-        decode(match self.channel {
+        let pin = match self.channel {
             Channel::Main => &keys.main,
             Channel::Edge => &keys.edge,
-        })
+        };
+        #[cfg(feature = "trial")]
+        let pin = {
+            let _ = pin;
+            trial::PIN
+        };
+        decode(pin)
     }
     pub fn helper_version(&self) -> &str {
         self.version
