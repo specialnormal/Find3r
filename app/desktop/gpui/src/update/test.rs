@@ -620,6 +620,50 @@ fn a_failed_relaunch_rolls_back_the_pair_and_a_healthy_start_commits_it_without_
 }
 
 #[test]
+fn a_backup_that_could_not_be_removed_holds_up_no_later_update() {
+    for build in each_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::of(&build);
+        let root = dir.path().join(layout.name);
+        fixture(&build, dir.path(), "new");
+        let folder = transaction::workspace(layout, &root).unwrap();
+        let (previous, journal) = (folder.join("previous"), folder.join("pending"));
+        let open = || Transaction::open(layout, &root).map(drop);
+
+        // Until the new app has opened, the old one is all there is.
+        fixture(&build, &folder, "old");
+        fs::rename(folder.join(layout.name), &previous).unwrap();
+        fs::write(
+            &journal,
+            "Installing. Keep previous until the new app opens.\n",
+        )
+        .unwrap();
+        assert_eq!(open(), Err(Issue::Manual));
+        assert!(previous.join(layout.window).exists());
+
+        // A window of the old app was still open, and only a part of it could go.
+        fs::write(&journal, "Started. The backup can now be removed.\n").unwrap();
+        fs::remove_file(previous.join(layout.helper)).unwrap();
+        fs::write(previous.join("trip.jpg"), "mine").unwrap();
+        assert!(open().is_err());
+        assert_eq!(
+            fs::read_to_string(previous.join("trip.jpg")).unwrap(),
+            "mine"
+        );
+        fs::remove_file(previous.join("trip.jpg")).unwrap();
+
+        // An empty folder where one of our files was is not ours either.
+        fs::create_dir(previous.join(layout.helper)).unwrap();
+        assert!(open().is_err());
+        assert!(previous.join(layout.helper).is_dir() && previous.join(layout.window).exists());
+        fs::remove_dir(previous.join(layout.helper)).unwrap();
+        assert_eq!(open(), Ok(()));
+        assert!(!previous.exists() && !journal.exists());
+        assert_eq!(fs::read_to_string(root.join(layout.window)).unwrap(), "new");
+    }
+}
+
+#[test]
 fn an_incomplete_backup_or_a_late_user_file_never_gets_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let build = installed(Channel::Edge, Target::Linux);

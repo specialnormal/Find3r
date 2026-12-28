@@ -241,6 +241,9 @@ jobs:
         run: try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Not enlarged. $_" }
       - run: bun cmd/windows.bun.ts look edge
       - run: bun cmd/windows.bun.ts scene edge
+      # Apps and a key of their own, after the package is made, so that nothing of it can reach a release.
+      - run: bun cmd/windows-update.bun.ts edge
+        timeout-minutes: 25
       # On `edge` only: pull requests read that copy and cannot fill the quota.
       - if: github.ref == 'refs/heads/edge' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

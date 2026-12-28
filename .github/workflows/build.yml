@@ -451,6 +451,12 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         run: bun run scene:windows 2>&1 | tee .eval/windows/log/scene.log
+      # Two apps of a channel and a key of their own, so that nothing of it can reach a release.
+      - name: Update an installed app, and take a broken update back
+        id: update
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: bun run update:windows 2>&1 | tee .eval/windows/log/update.log
       - if: always()
         name: Say how each step ended
         env:
