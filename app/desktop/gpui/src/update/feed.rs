@@ -249,6 +249,19 @@ pub(super) fn team() -> Result<String> {
     Ok(keys()?.team)
 }
 
+/// The key of a trial, which is made for one run and thrown away. `is_edge` keeps it out of every release of the main line.
+#[cfg(feature = "trial")]
+mod trial {
+    pub const PIN: &str = env!("FIND3R_TRIAL_PIN");
+    const fn is_edge() -> bool {
+        match option_env!("FIND3R_BUILD_CHANNEL") {
+            Some(name) => matches!(name.as_bytes(), b"edge"),
+            None => false,
+        }
+    }
+    const _: () = assert!(is_edge(), "a trial is only for the edge channel");
+}
+
 impl Build {
     pub fn from_env(
         channel: &str,
@@ -290,6 +303,11 @@ impl Build {
         )
     }
 
+    #[cfg(feature = "trial")]
+    pub fn pin(&self) -> Result<[u8; 32]> {
+        decode(trial::PIN)
+    }
+    #[cfg(not(feature = "trial"))]
     pub fn pin(&self) -> Result<[u8; 32]> {
         let keys = keys()?;
         decode(match self.channel {

@@ -7,6 +7,7 @@ use crate::{
     native::{self, Held, Pointer},
     pane::Pane,
     state::{job, place::Place, preset},
+    update::Phase,
     view::{
         form::{Outcome, Way},
         sheet::Sheet,
@@ -29,6 +30,10 @@ pub fn start(window: WindowHandle<Root>, cx: &mut App) {
     let Some(path) = std::env::var_os(SCRIPT) else {
         return;
     };
+    // The installer listens to what this window prints, and the script has been played before the update.
+    if crate::update::awaiting_frame() || crate::update::recovered() {
+        return;
+    }
     cx.spawn(async move |cx| {
         let result = match std::fs::read_to_string(&path) {
             Ok(script) => play(&script, window, cx).await,
@@ -321,6 +326,24 @@ impl Stage<'_> {
                 let text = self.act(|finder, _, _| finder.setting.update_text())?;
                 println!("drive: {text:?}");
                 Ok(())
+            }
+            // Restarts into the update that was downloaded. The window ends if that works.
+            ["update"] => {
+                self.until(|finder| finder.desktop.state.as_ref().is_some_and(|state| state.phase == Phase::Ready))
+                    .await?;
+                self.act(|finder, _, cx| {
+                    finder.show_update(cx);
+                    finder.desktop.confirm = true;
+                    finder.restart_update(cx);
+                })?;
+                if !self.act(|finder, _, _| finder.desktop.preparing)? {
+                    return Err("the window is busy".into());
+                }
+                while self.act(|finder, _, _| finder.desktop.preparing)? {
+                    self.cx.background_executor().timer(TICK).await;
+                }
+                let issue = self.act(|finder, _, _| finder.desktop.state.as_ref().and_then(|state| state.issue))?;
+                Err(format!("the update did not begin: {issue:?}"))
             }
             ["clear"] => {
                 self.act(|finder, _, cx| finder.clear_cache(cx))?;

@@ -275,3 +275,39 @@ export const SceneProblem = (wanted: ReadonlyArray<Scene>, seen: ReadonlyArray<S
       ...(look.client === width ? [] : [`the window is ${look.client} wide and not ${width}.`])
     ].map((problem) => `${name}: ${problem}`)
   })
+
+/** The two builds of the update trial. The helper says only the version before the dash, so one serves both. */
+export const TrialBuild = (version: string, sequence: number) => ({
+  version: `${version}-edge.${sequence}`,
+  sequence,
+  commit: String(sequence).repeat(64)
+})
+export type TrialBuild = ReturnType<typeof TrialBuild>
+
+/** What `DesktopFeed` signs, as if this package had been released with those of the other systems. */
+export const TrialRelease = (build: TrialBuild, file: { readonly size: number; readonly sha256: string }) => {
+  const name = (rest: string) => `${rest.startsWith("linux") ? "find3r-edge" : "Find3r-Edge"}-${build.version}-${rest}`
+  const files = [
+    { name: name("macos-arm64.zip"), size: 1, sha256: "0".repeat(64) },
+    { name: name("windows-x64.zip"), ...file },
+    { name: name("linux-x64.tar.gz"), size: 1, sha256: "0".repeat(64) }
+  ]
+  return {
+    ...build,
+    channel: "edge",
+    windows: true,
+    files,
+    sums: files.map((one) => `${one.sha256}  ${one.name}\n`).join(""),
+    release: {
+      tag_name: `edge-20260101-${build.commit.slice(0, 7)}`,
+      draft: false,
+      prerelease: true,
+      assets: files.map((one) => ({
+        name: one.name,
+        size: one.size,
+        digest: `sha256:${one.sha256}`,
+        state: "uploaded"
+      }))
+    }
+  }
+}
