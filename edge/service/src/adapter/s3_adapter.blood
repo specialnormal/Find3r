@@ -127,6 +127,8 @@ struct S3Call {
     header: Vec<(str, str)> = [],
     has_body: bool = false,
     conditional: bool = false,
+    /// Asks where a bucket is, in the middle of another call.
+    aside: bool = false,
 }
 
 /// Nothing from a request or a provider's message gets in here, because either may hold a credential.
@@ -270,8 +272,12 @@ fn head_of(on: Connection, key: str, head: HttpHead, size: Option<u64>) -> Optio
 struct Reply { id: i32, head: HttpHead, last: u64 = 0 }
 fn Reply.is_good(it: Reply) -> bool { it.head.status >= 200 && it.head.status < 300 }
 
+/// The calls whose requests are counted, and as what.
+fn counted_as(name: str) -> str {
+    if name == "listBucket" || name == "listObject" || name == "listPart" { ASK_LIST } else if name == "headBucket" || name == "headObject" { ASK_HEAD } else { "" }
+}
 /// Sends once and waits for the head. A change that was given up gets a little more time to tell what it did.
-fn send_once(on: Connection, call: S3Call, body: [u8], area: str, until: u64) -> Reply needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+fn send_once(on: Connection, call: S3Call, body: [u8], area: str, until: u64) -> Reply needs { Http, Crypto, Traffic, std.sys.Clock } fails { S3Fault } {
     let target = target_of(on, area, call)?
     let signed = try {
         sign(SignInput { method: call.method.clone(), host: target.host.clone(), path: target.path.clone(), query: call.query.clone(), header: call.header.clone(), area: area.clone(), epoch: now_epoch() }, on.credential)?
@@ -285,6 +291,8 @@ fn send_once(on: Connection, call: S3Call, body: [u8], area: str, until: u64) ->
     for one in call.query { pair.push("${one.0}=${one.1}") }
     let url = "${target.scheme}//${target.host}${target.path}${if pair.is_empty() { "" } else { "?" }}${join_text(pair, "&")}"
     let changes = call.repeat != Repeat.Always
+    let kind = if call.aside { "" } else { counted_as(call.name) }
+    if !kind.is_empty() { Traffic.request(kind) }
     try {
         let id = Http.open(HttpRequest { method: call.method.clone(), url, header: line, changes, has_body: call.has_body }, body)?
         errdefer Http.close(id)
@@ -356,8 +364,8 @@ fn explain(on: Connection, call: S3Call, reply: Reply, until: u64) -> Explained 
 }
 
 /// Asks where a bucket is, for providers whose HEAD fails without saying why.
-fn ask_location(on: Connection, call: S3Call, area: str, until: u64) -> Option<str> needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
-    let question = S3Call { name: call.name.clone(), method: "GET", missing: call.missing.clone(), bucket: call.bucket.clone(), query: [("location", "")] }
+fn ask_location(on: Connection, call: S3Call, area: str, until: u64) -> Option<str> needs { Http, Crypto, Traffic, std.sys.Clock } fails { S3Fault } {
+    let question = S3Call { name: call.name.clone(), method: "GET", missing: call.missing.clone(), bucket: call.bucket.clone(), query: [("location", "")], aside: true }
     let reply = send_once(on, question, "", area, until)?
     if reply.head.status != 200 { return explain(on, question, reply, until).hint }
     let root = read_xml(take_text(question, reply, until)?) ?? XmlNode { name: "" }
@@ -373,7 +381,7 @@ fn learned_area(learned: std.sync.Mutex<std.BTreeMap<str, str>>, slot: str) -> O
 }
 
 /// One request, and one more when the first taught us the region of the bucket.
-fn exchange(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8], until: u64) -> Reply needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+fn exchange(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8], until: u64) -> Reply needs { Http, Crypto, Traffic, std.sys.Clock } fails { S3Fault } {
     let slot = slot_of(on, call.bucket)
     let area = learned_area(learned, slot) ?? on.area.clone()
     let first = send_once(on, call, body, area, until)?
@@ -410,7 +418,7 @@ fn until_of(call: S3Call) -> u64 needs { std.sys.Clock } {
 }
 
 /// For an answer whose head says it all.
-fn ask_head(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8]) -> HttpHead needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+fn ask_head(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8]) -> HttpHead needs { Http, Crypto, Traffic, std.sys.Clock } fails { S3Fault } {
     let count = 0u64
     while true {
         try {
@@ -426,7 +434,7 @@ fn ask_head(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, cal
 }
 struct Document { root: XmlNode, status: u64 }
 /// For an answer whose body decides: a 200 may still carry an error.
-fn ask_document(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8]) -> Document needs { Http, Crypto, std.sys.Clock } fails { S3Fault } {
+fn ask_document(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8]) -> Document needs { Http, Crypto, Traffic, std.sys.Clock } fails { S3Fault } {
     let count = 0u64
     while true {
         try {
@@ -502,7 +510,7 @@ fn body_of(on: Connection, call: S3Call, input: GetInput, reply: Reply) -> Body 
     Body { id: reply.id, head, length, left: length, excess, status }
 }
 
-pub layer S3.Live: S3 needs { Http, Crypto, std.sys.Clock } {
+pub layer S3.Live: S3 needs { Http, Crypto, Traffic, std.sys.Clock } {
     /// A changed remote gets a place of its own, so that a stale region is never used.
     let learned: std.sync.Mutex<std.BTreeMap<str, str>> = std.sync.Mutex.new(std.BTreeMap.new())
 

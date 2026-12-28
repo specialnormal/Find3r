@@ -201,7 +201,7 @@ fn fill_shown(on: Connection, at: ObjectRef, head: ObjectHead, size: u64, mut sa
     if small && byte.len() == size { Copies.keep_preview(owner_of(on), at.bucket, at.key, size, PreviewCopy { version, byte }) }
 }
 
-fn save_preview(request: PreviewRequest) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, OsNative, Crypto, Text, Turn } fails { Refusal } {
+fn save_preview(request: PreviewRequest) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, Meter, OsNative, Crypto, Text, Turn } fails { Refusal } {
     let (on, head) = look_object(request.at)?
     let described = describe_preview(request.at, head)
     let size = bound_size(request.bound, request.version, described)?
@@ -210,7 +210,9 @@ fn save_preview(request: PreviewRequest) -> PreviewFile needs { S3, Store, Vault
     if request.bound == BOUND_NONE {
         // It belongs to the user from then on and may hold their edits, so nothing here shows it, writes to it or gives it
         // again. `gift_usecase.blood` decides what becomes of it when the program ends.
-        return PreviewFile { path: join_path(give_body(on, head, request.at.bucket, name)?, name), preview: described }
+        let folder = give_body(on, head, request.at.bucket, name)?
+        Meter.file(WAY_DOWNLOAD, size)
+        return PreviewFile { path: join_path(folder, name), preview: described }
     }
     let cut = size < head.entry.size
     if cut { described.preview_size = size }
@@ -244,7 +246,7 @@ fn hold_copy(address: str) -> (str, Option<str>, u64) needs { Previews, OsNative
 }
 fn leave_copy(address: str) needs { Previews, OsNative } { for one in Previews.leave(address) { clear_folder(one) } }
 
-pub fn fetch_preview(request: PreviewRequest) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, OsNative, Crypto, Text, Turn } fails { Refusal } {
+pub fn fetch_preview(request: PreviewRequest) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, Meter, OsNative, Crypto, Text, Turn } fails { Refusal } {
     try { save_preview(request)? } catch {
         error => {
             if !error.is("ObjectChanged") { fail error }

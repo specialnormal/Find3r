@@ -136,7 +136,8 @@ const check = Effect.fnUntraced(function* (host: EdgeHost, given: string) {
   if (problem.length > 0) return yield* new EdgeError({ message: problem.join("\n") })
   yield* Console.log("The package holds its files, and no JavaScript runtime. Now its service works.")
   yield* live(Live, { FIND3R_EDGE: program })
-  yield* live(Report, { FIND3R_STAGE: Place.STAGE })
+  // They wait for a real clock, and a busy computer would make them late. So one file after the other.
+  yield* live([...Report, "--no-file-parallelism"], { FIND3R_STAGE: Place.STAGE })
   yield* live(["cmd/helper.bun.test.ts", "--testNamePattern", "downloads"], { FIND3R_HELPER: program })
 }, Effect.scoped)
 

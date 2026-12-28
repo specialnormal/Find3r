@@ -272,24 +272,44 @@ fn end_of(it: JobRecord, state: str, now: i64) -> Option<JobEnd> {
     let milli: Option<i64> = if it.untimed { .None } else if it.began is .Some(began) { .Some(now - began) } else { .None }
     .Some(JobEnd { kind: it.fold.kind(), state: state.clone(), milli })
 }
-fn put_lines(mut held: RegistryState, id: str, entry: [JournalEntry], now: i64) -> Vec<JobEnd> needs { Text } {
-    let out: Vec<JobEnd> = []
+/// What lines say that is worth telling.
+struct LineNews { end: Vec<JobEnd> = [], file: Vec<(str, u64)> = [] }
+/// A file whose copy has arrived, once. What stays inside one remote does not pass through here.
+fn count_item(it: JobFold, line: JournalEntry) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let .Done { item, step, outcome, .. } = line else { return out }
+    if step != STEP_TRANSFER || outcome != OUTCOME_DONE || item >= it.item.len() { return out }
+    let own = it.item[item]
+    if own.entry.marker || own.transferred() == OUTCOME_DONE { return out }
+    let from = remote_of(own.entry.source)
+    let to = remote_of(own.entry.target)
+    if from == to { return out }
+    if !from.is_empty() { out.push((WAY_DOWNLOAD.clone(), own.entry.size)) }
+    if !to.is_empty() { out.push((WAY_UPLOAD.clone(), own.entry.size)) }
+    out
+}
+/// Empty for a file of this computer.
+fn remote_of(spot: Option<Spot>) -> str { if spot is .Some(.Remote { at }) { at.remote_id.clone() } else { "" } }
+fn put_lines(mut held: RegistryState, id: str, entry: [JournalEntry], now: i64) -> LineNews needs { Text } {
+    let out = LineNews {}
     let .Some(i) = held.at(id) else { return out }
     held.record[i].clean = true
     for one in entry {
         if one is .State { state, .. } {
-            if is_active(held.record[i].fold.state) && !is_active(state) { if end_of(held.record[i], state, now) is .Some(end) { out.push(end) } }
+            if is_active(held.record[i].fold.state) && !is_active(state) { if end_of(held.record[i], state, now) is .Some(end) { out.end.push(end) } }
             if state == STATE_RUNNING {
                 if held.record[i].began.is_some() { held.record[i].untimed = true }
                 held.record[i].began = .Some(now)
             }
         }
+        for file in count_item(held.record[i].fold, one) { out.file.push(file.clone()) }
         held.record[i].fold.apply(one)
     }
     out
 }
-fn tell_end(all: [JobEnd]) needs { Meter } {
-    for one in all {
+fn tell_lines(all: LineNews) needs { Meter } {
+    for one in all.file { Meter.file(one.0, one.1) }
+    for one in all.end {
         let attribute: Vec<(str, str)> = [("kind", one.kind.clone()), ("state", one.state.clone())]
         Meter.count(COUNT_JOB, attribute.clone())
         if one.milli is .Some(milli) { Meter.time(TIME_JOB, attribute, milli) }
@@ -387,8 +407,7 @@ fn write_registry(state: std.sync.Mutex<RegistryState>, id: str, entry: [Journal
         }
     }
     let now = elapsed()
-    let end = state.with { mut held => put_lines(mut held, id, all, now) }
-    tell_end(end)
+    tell_lines(state.with { mut held => put_lines(mut held, id, all, now) })
     Signal.bump("job $id")
     Signal.bump("job")
 }

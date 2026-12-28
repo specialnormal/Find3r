@@ -55,7 +55,12 @@ const resolution = {
 const usecase = Layer.mergeAll(
   Layer.mock(StatusUsecase, {}),
   Layer.mock(UpdateUsecase, {}),
-  Layer.mock(ReportUsecase, { note: () => {}, count: () => {}, time: () => {} }),
+  Layer.mock(ReportUsecase, {
+    note: () => {},
+    count: () => {},
+    time: () => {},
+    traffic: { request: () => {}, file: () => {} }
+  }),
   Layer.mock(CacheUsecase, {}),
   Layer.mock(RemoteUsecase, {}),
   Layer.mock(ListingUsecase, {}),
@@ -84,8 +89,8 @@ it.effect("forwards every call to its own usecase method", () =>
       UpdateRecall: [client.UpdateRecall(), "Update.recall"],
       UpdateCheck: [client.UpdateCheck({ due: false }), "Update.check"],
       UpdateChoose: [client.UpdateChoose({ automatic: true }), "Update.choose"],
-      ReportRecall: [client.ReportRecall(), "Report.recall"],
-      ReportShow: [client.ReportShow(), "Report.show"],
+      ReportRecall: [client.ReportRecall({ notice: 3 }), "Report.recall"],
+      ReportShow: [client.ReportShow({ notice: 3 }), "Report.show"],
       ReportChoose: [client.ReportChoose({ enabled: true }), "Report.choose"],
       CacheStat: [client.CacheStat(), "Cache.stat"],
       CacheClear: [client.CacheClear(), "Cache.clear"],

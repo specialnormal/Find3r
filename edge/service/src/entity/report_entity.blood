@@ -27,8 +27,23 @@ const REPORT_OFFLINE: i64 = 300000
 const REPORT_BATCH: u64 = 5
 const REPORT_COUNT: u64 = 100
 const REPORT_TIME: u64 = 86400000
-/// The notice that named times.
+/// Between two tellings of what was moved and asked, so that a total covers more.
+const REPORT_TRAFFIC: i64 = 3600000
+/// Finished transfers that a total of bytes must cover before it is told.
+const REPORT_COVER: u64 = 10
+/// A total of bytes is never told finer than this.
+const REPORT_GRAIN: u64 = 1000
+/// The largest total. Every core can hold it exactly.
+const REPORT_TOTAL: u64 = 9000000000000000
+
+/// What the notice named that somebody has seen. Each names what those before it did, too.
+const NOTICE_COUNT: i64 = 1
 const NOTICE_TIME: i64 = 2
+const NOTICE_TRAFFIC: i64 = 3
+/// What the texts of this version name.
+const NOTICE_NOW: i64 = NOTICE_TRAFFIC
+/// What was named by an app that does not say. Such an app is older than the number it would say.
+const NOTICE_UNSAID: i64 = NOTICE_TIME
 
 const CRASH_ERROR: str = "Error"
 const CRASH_PANIC: str = "Panic"
@@ -52,6 +67,19 @@ const COUNT_NAME: [str; 5] = [COUNT_START, COUNT_DAY, COUNT_JOB, COUNT_REMOTE, C
 pub const TIME_READY: str = "app.ready"
 pub const TIME_LIST: str = "list.time"
 pub const TIME_JOB: str = "job.time"
+/// What is added up of the work with storages. Only totals, and never what one file or one request was.
+///
+/// Files that arrived whole, their bytes, and requests that were sent, whatever became of them.
+pub const TRAFFIC_FILE: str = "transfer.file"
+pub const TRAFFIC_BYTE: str = "transfer.byte"
+pub const TRAFFIC_REQUEST: str = "s3.request"
+const TRAFFIC_NAME: [str; 3] = [TRAFFIC_FILE, TRAFFIC_BYTE, TRAFFIC_REQUEST]
+/// As Find3r sees it. A copy from one storage to another is both.
+pub const WAY_UPLOAD: str = "upload"
+pub const WAY_DOWNLOAD: str = "download"
+/// What S3 knows about one object, its metadata too, is asked with HEAD.
+pub const ASK_LIST: str = "list"
+pub const ASK_HEAD: str = "head"
 /// How many times of each are told at once.
 const TIME_SAMPLE: [(str, u64); 3] = [(TIME_READY, 1), (TIME_LIST, 40), (TIME_JOB, 9)]
 fn sample_of(name: str) -> u64 {
@@ -98,6 +126,8 @@ pub struct KeptCrash {
 /// The counts and times of one run, or of the runs of one day.
 @derive(Eq, Show)
 pub struct Batch { pub epoch: i64, pub version: str, pub count: Vec<Usage>, pub time: Vec<Timing> }
+/// Traffic is a batch too, without times. It waits in a list of its own, since a version that knows none of its names would
+/// throw away the defects as well.
 pub fn Batch.is_empty(it: Batch) -> bool { it.count.is_empty() && it.time.is_empty() }
 
 /// What is remembered between two starts.
@@ -117,12 +147,16 @@ pub struct ReportRecord {
     pub notice: Option<i64>,
     /// When the notice about times was first seen.
     pub seen: Option<i64>,
+    /// When the notice about traffic was first seen.
+    pub traffic: Option<i64>,
     /// What waits to be told. In the same file as the answer, so that one write takes back both.
     pub crash: Vec<KeptCrash>,
     pub batch: Vec<Batch>,
+    /// Each total is as it will be told, so the disk holds nothing finer.
+    pub moved: Vec<Batch>,
 }
 pub fn report_nothing() -> ReportRecord {
-    ReportRecord { choice: .None, shown: .None, day: .None, mark: [], used: .None, notice: .None, seen: .None, crash: [], batch: [] }
+    ReportRecord { choice: .None, shown: .None, day: .None, mark: [], used: .None, notice: .None, seen: .None, traffic: .None, crash: [], batch: [], moved: [] }
 }
 /// Somebody may have said no in a text that can no longer be read, so it counts as a no.
 pub fn report_unreadable() -> ReportRecord { ReportRecord { choice: .Some(false), ..report_nothing() } }
@@ -198,4 +232,24 @@ pub enum LetterOutcome {
     Unknown,
     /// A no came before, or while it was on its way.
     Stopped,
+}
+
+/// Who hears of what is counted, timed and moved. It holds no name of anything.
+pub shareable service Meter {
+    /// Each attribute is a word of our own code.
+    fn count(name: str, attribute: Vec<(str, str)>);
+    /// How long something took, in milliseconds.
+    fn time(name: str, attribute: Vec<(str, str)>, milli: i64);
+    /// A whole file that has arrived: `WAY_UPLOAD` or `WAY_DOWNLOAD`.
+    fn file(way: str, size: u64);
+}
+/// Adds up traffic, and needs nobody for it, so that whoever sends a request need not know who tells of it.
+pub shareable service Traffic {
+    /// A request that is sent now: `ASK_LIST` or `ASK_HEAD`.
+    fn request(kind: str);
+    fn file(way: str, size: u64);
+    /// Whether anything is added up from now on. What was is gone when not.
+    fn allow(yes: bool);
+    /// What may be told, which then is held no more.
+    fn take() -> Vec<Usage>;
 }

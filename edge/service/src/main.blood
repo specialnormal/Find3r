@@ -131,7 +131,7 @@ fn start(build: str, began: i64) needs { Machine } fails { Refusal, FileError, S
             let target = report_target(build)
             let silent = silence_of(target, is_enabled(ENV_REPORT)?)
             let linger = is_enabled(ENV_LINGER)?
-            provide { Vault.Held(unlocked.key.clone()), Http.Live, Sentry.Live, Letters.Live(target.clone(), report_origin()), Reports.Live(silent, source_of(target)), Meter.Told, S3.Live, Cache.Disk(directory.clone()), Copies.Sealed, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART) } {
+            provide { Vault.Held(unlocked.key.clone()), Http.Live, Sentry.Live, Letters.Live(target.clone(), report_origin()), Traffic.Held, Reports.Live(silent, source_of(target)), Meter.Told, S3.Live, Cache.Disk(directory.clone()), Copies.Sealed, Guards.Held, Budget.Live(BUDGET_BYTE), Cutting.Live(CUT_PART, CUT_COPY_SINGLE, CUT_COPY_PART) } {
                 provide { Listings.Live(LISTING_CACHE), Registry.Live, Lane.Live, Orders.Live, Gifts.Live(directory.clone(), GIFT_RESERVE), Previews.Live(PREVIEW_COPY_BYTE, PREVIEW_COPY_COUNT) } {
                     Registry.load()?
                     provide { Status.Held(unlocked.source.clone(), env_text(ENV_ZONE) ?? "Local"), Wire.Stdio } {

@@ -3,7 +3,7 @@ namespace service
 
 fn photo_at(key: str) -> ObjectRef { ObjectRef { remote_id: NAS_ID, bucket: "photo", key: key.clone() } }
 fn put_sized(key: str, size: u64, content_type: str, encoding: str) needs { Memory } { Memory.put_as(NAS_ID, "photo", key, size, content_type, encoding) }
-fn fetch_at(key: str, bound: str) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, OsNative, Crypto, Text, Turn } fails { Refusal } {
+fn fetch_at(key: str, bound: str) -> PreviewFile needs { S3, Store, Vault, Copies, Previews, Gifts, File, Meter, OsNative, Crypto, Text, Turn } fails { Refusal } {
     let version: Option<str> = if bound == BOUND_NONE { .None } else { .Some(describe_object(photo_at(key))?.version) }
     fetch_preview(PreviewRequest { at: photo_at(key), bound: bound.clone(), version })?
 }
@@ -157,6 +157,8 @@ test "another app gets a file of its own, which it may change and nobody else to
                 let one = fetch_at("a.txt", BOUND_NONE)?
                 let two = fetch_at("a.txt", BOUND_NONE)?
                 assert one.path != two.path && text_at(one.path) == "hello" && fetch_at("a.txt", BOUND_LOOK)?.path != one.path
+                // What is only looked at is no download.
+                assert Heard.take() == ["transfer.file download 5", "transfer.file download 5"]
                 // Some apps put another file in its place, as long as before.
                 remove_quiet(one.path)
                 write_at(one.path, "edits")?

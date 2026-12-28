@@ -8,6 +8,14 @@ pub fn round_time(milli: i64) -> u64 {
     while whole >= step * 100 { step *= 10 }
     (whole + step / 2) / step * step
 }
+/// Two digits of a total of bytes, half up, and never finer than `REPORT_GRAIN`. A small one becomes nothing.
+pub fn round_byte(size: u64) -> u64 {
+    let whole = if size > REPORT_TOTAL { REPORT_TOTAL } else { size }
+    let step = REPORT_GRAIN
+    while whole >= step * 100 { step *= 10 }
+    (whole + step / 2) / step * step
+}
+fn add_total(left: u64, right: u64) -> u64 { if left + right > REPORT_TOTAL { REPORT_TOTAL } else { left + right } }
 /// Also false for what a clock that ran far ahead has noted, or it would wait for ever.
 pub fn is_recent(epoch: i64, now: i64) -> bool { epoch >= now - REPORT_AGE && epoch <= now + REPORT_AGE }
 /// The local day of a moment, such as 2026-12-27.
@@ -62,6 +70,21 @@ pub fn join_batch(kept: [Batch], next: Batch) -> Vec<Batch> needs { std.sys.Cloc
     out.push(next.clone())
     last_batch(out)
 }
+/// Adds up totals of the same. Two digits of bytes are promised, so what was rounded before is rounded again.
+pub fn join_traffic(left: [Usage], right: [Usage]) -> Vec<Usage> {
+    let out = join_count(left, right)
+    for i in 0..out.len() {
+        let total = add_total(out[i].count, 0)
+        out[i].count = if out[i].name == TRAFFIC_BYTE { round_byte(total) } else { total }
+    }
+    out
+}
+/// As `join_batch`.
+pub fn join_moved(kept: [Batch], next: Batch) -> Vec<Batch> needs { std.sys.Clock } {
+    let out = join_batch(kept, next)
+    for i in 0..out.len() { out[i].count = join_traffic(out[i].count, []) }
+    out
+}
 fn last_batch(all: [Batch]) -> Vec<Batch> { if all.len() > REPORT_BATCH { all[all.len() - REPORT_BATCH..].to_vec() } else { all.to_vec() } }
 
 /// Holds a few times of each name. Each that came has the same chance to be among them.
@@ -98,4 +121,54 @@ pub fn Sampler.back(mut it: Sampler, timing: [Timing]) {
         let _ = it.meet(one.name)
         if count_named(it.timing, one.name) < sample_of(one.name) { it.timing.push(one.clone()) }
     }
+}
+
+/// `cover` is the number of transfers that brought any bytes.
+struct Moved { way: str, count: u64 = 0, size: u64 = 0, cover: u64 = 0 }
+struct Asked { kind: str, count: u64 = 0 }
+/// Adds up traffic. Costs the same however much is moved.
+pub struct Haul { moved: Vec<Moved>, asked: Vec<Asked> }
+pub fn make_haul() -> Haul {
+    Haul { moved: [Moved { way: WAY_UPLOAD.clone() }, Moved { way: WAY_DOWNLOAD.clone() }], asked: [Asked { kind: ASK_LIST.clone() }, Asked { kind: ASK_HEAD.clone() }] }
+}
+pub fn Haul.request(mut it: Haul, kind: str) {
+    for i in 0..it.asked.len() { if it.asked[i].kind == kind { it.asked[i].count = add_total(it.asked[i].count, 1) } }
+}
+pub fn Haul.file(mut it: Haul, way: str, size: u64) {
+    for i in 0..it.moved.len() {
+        if it.moved[i].way != way { continue }
+        it.moved[i].count = add_total(it.moved[i].count, 1)
+        if size == 0 { continue }
+        it.moved[i].size = add_total(it.moved[i].size, if size > REPORT_TOTAL { REPORT_TOTAL } else { size })
+        it.moved[i].cover += 1
+    }
+}
+/// What may be told, which then is held no more. Bytes of few transfers stay, for a total of one file is its size.
+pub fn Haul.take(mut it: Haul) -> Vec<Usage> {
+    let out: Vec<Usage> = []
+    for i in 0..it.moved.len() {
+        let attribute: Vec<(str, str)> = [("direction", it.moved[i].way.clone())]
+        if it.moved[i].count > 0 { out.push(Usage { name: TRAFFIC_FILE.clone(), count: it.moved[i].count, attribute: attribute.clone() }) }
+        it.moved[i].count = 0
+        let told = if it.moved[i].cover < REPORT_COVER { 0 } else { round_byte(it.moved[i].size) }
+        if told == 0 { continue }
+        out.push(Usage { name: TRAFFIC_BYTE.clone(), count: told, attribute })
+        it.moved[i].size = 0
+        it.moved[i].cover = 0
+    }
+    for i in 0..it.asked.len() {
+        if it.asked[i].count > 0 { out.push(Usage { name: TRAFFIC_REQUEST.clone(), count: it.asked[i].count, attribute: [("operation", it.asked[i].kind.clone())] }) }
+        it.asked[i].count = 0
+    }
+    out
+}
+
+struct TrafficState { open: bool, haul: Haul }
+fn make_traffic() -> std.sync.Mutex<TrafficState> { std.sync.Mutex.new(TrafficState { open: false, haul: make_haul() }) }
+pub layer Traffic.Held: Traffic {
+    let state: std.sync.Mutex<TrafficState> = make_traffic()
+    fn request(kind: str) { state.with { mut held => if held.open { held.haul.request(kind) } } }
+    fn file(way: str, size: u64) { state.with { mut held => if held.open { held.haul.file(way, size) } } }
+    fn allow(yes: bool) { state.with { mut held => held.open = yes; if !yes { held.haul = make_haul() } } }
+    fn take() -> Vec<Usage> { state.with { mut held => held.haul.take() } }
 }

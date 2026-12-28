@@ -14,6 +14,7 @@ import { DiskMemory, DiskMemoryFrom } from "../adapter/disk.memory.adapter"
 import { FileMemoryLayer } from "../adapter/file.memory.adapter"
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { CacheLimit } from "../config/cache.config"
+import { CurrentTrafficMeter } from "../entity/report.entity"
 import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
 import { GiftAbsentLayer, GiftFrom } from "../repository/gift.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
@@ -557,3 +558,20 @@ it.effect("gives copies on Windows a name it can hold and a path it can open", (
     }
   }).pipe(Effect.scoped, Effect.provide(windowsLayer))
 )
+
+it.effect("counts what it gives away whole as a download, and nothing that it only shows", () => {
+  const heard: string[] = []
+  return Effect.gen(function* () {
+    yield* seed("a.txt", 12)
+    yield* fetch("a.txt", PreviewBound.LOOK)
+    expect(heard).toEqual([])
+    yield* fetch("a.txt")
+    expect(heard).toEqual(["download 12"])
+  }).pipe(
+    Effect.provide(layer),
+    Effect.provideService(CurrentTrafficMeter, {
+      request: () => {},
+      file: (direction, size) => void heard.push(`${direction} ${size}`)
+    })
+  )
+})

@@ -17,8 +17,10 @@ export const SettingText = {
   UNKNOWN: "Find3r could not ask github.com. Try again later.",
 
   REPORT: "Reports",
-  SEND: "Send error reports, usage counts and timings",
-  NOTICE: "Find3r sends error reports, usage counts and timings to its developer through sentry.io.",
+  SEND: "Send error reports, usage counts, timings and transfer totals",
+  // Whoever changes what is named here raises `ReportNotice`, so that everybody is told.
+  NOTICE:
+    "Find3r sends error reports, usage counts, timings, and totals of files, bytes and storage requests to its developer through sentry.io.",
   PROMISE: "They never contain file names, buckets, addresses or keys.",
   AGREE: "OK",
   DECLINE: "Turn Off",
