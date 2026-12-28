@@ -39,7 +39,7 @@ pub fn join_count(left: [Usage], right: [Usage]) -> Vec<Usage> {
             let own = usage_mark(one.name, one.attribute)
             let at = mark.len()
             for i in 0..mark.len() { if mark[i] == own { at = i } }
-            if at < mark.len() { out[at].count += one.count } else if mark.len() < REPORT_COUNT { out.push(one.clone()); mark.push(own) }
+            if at < mark.len() { out[at].count = add_total(out[at].count, one.count) } else if mark.len() < REPORT_COUNT { out.push(one.clone()); mark.push(own) }
         }
     }
     out

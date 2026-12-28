@@ -651,3 +651,24 @@ test "no traffic is noted before a notice that names it, and a no takes back eve
         assert heard()?.is_empty() && waits().is_empty()
     } } }
 }
+
+test "a round from before a no takes nothing of what a new yes let in" {
+    provide { std.sys.Host, HallBase } { provide { ClockShifted, ReportGround } { provide { Letters.Live(target_held(), report_origin()) } {
+        assert CryptoNative.start() == 0i32
+        Shift.set(10i64 * DAY)
+        save_report(aware_now())?
+        let state = started()
+        defer end_room(move state)
+        let before = state.with { held => held.round }
+        choose_report(state, false, NOTICE_NOW)?
+        choose_report(state, true, NOTICE_NOW)?
+        Traffic.request(ASK_LIST)
+        state.with { mut held => held.count(COUNT_JOB, []) }
+        hour_later(state)
+        flush_usage(state, before)
+        flush_traffic(state, before)
+        assert heard()?.is_empty()
+        flush_report(state)
+        assert heard()? == "job.end 1, s3.request 1"
+    } } }
+}

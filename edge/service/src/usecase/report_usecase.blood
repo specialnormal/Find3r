@@ -255,6 +255,8 @@ fn flush_usage(state: std.sync.Mutex<ReportState>, from: u64) needs { Signal, Le
     if std.tasks.scope_cancelled() { return }
     let now = now_epoch()
     let batch = state.with { mut held =>
+        // What came after a no and a new yes belongs to the next round.
+        if held.round != from { return Batch { epoch: now, version: APP_VERSION, count: [], time: [] } }
         let time: Vec<Timing> = if may_leave(held.known, now, NOTICE_TIME) { held.sampler.take() } else { [] }
         Batch { epoch: now, version: APP_VERSION, count: std.mem.take(mut held.usage), time }
     }
@@ -272,7 +274,7 @@ fn flush_traffic(state: std.sync.Mutex<ReportState>, from: u64) needs { Traffic,
     if std.tasks.scope_cancelled() { return }
     let (now, passed) = (now_epoch(), elapsed())
     let count: Vec<Usage> = state.with { mut held =>
-        if !may_leave(held.known, now, NOTICE_TRAFFIC) { return [] }
+        if held.round != from || !may_leave(held.known, now, NOTICE_TRAFFIC) { return [] }
         if passed - held.taken >= REPORT_TRAFFIC {
             held.taken = passed
             held.unsent = join_traffic(held.unsent, Traffic.take())
