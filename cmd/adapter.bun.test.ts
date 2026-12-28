@@ -8,6 +8,7 @@ import { inflateSync } from "node:zlib"
 import { expect, it } from "@effect/vitest"
 import { Context, Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
 import { HttpClient } from "effect/http"
+import { TestClock } from "effect/testing"
 import { vi } from "vitest"
 
 import { Cache } from "@/server/adapter/cache.adapter"
@@ -365,6 +366,24 @@ it.effect("does not start over a lock file that it may not write", () =>
     yield* Effect.promise(() => fs.chmod(path, 0o600))
     yield* lock
   }).pipe(Effect.scoped)
+)
+
+// Older versions hold the second lock only, and so does a helper that hangs while it ends.
+it.effect("gives up on a holder that has left and does not end, and leaves nothing locked", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const file = yield* Effect.provide(File, FileFrom(directory, 200).pipe(Layer.provide(PrivacyBunLayer)))
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* file.lock
+        yield* file.leave
+        const next = yield* Effect.provide(File, FileFrom(directory, 200).pipe(Layer.provide(PrivacyBunLayer)))
+        expect((yield* RefusalOf(Effect.scoped(next.lock))).reason).toBe(FileReason.LOCKED)
+      })
+    )
+    yield* Effect.scoped(file.lock)
+    for (const name of [DataPath.LIVE, DataPath.LOCK]) expect(yield* IsPrivate(join(directory, name))).toBe(true)
+  }).pipe(TestClock.withLive, Effect.scoped)
 )
 
 /** A system on which only somebody else may change who can read a file. */

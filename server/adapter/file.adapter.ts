@@ -28,8 +28,18 @@ export class FileError extends Schema.TaggedError<FileError>()("FileError", {
  * and `..` fail with `name`. Everything is private, see `privacy.adapter.ts`. A write that returned survives a power cut.
  */
 export interface FileInterface {
-  /** Holds the data directory for this process until the scope closes. Fails with `locked` at once, no waiting. */
+  /**
+   * Holds the data directory for this process until the scope closes. Fails with `locked` at once while another works
+   * with it, and waits a moment for one that is about to end.
+   */
   readonly lock: Effect.Effect<void, FileError, Scope.Scope>
+  /**
+   * For a holder that is about to end. From now on another process waits for the directory instead of failing. It stays
+   * held until the scope closes.
+   */
+  readonly leave: Effect.Effect<void>
+  /** Leaves, and ends as soon as another process waits. */
+  readonly wanted: Effect.Effect<void>
   readonly read: (name: string) => Effect.Effect<Option.Option<string>, FileError>
   /** When the content last changed, as an epoch in milliseconds. */
   readonly modified: (name: string) => Effect.Effect<Option.Option<number>, FileError>

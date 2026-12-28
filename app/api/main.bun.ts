@@ -158,7 +158,7 @@ const MainLayer = Layer.unwrap(
       system: process.platform,
       processor: process.arch
     }
-    const report = ReportUsecaseFrom({ enabled: env.report, target, version }).pipe(
+    const report = ReportUsecaseFrom({ enabled: env.report, linger: false, target, version }).pipe(
       Layer.provide([
         ReportRepositoryLayer,
         PageRepositoryLayer.pipe(Layer.provide(PageFrom(`${ServerConfig.BUNDLE}.map`)))
