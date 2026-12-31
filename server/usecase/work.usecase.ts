@@ -3,6 +3,7 @@ import { SecureRandom } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobKind, JobLimit, JobPhase, JobState, JournalStep } from "@/shared/config/job.config"
+import { RetryConfig } from "@/shared/config/retry.config"
 import { ConflictPolicy, TransferLimit, type ConflictChoice } from "@/shared/config/transfer.config"
 import type { StateError } from "@/shared/dto/error.dto"
 import { NormalKey, ObjectKey, ParentPrefix } from "@/shared/dto/key.dto"
@@ -54,8 +55,7 @@ import {
   PartSize,
   Pause,
   RangeSize,
-  RetryConfig,
-  Steady,
+  RetryWrite,
   StepFailed,
   ToStepFailed,
   type StepCause
@@ -344,7 +344,7 @@ export const MakeWorker = Effect.gen(function* () {
     Effect.gen(function* () {
       if (place._tag === "Remote") {
         const connection = yield* connect(run, place.ref.remoteId)
-        const head = yield* Steady(object.head(connection, place.ref))
+        const head = yield* object.head(connection, place.ref)
         return Option.map(head, ({ etag, header, modifiedEpoch, size }) => ({
           etag,
           size,
@@ -427,6 +427,7 @@ export const MakeWorker = Effect.gen(function* () {
     send: Effect.Effect<NonNullable<Landing>, StepCause | StepFailed | Halted>
   ): Effect.Effect<Landing, StepFailed | Halted> =>
     Effect.gen(function* () {
+      const started = yield* Clock.currentTimeMillis
       for (let attempt = 0; ; attempt++) {
         const sent = yield* Effect.result(send)
         if (Result.isSuccess(sent)) return sent.success
@@ -451,7 +452,13 @@ export const MakeWorker = Effect.gen(function* () {
           yield* checkSource(run, item)
           return undefined
         }
-        if (!IsTransient(error) || attempt >= RetryConfig.TIMES) return yield* ToStepFailed(error)
+        if (
+          !IsTransient(error) ||
+          attempt >= RetryConfig.ATTEMPTS - 1 ||
+          (yield* Clock.currentTimeMillis) - started >= TransferLimit.WRITE_MILLIS
+        ) {
+          return yield* ToStepFailed(error)
+        }
         yield* Pause(attempt)
       }
     })
@@ -502,7 +509,7 @@ export const MakeWorker = Effect.gen(function* () {
     const { source } = entry
     if (source?._tag !== "Remote") return yield* failed("The item has no source object.")
     const connection = yield* connect(run, source.ref.remoteId)
-    const head = yield* Effect.mapError(Steady(object.head(connection, source.ref)), ToStepFailed)
+    const head = yield* Effect.mapError(object.head(connection, source.ref), ToStepFailed)
     if (Option.isNone(head)) return yield* failed("The source no longer exists.")
     if (!IsVersion(entry, head.value)) return yield* failed("The source changed after you confirmed.")
     return head.value
@@ -523,7 +530,7 @@ export const MakeWorker = Effect.gen(function* () {
     // Parts belong to the one object they were sent for.
     if (upload && isSameObject(upload.target, target)) {
       const address = { ...upload.target, uploadId: upload.uploadId }
-      const listed = yield* Steady(object.listPart(connection, address)).pipe(
+      const listed = yield* object.listPart(connection, address).pipe(
         Effect.catchIf(
           (error) => error.reason === ProviderReason.NO_SUCH_UPLOAD,
           () => Effect.undefined
@@ -546,11 +553,11 @@ export const MakeWorker = Effect.gen(function* () {
         // without it, only this fiber knows it.
         Effect.tap(({ uploadId }) => {
           const line = JournalEntry.cases.Multipart.make({ item: item.entry.item, uploadId, target, partSize })
-          const drop = Effect.ignore(Steady(object.abortUpload(connection, { ...target, uploadId })))
+          const drop = Effect.ignore(object.abortUpload(connection, { ...target, uploadId }))
           return ticket.left ? drop : Effect.tapError(write(run, line), () => drop)
         }),
         Effect.uninterruptible,
-        Steady,
+        RetryWrite,
         Effect.mapError((error) => (error._tag === "Halted" ? error : ToStepFailed(error)))
       )
     )
@@ -563,7 +570,7 @@ export const MakeWorker = Effect.gen(function* () {
     if (!upload) return
     const connection = yield* connect(run, upload.target.remoteId)
     const address = { ...upload.target, uploadId: upload.uploadId }
-    const work = Steady(Effect.uninterruptible(object.abortUpload(connection, address)))
+    const work = Effect.uninterruptible(object.abortUpload(connection, address))
     yield* Effect.mapError(
       patient(run, () => work, grace === undefined ? {} : { grace }),
       ToStepFailed
@@ -577,7 +584,7 @@ export const MakeWorker = Effect.gen(function* () {
     send: Effect.Effect<UploadedPart, StepCause | StepFailed, R>,
     size: number
   ) =>
-    Steady(Effect.uninterruptible(send)).pipe(
+    Effect.uninterruptible(send).pipe(
       Effect.mapError(ToStepFailed),
       Effect.filterOrFail(
         (part) => part.size === size,
@@ -680,7 +687,7 @@ export const MakeWorker = Effect.gen(function* () {
               })
             )
         // A part that arrives after its upload was aborted would stay there and cost money.
-        const late = Effect.ignore(Steady(object.abortUpload(connection, address)))
+        const late = Effect.ignore(object.abortUpload(connection, address))
         part.set(number, yield* patient(run, () => send, { late }))
       }
       done += length
@@ -923,7 +930,7 @@ export const MakeWorker = Effect.gen(function* () {
     if (object.locate(from, source) === object.locate(to, target.ref)) {
       return yield* failed("Source and destination are the same.")
     }
-    const copy = yield* Effect.mapError(Steady(object.head(to, target.ref)), ToStepFailed)
+    const copy = yield* Effect.mapError(object.head(to, target.ref), ToStepFailed)
     if (Option.isNone(copy)) return yield* failed("The copy is no longer there.")
     // Also when it looks like our own copy, written once more by a request that was late. Nobody can tell.
     if (!IsVersion(transfer.version, copy.value)) {
@@ -981,16 +988,23 @@ export const MakeWorker = Effect.gen(function* () {
     for (const place of kind === JobKind.DELETE ? [source] : [source, target]) {
       if (place?._tag === "Remote") yield* claim(run, place.ref)
     }
+    const started = yield* Clock.currentTimeMillis
     for (let attempt = 0; ; attempt++) {
       const removed = yield* Effect.result(patient(run, removal, { change: { item, ref } }))
       if (Result.isSuccess(removed)) return yield* gone
       if (removed.failure._tag === "Halted") return yield* removed.failure
       if (removed.failure._tag === "StepFailed") {
-        const left = yield* Effect.mapError(Steady(object.head(connection, ref)), ToStepFailed)
+        const left = yield* Effect.mapError(object.head(connection, ref), ToStepFailed)
         // An earlier try may have deleted it although its answer was lost.
         return Option.isNone(left) ? yield* gone : yield* removed.failure
       }
-      if (!IsTransient(removed.failure) || attempt >= RetryConfig.TIMES) return yield* ToStepFailed(removed.failure)
+      if (
+        !IsTransient(removed.failure) ||
+        attempt >= RetryConfig.ATTEMPTS - 1 ||
+        (yield* Clock.currentTimeMillis) - started >= TransferLimit.WRITE_MILLIS
+      ) {
+        return yield* ToStepFailed(removed.failure)
+      }
       yield* Pause(attempt)
     }
   })

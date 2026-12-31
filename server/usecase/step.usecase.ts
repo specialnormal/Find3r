@@ -3,6 +3,7 @@ import { Digest } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { JournalStep } from "@/shared/config/job.config"
+import { RetryConfig } from "@/shared/config/retry.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
 import type {
   ObjectChanged,
@@ -22,12 +23,6 @@ import { ObjectRepository } from "../repository/object.repository"
 import { PathRepository } from "../repository/path.repository"
 import { ByteBudget } from "./budget.usecase"
 import type { ItemState } from "./journal.usecase"
-
-export const RetryConfig = {
-  /** Tries after the first one. */
-  TIMES: 3,
-  DELAY_MILLIS: 500
-} as const
 
 /** One step of one item failed for a reason worth reading. The job goes on with its other items. */
 export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
@@ -66,11 +61,14 @@ interface Problem {
 export const IsTransient = ({ _tag, reason = "" }: Problem): boolean =>
   _tag === "ProviderError" && transient.has(reason)
 
-/** Repeats something that is safe to repeat: a read, one part of an upload, or an abort. */
-export const Steady = <A, E extends Problem, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+/**
+ * Repeats a write that S3 does not repeat itself, within the same bounded attempt budget. Reads and idempotent parts
+ * are repeated by the S3 transport alone.
+ */
+export const RetryWrite = <A, E extends Problem, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.retry(effect, {
     while: IsTransient,
-    schedule: Schedule.exponential(RetryConfig.DELAY_MILLIS).pipe(Schedule.upTo({ times: RetryConfig.TIMES }))
+    schedule: Schedule.exponential(RetryConfig.BACKOFF_MILLIS).pipe(Schedule.upTo({ times: RetryConfig.ATTEMPTS - 1 }))
   })
 
 /**
@@ -169,7 +167,7 @@ export const IsSameHeader = (wanted: ObjectHeader, found: ObjectHeader): boolean
 }
 
 /** The pause before try number `attempt + 1`. */
-export const Pause = (attempt: number) => Effect.sleep(RetryConfig.DELAY_MILLIS * 2 ** attempt)
+export const Pause = (attempt: number) => Effect.sleep(RetryConfig.BACKOFF_MILLIS * 2 ** attempt)
 
 export const ToStepFailed = (error: StepCause | StepFailed): StepFailed => {
   switch (error._tag) {
@@ -255,7 +253,7 @@ export const MakeReader = Effect.gen(function* () {
           Effect.flatMap(object.read(connection, { ...address, version, range }), ({ body }) =>
             Gather(body, RangeSize(range), wrong)
           )
-        ).pipe(Steady),
+        ),
       Disk: ({ file }) => Gather(path.read(file, range), RangeSize(range), wrong)
     }).pipe(Effect.mapError(ToStepFailed))
 

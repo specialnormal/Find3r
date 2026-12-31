@@ -42,7 +42,6 @@ import { PlaceName, RemoteOf, type HeaderEntry, type ItemEntry, type JobFold } f
 import { ListingUsecase } from "./listing.usecase"
 import { AlternateName } from "./media.usecase"
 import { JobRegistry } from "./registry.usecase"
-import { Steady } from "./step.usecase"
 
 const PlanConfig = {
   /** Up to this many keys are asked for one by one. More are found by paging, which costs fewer requests. */
@@ -144,7 +143,7 @@ export const MakePlanner = Effect.gen(function* () {
       yield* Effect.forEach(
         key,
         Effect.fnUntraced(function* (one) {
-          const head = yield* Steady(object.head(connection, { bucket, key: one }))
+          const head = yield* object.head(connection, { bucket, key: one })
           if (Option.isSome(head)) found.set(identity(one), head.value)
         }),
         { concurrency: PlanConfig.HEAD_CONCURRENCY, discard: true }
@@ -161,9 +160,12 @@ export const MakePlanner = Effect.gen(function* () {
     const prefix = KeyPrefix.make(together ? only : start)
     let cursor: string | undefined
     do {
-      const page = yield* Steady(
-        object.page(connection, { bucket, prefix, delimiter: together, ...(cursor === undefined ? {} : { cursor }) })
-      )
+      const page = yield* object.page(connection, {
+        bucket,
+        prefix,
+        delimiter: together,
+        ...(cursor === undefined ? {} : { cursor })
+      })
       for (const one of page.object) {
         const name = identity(one.key)
         if (wanted.has(name)) found.set(name, one)
@@ -270,7 +272,7 @@ export const MakePlanner = Effect.gen(function* () {
     if (object.locate(from, { bucket: source, key }) === object.locate(to, { bucket: target, key })) return true
     if (from.remoteId === to.remoteId) return false
     // Two names of one server show the same object at the same key.
-    const twin = yield* Steady(object.head(to, { bucket: target, key }))
+    const twin = yield* object.head(to, { bucket: target, key })
     return Option.isSome(twin) && IsVersion(sample, twin.value)
   })
 

@@ -1,5 +1,5 @@
 import { Clock, Context, Effect, Layer, Option, Redacted, Semaphore } from "effect"
-import { Kdf, Password } from "effect/crypto"
+import { Digest, Mac } from "effect/crypto"
 
 import { SessionLimit } from "@/shared/config/transfer.config"
 import { LoginLimited, LoginRefused, SessionExpired } from "@/shared/dto/error.dto"
@@ -33,8 +33,8 @@ export class SessionUsecase extends Context.Service<SessionUsecase, SessionUseca
   "find3r/SessionUsecase"
 ) {}
 
-/** Hashes in progress at once. Each one takes 64 MiB. */
-const HashLimit = 2
+/** Password digests in progress at once; bounds work from parallel login attempts. */
+const DigestLimit = 2
 
 /** Keyboards compose accents differently, so both sides are brought to one Unicode form. */
 const normalize = (password: Redacted.Redacted<string>) => Redacted.make(Redacted.value(password).normalize("NFC"))
@@ -43,11 +43,15 @@ export const SessionUsecaseLayer = Layer.effect(
   SessionUsecase,
   Effect.gen(function* () {
     const session = yield* SessionRepository
-    const crypto = yield* Password.Password
+    const digest = yield* Digest.Digest
+    const encoder = new TextEncoder()
     const { password } = yield* RuntimeConfig
-    // A failure here means the runtime lacks the algorithm, which no request can repair.
-    const hash = Option.isSome(password) ? yield* Effect.orDie(crypto.hash(normalize(password.value))) : undefined
-    const gate = yield* Semaphore.make(HashLimit)
+    // The configured password already lives in this process and is never persisted, so a memory-hard KDF only
+    // delays every start and login. A failure here means the runtime lacks SHA-256, which no request can repair.
+    const hash = Option.isSome(password)
+      ? yield* Effect.orDie(digest.digest(Digest.sha256, encoder.encode(Redacted.value(normalize(password.value)))))
+      : undefined
+    const gate = yield* Semaphore.make(DigestLimit)
 
     const isOpen = (cookie: SessionCookie) => {
       if (hash === undefined) return Effect.succeed(true)
@@ -63,12 +67,18 @@ export const SessionUsecaseLayer = Layer.effect(
         Effect.map(isOpen(cookie), (authenticated) => ({ passwordRequired: hash !== undefined, authenticated })),
       login: Effect.fn("SessionUsecase.login")(function* (request, address) {
         const client = ClientKey(address)
-        if (hash === undefined) return yield* new LoginRefused()
+        const expected = hash
+        if (expected === undefined) return yield* new LoginRefused()
         yield* limited(client)
-        // Counted before the slow comparison, so guesses sent together cannot all pass the check above.
+        // Counted before the comparison, so guesses sent together cannot all pass the check above.
         const count = yield* session.recordAttempt(client, SessionLimit.LOGIN_WINDOW_MILLIS)
         if (count > SessionLimit.LOGIN_ATTEMPT) yield* limited(client)
-        const valid = yield* gate.withPermit(Effect.orDie(crypto.verify(normalize(request.password), hash)))
+        const valid = yield* gate.withPermit(
+          Effect.map(
+            Effect.orDie(digest.digest(Digest.sha256, encoder.encode(Redacted.value(normalize(request.password))))),
+            (candidate) => Mac.timingSafeEqual(candidate, expected)
+          )
+        )
         if (!valid) return yield* new LoginRefused()
         yield* session.clearAttempt(client)
         const expiresEpoch = (yield* Clock.currentTimeMillis) + SessionLimit.AGE_MILLIS
@@ -83,4 +93,4 @@ export const SessionUsecaseLayer = Layer.effect(
       }
     })
   })
-).pipe(Layer.provide(Password.layer({ algorithm: Kdf.argon2id() })))
+)

@@ -148,6 +148,39 @@ export const RowNow = (pane: Pane, index: number): Row | undefined => {
 /** How new a window is. Those of another listing are older than all of this one. */
 const ageOf = ({ listing }: Pane, page: Page) => (page.listingId === listing?.listingId ? page.revision : 0)
 
+type StaleIndex = {
+  readonly listingId: ListingId | undefined
+  readonly revision: Revision | undefined
+  readonly best: Map<string, Page>
+}
+
+/**
+ * The newest held page for each key, keyed by the immutable page array. Only the kept windows are walked, so the map
+ * holds at most `KEEP x PAGE` keys however large the folder is. Building it is deferred until a stale row is drawn.
+ */
+const StaleIndexes = new WeakMap<ReadonlyArray<Page>, StaleIndex>()
+
+const staleIndex = (pane: Pane): Map<string, Page> => {
+  const known = StaleIndexes.get(pane.page)
+  const listingId = pane.listing?.listingId
+  const revision = pane.listing?.revision
+  if (known && known.listingId === listingId && known.revision === revision) return known.best
+  const best = new Map<string, Page>()
+  for (const other of pane.page) {
+    const age = other.listingId === listingId ? other.revision : 0
+    for (const { key } of other.row) {
+      const held = best.get(key)
+      const heldAge = held === undefined ? 0 : held.listingId === listingId ? held.revision : 0
+      // Higher age wins; equal age goes to the lower page number, as the scan's `page.number - other.number` did.
+      if (held === undefined || age > heldAge || (age === heldAge && other.number < held.number)) {
+        best.set(key, other)
+      }
+    }
+  }
+  StaleIndexes.set(pane.page, { listingId, revision, best })
+  return best
+}
+
 /**
  * The row to draw at an offset. While some windows are newer than others, one row may be in two of them, at its old
  * place and at its new one. Only the new one is drawn, because a row on screen is known by its key.
@@ -157,10 +190,10 @@ export const RowDrawn = (pane: Pane, index: number): Row | undefined => {
   const row = RowAt(pane, index)
   if (!page || !row || isCurrent(pane, page)) return row
   const age = ageOf(pane, page)
-  const elsewhere = pane.page.some((other) => {
-    const newer = ageOf(pane, other) - age || page.number - other.number
-    return other !== page && newer > 0 && other.row.some(({ key }) => key === row.key)
-  })
+  const held = staleIndex(pane).get(row.key)
+  const heldAge = held === undefined ? 0 : held.listingId === pane.listing?.listingId ? held.revision : 0
+  // Equal rank (duplicate page numbers) does not hide either row, matching the scan's strict `newer > 0`.
+  const elsewhere = held !== undefined && (heldAge > age || (heldAge === age && page.number > held.number))
   return elsewhere ? undefined : row
 }
 

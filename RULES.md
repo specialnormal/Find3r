@@ -29,6 +29,10 @@ that are not UTF-8, and providers spell the same key differently, so a display n
 Keys with a `.` or `..` segment are listed but refused by every operation, because HTTP clients rewrite them into
 other keys. An ETag identifies a version within one remote only and is not a checksum.
 
+A listing validates keys with the same single predicate as the `ObjectKey` schema, without constructing each branded
+value through Schema (`ParseObjectKey`, `CanonicalObjectKey`, `EncodedObjectKey`). Plain ASCII keys skip decoding and
+re-encoding; unusual spellings still take the byte path, so equality and the 1,024-byte limit stay one rule.
+
 A version is ETag, size and time together, compared by [`IsVersion`](server/entity/object.entity.ts) and nothing else.
 The ETag of a small object covers its bytes only, so the same bytes written again with other metadata keep it. Times
 count by the second, because HEAD has no milliseconds and a listing does.
@@ -71,8 +75,23 @@ The look before a request may fail like the request itself. A caller that must k
 machine fails as `timeout`, never as `unreachable`, so that callers check before trying again. Only reads are repeated
 freely; a part is repeated only after a clear refusal. Garage answers 503 under load, which callers must expect.
 
+- Control XML is read by an iterative scanner. It refuses `DOCTYPE` and every `<!` declaration other than comments
+  and CDATA, normalizes line endings, and turns any malformed document into `XmlFault`. `listObject` uses the
+  one-pass listing reader: a fast path for S3's compact listing, with the general scanner for comments, CDATA,
+  attributes and prefixes. Both share the same field decoder and error order.
 - Errors carry the provider's code and never its message, which may quote a key id or the signed request. Effect's own
   HTTP span is off, because it would record the session token.
+- One bounded retry policy owns every provider attempt ([`retry.config.ts`](shared/config/retry.config.ts)). The S3
+  transport repeats a read or HEAD at most once after a transient failure, with one 30-second deadline per attempt and
+  one 45-second budget shared by all attempts; a part or an abort repeats at most once and only after a clear refusal;
+  a write that is never repeated by the protocol (`put`, `copy`, `delete`, upload create and complete) is sent once.
+  Region redirect stays one extra signed request inside one attempt, never another retry. Usecases no longer wrap
+  repository reads or parts in their own `Steady` retry: `ObjectRepository` and the in-memory repository apply this
+  same attempt limit at their boundary. A write reconciled by the caller (job transfer/delete/upload finish and folder
+  creation) sends at most two total attempts within one write deadline, checks before resending after a doubtful
+  outcome, and records an Intent before every sent request. Probe cleanup uses at most one retry of its own. The budget
+  is why a dropped HEAD costs at most 45 seconds instead of 16 nested attempts at 30 seconds each, while an immediate
+  503 still gets one retry.
 - Garage says `AccessDenied` for a wrong secret too. [`fault.adapter.ts`](server/adapter/fault.adapter.ts) reads its
   message to tell the two apart, and HEAD has no message, so a HEAD alone still reports a denial.
 - Whitespace in a header is folded in the signature only. Folding what is sent would change stored metadata.
@@ -121,6 +140,13 @@ damage. The first append after a restart cuts a torn end away; writing behind it
 A lost line leaves the others whole, so every line has a number, and [`ReadJournal`](server/usecase/journal.usecase.ts)
 accepts only 0, 1, 2 and so on. A journal with a missing, repeated or moved line never resumes: a lost result would
 delete a file that someone has put back since. Only a torn last line is forgiven.
+
+[Journal lines](server/repository/job.mapper.ts) use a native JSON fast codec and fall back to the Schema codec for any
+shape the fast validators do not recognize. Both paths must accept and reject the same lines and produce the same
+bytes, including ASCII escaping, optional keys and unknown-field stripping; the differential tests in
+[`job.mapper.test.ts`](server/repository/job.mapper.test.ts) keep them equal. A plan is written in synced batches of
+up to 10,000 lines. Each batch is synced, and an unsealed file is never a plan, so the larger batch only reduces
+fsyncs and does not make a plan durable sooner than its return.
 
 The [worker](server/usecase/work.usecase.ts) reads a destination back before it counts as copied, and looks at both ends
 again right before each delete. The source must still be the planned version, and the copy must be the verified version
@@ -240,6 +266,14 @@ The server owns order, filter and selection because S3's byte order is not Finde
 250,000 rows. Clients ask for windows of one revision and act on keys. `ListingWatch` is what keeps a listing
 loading, so a closed view costs nothing. Folder jobs never read a listing, whose caps would leave objects behind.
 
+Listing RPC frames are the hot path: a 500-row `ListingWindow` crosses the wire on every scroll, and `ListingCheck` and
+`Selection` carry up to 1,000 keys. Their schemas use [`FastJson`](shared/dto/codec.dto.ts), a declaration whose JSON form
+is already its canonical object shape: the fast path checks field order, types, ranges and canonical keys in plain
+JavaScript, while any unusual or invalid value falls back to the original schema's JSON codec. The fallback keeps field
+stripping, transformations and schema errors exactly as before, and `Schema.make` preserves tagged-union helpers. Wire
+bytes stay identical; [`listing.dto.test.ts`](shared/dto/listing.dto.test.ts) and the golden frames enforce it. The JSON
+transport itself is the floor, so this removes the schema walk rather than the parse or stringify.
+
 A reload is read and sorted beside the old rows and replaces them in one step, so a window never mixes two states.
 Sorting yields to the event loop. In a run without network latency, 249,999 rows loaded and sorted in 0.5 s with no
 stall above 5 ms.
@@ -286,6 +320,11 @@ Settled in [view.md](plan/spec/finder/view.md); the desktop window's own reasons
 
 - Each folder on screen is a pane with its own listing. The window has one selection, owned by the active pane, so an
   action can never reach rows of two folders. Entering another pane clears it and releases its manifest.
+- While windows of two revisions are held, a stale row is hidden when a newer window holds its key. `RowDrawn` keeps
+  that lookup as an index built lazily per immutable `pane.page` array and invalidated by listing id or revision, since
+  the arrays are replaced rather than changed. It walks only the kept windows (at most `KEEP x PAGE` keys) and chooses
+  the higher age, then the lower page number on a tie. `pane.usecase.test.ts` compares it with the original scan over
+  random pages, duplicate keys, ties, empty windows and listing changes.
 - At most eight listings are open, and all are watched: one that nobody watches neither loads nor hears of changes. The
   farthest from the active pane closes first and opens again when it is entered.
 - A child folder opens after 150 ms of rest, or at once on a click. Without the rest, holding an arrow key would list
@@ -394,6 +433,16 @@ address. The form then shows what was understood. Signing in through the provide
 and each provider would need its own app registration.
 
 A login attempt is counted before the password is compared, because parallel guesses would all pass a later count.
+
+**The configured web password is compared through a SHA-256 digest, not Argon2id.** The digest of the NFC-normalized
+password is built in memory at startup, and each login digests its candidate and compares the 32 bytes with
+`Mac.timingSafeEqual`. Both sides normalize to NFC because keyboards compose accents differently. A memory-hard KDF
+only makes sense for a stored hash: the operator password is already in memory as plaintext and the digest is never
+written to disk, so Argon2id only added about 450 ms to every web server start and login, much worse on slow devices.
+Online guessing stays bounded by the per-client attempt limit counted before the comparison, and parallel guesses are
+bounded too. If a persisted password hash is ever added, it must use a password KDF, never this digest.
+[`session.usecase.test.ts`](server/usecase/session.usecase.test.ts) provides a KDF that fails if called and checks NFC
+and Unicode matching.
 
 **No key goes into the system's password store any more.** macOS ties a Keychain item to the signature of the app that
 made it, so every new build asked again, and people found that worse than what it guarded against: any program of the
@@ -825,7 +874,10 @@ Two checks are too slow or need an account, so a person runs them:
 ## Time
 
 [`ToMoment`](server/entity/moment.entity.ts) is the only place a date becomes text, in the zone the entrypoint reads
-from `TZ`, or else the machine's. Clients show the label and sort by the epoch.
+from `TZ`, or else the machine's. Clients show the label and sort by the epoch. It caches one `Intl.DateTimeFormat` per
+zone id, bounded because fixed offsets could name unbounded zones, and keeps the adjusted-UTC fallback of
+`DateTime.format` for runtimes that reject offset zones. A window formats its rows through the synchronous
+`FormatMoment` because the zone is known there; one Effect per row cost several times the formatting itself.
 
 ## Toolchain
 
