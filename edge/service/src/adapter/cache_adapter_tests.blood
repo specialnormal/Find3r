@@ -31,9 +31,9 @@ test "an entry is kept, replaced and dropped, and the oldest makes room" {
             Cache.touch(spot(1u8), 4i64)
             let both: Vec<str> = ["listing".clone(), "bucket".clone()]
             assert !Cache.trim(both, 30i64)
-            assert Cache.trim(both, 10i64) && left(4u8) == [true, false, true, true]
-            assert Cache.trim(both, 10i64) && !Cache.trim(both, 10i64)
-            assert left(4u8) == [true, false, false, true]
+            // One call removes the whole least-recently-used prefix that brings the kinds under the limit.
+            assert Cache.trim(both, 10i64) && left(4u8) == [true, false, false, true]
+            assert !Cache.trim(both, 10i64) && left(4u8) == [true, false, false, true]
             assert Cache.size() == .Some(20i64)
         }
         // It is there at the next start.

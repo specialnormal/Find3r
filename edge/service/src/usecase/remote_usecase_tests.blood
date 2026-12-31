@@ -100,6 +100,7 @@ test "a key is tried before it is saved, and a name needs no network" {
             attic.setting.name = "Attic"
             assert try_remote(attic)? is .Ready { setting, .. } && setting.name == "Attic" && list_call() == before && Heard.take().is_empty()
             Memory.trip("list_object", memory_fault("unreachable"))
+            Memory.trip("list_object", memory_fault("unreachable"))
             assert why(try try_remote(draft_with("bucket"))) == "ProviderError unreachable"
             // A key that another window saved meanwhile is tried again.
             Memory.hold("list_object", 0)

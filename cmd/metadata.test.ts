@@ -95,7 +95,9 @@ for (const [from] of form) {
         })
         const work = yield* Effect.forkChild(PerformJob(jobId, request))
         // Signatures take real time, and the job's progress takes the time of the test.
-        while (!work.pollUnsafe()) yield* Effect.andThen(Effect.promise(tick), TestClock.adjust(100))
+        // Real signing can span many event-loop turns on loaded CI; advance the virtual clock slowly so it cannot
+        // outrun one request's deadline while that request is still doing real work.
+        while (!work.pollUnsafe()) yield* Effect.andThen(Effect.promise(tick), TestClock.adjust(1))
         // Fails unless the job succeeded, so also when a source stayed behind.
         yield* Fiber.join(work)
         expect((yield* s3.headObject(to, address("to/a/file.txt"))).header).toEqual({
@@ -132,7 +134,7 @@ for (const [note, there, left] of [
         target: { remoteId: r2.remoteId, bucket, prefix: FolderPrefix.make("to/") }
       })
       const work = yield* Effect.forkChild(Effect.exit(PerformJob(jobId, request)))
-      while (!work.pollUnsafe()) yield* Effect.andThen(Effect.promise(tick), TestClock.adjust(100))
+      while (!work.pollUnsafe()) yield* Effect.andThen(Effect.promise(tick), TestClock.adjust(1))
       const exit = yield* Fiber.join(work)
       expect(exit._tag).toBe(left.length === 0 ? "Success" : "Failure")
       expect(yield* memory.key(garage.endpoint, bucket)).toEqual(left)

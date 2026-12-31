@@ -74,6 +74,13 @@ pub fn head_object(on: Connection, bucket: str, key: str) -> Option<ObjectHead> 
         .Err(fault) => if fault.reason == "no-such-key" { .None } else { fail provider_refusal(fault) },
     }
 }
+/// Internal guarded checks ask once, without the in-memory test layer's retry, like the main repository's plain HEAD.
+fn plain_head_object(on: Connection, bucket: str, key: str) -> Option<ObjectHead> needs { S3 } fails { Refusal } {
+    match try S3.head_object_once(on, bucket, key) {
+        .Ok(found) => .Some(found),
+        .Err(fault) => if fault.reason == "no-such-key" { .None } else { fail provider_refusal(fault) },
+    }
+}
 
 pub struct ReadInput {
     pub bucket: str,
@@ -147,7 +154,7 @@ fn send_guarded(
 
 /// What must be at the destination: nothing, or exactly the object that the user agreed to replace.
 fn target_fault(on: Connection, bucket: str, key: str, expect: Option<Version>) -> Option<Refusal> needs { S3 } {
-    let found = try { head_object(on, bucket, key)? } catch { error => return .Some(error) }
+    let found = try { plain_head_object(on, bucket, key)? } catch { error => return .Some(error) }
     if expect is .Some(version) {
         if found is .Some(head) { if is_version(version, head.entry.version()) { return .None } }
         return .Some(refuse_named("ObjectChanged", key))
@@ -155,7 +162,7 @@ fn target_fault(on: Connection, bucket: str, key: str, expect: Option<Version>) 
     if found.is_some() { .Some(refuse_named("ObjectConflict", key)) } else { .None }
 }
 fn source_head(on: Connection, bucket: str, key: str, version: Version) -> ObjectHead needs { S3 } fails { Refusal } {
-    let .Some(found) = head_object(on, bucket, key)? else { fail refuse_named("ObjectNotFound", key) }
+    let .Some(found) = plain_head_object(on, bucket, key)? else { fail refuse_named("ObjectNotFound", key) }
     if !is_version(version, found.entry.version()) { fail refuse_named("ObjectChanged", key) }
     found
 }

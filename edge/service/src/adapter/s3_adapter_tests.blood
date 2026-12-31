@@ -107,7 +107,7 @@ test "the region of a bucket is learned once and then used" {
 test "a read is tried again, a change only when that is safe" {
     let busy = Scripted { status: 503, body: "<Error><Code>SlowDown</Code></Error>" }
     let answer: Vec<Scripted> = [
-        busy.clone(), Scripted { status: 0 }, Scripted { status: 200, header: "${FACT}content-length: 0\n" },
+        busy.clone(), Scripted { status: 200, header: "${FACT}content-length: 0\n" },
         busy.clone(), Scripted { status: 200, header: "etag: p\n" },
         busy.clone(),
         Scripted { status: 1 }, Scripted { status: 1 },
@@ -135,7 +135,7 @@ test "a read is tried again, a change only when that is safe" {
         assert reason_text(try S3.put_object(on, PutInput { bucket: "b", key: "k" }, "")).starts_with("timeout 0 ")
         assert reason_text(try S3.list_bucket(Connection { area: "x\ny: z", ..on_nas() })) == "internal 0 listBucket failed: unusable header"
         let seen = Script.seen()
-        assert seen.len() == 16 && seen[4].starts_with("PUT http://nas.local:9000/s3/b/k?uploadId=u%2F1&partNumber=3\n")
+        assert seen.len() == 15 && seen[3].starts_with("PUT http://nas.local:9000/s3/b/k?uploadId=u%2F1&partNumber=3\n")
     }
 }
 
@@ -149,6 +149,16 @@ fn read_body(on: Connection, range: Option<ByteRange>) -> str needs { S3 } fails
         out.push(std.text.from_utf8_lossy(part))
     }
     out
+}
+
+test "a read stops after two attempts so nested retries cannot multiply" {
+    let busy = Scripted { status: 503, body: "<Error><Code>SlowDown</Code></Error>" }
+    let answer: Vec<Scripted> = [busy.clone(), busy, Scripted { status: 200, header: "${FACT}content-length: 0\n" }]
+    provide { std.sys.Host, CryptoNative, Crypto.Live, Script.Held(move answer), Http.Script, Traffic.Held, S3.Live } {
+        assert CryptoNative.start() == 0i32
+        assert reason_text(try S3.head_object(on_nas(), "b", "k")) == "throttled 503 headObject failed: HTTP 503"
+        assert Script.seen().len() == 2
+    }
 }
 
 test "a body is exactly what was asked for" {

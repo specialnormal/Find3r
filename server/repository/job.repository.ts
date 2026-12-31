@@ -33,8 +33,11 @@ export interface JobRepositoryInterface {
 
 export class JobRepository extends Context.Service<JobRepository, JobRepositoryInterface>()("find3r/JobRepository") {}
 
-/** Entries per write while a plan is stored. Each write is synced. */
-const WriteBatch = 1_000
+/**
+ * Entries per write while a plan is stored. Each write is synced. A plan is only visible once sealed and a failed
+ * create removes its file, so larger synced batches cut fsyncs without weakening durability.
+ */
+const WriteBatch = 10_000
 
 interface Slot {
   /** One writer at a time. */

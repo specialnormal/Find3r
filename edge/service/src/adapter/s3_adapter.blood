@@ -24,9 +24,12 @@ enum Repeat {
     Never,
 }
 
-const S3_RETRY: u64 = 3
+/// Tries after the first one: at most two attempts of one logical request.
+const S3_RETRY: u64 = 1
 const S3_BACKOFF: u64 = 200000000
 const S3_READ_MILLIS: u64 = 30000
+/// Every attempt of one read shares this total budget, so nested deadlines cannot multiply.
+const S3_READ_BUDGET_MILLIS: u64 = 45000
 /// Copying 5 GB or completing 10,000 parts can take minutes.
 const S3_WRITE_MILLIS: u64 = 900000
 const S3_IDLE_MILLIS: u64 = 60000
@@ -96,6 +99,8 @@ pub shareable service S3 {
     fn head_bucket(on: Connection, bucket: str) -> str fails { S3Fault };
     fn list_object(on: Connection, input: ListInput) -> ObjectPage fails { S3Fault };
     fn head_object(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault };
+    /// A public HEAD without the in-memory test layer's retry, used for internal guarded checks.
+    fn head_object_once(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault };
     fn open_object(on: Connection, input: GetInput) -> Body fails { S3Fault };
     /// The next bytes, up to `most`. Empty at the end, which fails unless exactly `length` bytes came.
     fn read_object(mut body: Body, most: u64) -> Vec<u8> fails { S3Fault };
@@ -413,16 +418,25 @@ fn try_again(call: S3Call, fault: S3Fault, count: u64) -> bool needs { Crypto, s
     let whole = S3_BACKOFF * (1u64 << count)
     pause(whole * 8 / 10 + whole * 4 / 10 * random[0].to_u64() / 255)
 }
-fn until_of(call: S3Call) -> u64 needs { std.sys.Clock } {
-    std.sys.Clock.now() + (if call.repeat == Repeat.Always { S3_READ_MILLIS } else { S3_WRITE_MILLIS }) * MILLI
+fn budget_of(call: S3Call) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + (if call.repeat == Repeat.Always { S3_READ_BUDGET_MILLIS } else { S3_WRITE_MILLIS }) * MILLI
 }
+fn attempt_until(call: S3Call, deadline: u64) -> Option<u64> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { return .None }
+    let span = (if call.repeat == Repeat.Always { S3_READ_MILLIS } else { S3_WRITE_MILLIS }) * MILLI
+    let end = now + span
+    .Some(if end < deadline { end } else { deadline })
+}
+fn no_time_left(call: S3Call) -> S3Fault { s3_fault(call, "timeout", "no answer in time", .None) }
 
 /// For an answer whose head says it all.
 fn ask_head(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8]) -> HttpHead needs { Http, Crypto, Traffic, std.sys.Clock } fails { S3Fault } {
     let count = 0u64
+    let deadline = budget_of(call)
     while true {
+        let .Some(until) = attempt_until(call, deadline) else { fail no_time_left(call) }
         try {
-            let until = until_of(call)
             let reply = exchange(learned, on, call, body, until)?
             let head = HttpHead { status: reply.head.status, header: reply.head.header.clone() }
             let _ = take_text(call, reply, until)?
@@ -436,9 +450,10 @@ struct Document { root: XmlNode, status: u64 }
 /// For an answer whose body decides: a 200 may still carry an error.
 fn ask_document(learned: std.sync.Mutex<std.BTreeMap<str, str>>, on: Connection, call: S3Call, body: [u8]) -> Document needs { Http, Crypto, Traffic, std.sys.Clock } fails { S3Fault } {
     let count = 0u64
+    let deadline = budget_of(call)
     while true {
+        let .Some(until) = attempt_until(call, deadline) else { fail no_time_left(call) }
         try {
-            let until = until_of(call)
             let reply = exchange(learned, on, call, body, until)?
             let status = reply.head.status
             let text = take_text(call, reply, until)?
@@ -542,6 +557,15 @@ pub layer S3.Live: S3 needs { Http, Crypto, Traffic, std.sys.Clock } {
         }
         found
     }
+    fn head_object_once(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault } {
+        let call = S3Call { name: "headObject", method: "HEAD", missing: "no-such-key", bucket: bucket.clone(), key: key.clone() }
+        check_key(call, key)?
+        let head = ask_head(learned, on, call, "")?
+        let .Some(found) = head_of(on, key, head, count_of(head.get("content-length") ?? "")) else {
+            fail s3_fault(call, "protocol", "incomplete object headers", .Some(head.status))
+        }
+        found
+    }
     fn open_object(on: Connection, input: GetInput) -> Body fails { S3Fault } {
         let header: Vec<(str, str)> = []
         if input.range is .Some(range) { header.push(("range", "bytes=${range.start}-${range.end}")) }
@@ -549,9 +573,11 @@ pub layer S3.Live: S3 needs { Http, Crypto, Traffic, std.sys.Clock } {
         let call = S3Call { name: "getObject", method: "GET", missing: "no-such-key", bucket: input.bucket.clone(), key: input.key.clone(), header }
         check_key(call, input.key)?
         let count = 0u64
+        let deadline = budget_of(call)
         while true {
+            let .Some(until) = attempt_until(call, deadline) else { fail no_time_left(call) }
             try {
-                let reply = exchange(learned, on, call, "", until_of(call))?
+                let reply = exchange(learned, on, call, "", until)?
                 errdefer Http.close(reply.id)
                 return body_of(on, call, input, reply)?
             } catch { fault => if !try_again(call, fault, count) { fail fault } }

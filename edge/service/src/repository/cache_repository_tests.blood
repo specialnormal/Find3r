@@ -54,3 +54,21 @@ test "copies come back whole, and only for the credential that saw them" {
         }
     }
 }
+
+
+test "copies waiting to be written are bounded by bytes as well as count" {
+    let state = std.sync.Mutex.new(make_copies())
+    let owner = kept_owner("s1")
+    let big = std.Vec.filled(8388608u64, 1u8)
+    state.with { mut held =>
+        for i in 0..5u64 { queue_copy(mut held, owner, "preview", ["k", "$i"], big.clone()) }
+        assert held.waiting.len() == 4 && held.waiting_weight == COPY_WAITING_BYTE
+        // A single copy larger than the whole budget still waits as the newest one.
+        let huge = std.Vec.filled(COPY_WAITING_BYTE + 1, 2u8)
+        queue_copy(mut held, owner, "preview", ["huge"], huge)
+        assert held.waiting.len() == 1 && held.waiting_weight == COPY_WAITING_BYTE + 1
+        let _ = next_copy(mut held)
+        assert held.waiting.is_empty() && held.waiting_weight == 0
+    }
+    let _ = std.sync.Mutex.into_inner(move state)
+}

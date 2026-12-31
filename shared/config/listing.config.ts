@@ -14,7 +14,11 @@ export const ListingLimit = {
   GROUP: 100,
   /** Keys one explicit selection may name. Larger selections use a manifest. */
   SELECTION: 1_000,
-  REVALIDATE_MILLIS: 30_000
+  REVALIDATE_MILLIS: 30_000,
+  /** A changed listing reloads after this much quiet, unless the max wait comes first. */
+  REFRESH_QUIET_MILLIS: 3_000,
+  /** Continuous changes never delay a background reload longer than this. */
+  REFRESH_MAX_MILLIS: 20_000
 } as const
 
 export const SortField = { NAME: "name", SIZE: "size", MODIFIED: "modified", KIND: "kind" } as const

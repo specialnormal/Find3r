@@ -1,7 +1,6 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
 
-import { ListingLimit } from "@/shared/config/listing.config"
 import { ConflictPolicy } from "@/shared/config/transfer.config"
 
 import { Desk } from "./desk.dto"
@@ -30,9 +29,11 @@ import {
   Listing,
   ListingId,
   ListingCheck,
+  ListingCheckRequest,
   ListingPosition,
   ListingTarget,
   ListingWindow,
+  ListingWindowRequest,
   Manifest,
   ManifestId,
   Revision
@@ -165,12 +166,7 @@ export const FinderRpc = RpcGroup.make(
   }),
   /** Rows at an offset of exactly this revision. Fails with `RevisionStale` rather than mix two orders. */
   Rpc.make("ListingWindow", {
-    payload: {
-      listingId: ListingId,
-      revision: Revision,
-      offset: Count,
-      limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: ListingLimit.WINDOW }))
-    },
+    payload: ListingWindowRequest,
     success: ListingWindow,
     error: Schema.Union([ListingExpired, RevisionStale])
   }),
@@ -205,11 +201,7 @@ export const FinderRpc = RpcGroup.make(
    * answer that never came included, says nothing about any key.
    */
   Rpc.make("ListingCheck", {
-    payload: {
-      listingId: ListingId,
-      revision: Revision,
-      key: Schema.Array(ObjectKey).check(Schema.isBetweenLength(1, ListingLimit.SELECTION))
-    },
+    payload: ListingCheckRequest,
     success: ListingCheck,
     error: Schema.Union([ListingExpired, RevisionStale])
   }),

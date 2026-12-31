@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 
 import { expect, it } from "@effect/vitest"
-import { Context, Effect, Layer, Logger, Option, Redacted, Stream } from "effect"
+import { Context, Effect, Layer, Logger, Option, Redacted, Schema, Stream } from "effect"
 import { HttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import { vi } from "vitest"
@@ -159,6 +159,25 @@ it.effect("shares nothing private, also in folders that are there already", () =
   }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
 )
 
+it.effect("leaves a new store empty until the first write, which makes the tables with its row", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const directory = yield* Folder
+    const path = join(directory, DataPath.STORE)
+    const size = () => Effect.promise(() => fs.stat(path).then((found) => found.size))
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* Store
+        expect(yield* size()).toBe(0)
+        expect(yield* store.record).toEqual(Option.none())
+        yield* store.begin("record", [])
+        expect(yield* store.record).toEqual(Option.some("record"))
+        expect(yield* size()).toBeGreaterThan(0)
+      }).pipe(Effect.provide(storeIn(directory)))
+    )
+  }).pipe(Effect.scoped)
+)
+
 it.effect("keeps the database private and across starts, and nothing of what was removed", () =>
   Effect.gen(function* () {
     yield* usual
@@ -233,6 +252,33 @@ CompressSuite("Bun", CompressBunLayer)
 
 const cacheIn = (directory: string) => CacheBunFrom(directory).pipe(Layer.provide(FileBunFrom(directory)))
 CacheSuite("Bun", Layer.unwrap(Effect.map(Folder, cacheIn)))
+
+const cacheTotal = (database: Database) =>
+  Schema.decodeUnknownSync(Schema.Struct({ size: Schema.Finite }))(
+    database.query("SELECT total(size) AS size FROM entry").get()
+  ).size
+
+it.effect("opens the cache only when something asks for it", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const path = join(directory, DataPath.CACHE)
+    const exists = () =>
+      Effect.promise(() =>
+        fs.stat(path).then(
+          () => true,
+          () => false
+        )
+      )
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const cache = yield* Cache
+        expect(yield* exists()).toBe(false)
+        expect(yield* cache.size).toEqual(Option.some(0))
+        expect(yield* exists()).toBe(true)
+      }).pipe(Effect.provide(cacheIn(directory)))
+    )
+  }).pipe(Effect.scoped)
+)
 
 it.effect("keeps the cache private and across starts, and wipes a remote that goes", () =>
   Effect.gen(function* () {
@@ -309,6 +355,117 @@ it.effect("makes a cache anew that is damaged or has another format, at the star
       writeFileSync(join(directory, DataPath.CACHE), "x".repeat(8 * 1024 * 1024))
       expect(yield* cache.read(place)).toEqual(Option.none())
       yield* works
+    }).pipe(Effect.provide(cacheIn(directory)))
+  }).pipe(Effect.scoped, Effect.provideService(Logger.CurrentLoggers, new Set()))
+)
+
+it.effect("loads the cache totals on start and trims an over-limit cache in one pass", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const place = (n: number) => {
+      const byte = new Uint8Array(32)
+      new DataView(byte.buffer).setUint32(0, n)
+      return byte
+    }
+    const row = (n: number, used: number) => ({
+      place: place(n),
+      remote: "one",
+      kind: CacheKind.PREVIEW,
+      used,
+      sealed: new Uint8Array(100).fill(n & 255)
+    })
+    yield* Effect.gen(function* () {
+      const cache = yield* Cache
+      for (let n = 0; n < 100; n++) yield* cache.write(row(n, n))
+      yield* cache.drop(place(0))
+      expect(yield* cache.size).toEqual(Option.some(9_900))
+    }).pipe(Effect.provide(cacheIn(directory)))
+
+    // A new start must know what the rows take without scanning them for every later write.
+    yield* Effect.gen(function* () {
+      const cache = yield* Cache
+      expect(yield* cache.size).toEqual(Option.some(9_900))
+      expect(yield* cache.trim([CacheKind.PREVIEW], 250)).toBe(9_700)
+      expect(yield* cache.size).toEqual(Option.some(200))
+      expect(yield* cache.read(place(96))).toEqual(Option.none())
+      expect(yield* cache.read(place(97))).toEqual(Option.none())
+      expect(Option.isSome(yield* cache.read(place(98)))).toBe(true)
+      expect(Option.isSome(yield* cache.read(place(99)))).toBe(true)
+      expect(yield* cache.trim([CacheKind.PREVIEW], 250)).toBe(0)
+    }).pipe(Effect.provide(cacheIn(directory)))
+  }).pipe(Effect.scoped)
+)
+
+it.effect("keeps cache totals exact after a failed write and with concurrent writes and renews", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const path = join(directory, DataPath.CACHE)
+    const place = (n: number) => {
+      const byte = new Uint8Array(32)
+      new DataView(byte.buffer).setUint32(0, n)
+      return byte
+    }
+    const row = (n: number, used: number) => ({
+      place: place(n),
+      remote: "one",
+      kind: CacheKind.PREVIEW,
+      used,
+      sealed: new Uint8Array(100).fill(n & 255)
+    })
+    yield* Effect.gen(function* () {
+      const cache = yield* Cache
+      yield* cache.write(row(1, 1))
+      yield* cache.write(row(2, 2))
+      expect(yield* cache.size).toEqual(Option.some(200))
+
+      const refuse = new Database(path)
+      try {
+        refuse.run("CREATE TRIGGER refuse BEFORE INSERT ON entry BEGIN SELECT RAISE(ABORT, 'full'); END")
+      } finally {
+        refuse.close()
+      }
+      yield* cache.write(row(3, 3))
+      expect(yield* cache.size).toEqual(Option.some(200))
+      expect(yield* cache.trim([CacheKind.PREVIEW], 150)).toBe(100)
+      expect(yield* cache.size).toEqual(Option.some(100))
+      const allow = new Database(path)
+      try {
+        allow.run("DROP TRIGGER refuse")
+      } finally {
+        allow.close()
+      }
+      yield* cache.write(row(3, 3))
+      expect(yield* cache.size).toEqual(Option.some(200))
+
+      yield* Effect.all(
+        Array.from({ length: 40 }, (_, index) => cache.write(row(10 + index, 10 + index))),
+        { concurrency: "unbounded" }
+      )
+      expect(yield* cache.size).toEqual(Option.some(4_200))
+      const raw = new Database(path, { readonly: true })
+      try {
+        expect(cacheTotal(raw)).toBe(4_200)
+      } finally {
+        raw.close()
+      }
+      expect(yield* cache.trim([CacheKind.PREVIEW], 0)).toBe(4_200)
+      expect(yield* cache.size).toEqual(Option.some(0))
+
+      yield* Effect.all([cache.renew, ...Array.from({ length: 5 }, (_, index) => cache.write(row(100 + index, 1)))], {
+        concurrency: "unbounded"
+      })
+      const left = Option.getOrElse(yield* cache.size, () => 0)
+      const check = new Database(path, { readonly: true })
+      try {
+        expect(left).toBe(cacheTotal(check))
+      } finally {
+        check.close()
+      }
+      // One renewal at the end leaves a cache that works from exact totals.
+      yield* cache.renew
+      yield* cache.write(row(200, 1))
+      expect(yield* cache.trim([CacheKind.PREVIEW], 0)).toBe(100)
+      expect(yield* cache.size).toEqual(Option.some(0))
     }).pipe(Effect.provide(cacheIn(directory)))
   }).pipe(Effect.scoped, Effect.provideService(Logger.CurrentLoggers, new Set()))
 )

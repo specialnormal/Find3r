@@ -37,9 +37,15 @@ export const CacheMemoryFrom = (content: CacheContent) =>
         trim: (kind, size) =>
           Effect.sync(() => {
             const own = Array.from(content.values()).filter((row) => kind.includes(row.kind))
-            if (own.reduce((sum, { sealed }) => sum + sealed.length, 0) <= size) return false
-            const [oldest] = own.toSorted((left, right) => left.used - right.used)
-            return oldest !== undefined && content.delete(nameOf(oldest.place))
+            const excess = own.reduce((sum, { sealed }) => sum + sealed.length, 0) - size
+            if (excess <= 0) return 0
+            let removed = 0
+            for (const oldest of own.toSorted((left, right) => left.used - right.used)) {
+              if (removed >= excess) break
+              content.delete(nameOf(oldest.place))
+              removed += oldest.sealed.length
+            }
+            return removed
           }),
         clear: (remote) => remove((row) => row.remote === remote),
         retain: (remote) => remove((row) => !remote.includes(row.remote)),

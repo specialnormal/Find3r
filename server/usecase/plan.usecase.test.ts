@@ -603,3 +603,30 @@ check(
   }),
   HostName.WINDOWS
 )
+
+check(
+  "a transient refusal while planning is read once more",
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed(one, ["a/1"])
+    yield* TestClock.adjust(60_000)
+    yield* memory.fail({ after: 0, count: 1, operation: ["headObject"], reason: ProviderReason.THROTTLED })
+    const before = (yield* memory.call).filter(({ operation }) => operation === "headObject").length
+    expect(yield* plan(copy(pick("a/1"), "to/"))).toMatchObject({ count: 1 })
+    // The refused source head is read once more, and the destination head once.
+    expect((yield* memory.call).filter(({ operation }) => operation === "headObject").length - before).toBe(3)
+  })
+)
+
+check(
+  "a denied read while planning stops after one request",
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed(one, ["a/1"])
+    yield* TestClock.adjust(60_000)
+    yield* memory.fail({ after: 0, operation: ["headObject"], reason: ProviderReason.ACCESS_DENIED })
+    const before = (yield* memory.call).filter(({ operation }) => operation === "headObject").length
+    expect(yield* Effect.flip(plan(copy(pick("a/1"), "to/")))).toMatchObject({ _tag: "ProviderError" })
+    expect((yield* memory.call).filter(({ operation }) => operation === "headObject").length - before).toBe(1)
+  })
+)

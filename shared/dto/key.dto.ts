@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Brand, Schema } from "effect"
 
 import { TransferLimit } from "@/shared/config/transfer.config"
 
@@ -12,9 +12,27 @@ const wireOf = Array.from({ length: 256 }, (_, byte) => {
   return /[A-Za-z0-9\-._~/]/.test(text) ? text : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`
 })
 
+const plainAllowed = new Uint8Array(128)
+for (const char of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/") {
+  plainAllowed[char.charCodeAt(0)] = 1
+}
+
+const hexValue = (code: number): number => {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30
+  if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10
+  if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10
+  return -1
+}
+
+const upperHexValue = (code: number): number => {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30
+  if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10
+  return -1
+}
+
 const toWire = (byte: Uint8Array) => {
   let wire = ""
-  for (const value of byte) wire += wireOf[value]
+  for (const value of byte) wire += wireOf[value] ?? ""
   return wire
 }
 
@@ -22,25 +40,66 @@ const toWire = (byte: Uint8Array) => {
 const toByte = (wire: string) => {
   const byte: number[] = []
   for (let index = 0; index < wire.length; index++) {
-    const hex = wire[index] === "%" ? /^[0-9A-Fa-f]{2}$/.exec(wire.slice(index + 1, index + 3)) : null
-    if (hex) {
-      byte.push(Number.parseInt(hex[0], 16))
-      index += 2
-    } else {
-      const code = wire.codePointAt(index) ?? 0
-      byte.push(...encoder.encode(String.fromCodePoint(code)))
-      if (code > 0xffff) index++
+    const code = wire.charCodeAt(index)
+    if (code === 0x25 && index + 2 < wire.length) {
+      const high = hexValue(wire.charCodeAt(index + 1))
+      const low = hexValue(wire.charCodeAt(index + 2))
+      if (high >= 0 && low >= 0) {
+        byte.push((high << 4) | low)
+        index += 2
+        continue
+      }
     }
+    if (code < 0x80) {
+      byte.push(code)
+      continue
+    }
+    const point = wire.codePointAt(index) ?? 0
+    for (const value of encoder.encode(String.fromCodePoint(point))) byte.push(value)
+    if (point > 0xffff) index++
   }
   return Uint8Array.from(byte)
 }
 
-const isCanonical = (wire: string) => toWire(toByte(wire)) === wire
+/** A plain key that is already its own canonical wire form. Most keys take this path. */
+const isPlain = (wire: string): boolean => {
+  for (let index = 0; index < wire.length; index++) {
+    const code = wire.charCodeAt(index)
+    if (code >= 128 || plainAllowed[code] !== 1) return false
+  }
+  return true
+}
 
-const canonical = Schema.String.check(
-  Schema.makeFilter((wire: string) => isCanonical(wire) || "must be canonically percent-encoded"),
-  Schema.makeFilter((wire: string) => toByte(wire).length <= TransferLimit.KEY_BYTE || "must fit in 1,024 bytes")
-)
+/** Undefined when canonical and within the byte limit; otherwise the reason it is refused. */
+const keyError = (wire: string): string | undefined => {
+  let length = 0
+  let tooLong = false
+  for (let index = 0; index < wire.length; index++) {
+    const code = wire.charCodeAt(index)
+    if (code < 128 && plainAllowed[code] === 1) {
+      length++
+      if (length > TransferLimit.KEY_BYTE) tooLong = true
+      continue
+    }
+    if (code === 0x25 && index + 2 < wire.length) {
+      const high = upperHexValue(wire.charCodeAt(index + 1))
+      const low = upperHexValue(wire.charCodeAt(index + 2))
+      if (high >= 0 && low >= 0) {
+        const value = (high << 4) | low
+        // Encoding an allowed byte would give one key two identities.
+        if (value < 128 && plainAllowed[value] === 1) return "must be canonically percent-encoded"
+        index += 2
+        length++
+        if (length > TransferLimit.KEY_BYTE) tooLong = true
+        continue
+      }
+    }
+    return "must be canonically percent-encoded"
+  }
+  return tooLong ? "must fit in 1,024 bytes" : undefined
+}
+
+const canonical = Schema.String.check(Schema.makeFilter((wire: string) => keyError(wire) ?? true))
 
 /**
  * An object's identity: its key's bytes, percent-encoded with uppercase hex, `/` and unreserved
@@ -49,6 +108,31 @@ const canonical = Schema.String.check(
  */
 export const ObjectKey = canonical.check(Schema.isNonEmpty()).pipe(Schema.brand("ObjectKey"))
 export type ObjectKey = typeof ObjectKey.Type
+
+const ObjectKeyOf = Brand.nominal<ObjectKey>()
+
+/** True when a wire string is already a valid canonical key. */
+export const IsObjectKey = (wire: unknown): wire is ObjectKey =>
+  typeof wire === "string" && wire !== "" && keyError(wire) === undefined
+
+/**
+ * Validates a wire key with the same check as `ObjectKey` without the Schema construction cost per
+ * listing row. Undefined when the key is empty, not canonical or longer than 1,024 bytes.
+ */
+export const ParseObjectKey = (wire: string): ObjectKey | undefined =>
+  IsObjectKey(wire) ? ObjectKeyOf(wire) : undefined
+
+/** Canonicalizes a provider spelling and validates it in one plain-ASCII pass. */
+export const CanonicalObjectKey = (wire: string): ObjectKey | undefined => {
+  if (wire.length > 0 && wire.length <= TransferLimit.KEY_BYTE && isPlain(wire)) return ObjectKeyOf(wire)
+  return ParseObjectKey(CanonicalKey(wire))
+}
+
+/** Encodes readable text and validates it in one plain-ASCII pass, for providers that ignored `encoding-type`. */
+export const EncodedObjectKey = (text: string): ObjectKey | undefined => {
+  if (text.length > 0 && text.length <= TransferLimit.KEY_BYTE && isPlain(text)) return ObjectKeyOf(text)
+  return ParseObjectKey(EncodeKey(text))
+}
 
 /** A folder in ObjectKey wire form: empty for the bucket root, otherwise ending in `/`. */
 export const FolderPrefix = canonical
@@ -77,13 +161,14 @@ export const BucketName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Z
 export type BucketName = typeof BucketName.Type
 
 /** Encodes readable text, such as a typed name or search, into the wire form shared by keys and prefixes. */
-export const EncodeKey = (text: string): string => toWire(encoder.encode(text))
+export const EncodeKey = (text: string): string => (isPlain(text) ? text : toWire(encoder.encode(text)))
 
 /**
  * Canonicalizes a key from a response sent with `encoding-type=url`. Providers differ in hex case and in
  * which characters they encode, and AWS writes a space as `+`.
  */
-export const CanonicalKey = (wire: string): string => toWire(toByte(wire.replaceAll("+", "%20")))
+export const CanonicalKey = (wire: string): string =>
+  isPlain(wire) ? wire : toWire(toByte(wire.replaceAll("+", "%20")))
 
 /**
  * The key with its text in Unicode's composed form (NFC), so that two spellings of one name become equal. Only some

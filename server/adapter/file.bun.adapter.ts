@@ -171,14 +171,21 @@ const makeStep = (privacy: PrivacyInterface, wait: number) => {
     }
   })
 
-  /** Leaves the whole content under a temporary name, then hands it to `place`. */
+  /** Leaves the whole content under a temporary name, then hands it to `place`. An empty new file needs none of that. */
   const store = Effect.fnUntraced(function* (
     path: string,
     content: string,
-    place: (temporary: string) => Promise<void>
+    place: (temporary: string) => Promise<void>,
+    fresh = false
   ) {
     const folder = dirname(path)
     yield* ensureFolder(folder)
+    if (fresh && content === "") {
+      // Nothing to write or flush in the file itself, and the name is made exclusively and then made durable.
+      yield* create(path, PrivacyKind.FILE)
+      yield* step(() => SyncFolder(folder))
+      return
+    }
     const temporary = TemporaryIn(folder)
     yield* create(temporary, PrivacyKind.FILE).pipe(
       Effect.andThen(step(() => fill(temporary, content))),
@@ -401,7 +408,7 @@ export const FileFrom = (directory: string, wait: number = LockConfig.WAIT) =>
         write: (name, content) =>
           at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => PlaceOver(temporary, path))),
         create: (name, content) =>
-          at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => PlaceNew(temporary, path))),
+          at(name, FileReason.WRITE, (path) => store(path, content, (temporary) => PlaceNew(temporary, path), true)),
         append: (name, content) => at(name, FileReason.WRITE, (path) => append(path, content)),
         list: (folder) => at(folder, FileReason.READ, (path) => step(() => list(path))),
         remove: (name) => at(name, FileReason.WRITE, (path) => step(() => remove(path)))

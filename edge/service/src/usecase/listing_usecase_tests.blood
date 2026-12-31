@@ -534,9 +534,11 @@ test "a failed page is told, the rows stay, and a refresh recovers" {
             provide { Listings.Live(LISTING_CACHE) } {
                 put_many(2500, "")
                 Memory.trip("list_object", memory_fault("unreachable"))
+                Memory.trip("list_object", memory_fault("unreachable"))
                 assert tag_of(try open_folder("")) == "ProviderError"
                 let opened = open_folder("")?
                 let id = opened.listing_id.clone()
+                Memory.trip("list_object", memory_fault("unreachable"))
                 Memory.trip("list_object", memory_fault("unreachable"))
                 scope {
                     let own = fork { shadow(id) }
@@ -731,6 +733,7 @@ test "a copy stays offline and says why, and a waiting selection ends with its l
                     assert std.tasks.Task.join_ok(move frozen) == "ListingExpired"
                 }
                 Memory.go()
+                Memory.trip("list_object", memory_fault("unreachable"))
                 Memory.trip("list_object", memory_fault("unreachable"))
                 assert tag_of(try freeze_listing(copy.listing_id, copy.revision, .None)) == "ProviderError"
                 let failed = Listings.snapshot(copy.listing_id)?

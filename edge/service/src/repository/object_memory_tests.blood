@@ -369,27 +369,54 @@ fn store_in(mut held: MemoryState, place: str, key: str, byte: Vec<u8>, header: 
 fn memory_fault(reason: str) -> S3Fault { S3Fault { reason: reason.clone(), detail: "$reason.", status: .Some(500) } }
 fn lost_answer() -> S3Fault { S3Fault { reason: "timeout", detail: "No answer." } }
 const MEMORY_CHANGE: [str; 7] = ["put_object", "copy_object", "delete_object", "create_upload", "upload_part", "copy_part", "complete_upload"]
+fn is_memory_refusal(it: S3Fault) -> bool {
+    let status = it.status ?? 0
+    it.reason == "throttled" || (it.reason == "internal" && (status == 200 || status >= 500))
+}
+fn memory_can_retry(name: str, fault: S3Fault, count: u64) -> bool {
+    if count >= S3_RETRY { return false }
+    if name == "list_bucket" || name == "list_object" || name == "head_object" || name == "open_object" || name == "list_part" || name == "read_object" {
+        return is_memory_refusal(fault) || fault.reason == "unreachable" || fault.reason == "timeout"
+    }
+    if name == "upload_part" || name == "copy_part" || name == "abort_upload" { return is_memory_refusal(fault) }
+    false
+}
 /// As the real one, a call that changes something gets two more seconds after it was given up.
 fn begin_call(on: Connection, name: str, key: str, note: str) needs { Memory, std.sys.Clock } fails { S3Fault } {
-    let gated = Memory.is_gated()
-    if gated { Memory.enter() }
-    if (if gated { Memory.knock() } else { Memory.stop(name) }) {
-        let until = 0u64
-        while Memory.is_stopped() {
-            if until == 0 && std.tasks.scope_cancelled() { until = std.sys.Clock.now() + (if known(MEMORY_CHANGE, name) { 2000000000u64 } else { 0u64 }) }
-            if until > 0 && std.sys.Clock.now() >= until {
-                Memory.left()
-                if gated { Memory.leave() }
-                fail S3Fault { reason: "quit", detail: "" }
+    begin_call_mode(on, name, key, note, true)?
+}
+fn begin_call_once(on: Connection, name: str, key: str, note: str) needs { Memory, std.sys.Clock } fails { S3Fault } {
+    begin_call_mode(on, name, key, note, false)?
+}
+fn begin_call_mode(on: Connection, name: str, key: str, note: str, allow_retry: bool) needs { Memory, std.sys.Clock } fails { S3Fault } {
+    let count = 0u64
+    while true {
+        let gated = Memory.is_gated()
+        if gated { Memory.enter() }
+        if (if gated { Memory.knock() } else { Memory.stop(name) }) {
+            let until = 0u64
+            while Memory.is_stopped() {
+                if until == 0 && std.tasks.scope_cancelled() { until = std.sys.Clock.now() + (if known(MEMORY_CHANGE, name) { 2000000000u64 } else { 0u64 }) }
+                if until > 0 && std.sys.Clock.now() >= until {
+                    Memory.left()
+                    if gated { Memory.leave() }
+                    fail S3Fault { reason: "quit", detail: "" }
+                }
+                std.sys.Clock.sleep(std.time.nanos(1000000))
             }
-            std.sys.Clock.sleep(std.time.nanos(1000000))
         }
-    }
-    let server = Memory.server(on)
-    if !gated { Memory.enter() }
-    if Memory.begin(name, server, key, note) is .Some(fault) {
-        Memory.leave()
-        fail fault
+        let server = Memory.server(on)
+        if !gated { Memory.enter() }
+        if Memory.begin(name, server, key, note) is .Some(fault) {
+            Memory.leave()
+            if allow_retry && memory_can_retry(name, fault, count) {
+                count += 1
+                let _ = pause(S3_BACKOFF)
+                continue
+            }
+            fail fault
+        }
+        return
     }
 }
 fn end_call(name: str) needs { Memory } fails { S3Fault } { if Memory.finish(name) is .Some(fault) { fail fault } }
@@ -417,6 +444,13 @@ layer S3.Memory: S3 needs { Memory, std.sys.Clock } {
     }
     fn head_object(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault } {
         begin_call(on, "head_object", key, "$bucket $key")?
+        defer Memory.leave()
+        let out = needed(on, bucket, key)?.head.clone()
+        end_call("head_object")?
+        out
+    }
+    fn head_object_once(on: Connection, bucket: str, key: str) -> ObjectHead fails { S3Fault } {
+        begin_call_once(on, "head_object", key, "$bucket $key")?
         defer Memory.leave()
         let out = needed(on, bucket, key)?.head.clone()
         end_call("head_object")?

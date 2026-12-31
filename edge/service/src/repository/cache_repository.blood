@@ -6,6 +6,8 @@ namespace service
 const COPY_FORMAT: u64 = 1
 /// Work that may wait to be written. Beyond that the oldest is given up.
 const COPY_WAITING: u64 = 32
+/// Bytes that copies waiting to be written may take together, besides the count.
+const COPY_WAITING_BYTE: u64 = 33554432
 /// What one entry may take once it is unpacked.
 const COPY_UNPACKED: u64 = 134217728
 const COPY_TEXT_ROOM: i64 = 67108864
@@ -43,9 +45,10 @@ pub shareable service Copies {
     fn stop();
 }
 
-struct CopyTask { name: str, remote_id: str, kind: str, byte: Vec<u8> }
+struct CopyTask { name: str, remote_id: str, kind: str, byte: Vec<u8>, weight: u64 }
 struct CopyState {
     waiting: Vec<CopyTask>,
+    waiting_weight: u64,
     /// The name and the remote of what is being written, empty for none, and whether nobody wants it any more.
     running: str,
     running_remote: str,
@@ -55,7 +58,7 @@ struct CopyState {
     renewed: i64,
     stopped: bool,
 }
-fn make_copies() -> CopyState { CopyState { waiting: [], running: "", running_remote: "", gone: false, ended: std.BTreeMap.new(), renewed: 0i64, stopped: false } }
+fn make_copies() -> CopyState { CopyState { waiting: [], waiting_weight: 0, running: "", running_remote: "", gone: false, ended: std.BTreeMap.new(), renewed: 0i64, stopped: false } }
 
 /// Everything that decides whether a copy fits. It names the place, and the seal is bound to it as well.
 fn copy_name(held: CopyState, owner: CacheOwner, kind: str, address: [str]) -> Option<str> {
@@ -68,22 +71,40 @@ fn copy_name(held: CopyState, owner: CacheOwner, kind: str, address: [str]) -> O
 fn queue_copy(mut held: CopyState, owner: CacheOwner, kind: str, address: [str], move byte: Vec<u8>) {
     let .Some(name) = copy_name(held, owner, kind, address) else { return }
     cancel_name(mut held, name, false)
-    held.waiting.push(CopyTask { name, remote_id: owner.remote_id.clone(), kind: kind.clone(), byte })
-    if held.waiting.len() > COPY_WAITING { let _ = held.waiting.remove(0) ?? return }
+    let weight = byte.len()
+    held.waiting.push(CopyTask { name, remote_id: owner.remote_id.clone(), kind: kind.clone(), byte, weight })
+    held.waiting_weight += weight
+    // Keep at least the newest copy, even when it alone is over the byte budget.
+    while held.waiting.len() > COPY_WAITING || (held.waiting.len() > 1 && held.waiting_weight > COPY_WAITING_BYTE) {
+        let task = held.waiting.remove(0) ?? break
+        held.waiting_weight = if held.waiting_weight > task.weight { held.waiting_weight - task.weight } else { 0u64 }
+    }
 }
 /// A newer copy takes the place of one that still waits. `also` stops the one that is being written.
 fn cancel_name(mut held: CopyState, name: str, also: bool) {
-    for i in 0..held.waiting.len() { if held.waiting[i].name == name { let _ = held.waiting.remove(i) ?? return; break } }
+    for i in 0..held.waiting.len() {
+        if held.waiting[i].name == name {
+            let task = held.waiting.remove(i) ?? CopyTask { name: "", remote_id: "", kind: "", byte: [], weight: 0 }
+            held.waiting_weight = if held.waiting_weight > task.weight { held.waiting_weight - task.weight } else { 0u64 }
+            break
+        }
+    }
     if also && held.running == name { held.gone = true }
 }
 fn cancel_remote(mut held: CopyState, remote_id: str) {
     let i = 0u64
-    while i < held.waiting.len() { if held.waiting[i].remote_id == remote_id { let _ = held.waiting.remove(i) ?? return } else { i += 1 } }
+    while i < held.waiting.len() {
+        if held.waiting[i].remote_id == remote_id {
+            let task = held.waiting.remove(i) ?? break
+            held.waiting_weight = if held.waiting_weight > task.weight { held.waiting_weight - task.weight } else { 0u64 }
+        } else { i += 1 }
+    }
     if held.running_remote == remote_id { held.gone = true }
 }
 fn next_copy(mut held: CopyState) -> Option<CopyTask> {
     if held.waiting.is_empty() { return .None }
     let task = held.waiting.remove(0) ?? return Option.None
+    held.waiting_weight = if held.waiting_weight > task.weight { held.waiting_weight - task.weight } else { 0u64 }
     held.running = task.name.clone()
     held.running_remote = task.remote_id.clone()
     held.gone = false
@@ -167,6 +188,7 @@ pub layer Copies.Sealed: Copies needs { Cache, Vault, Signal, std.sys.Clock } {
         state.with { mut held =>
             held.renewed = now
             held.waiting.clear()
+            held.waiting_weight = 0
             held.gone = true
         }
         Cache.renew()
