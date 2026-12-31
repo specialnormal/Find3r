@@ -1,5 +1,21 @@
 # @homelab/find3r
 
+## 0.12.2
+
+### Patch Changes
+
+- 61dfd46: The Docker image now runs a compiled AOT server binary on a minimal Alpine runtime, and first start skips disk work that is not needed until it is used.
+- 8817cf6: One bounded retry policy for S3 reads, parts and writes replaces nested retries that multiplied attempts and timeouts.
+- 9085c0a: Bound the cache write queue by the weight of the copies that wait, not only by task count. Bursts of large folders or previews now drop the oldest waiting copies instead of holding gigabytes in memory, while the newest copy of an address and the one being written are always kept.
+- 936db5e: A running job no longer reloads every watched listing every second. Changed folders refresh after a quiet period or a bounded wait, and always at job end, while manual refreshes stay immediate. Listing reloads coalesce repeated changes and skip rewriting a cache copy whose rows did not change.
+- 95874a1: Encode and decode hot listing RPC frames (`ListingWindow`, `ListingCheck`, `Row`, `Selection` and their request payloads) through a canonical JSON fast path with the original schemas as the fallback for errors and unusual shapes, keeping wire bytes identical while speeding up listing window frame codecs by an order of magnitude.
+- a2ace29: Date labels in listings now reuse one cached formatter per time zone, so scrolling is faster on slow devices.
+- a2b0ec2: Encode and decode job journal lines with a fast native JSON path and Schema fallback, making plan creation and recovery much faster without changing the journal format, ASCII escaping, or damage handling.
+- aaecfb3: Decode S3 XML listings and canonical object keys in one pass, including a fast path for compact listings, so large buckets list more than ten times faster without changing key identity or error handling.
+- c0b705c: Index stale pane rows per held page array so scrolling, selection and resizing while old windows remain on screen no longer scan every newer page for each visible old row. The index is built lazily only when a stale row is drawn, stays bounded by the kept windows, and preserves the existing newest-page and lower-page tie-break behavior.
+- d93ced4: Starting the web app and signing in no longer waits for an Argon2id hash of the configured password; the in-memory password check uses a constant-time SHA-256 digest.
+- e10a0c2: Cache writes no longer scan every stored entry to check the cache size, so a large cache stays fast. Trimming an over-limit cache now removes its oldest entries in one batch instead of one at a time.
+
 ## 0.12.1
 
 ### Patch Changes
