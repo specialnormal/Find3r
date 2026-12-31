@@ -479,6 +479,17 @@ names of its rows are keyed hashes, so the file tells no bucket and no key. An e
 remote's document: another address or credential, or removing the remote, drops it. It is bounded by size, and the longest unused goes first. Enforced by [`cache.repository.test.ts`](server/repository/cache.repository.test.ts) and
 [`remote.usecase.test.ts`](server/usecase/remote.usecase.test.ts).
 
+Copies wait for one writer, and that queue is bounded by weight as well as by count (`CacheLimit.WAITING` and
+`CacheLimit.WAITING_BYTE` in [`cache.config.ts`](server/config/cache.config.ts)). A waiting listing weighs 1 KiB for
+each row, a bucket list 256 bytes for each bucket, and a preview its byte length, since the row objects and buffers are
+what sit in memory while the writer encodes, compresses, seals and writes. When either bound is passed, the oldest
+waiting copy is forgotten until both fit, except that the single newest copy always waits even when it alone is over the
+budget. A task that is already running is never evicted; dropping, clearing, renewing or replacing an address releases
+its weight at once. Listing rows are encoded in slices that yield every 2,048 rows, so a burst of large folders or
+previews drops old copies instead of piling up gigabytes while the writer drains. Enforced by
+[`cache.repository.test.ts`](server/repository/cache.repository.test.ts); the queue benchmark and memory matrix live in
+`.eval/10wh/cache-queue/` (ignored).
+
 A bucket list has no revision and nothing is done to its rows, so `BucketRecall` is a call of its own beside `BucketList`: a
 client sends both, shows the older answer until the provider's is there, and keeps it when that one fails.
 

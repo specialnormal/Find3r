@@ -71,6 +71,8 @@ const Format = 1
 interface Task {
   readonly remoteId: RemoteId
   readonly run: Effect.Effect<CacheRow, unknown>
+  /** Estimated bytes that the copy holds while it waits. */
+  readonly weight: number
   gone: boolean
 }
 
@@ -80,23 +82,37 @@ export const CacheRepositoryLayer = Layer.effect(
     const [cache, compress, vault] = [yield* Cache, yield* Compress, yield* Vault]
     /** By address, so that a newer copy takes the place of one that still waits. */
     const waiting = new Map<string, Task>()
+    /** Sum of the weights of the tasks in `waiting`. */
+    let waitingWeight = 0
     let running: { readonly name: string; readonly task: Task } | undefined
     const wake = yield* Latch.make()
     const ended = new Set<string>()
     /** When everything was thrown away. */
     let renewed = 0
 
+    const forget = (name: string) => {
+      const task = waiting.get(name)
+      if (task === undefined) return
+      waiting.delete(name)
+      waitingWeight -= task.weight
+    }
+
     const queue = (name: string, task: Omit<Task, "gone">) =>
       Effect.sync(() => {
-        waiting.delete(name)
+        forget(name)
         waiting.set(name, { ...task, gone: false })
-        const [oldest] = waiting.keys()
-        if (waiting.size > CacheLimit.WAITING && oldest !== undefined) waiting.delete(oldest)
+        waitingWeight += task.weight
+        // Keep at least the newest task, even when it alone is over the weight budget.
+        while (waiting.size > CacheLimit.WAITING || (waiting.size > 1 && waitingWeight > CacheLimit.WAITING_BYTE)) {
+          const [oldest] = waiting.keys()
+          if (oldest === undefined) break
+          forget(oldest)
+        }
         wake.openUnsafe()
       })
 
     const cancel = (test: (name: string, task: Task) => boolean) => {
-      for (const [name, task] of waiting) if (test(name, task)) waiting.delete(name)
+      for (const [name, task] of waiting) if (test(name, task)) forget(name)
       if (running && test(running.name, running.task)) running.task.gone = true
     }
 
@@ -113,7 +129,7 @@ export const CacheRepositoryLayer = Layer.effect(
         return yield* wake.await
       }
       const [name, task] = next
-      waiting.delete(name)
+      forget(name)
       running = { name, task }
       const row = yield* Effect.option(task.run)
       // From here on nothing yields before the write, so what is dropped now cannot come back.
@@ -128,6 +144,7 @@ export const CacheRepositoryLayer = Layer.effect(
 
     const shelf = <A>(
       kind: CacheKind,
+      weigh: (copy: A) => number,
       encode: (copy: A) => Effect.Effect<Uint8Array, Schema.SchemaError>,
       decode: (byte: Uint8Array) => Effect.Effect<A, unknown>
     ): CacheShelf<A> => {
@@ -159,7 +176,7 @@ export const CacheRepositoryLayer = Layer.effect(
                 const sealed = yield* vault.wrap(yield* compress.pack(yield* encode(copy)), name)
                 return { place, remote: remoteId, kind, used: yield* Clock.currentTimeMillis, sealed }
               })
-              return queue(name, { remoteId, run })
+              return queue(name, { remoteId, run, weight: weigh(copy) })
             }
           }),
         drop: (owner, address) =>
@@ -171,15 +188,25 @@ export const CacheRepositoryLayer = Layer.effect(
       }
     }
 
-    const listing = shelf(CacheKind.LISTING, EncodeListing, DecodeListing)
+    const listing = shelf(
+      CacheKind.LISTING,
+      (copy) => copy.row.length * CacheLimit.LISTING_ROW_BYTE,
+      EncodeListing,
+      DecodeListing
+    )
 
     return CacheRepository.of({
       listing: {
         ...listing,
         save: (owner, address, copy) => (copy.seen < renewed ? Effect.void : listing.save(owner, address, copy))
       },
-      bucket: shelf(CacheKind.BUCKET, EncodeBucket, DecodeBucket),
-      preview: shelf(CacheKind.PREVIEW, EncodePreview, DecodePreview),
+      bucket: shelf(
+        CacheKind.BUCKET,
+        (copy) => Math.max(1, copy.bucket.length) * CacheLimit.BUCKET_ROW_BYTE,
+        EncodeBucket,
+        DecodeBucket
+      ),
+      preview: shelf(CacheKind.PREVIEW, (copy) => copy.byte.length, EncodePreview, DecodePreview),
       clear: (remoteId, scope) =>
         Effect.suspend(() => {
           if (scope !== undefined) ended.add(scope)
