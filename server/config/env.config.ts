@@ -1,4 +1,4 @@
-import { Config, Schema } from "effect"
+import { Config, Effect, Option, Schema } from "effect"
 
 import { AppConfig, EnvName } from "@/shared/config/app.config"
 
@@ -13,7 +13,7 @@ const Origin = Schema.String.check(
 )
 
 /** Every environment entry, decoded once by an entrypoint. Values that hold secrets stay redacted. */
-export const EnvConfig = Config.all({
+const EnvEntries = Config.all({
   host: Config.String(EnvName.HOST).pipe(Config.withDefault(AppConfig.HOST)),
   port: Config.schema(Port, EnvName.PORT).pipe(Config.withDefault(AppConfig.PORT)),
   /** The public origin. It sets the Origin check and, for https, the Secure cookie. */
@@ -30,8 +30,17 @@ export const EnvConfig = Config.all({
   /** The window that an update has just opened says no, for the old helper may have to follow at once. */
   linger: Config.Boolean(EnvName.LINGER).pipe(Config.withDefault(true)),
   /** The zone of this machine unless `TZ` names one. The Docker image sets `TZ`, since a container has no zone. */
-  timeZone: Config.String(EnvName.TIME_ZONE).pipe(
-    Config.withDefault(new Intl.DateTimeFormat().resolvedOptions().timeZone)
-  )
+  timeZone: Config.String(EnvName.TIME_ZONE).pipe(Config.option)
 })
+
+/**
+ * The machine's zone is only asked for when `TZ` is absent. Asking earlier loads the time zone data on every start,
+ * even when the image or service names a zone.
+ */
+export const EnvConfig = Config.mapEffect(EnvEntries, (env) =>
+  Effect.sync(() => ({
+    ...env,
+    timeZone: Option.getOrElse(env.timeZone, () => new Intl.DateTimeFormat().resolvedOptions().timeZone)
+  }))
+)
 export type EnvConfig = Config.Success<typeof EnvConfig>
