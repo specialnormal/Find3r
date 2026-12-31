@@ -141,6 +141,13 @@ A lost line leaves the others whole, so every line has a number, and [`ReadJourn
 accepts only 0, 1, 2 and so on. A journal with a missing, repeated or moved line never resumes: a lost result would
 delete a file that someone has put back since. Only a torn last line is forgiven.
 
+[Journal lines](server/repository/job.mapper.ts) use a native JSON fast codec and fall back to the Schema codec for any
+shape the fast validators do not recognize. Both paths must accept and reject the same lines and produce the same
+bytes, including ASCII escaping, optional keys and unknown-field stripping; the differential tests in
+[`job.mapper.test.ts`](server/repository/job.mapper.test.ts) keep them equal. A plan is written in synced batches of
+up to 10,000 lines. Each batch is synced, and an unsealed file is never a plan, so the larger batch only reduces
+fsyncs and does not make a plan durable sooner than its return.
+
 The [worker](server/usecase/work.usecase.ts) reads a destination back before it counts as copied, and looks at both ends
 again right before each delete. The source must still be the planned version, and the copy must be the verified version
 with the metadata that the source has now. Each guard has a second one behind it, so removing one may break no test alone.
