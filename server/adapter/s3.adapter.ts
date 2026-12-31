@@ -32,7 +32,7 @@ import {
 import {
   DecodeBucketList,
   DecodeFailure,
-  DecodeObjectList,
+  DecodeListingDocument,
   DecodePartList,
   DecodeText,
   EncodeComplete,
@@ -245,6 +245,7 @@ const countedAs: Partial<Record<keyof S3Interface, TrafficRequest>> = {
 }
 
 const regionPattern = /^[a-z0-9][a-z0-9-]{0,62}$/
+const bodyDecoder = new TextDecoder()
 
 /** AWS serves a bucket only from its own region's host. Every other provider keeps the configured one. */
 const hostOf = (host: string, region: string) =>
@@ -352,16 +353,36 @@ const makeS3 = Effect.gen(function* () {
             () => Stream.empty
           ),
           Stream.mapError(() => lost(call, "the answer was cut off")),
-          Stream.decodeText,
           Stream.runFoldEffect(
-            () => "",
-            (text, chunk) =>
-              text.length + chunk.length > S3Limit.DOCUMENT
-                ? Effect.fail(
-                    fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status })
-                  )
-                : Effect.succeed(text + chunk)
-          )
+            (): { chunk: Uint8Array[]; size: number } => ({ chunk: [], size: 0 }),
+            (text, chunk) => {
+              if (text.size + chunk.length > S3Limit.DOCUMENT * 4) {
+                return Effect.fail(
+                  fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status })
+                )
+              }
+              text.chunk.push(chunk)
+              text.size += chunk.length
+              return Effect.succeed(text)
+            }
+          ),
+          Effect.flatMap(({ chunk, size }) => {
+            let text: string
+            if (size === 0) text = ""
+            else if (chunk.length === 1 && chunk[0] !== undefined) text = bodyDecoder.decode(chunk[0])
+            else {
+              const all = new Uint8Array(size)
+              let offset = 0
+              for (const part of chunk) {
+                all.set(part, offset)
+                offset += part.length
+              }
+              text = bodyDecoder.decode(all)
+            }
+            return text.length > S3Limit.DOCUMENT
+              ? Effect.fail(fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status }))
+              : Effect.succeed(text)
+          })
         )
 
   const send = Effect.fnUntraced(function* (connection: Connection, call: Call, region: string) {
@@ -531,6 +552,26 @@ const makeS3 = Effect.gen(function* () {
       )
     )
 
+  /** A listing answers with a page or, on 200, an error document; one scanner pass handles both. */
+  const listingDocument = (connection: Connection, call: Call, cursor: string | undefined) =>
+    run(
+      call,
+      Effect.scoped(
+        Effect.gen(function* () {
+          const response = yield* exchange(connection, call)
+          const { status } = response
+          const protocol = ({ detail }: XmlFault) => fault(call, ProviderReason.PROTOCOL, detail, { status })
+          const result = yield* Effect.mapError(DecodeListingDocument(yield* readText(call, response)), protocol)
+          if (result._tag === "Error") return yield* failureOf(call, connection, status, result.failure)
+          const page = result.page
+          if (cursor !== undefined && Option.getOrUndefined(page.cursor) === cursor) {
+            return yield* protocol(new XmlFault({ detail: "a listing that repeats its cursor" }))
+          }
+          return page
+        })
+      )
+    )
+
   const etagIn = (name: string) => (root: XmlNode) =>
     Effect.map(DecodeText(root, name, "ETag"), (etag) => ({ etag: QuoteEtag(etag) }))
 
@@ -583,13 +624,7 @@ const makeS3 = Effect.gen(function* () {
           ...(cursor === undefined ? [] : [["continuation-token", EncodeQueryText(cursor)] as const])
         ]
       }
-      return document(connection, call, (root) =>
-        Effect.filterOrFail(
-          DecodeObjectList(root),
-          (page) => cursor === undefined || Option.getOrUndefined(page.cursor) !== cursor,
-          () => new XmlFault({ detail: "a listing that repeats its cursor" })
-        )
-      )
+      return listingDocument(connection, call, cursor)
     },
     headObject: (connection, address) => {
       const missing = ProviderReason.NO_SUCH_KEY
