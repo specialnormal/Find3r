@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest"
-import { Effect, Stream } from "effect"
+import { Effect, Fiber, Stream } from "effect"
+import { TestClock } from "effect/testing"
 
 import { JobReason, ProviderReason, RemoteReason, StateReason } from "@/shared/config/error.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
@@ -16,7 +17,18 @@ import {
 import { ObjectKey } from "@/shared/dto/key.dto"
 
 import { DiskError, DiskReason } from "../entity/disk.entity"
-import { Cut, Gather, IsTransient, PartSize, RangeSize, StepFailed, ToStepFailed } from "./step.usecase"
+import {
+  Cut,
+  Gather,
+  IsRefusal,
+  IsSilent,
+  IsTransient,
+  PartSize,
+  RangeSize,
+  RetryWrite,
+  StepFailed,
+  ToStepFailed
+} from "./step.usecase"
 
 const key = ObjectKey.make("a")
 const provider = (reason: ProviderReason) => new ProviderError({ reason, detail: reason, status: null })
@@ -70,5 +82,30 @@ it.effect("gathers exactly the announced bytes", () =>
     expect(yield* gather(3)).toEqual(Uint8Array.of(1, 2, 3))
     expect(yield* Effect.flip(gather(2))).toBe("wrong")
     expect(yield* Effect.flip(gather(4))).toBe("wrong")
+  })
+)
+
+it("only an unanswered or transient write leaves its outcome in doubt", () => {
+  expect(IsRefusal(provider(ProviderReason.UNREACHABLE))).toBe(true)
+  expect(IsRefusal(provider(ProviderReason.ACCESS_DENIED))).toBe(true)
+  expect(IsRefusal(provider(ProviderReason.THROTTLED))).toBe(false)
+  expect(IsRefusal(provider(ProviderReason.TIMEOUT))).toBe(false)
+  expect(IsRefusal(new ObjectChanged({ key }))).toBe(true)
+  expect(IsSilent(provider(ProviderReason.TIMEOUT))).toBe(true)
+  expect(IsSilent(provider(ProviderReason.UNREACHABLE))).toBe(false)
+})
+
+it.effect("repeats a transient write at most once", () =>
+  Effect.gen(function* () {
+    let attempts = 0
+    const fail = Effect.suspend(() => {
+      attempts++
+      return Effect.fail(provider(ProviderReason.TIMEOUT))
+    })
+    const fiber = yield* Effect.forkChild(Effect.flip(RetryWrite(fail)))
+    yield* Effect.yieldNow
+    yield* TestClock.adjust(200)
+    expect((yield* Fiber.join(fiber)).reason).toBe(ProviderReason.TIMEOUT)
+    expect(attempts).toBe(2)
   })
 )

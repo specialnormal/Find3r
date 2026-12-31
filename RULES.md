@@ -73,6 +73,17 @@ freely; a part is repeated only after a clear refusal. Garage answers 503 under 
 
 - Errors carry the provider's code and never its message, which may quote a key id or the signed request. Effect's own
   HTTP span is off, because it would record the session token.
+- One bounded retry policy owns every provider attempt ([`retry.config.ts`](shared/config/retry.config.ts)). The S3
+  transport repeats a read or HEAD at most once after a transient failure, with one 30-second deadline per attempt and
+  one 45-second budget shared by all attempts; a part or an abort repeats at most once and only after a clear refusal;
+  a write that is never repeated by the protocol (`put`, `copy`, `delete`, upload create and complete) is sent once.
+  Region redirect stays one extra signed request inside one attempt, never another retry. Usecases no longer wrap
+  repository reads or parts in their own `Steady` retry: `ObjectRepository` and the in-memory repository apply this
+  same attempt limit at their boundary. A write reconciled by the caller (job transfer/delete/upload finish and folder
+  creation) sends at most two total attempts within one write deadline, checks before resending after a doubtful
+  outcome, and records an Intent before every sent request. Probe cleanup uses at most one retry of its own. The budget
+  is why a dropped HEAD costs at most 45 seconds instead of 16 nested attempts at 30 seconds each, while an immediate
+  503 still gets one retry.
 - Garage says `AccessDenied` for a wrong secret too. [`fault.adapter.ts`](server/adapter/fault.adapter.ts) reads its
   message to tell the two apart, and HEAD has no message, so a HEAD alone still reports a denial.
 - Whitespace in a header is folded in the signature only. Folding what is sent would change stored metadata.

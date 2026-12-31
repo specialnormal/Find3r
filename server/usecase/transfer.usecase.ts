@@ -4,6 +4,7 @@ import { Digest, SecureRandom } from "effect/crypto"
 import { ProviderReason, RemoteReason, UploadReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobKind, JobState, JournalStep } from "@/shared/config/job.config"
 import { PreviewBound } from "@/shared/config/preview.config"
+import { RetryConfig } from "@/shared/config/retry.config"
 import { ConflictPolicy, ContentMode, TransferLimit } from "@/shared/config/transfer.config"
 import {
   ObjectConflict,
@@ -47,19 +48,7 @@ import { SameRequest } from "./plan.usecase"
 import { JobRegistry, JobRegistryLayer, type JobRecord } from "./registry.usecase"
 import { MakeShown } from "./shown.usecase"
 import { Ending, MakeMutex } from "./signal.usecase"
-import {
-  Carries,
-  Cut,
-  Gather,
-  IsTransient,
-  OnRecord,
-  PartSize,
-  Pause,
-  RangeSize,
-  RetryConfig,
-  Steady,
-  StillWanted
-} from "./step.usecase"
+import { Carries, Cut, Gather, IsTransient, OnRecord, PartSize, Pause, RangeSize, StillWanted } from "./step.usecase"
 
 /** Everything the HTTP controller needs for a safe response. It adds only fixed headers such as `nosniff`. */
 export interface Content {
@@ -250,7 +239,7 @@ const make = Effect.gen(function* () {
 
   /** A conflict that says what is there now, so that the user agrees to replace that and nothing later. */
   const conflictWith = Effect.fnUntraced(function* (connection: Connection, ref: ObjectRef) {
-    const found = yield* Steady(object.head(connection, ref))
+    const found = yield* object.head(connection, ref)
     return yield* new ObjectConflict({
       key: ref.key,
       ...(Option.isSome(found) ? { question: yield* ask(connection, ref, found.value) } : {})
@@ -281,7 +270,7 @@ const make = Effect.gen(function* () {
 
   /** Undefined when the provider no longer knows the upload, because it was completed or aborted. */
   const partsAt = (connection: Connection, { ref }: Upload, { uploadId }: OpenUpload) =>
-    Steady(object.listPart(connection, { ...ref, uploadId })).pipe(
+    object.listPart(connection, { ...ref, uploadId }).pipe(
       Effect.catchIf(
         (error) => error.reason === ProviderReason.NO_SUCH_UPLOAD,
         () => Effect.undefined
@@ -300,7 +289,7 @@ const make = Effect.gen(function* () {
       const read = Effect.scoped(
         Effect.flatMap(object.read(connection, { ...ref, version, range }), ({ body }) => Gather(body, size, short))
       )
-      if ((yield* budget.within(size, Effect.flatMap(Steady(read), digestOf))) !== known) return false
+      if ((yield* budget.within(size, Effect.flatMap(read, digestOf))) !== known) return false
     }
     return true
   })
@@ -320,7 +309,7 @@ const make = Effect.gen(function* () {
         )
         return same && offset === byte.length
       })
-    ).pipe(Steady)
+    )
 
   type Same = typeof hasPart
 
@@ -332,7 +321,7 @@ const make = Effect.gen(function* () {
     const { expect, ref, request } = upload
     const held = heldBy(upload)
     if (held && (yield* partsAt(connection, upload, held))) return undefined
-    const found = Option.getOrUndefined(yield* Steady(object.head(connection, ref)))
+    const found = Option.getOrUndefined(yield* object.head(connection, ref))
     if (!found) return undefined
     if (found.size === request.size && Carries(headerOf(request), found.header)) {
       const equal = yield* same(upload, connection, found).pipe(
@@ -381,12 +370,19 @@ const make = Effect.gen(function* () {
     const find = Effect.suspend(() => (item.attempted ? recover(upload, connection, same) : Effect.undefined))
     const before = yield* find
     if (before) return before.etag
+    const started = yield* Clock.currentTimeMillis
     for (let attempt = 0; ; attempt++) {
       const sent = yield* Effect.result(sending)
       if (sent._tag === "Success") return sent.success.etag
       const found = yield* find
       if (found) return found.etag
-      if (!IsTransient(sent.failure) || attempt >= RetryConfig.TIMES) return yield* sent.failure
+      if (
+        !IsTransient(sent.failure) ||
+        attempt >= RetryConfig.ATTEMPTS - 1 ||
+        (yield* Clock.currentTimeMillis) - started >= TransferLimit.WRITE_MILLIS
+      ) {
+        return yield* sent.failure
+      }
       yield* Pause(attempt)
     }
   })
@@ -394,7 +390,7 @@ const make = Effect.gen(function* () {
   /** Looks at the stored object once more and ends the job. */
   const settle = Effect.fnUntraced(function* (upload: Upload, connection: Connection, etag: string) {
     const { record, ref, request } = upload
-    const found = Option.getOrUndefined(yield* Steady(object.head(connection, ref)))
+    const found = Option.getOrUndefined(yield* object.head(connection, ref))
     if (found?.etag !== etag || found.size !== request.size) {
       return yield* reject(UploadReason.SIZE_MISMATCH, "The stored object is not the file that was sent.")
     }
@@ -610,8 +606,9 @@ const make = Effect.gen(function* () {
       // The upload may have ended while the bytes came in.
       if (record.fold.state !== JobState.RUNNING || !held) return yield* missing
       const address = { ...ref, uploadId: held.uploadId }
-      const stored = yield* Steady(
-        Effect.andThen(StillWanted, object.uploadPart(connection, { ...address, number: part, byte }))
+      const stored = yield* Effect.andThen(
+        StillWanted,
+        object.uploadPart(connection, { ...address, number: part, byte })
       )
       const line = JournalEntry.cases.Part.make({ item: 0, ...stored, digest: yield* digestOf(byte) })
       yield* registry.write(record, [line])
@@ -726,7 +723,7 @@ const make = Effect.gen(function* () {
     const held = heldBy(upload)
     if (!held) return
     const connection = yield* connect(upload)
-    yield* Steady(object.abortUpload(connection, { ...upload.ref, uploadId: held.uploadId }))
+    yield* object.abortUpload(connection, { ...upload.ref, uploadId: held.uploadId })
     const [item] = upload.record.fold.item
     if (item) item.upload = undefined
   })
