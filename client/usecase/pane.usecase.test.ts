@@ -4,6 +4,7 @@ import { ObjectRow, SampleLocation } from "@/client/adapter/finder.memory.adapte
 import { PaneConfig } from "@/client/config/finder.config"
 import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { ListingId, Revision, type Listing } from "@/shared/dto/listing.dto"
+import type { Row } from "@/shared/dto/object.dto"
 
 import {
   Adopt,
@@ -160,4 +161,201 @@ it("draws no row twice while old rows wait for their replacements", () => {
   const name = Array.from({ length: 400 }, (_, index) => RowDrawn(again, index)?.name).filter(Boolean)
   expect(new Set(name).size).toBe(name.length)
   expect(name).toHaveLength(399)
+})
+
+type Page = Pane["page"][number]
+
+const otherId = ListingId.make("00000001-0000-4000-8000-000000000002")
+const listingWith = (id: ListingId, rowCount: number, revision = 1): Listing => ({
+  ...listing(rowCount, revision),
+  listingId: id
+})
+const pageOf = (number: number, id: ListingId, revision: number, rows: Row[]): Page => ({
+  number,
+  listingId: id,
+  revision: Revision.make(revision),
+  rowCount: rows.length,
+  row: rows
+})
+const paneOf = (rows: Listing | null, pages: Page[]): Pane => ({
+  ...live,
+  listing: rows,
+  page: pages,
+  first: 0,
+  last: 60
+})
+
+/** Copy of the scan RowDrawn used before the cached index, kept independent of the usecase helpers. */
+const drawnByScan = (pane: Pane, index: number): Row | undefined => {
+  const number = Math.floor(index / PaneConfig.PAGE)
+  const page = pane.page.find((item) => item.number === number)
+  const row = index < 0 ? undefined : page?.row[index % PaneConfig.PAGE]
+  if (!page || !row) return row
+  const current =
+    pane.listing !== null && page.listingId === pane.listing.listingId && page.revision === pane.listing.revision
+  if (current) return row
+  const age = (item: Page) => (item.listingId === pane.listing?.listingId ? item.revision : 0)
+  const ageHere = age(page)
+  const elsewhere = pane.page.some((other) => {
+    const newer = age(other) - ageHere || page.number - other.number
+    return other !== page && newer > 0 && other.row.some(({ key }) => key === row.key)
+  })
+  return elsewhere ? undefined : row
+}
+
+type Counter = { item: number; iterator: number }
+const track = (rows: Row[]) => {
+  const counter: Counter = { item: 0, iterator: 0 }
+  const proxy = new Proxy(rows, {
+    get(target, property, receiver) {
+      if (property === Symbol.iterator) counter.iterator++
+      else if (typeof property === "string" && /^\d+$/.test(property)) counter.item++
+      return Reflect.get(target, property, receiver)
+    }
+  })
+  return { rows: proxy, counter }
+}
+const reset = (counter: Counter) => {
+  counter.item = 0
+  counter.iterator = 0
+}
+
+it("draws the lower page on equal age and hides the higher one", () => {
+  const old = pageOf(0, listingId, 2, row(0, 1, "dup-"))
+  const same = pageOf(1, listingId, 2, row(0, 1, "dup-"))
+  const pane = paneOf(listing(400, 3), [old, same])
+  expect(RowDrawn(pane, 0)).toBe(old.row[0])
+  expect(RowDrawn(pane, PaneConfig.PAGE)).toBeUndefined()
+})
+
+it("draws nothing for missing pages or empty row lists", () => {
+  expect(RowDrawn(paneOf(listing(400, 1), []), 0)).toBeUndefined()
+  expect(RowDrawn(paneOf(listing(400, 1), [pageOf(0, listingId, 1, [])]), 0)).toBeUndefined()
+  expect(RowDrawn(paneOf(null, [pageOf(0, listingId, 1, row(0, 1))]), 0)?.name).toBe("0.txt")
+})
+
+it("matches the original stale-page scan across random pages, revisions, ties and duplicate keys", () => {
+  let state = 0x12345678
+  const next = () => {
+    state = (state + 0x6d2b79f5) | 0
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296
+  }
+  const pick = (size: number) => Math.floor(next() * size)
+  const randomRows = () => Array.from({ length: pick(15) }, () => ObjectRow(`k${pick(12)}.txt`, 1))
+  const check = (pane: Pane, limit: number) => {
+    for (let index = -1; index < limit; index++) {
+      const actual = RowDrawn(pane, index)
+      const expected = drawnByScan(pane, index)
+      if (actual !== expected) throw new Error(`index ${index}: expected ${expected?.name}, got ${actual?.name}`)
+    }
+  }
+  for (let testCase = 0; testCase < 80; testCase++) {
+    const pages: Page[] = Array.from({ length: pick(7) }, () => {
+      const id = pick(2) === 0 ? listingId : otherId
+      return pageOf(pick(7), id, 1 + pick(4), randomRows())
+    })
+    const id = pick(2) === 0 ? listingId : otherId
+    const facts = next() < 0.2 ? null : listingWith(id, 400, 1 + pick(4))
+    const pane = paneOf(facts, pages)
+    const maxNumber = pages.reduce((max, page) => Math.max(max, page.number), 0)
+    const limit = (maxNumber + 2) * PaneConfig.PAGE + 5
+    check(pane, limit)
+    if (facts) {
+      // The same page array survives a listing revision or identity change, so the cache must revalidate.
+      check({ ...pane, listing: { ...facts, revision: Revision.make(facts.revision + 1) } }, limit)
+      const other = id === listingId ? otherId : listingId
+      check({ ...pane, listing: { ...facts, listingId: other } }, limit)
+    }
+    check({ ...pane, listing: null }, limit)
+  }
+})
+
+it("builds the stale index lazily, caches it, and does not build it for current rows", () => {
+  const staleRows = track(
+    Array.from({ length: PaneConfig.PAGE }, (_, index) => ObjectRow(index === 0 ? "same.txt" : `s${index}.txt`, index))
+  )
+  const currentRows = track([ObjectRow("same.txt", 1)])
+  const pages = [pageOf(0, listingId, 1, staleRows.rows), pageOf(1, listingId, 2, currentRows.rows)]
+  const pane = paneOf(listing(400, 2), pages)
+
+  // Current row: the fast path returns before any stale page is read.
+  expect(RowDrawn(pane, PaneConfig.PAGE)?.name).toBe("same.txt")
+  expect(currentRows.counter.item).toBe(1)
+  expect(staleRows.counter.item).toBe(0)
+  expect(currentRows.counter.iterator).toBe(0)
+  expect(staleRows.counter.iterator).toBe(0)
+
+  reset(currentRows.counter)
+  reset(staleRows.counter)
+  // First stale row builds the index once: one pass over every held page, then every row once.
+  expect(RowDrawn(pane, 0)).toBeUndefined()
+  expect(staleRows.counter.iterator).toBe(1)
+  expect(currentRows.counter.iterator).toBe(1)
+  expect(staleRows.counter.item).toBe(PaneConfig.PAGE + 1)
+  expect(currentRows.counter.item).toBe(1)
+
+  reset(currentRows.counter)
+  reset(staleRows.counter)
+  // Repeated draws reuse the cached index: only the queried row is read.
+  expect(RowDrawn(pane, 0)).toBeUndefined()
+  expect(RowDrawn(pane, 0)).toBeUndefined()
+  expect(staleRows.counter.item).toBe(2)
+  expect(staleRows.counter.iterator).toBe(0)
+  expect(currentRows.counter.item).toBe(0)
+  expect(currentRows.counter.iterator).toBe(0)
+})
+
+it("keeps the stale index bounded by held pages however many rows the folder has", () => {
+  const tracked = Array.from({ length: PaneConfig.KEEP }, (_, page) =>
+    track(
+      Array.from({ length: PaneConfig.PAGE }, (_, index) =>
+        ObjectRow(`${page === 0 ? "old" : "new"}-${index}.txt`, index)
+      )
+    )
+  )
+  const pages = tracked.map(({ rows }, page) => pageOf(page, listingId, page === 0 ? 1 : 2, rows))
+  const pane = paneOf(listing(250_000, 2), pages)
+  expect(RowDrawn(pane, 0)?.name).toBe("old-0.txt")
+  const readAll = tracked.reduce((sum, { counter }) => sum + counter.item, 0)
+  expect(readAll).toBe(PaneConfig.KEEP * PaneConfig.PAGE + 1)
+  expect(tracked.reduce((sum, { counter }) => sum + counter.iterator, 0)).toBe(PaneConfig.KEEP)
+
+  for (const { counter } of tracked) reset(counter)
+  expect(RowDrawn(pane, 0)?.name).toBe("old-0.txt")
+  expect(tracked.reduce((sum, { counter }) => sum + counter.item, 0)).toBe(1)
+  expect(tracked.reduce((sum, { counter }) => sum + counter.iterator, 0)).toBe(0)
+})
+
+it("revalidates the stale index when listing id, revision or page array changes", () => {
+  const oldRows = track([ObjectRow("shared.txt", 1), ObjectRow("only-old.txt", 2)])
+  const newRows = track([ObjectRow("shared.txt", 3)])
+  const pages = [pageOf(0, listingId, 5, oldRows.rows), pageOf(1, otherId, 2, newRows.rows)]
+  const onMain = paneOf(listingWith(listingId, 400, 2), pages)
+  expect(RowDrawn(onMain, 0)?.name).toBe("shared.txt")
+  expect(oldRows.counter.iterator).toBe(1)
+  expect(newRows.counter.iterator).toBe(1)
+
+  reset(oldRows.counter)
+  reset(newRows.counter)
+  expect(RowDrawn(onMain, 0)?.name).toBe("shared.txt")
+  expect(oldRows.counter.item).toBe(1)
+  expect(oldRows.counter.iterator).toBe(0)
+
+  reset(oldRows.counter)
+  reset(newRows.counter)
+  expect(RowDrawn({ ...onMain, listing: listingWith(listingId, 400, 3) }, 0)?.name).toBe("shared.txt")
+  expect(oldRows.counter.iterator).toBe(1)
+  expect(newRows.counter.iterator).toBe(1)
+
+  // Another listing makes the old page older than the new one, hiding the shared key.
+  expect(RowDrawn({ ...onMain, listing: listingWith(otherId, 400, 2) }, 0)).toBeUndefined()
+  // Without a listing every page has age 0, so the lower page number wins the tie.
+  expect(RowDrawn({ ...onMain, listing: null }, 0)?.name).toBe("shared.txt")
+
+  // A replaced page array is another identity and must not reuse the old index.
+  const freshPage = pageOf(1, listingId, 6, [ObjectRow("shared.txt", 3)])
+  const replaced = paneOf(listingWith(listingId, 400, 2), [pages[0] ?? pageOf(0, listingId, 5, []), freshPage])
+  expect(RowDrawn(replaced, 0)).toBeUndefined()
 })

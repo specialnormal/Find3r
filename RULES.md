@@ -278,6 +278,11 @@ Settled in [view.md](plan/spec/finder/view.md); the desktop window's own reasons
 
 - Each folder on screen is a pane with its own listing. The window has one selection, owned by the active pane, so an
   action can never reach rows of two folders. Entering another pane clears it and releases its manifest.
+- While windows of two revisions are held, a stale row is hidden when a newer window holds its key. `RowDrawn` keeps
+  that lookup as an index built lazily per immutable `pane.page` array and invalidated by listing id or revision, since
+  the arrays are replaced rather than changed. It walks only the kept windows (at most `KEEP x PAGE` keys) and chooses
+  the higher age, then the lower page number on a tie. `pane.usecase.test.ts` compares it with the original scan over
+  random pages, duplicate keys, ties, empty windows and listing changes.
 - At most eight listings are open, and all are watched: one that nobody watches neither loads nor hears of changes. The
   farthest from the active pane closes first and opens again when it is entered.
 - A child folder opens after 150 ms of rest, or at once on a click. Without the rest, holding an arrow key would list
