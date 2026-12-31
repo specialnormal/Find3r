@@ -835,7 +835,10 @@ Two checks are too slow or need an account, so a person runs them:
 ## Time
 
 [`ToMoment`](server/entity/moment.entity.ts) is the only place a date becomes text, in the zone the entrypoint reads
-from `TZ`, or else the machine's. Clients show the label and sort by the epoch.
+from `TZ`, or else the machine's. Clients show the label and sort by the epoch. It caches one `Intl.DateTimeFormat` per
+zone id, bounded because fixed offsets could name unbounded zones, and keeps the adjusted-UTC fallback of
+`DateTime.format` for runtimes that reject offset zones. A window formats its rows through the synchronous
+`FormatMoment` because the zone is known there; one Effect per row cost several times the formatting itself.
 
 ## Toolchain
 
