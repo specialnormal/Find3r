@@ -3,6 +3,7 @@ import { Context, Data, Effect, Layer, Option, Random, Result, Schedule, Stream,
 import { ProviderReason } from "@/shared/config/error.config"
 import { ListingLimit } from "@/shared/config/listing.config"
 import { GuardState } from "@/shared/config/remote.config"
+import { RetryConfig } from "@/shared/config/retry.config"
 import { ObjectChanged, ObjectConflict, ObjectNotFound, ProviderError } from "@/shared/dto/error.dto"
 import { KeyPrefix, ObjectKey, type BucketName } from "@/shared/dto/key.dto"
 import type { Guard } from "@/shared/dto/remote.dto"
@@ -353,7 +354,10 @@ const make = Effect.gen(function* () {
   /** Removes what only this probe can have written, so repeating it is safe. */
   const sweep = <A>(effect: Effect.Effect<A, S3Error>) =>
     effect.pipe(
-      Effect.retry({ schedule: Schedule.exponential("200 millis").pipe(Schedule.jittered), times: 3 }),
+      Effect.retry({
+        schedule: Schedule.exponential(RetryConfig.BACKOFF_MILLIS).pipe(Schedule.jittered),
+        times: RetryConfig.ATTEMPTS - 1
+      }),
       Effect.exit
     )
 

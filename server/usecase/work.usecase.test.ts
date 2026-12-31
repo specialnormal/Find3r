@@ -1560,3 +1560,39 @@ it.effect("counts each file whose copy has arrived, by the way it went, and once
     })
   })
 })
+
+check("a throttled write is checked and sent once more with an intent for each send", (store) =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed(one, { "a.txt": "first" })
+    yield* TestClock.adjust(60_000)
+    const ready = yield* plan(single)
+    yield* memory.fail({ after: 0, count: 1, operation: ["copyObject"], reason: ProviderReason.THROTTLED })
+    const before = (yield* memory.call).length
+    yield* start(ready)
+    expect(yield* settle).toMatchObject({ state: JobState.SUCCEEDED })
+    expect((yield* memory.call).slice(before).filter(({ operation }) => operation === "copyObject")).toHaveLength(2)
+    const lines = entryOf(store)
+    // Two intents for the two copy sends, and one for the delete that follows the verified copy.
+    expect(lines.filter(({ _tag }) => _tag === "Intent")).toHaveLength(3)
+    // A 503 does not prove the write did not happen, so it is answered with doubt, not refused.
+    expect(lines.filter(({ _tag }) => _tag === "Answered")).toHaveLength(1)
+    expect(lines.filter(({ _tag }) => _tag === "Refused")).toHaveLength(0)
+    expect(lines.filter(({ _tag }) => _tag === "Done")).toHaveLength(2)
+  })
+)
+
+check("a denied write is sent once and leaves one intent", (store) =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed(one, { "a.txt": "first" })
+    yield* TestClock.adjust(60_000)
+    const ready = yield* plan(single)
+    yield* memory.fail({ after: 0, operation: ["copyObject"], reason: ProviderReason.ACCESS_DENIED })
+    const before = (yield* memory.call).length
+    yield* start(ready)
+    expect(yield* settle).toMatchObject({ state: JobState.FAILED })
+    expect((yield* memory.call).slice(before).filter(({ operation }) => operation === "copyObject")).toHaveLength(1)
+    expect(entryOf(store).filter(({ _tag }) => _tag === "Intent")).toHaveLength(1)
+  })
+)
