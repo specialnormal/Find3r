@@ -14,6 +14,7 @@ import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { S3Memory, type S3Seed } from "../adapter/s3.memory.adapter"
 import { CacheMemoryRepositoryLayer } from "../repository/cache.memory.repository"
+import { CacheRepository } from "../repository/cache.repository"
 import { ObjectMemoryLayer } from "../repository/object.memory.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
 import { RemoteRepository } from "../repository/remote.repository"
@@ -934,4 +935,128 @@ it.effect("a change elsewhere reloads nothing here, and a stale selection is ref
     expect(yield* Effect.flip(stale)).toMatchObject({ _tag: "RevisionStale", current: revision })
     yield* Fiber.interrupt(seen.fiber)
   }).pipe(Effect.provide(layer))
+)
+
+/** The listing layer with a count of every copy it asks the cache to save. */
+const countedListing = (onSave: () => void) =>
+  ListingUsecaseLayer.pipe(
+    Layer.provideMerge(
+      Layer.effect(
+        CacheRepository,
+        Effect.map(CacheRepository, (own) => ({
+          ...own,
+          listing: {
+            ...own.listing,
+            save: (owner, address, copy) =>
+              Effect.tap(own.listing.save(owner, address, copy), () => Effect.sync(onSave))
+          }
+        }))
+      ).pipe(Layer.provideMerge(base))
+    )
+  )
+
+it.effect("coalesces repeated invalidations and skips the cache save when the rows did not change", () =>
+  Effect.gen(function* () {
+    let saves = 0
+    yield* Effect.gen(function* () {
+      const [listing, memory] = [yield* ListingUsecase, yield* S3Memory]
+      yield* memory.seed(endpoint, bucket, many(50))
+      const opened = yield* listing.open({ target: folder(), arrangement: byName })
+      const seen = yield* watch(opened.listingId)
+      yield* seen.phase(ListingPhase.COMPLETE)
+      const pages = () =>
+        Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "listObject").length)
+      expect(saves).toBe(1)
+      const initial = yield* pages()
+
+      // The first background reload runs at once and finds the same rows.
+      yield* listing.invalidate(at())
+      yield* seen.phase(ListingPhase.COMPLETE)
+      expect(yield* pages()).toBe(initial + 1)
+      expect(saves).toBe(1)
+
+      // A second one waits for quiet and stays honestly unfinished meanwhile.
+      yield* listing.invalidate(at())
+      for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow
+      expect(yield* pages()).toBe(initial + 1)
+      expect((yield* listing.check({ ...opened, key: [ObjectKey.make("f0")] })).finished).toBe(false)
+      yield* TestClock.adjust(ListingLimit.REFRESH_QUIET_MILLIS)
+      yield* seen.phase(ListingPhase.COMPLETE)
+      expect(yield* pages()).toBe(initial + 2)
+      expect(saves).toBe(1)
+      yield* Fiber.interrupt(seen.fiber)
+    }).pipe(Effect.provide(countedListing(() => saves++)))
+  })
+)
+
+it.effect("bounds how long continuous changes delay a background reload", () =>
+  Effect.gen(function* () {
+    const [listing, memory] = [yield* ListingUsecase, yield* S3Memory]
+    yield* memory.seed(endpoint, bucket, many(50))
+    const opened = yield* listing.open({ target: folder(), arrangement: byName })
+    const seen = yield* watch(opened.listingId)
+    yield* seen.phase(ListingPhase.COMPLETE)
+    const pages = () =>
+      Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "listObject").length)
+    yield* listing.invalidate(at())
+    yield* seen.phase(ListingPhase.COMPLETE)
+    const base = yield* pages()
+    const step = 1_000
+    const until = Math.floor(ListingLimit.REFRESH_MAX_MILLIS / step)
+    for (let turn = 0; turn < until - 1; turn++) {
+      yield* listing.invalidate(at())
+      yield* TestClock.adjust(step)
+      for (let inner = 0; inner < 5; inner++) yield* Effect.yieldNow
+    }
+    expect(yield* pages()).toBe(base)
+    // One more change at the bound cannot postpone it further.
+    yield* listing.invalidate(at())
+    yield* TestClock.adjust(step)
+    for (let turn = 0; turn < 100 && (yield* pages()) === base; turn++) {
+      yield* TestClock.adjust(1)
+      yield* Effect.yieldNow
+    }
+    expect(yield* pages()).toBe(base + 1)
+    yield* Fiber.interrupt(seen.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("a manual refresh reloads at once while a background one waits", () =>
+  Effect.gen(function* () {
+    const [listing, memory] = [yield* ListingUsecase, yield* S3Memory]
+    yield* memory.seed(endpoint, bucket, many(50))
+    const opened = yield* listing.open({ target: folder(), arrangement: byName })
+    const seen = yield* watch(opened.listingId)
+    yield* seen.phase(ListingPhase.COMPLETE)
+    const pages = () =>
+      Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "listObject").length)
+    yield* listing.invalidate(at())
+    yield* seen.phase(ListingPhase.COMPLETE)
+    const base = yield* pages()
+    yield* listing.invalidate(at())
+    yield* listing.refresh({ listingId: opened.listingId })
+    expect(yield* pages()).toBe(base + 1)
+    yield* Fiber.interrupt(seen.fiber)
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect(
+  "keeps a huge paused folder coalesced and safe while dirty",
+  () =>
+    Effect.gen(function* () {
+      const listing = yield* ListingUsecase
+      yield* seed(many(ListingLimit.PAUSE + 10))
+      const opened = yield* listing.open({ target: folder(), arrangement: byName })
+      const seen = yield* watch(opened.listingId)
+      const paused = yield* seen.phase(ListingPhase.PAUSED)
+      expect(paused).toMatchObject({ loadedCount: ListingLimit.PAUSE, sorted: true })
+      yield* listing.invalidate(at())
+      expect((yield* listing.check({ ...paused, key: [ObjectKey.make("f0")] })).finished).toBe(false)
+      const again = yield* seen.phase(ListingPhase.PAUSED)
+      expect(again).toMatchObject({ rowCount: ListingLimit.PAUSE, sorted: true })
+      const check = yield* listing.check({ ...again, key: [ObjectKey.make("f0")] })
+      expect(check).toMatchObject({ finished: true, offset: [0] })
+      yield* Fiber.interrupt(seen.fiber)
+    }).pipe(Effect.provide(layer)),
+  30_000
 )
