@@ -430,6 +430,8 @@ names of its rows are keyed hashes, so the file tells no bucket and no key. An e
 remote's document: another address or credential, or removing the remote, drops it. It is bounded by size, and the longest unused goes first. Enforced by [`cache.repository.test.ts`](server/repository/cache.repository.test.ts) and
 [`remote.usecase.test.ts`](server/usecase/remote.usecase.test.ts).
 
+The bytes of each kind are kept in memory beside the database and loaded with one `GROUP BY kind, total(size)` at every open, so a write checks the room in O(1) instead of scanning every row. Every successful write, replace, move between kinds, drop, clear, retain and renew keeps those totals exact; any SQLite error marks them stale, and the next use reloads them from the table before trusting them. When a kind exceeds its room, `trim` removes the least recently used prefix that brings it back under the limit, all in one transaction and one `DELETE`, and returns the bytes removed. Only the room of the kind just written is trimmed. The table layout is unchanged, so the cache format stays at version 1. Enforced by [`cache.suite.adapter.ts`](server/adapter/cache.suite.adapter.ts) and the Bun cache tests in [`adapter.bun.test.ts`](cmd/adapter.bun.test.ts).
+
 A bucket list has no revision and nothing is done to its rows, so `BucketRecall` is a call of its own beside `BucketList`: a
 client sends both, shows the older answer until the provider's is there, and keeps it when that one fails.
 

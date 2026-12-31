@@ -23,8 +23,11 @@ export interface CacheInterface {
   readonly write: (row: CacheRow) => Effect.Effect<void>
   readonly touch: (place: Uint8Array, used: number) => Effect.Effect<void>
   readonly drop: (place: Uint8Array) => Effect.Effect<void>
-  /** Drops the least recently used entry when those of these kinds take more than `size` bytes. False when they do not. */
-  readonly trim: (kind: ReadonlyArray<CacheKind>, size: number) => Effect.Effect<boolean>
+  /**
+   * Drops the least recently used entries until those of these kinds take at most `size` bytes. Returns how many bytes
+   * were dropped. Zero when they already fit.
+   */
+  readonly trim: (kind: ReadonlyArray<CacheKind>, size: number) => Effect.Effect<number>
   /** Wipes the entries of a remote off the disk. */
   readonly clear: (remote: string) => Effect.Effect<void>
   /** Wipes those of every other remote. */
