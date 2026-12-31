@@ -43,7 +43,7 @@ test "metadata is the same whatever the provider adds by itself" {
     assert !is_same_header(ObjectHeader {}, theirs) && carries(ObjectHeader {}, theirs)
 }
 
-test "a read is repeated a few times, and never longer than somebody waits" {
+test "the outer step layer never multiplies the S3 retry policy" {
     provide { std.sys.Host, std.tasks.PoolTasks, OsNative } {
         let count: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
         let ended: Result<u64, Refusal> = try steady({ =>
@@ -53,11 +53,11 @@ test "a read is repeated a few times, and never longer than somebody waits" {
         })
         assert ended.is_err() && (count.with { held => held }) == 1
         let after: Result<u64, Refusal> = try steady({ =>
-            let seen = count.with { mut held => held += 1; held }
-            let out: Result<u64, Refusal> = if seen < 3 { .Err(refuse_provider("timeout", "No.", .None)) } else { .Ok(seen) }
+            count.with { mut held => held += 1 }
+            let out: Result<u64, Refusal> = .Err(refuse_provider("timeout", "No.", .None))
             out
         })
-        assert after is .Ok(3)
+        assert after.is_err() && (count.with { held => held }) == 2
         let _ = std.sync.Mutex.into_inner(move count)
     }
 }

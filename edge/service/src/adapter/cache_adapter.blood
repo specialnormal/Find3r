@@ -58,8 +58,41 @@ pub shareable service Cache {
     fn renew() -> bool;
 }
 
-/// The database, or 0 when there is none.
-struct Held { db: u64 }
+/// The database, or 0 when there is none, and the exact bytes of each kind kept in step with it.
+struct Held {
+    db: u64,
+    totals: std.BTreeMap<str, i64>,
+    stale: bool,
+}
+fn empty_totals() -> std.BTreeMap<str, i64> { std.BTreeMap.new() }
+fn read_totals(db: u64) -> Option<std.BTreeMap<str, i64>> needs { DbNative } {
+    let out: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    match try ask_db(db, "SELECT kind, total(size) FROM entry GROUP BY kind", [], 2) {
+        .Ok(rows) => {
+            for row in rows { let _ = out.insert(row[0].text_or(""), row[1].number_or(0i64)) }
+            .Some(out)
+        },
+        .Err(_) => .None,
+    }
+}
+fn sync_totals(mut held: Held) needs { DbNative } {
+    if !held.stale { return }
+    held.stale = false
+    if held.db == 0 { held.totals = empty_totals(); return }
+    match read_totals(held.db) {
+        .Some(all) => { held.totals = all },
+        .None => { held.stale = true },
+    }
+}
+fn stored_total(held: Held, kind: str) -> i64 { held.totals.get_cloned(kind) ?? 0i64 }
+fn take_stored(mut held: Held, kind: str, bytes: i64) {
+    let before = stored_total(held, kind)
+    let _ = held.totals.insert(kind.clone(), if before > bytes { before - bytes } else { 0i64 })
+}
+fn add_stored(mut held: Held, kind: str, bytes: i64) {
+    let before = stored_total(held, kind)
+    let _ = held.totals.insert(kind.clone(), before + bytes)
+}
 
 fn prepare_cache(db: u64) needs { DbNative } fails { DbError } {
     let found = identity_of(db)?
@@ -88,8 +121,12 @@ fn open_cache(directory: str) -> u64 needs { OsNative, DbNative } fails { DbErro
 fn renew_cache(mut held: Held, directory: str) -> bool needs { OsNative, DbNative, std.sys.Stdio } {
     if held.db != 0 { close_db(held.db) }
     held.db = 0
+    held.totals = empty_totals()
+    held.stale = false
     for name in ["$DATA_CACHE-journal", DATA_CACHE.clone()] { remove_quiet(join_path(directory, name)) }
-    held.db = open_cache(directory) ?? 0
+    let db = open_cache(directory) ?? 0
+    held.db = db
+    if held.db != 0 { held.totals = read_totals(held.db) ?? empty_totals() }
     if held.db == 0 { std.sys.Stdio.eprintln("Find3r runs without a cache.") }
     held.db != 0
 }
@@ -100,9 +137,9 @@ fn rebuild(mut held: Held, directory: str, code: str) needs { OsNative, DbNative
 }
 
 fn start_cache(directory: str) -> std.sync.Mutex<Held> needs { OsNative, DbNative, std.sys.Stdio } {
-    let held = Held { db: 0 }
+    let held = Held { db: 0, totals: empty_totals(), stale: false }
     match try open_cache(directory) {
-        .Ok(db) => { held.db = db },
+        .Ok(db) => { held.db = db; held.totals = read_totals(db) ?? empty_totals() },
         .Err(error) => rebuild(mut held, directory, error.name()),
     }
     std.sync.Mutex.new(move held)
@@ -114,6 +151,7 @@ fn ask_cache(mut held: Held, directory: str, text: str, with: [Cell], wide: u64)
     match try ask_db(held.db, text, with, wide) {
         .Ok(row) => row,
         .Err(error) => {
+            held.stale = true
             if error.is_whole() { std.sys.Stdio.eprintln("The cache was not changed: ${error.name()}") } else { rebuild(mut held, directory, error.name()) }
             []
         },
@@ -126,6 +164,8 @@ fn wipe(mut held: Held, directory: str, text: str, with: [Cell]) needs { OsNativ
     let _ = DbNative.run(held.db, "PRAGMA secure_delete = ON")
     let _ = ask_cache(mut held, directory, text, with, 0)
     if held.db != 0 { let _ = DbNative.run(held.db, "PRAGMA secure_delete = OFF") }
+    held.stale = true
+    sync_totals(mut held)
 }
 
 fn list_json(all: Vec<str>) -> str {
@@ -141,12 +181,17 @@ fn list_json(all: Vec<str>) -> str {
 fn total_of(row: Vec<Vec<Cell>>) -> Option<i64> { if row.is_empty() { .None } else { .Some(row[0][0].number_or(0i64)) } }
 
 fn trim_cache(mut held: Held, directory: str, kind: Vec<str>, size: i64) -> bool needs { OsNative, DbNative, std.sys.Stdio } {
-    let own = text_cell(list_json(kind))
-    let all = "FROM entry WHERE kind IN (SELECT value FROM json_each(?1))"
-    let taken = total_of(ask_cache(mut held, directory, "SELECT total(size) $all", [own], 1)) ?? 0i64
-    if taken <= size { return false }
-    let text = "DELETE FROM entry WHERE rowid = (SELECT rowid $all ORDER BY used LIMIT 1) RETURNING 1"
-    !ask_cache(mut held, directory, text, [text_cell(list_json(kind))], 1).is_empty()
+    sync_totals(mut held)
+    if held.db == 0 { return false }
+    let taken = 0i64
+    for one in kind { taken += stored_total(held, one) }
+    let excess = taken - size
+    if excess <= 0i64 { return false }
+    let text = "DELETE FROM entry WHERE rowid IN (SELECT rowid FROM (SELECT rowid, size, SUM(size) OVER (ORDER BY used, rowid) AS passed FROM entry WHERE kind IN (SELECT value FROM json_each(?1))) WHERE passed - size < ?2) RETURNING kind, size"
+    let rows = ask_cache(mut held, directory, text, [text_cell(list_json(kind)), Cell.Number { number: excess }], 2)
+    if rows.is_empty() { return false }
+    for row in rows { take_stored(mut held, row[0].text_or(""), row[1].number_or(0i64)) }
+    true
 }
 
 fn close_held(move gate: std.sync.Mutex<Held>) needs { DbNative } {
@@ -165,15 +210,31 @@ pub layer Cache.Disk(move directory: str): Cache needs { OsNative, DbNative, std
         if row.is_empty() { .None } else { row[0][0].byte_or_none() }
     }
     fn write(row: CacheRow) {
-        let text = "INSERT INTO entry (place, remote, kind, used, size, sealed) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (place) DO UPDATE SET used = excluded.used, size = excluded.size, sealed = excluded.sealed"
+        let text = "INSERT INTO entry (place, remote, kind, used, size, sealed) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (place) DO UPDATE SET used = excluded.used, size = excluded.size, sealed = excluded.sealed RETURNING kind, size"
         let with = [byte_cell(row.place), text_cell(row.remote), text_cell(row.kind), Cell.Number { number: row.used }, Cell.Number { number: row.sealed.len().to_i64() }, byte_cell(row.sealed)]
-        gate.with { mut held => let _ = ask_cache(mut held, directory, text, with, 0) }
+        gate.with { mut held =>
+            sync_totals(mut held)
+            if held.db != 0 {
+                let old = ask_cache(mut held, directory, "SELECT kind, size FROM entry WHERE place = ?1", [byte_cell(row.place)], 2)
+                let done = ask_cache(mut held, directory, text, with, 2)
+                if !done.is_empty() {
+                    if !old.is_empty() { take_stored(mut held, old[0][0].text_or(""), old[0][1].number_or(0i64)) }
+                    add_stored(mut held, row.kind.clone(), row.sealed.len().to_i64())
+                }
+            }
+        }
     }
     fn touch(place: [u8], used: i64) {
         gate.with { mut held => let _ = ask_cache(mut held, directory, "UPDATE entry SET used = ?2 WHERE place = ?1", [byte_cell(place), Cell.Number { number: used }], 0) }
     }
     fn drop(place: [u8]) {
-        gate.with { mut held => let _ = ask_cache(mut held, directory, "DELETE FROM entry WHERE place = ?1", [byte_cell(place)], 0) }
+        gate.with { mut held =>
+            sync_totals(mut held)
+            if held.db != 0 {
+                let gone = ask_cache(mut held, directory, "DELETE FROM entry WHERE place = ?1 RETURNING kind, size", [byte_cell(place)], 2)
+                for row in gone { take_stored(mut held, row[0].text_or(""), row[1].number_or(0i64)) }
+            }
+        }
     }
     fn trim(kind: Vec<str>, size: i64) -> bool {
         gate.with { mut held => trim_cache(mut held, directory, kind, size) }
@@ -185,7 +246,14 @@ pub layer Cache.Disk(move directory: str): Cache needs { OsNative, DbNative, std
         gate.with { mut held => wipe(mut held, directory, "DELETE FROM entry WHERE remote NOT IN (SELECT value FROM json_each(?1))", [text_cell(list_json(remote))]) }
     }
     fn size() -> Option<i64> {
-        gate.with { mut held => total_of(ask_cache(mut held, directory, "SELECT total(size) FROM entry", [], 1)) }
+        gate.with { mut held =>
+            sync_totals(mut held)
+            if held.db == 0 { Option.None } else {
+                let total = 0i64
+                held.totals.for_each { _, one => total += one }
+                Option.Some(total)
+            }
+        }
     }
     fn renew() -> bool {
         gate.with { mut held => renew_cache(mut held, directory) }

@@ -29,7 +29,7 @@ import type { RemoteId } from "@/shared/dto/remote.dto"
 import type { Moment } from "@/shared/dto/time.dto"
 
 import type { Call } from "../entity/call.entity"
-import { ToMoment } from "../entity/moment.entity"
+import { FormatMoment, ToMoment } from "../entity/moment.entity"
 import { Elapsed, FaultSource, Time, TimeName, Watched } from "../entity/report.entity"
 import { CacheRepository, type CacheOwner } from "../repository/cache.repository"
 import { ObjectRepository, type ObjectPage } from "../repository/object.repository"
@@ -63,8 +63,10 @@ export interface ListingUsecaseInterface {
     ref: Pick<ObjectRef, "bucket" | "key">,
     request: Effect.Effect<A, E, R>
   ) => Effect.Effect<A, E, R>
-  /** Marks a location and its ancestors stale after our own change. Watched listings reload at once. */
+  /** Marks a location and its ancestors stale after our own change. Watched listings reload, coalescing rapid changes. */
   readonly invalidate: (location: Location) => Effect.Effect<void>
+  /** As `invalidate`, but a watched listing reloads now rather than waiting for background coalescing. */
+  readonly invalidateNow: (location: Location) => Effect.Effect<void>
 }
 
 export class ListingUsecase extends Context.Service<ListingUsecase, ListingUsecaseInterface>()(
@@ -130,6 +132,16 @@ interface Source {
   stale: boolean
   /** The loader should read again from the first page. */
   dirty: boolean
+  /** When the latest change marked this source. */
+  changedAt: number
+  /** When a background reload last settled. */
+  reloadedAt: number | undefined
+  /** The reload in progress was started for a change rather than by an explicit request. */
+  dirtyReload: boolean
+  /** A reload was explicitly forced and waits for the loader. */
+  forced: boolean
+  /** Completed reloads, so that the first read of an empty folder is still kept. */
+  settles: number
   /** The first page of a reload is on its way. */
   reading: boolean
   /** The remote has another credential now. Nobody may be shown this any more. */
@@ -579,28 +591,39 @@ const make = Effect.fnUntraced(function* (cache: number) {
       const sorted = isSorted(source, load)
       if (load === source.load && !sorted) return
       source.settling = true
-      if (load !== source.load && (yield* hasSameRow(source.load, load))) {
+      const reloaded = load !== source.load
+      const same = reloaded && (yield* hasSameRow(source.load, load))
+      if (same) {
         const { byName } = source.load
         source.load = { ...load, byName: byName ?? load.byName }
         source.next = undefined
         source.settling = false
         for (const view of source.view) if (view.doubted) Object.assign(view, renewed(view))
-        return yield* align(source)
+        // Identical rows need no new copy. An open read, the first read of an empty folder, still keeps one.
+        if (source.watching === 0 && source.settles === 0) yield* keep(source)
+        yield* align(source)
+      } else {
+        const ready = new Map<View, Pick<View, "arrangement" | "order" | "group" | "until">>()
+        for (;;) {
+          // Views may be opened or rearranged while others are being sorted, so it looks again until none is left.
+          const late = Array.from(source.view).find((view) => ready.get(view)?.arrangement !== view.arrangement)
+          if (!late) break
+          const { arrangement } = late
+          ready.set(late, { arrangement, ...(yield* orderOf(load, load.entry.length, arrangement, sorted)) })
+        }
+        // From here to the end nothing yields. A view left for later would show new rows under its old revision.
+        source.load = load
+        source.next = undefined
+        source.settling = false
+        for (const view of source.view) Object.assign(view, { ...ready.get(view), sorted, ...renewed(view) })
+        yield* keep(source)
       }
-      const ready = new Map<View, Pick<View, "arrangement" | "order" | "group" | "until">>()
-      for (;;) {
-        // Views may be opened or rearranged while others are being sorted, so it looks again until none is left.
-        const late = Array.from(source.view).find((view) => ready.get(view)?.arrangement !== view.arrangement)
-        if (!late) break
-        const { arrangement } = late
-        ready.set(late, { arrangement, ...(yield* orderOf(load, load.entry.length, arrangement, sorted)) })
+      if (reloaded) source.settles++
+      if (reloaded && (source.dirtyReload || source.dirty)) {
+        source.dirtyReload = false
+        source.reloadedAt = yield* Clock.currentTimeMillis
       }
-      // From here to the end nothing yields. A view left for later would show new rows under its old revision.
-      source.load = load
-      source.next = undefined
-      source.settling = false
-      for (const view of source.view) Object.assign(view, { ...ready.get(view), sorted, ...renewed(view) })
-    }).pipe(Effect.andThen(Effect.suspend(() => keep(source))), Effect.uninterruptible)
+    }).pipe(Effect.uninterruptible)
 
   const nameOf = ({ bucket, prefix, remoteId }: Pick<Location, "bucket" | "remoteId"> & { readonly prefix: string }) =>
     JSON.stringify([remoteId, bucket, prefix])
@@ -714,19 +737,27 @@ const make = Effect.fnUntraced(function* (cache: number) {
     })
 
   /** Reads again from the first page. Holds `gate`. On failure the old rows stay. */
-  const restart = Effect.fnUntraced(function* (source: Source) {
+  const restart = Effect.fnUntraced(function* (source: Source, background = false) {
     const { change } = source
     const asked = { turn }
     source.dirty = false
+    source.forced = false
+    source.dirtyReload = background
     source.reading = true
     const page = yield* fetch(source, Option.none()).pipe(
       // Whoever comes next still has to read it.
-      Effect.onInterrupt(() => Effect.sync(() => (source.dirty = true))),
+      Effect.onInterrupt(() =>
+        Effect.sync(() => {
+          source.dirty = true
+          source.dirtyReload = false
+        })
+      ),
       Effect.ensuring(Effect.sync(() => (source.reading = false))),
       Effect.tapError((error) =>
         Effect.suspend(() => {
           source.next = undefined
           source.failure = toFailure(error)
+          source.dirtyReload = false
           return Effect.andThen(align(source), source.signal.bump)
         })
       )
@@ -788,6 +819,7 @@ const make = Effect.fnUntraced(function* (cache: number) {
           if (Result.isFailure(page)) {
             source.next = undefined
             source.failure = toFailure(page.failure)
+            source.dirtyReload = false
             yield* align(source)
           } else {
             append(source, load, page.success)
@@ -797,25 +829,47 @@ const make = Effect.fnUntraced(function* (cache: number) {
           return true
         }
         if (!source.dirty) return false
-        yield* Effect.ignore(restart(source))
+        if ((yield* restartDelay(source)) > 0) return false
+        yield* Effect.ignore(restart(source, true))
         return true
       })
     )
+
+  /** How long a background reload still waits, and zero when it may start now. */
+  const restartDelay = Effect.fnUntraced(function* (source: Source) {
+    if (source.forced || source.reloadedAt === undefined) return 0
+    const now = yield* Clock.currentTimeMillis
+    const quiet = source.changedAt + ListingLimit.REFRESH_QUIET_MILLIS - now
+    const max = source.reloadedAt + ListingLimit.REFRESH_MAX_MILLIS - now
+    return Math.max(0, Math.min(quiet, max))
+  })
 
   /** Runs until the last watcher leaves. */
   const load = (source: Source) =>
     Effect.gen(function* () {
       for (;;) {
-        if (yield* advance(source)) yield* Effect.yieldNow
-        else yield* source.wake.await
+        if (yield* advance(source)) {
+          yield* Effect.yieldNow
+          continue
+        }
+        if (source.dirty && source.watching > 0 && !source.settling) {
+          const delay = yield* restartDelay(source)
+          if (delay > 0) {
+            yield* Effect.timeoutOption(source.wake.await, delay)
+            continue
+          }
+        }
+        yield* source.wake.await
       }
     })
 
   const enter = (view: View) =>
     Effect.gen(function* () {
       const { source } = view
+      const wasWatching = source.watching > 0
       view.watching++
       source.watching++
+      if (!wasWatching && source.dirty) source.forced = true
       source.wake.openUnsafe()
       yield* source.signal.bump
       source.loader ??= yield* Effect.forkIn(Watched(FaultSource.LISTING)(load(source)), scope)
@@ -838,6 +892,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
       if (source.next && !source.settling) {
         source.next = undefined
         source.dirty = true
+        source.dirtyReload = false
+        source.forced = true
       }
       source.wake.openUnsafe()
       yield* source.signal.bump
@@ -883,22 +939,21 @@ const make = Effect.fnUntraced(function* (cache: number) {
   const readExact = <A>(listingId: ListingId, revision: Revision, read: (view: View) => A) =>
     Effect.flatMap(find(listingId), (view) => Effect.map(isExact(view, revision), () => read(view)))
 
-  const toRow = (entry: Entry) =>
-    Effect.gen(function* () {
-      const { key, name } = entry
-      const addressable = IsAddressable(key)
-      if (entry.folder) return { kind: RowKind.FOLDER, key, name, addressable } satisfies Row
-      const modified = yield* ToMoment(entry.epoch)
-      return {
-        kind: RowKind.OBJECT,
-        key,
-        name,
-        addressable,
-        size: entry.size,
-        modified,
-        label: KindLabel(name)
-      } satisfies Row
-    }).pipe(Effect.provideService(DateTime.CurrentTimeZone, zone))
+  const toRow = (entry: Entry): Row => {
+    const { key, name } = entry
+    const addressable = IsAddressable(key)
+    if (entry.folder) return { kind: RowKind.FOLDER, key, name, addressable }
+    const modified = FormatMoment(zone, entry.epoch)
+    return {
+      kind: RowKind.OBJECT,
+      key,
+      name,
+      addressable,
+      size: entry.size,
+      modified,
+      label: KindLabel(name)
+    }
+  }
 
   /** The rows of a location, as they are held, from their copy or from the provider. */
   const sourceOf: (target: ListingTarget, trip: Trip) => Effect.Effect<Source, Effect.Error<ReturnType<typeof fetch>>> =
@@ -939,6 +994,11 @@ const make = Effect.fnUntraced(function* (cache: number) {
         change: 0,
         stale: false,
         dirty: false,
+        changedAt: 0,
+        reloadedAt: undefined,
+        dirtyReload: false,
+        forced: false,
+        settles: 0,
         reading: false,
         ended: false
       }
@@ -968,6 +1028,31 @@ const make = Effect.fnUntraced(function* (cache: number) {
     const now = held.get(source.name)
     return source.ended || (now && now !== source) || (source.load.seen && !isShown(source))
   }
+
+  const markLocation = (location: Location, force: boolean) =>
+    Effect.gen(function* () {
+      const { bucket, remoteId, ...rest } = location
+      const now = yield* Clock.currentTimeMillis
+      // A listing may be open under another spelling of the folder. Reading one again for nothing does no harm.
+      const prefix = NormalKey(rest.prefix)
+      const affected: Source[] = []
+      for (const source of held.values()) {
+        const { location: held } = source.target
+        if (held.remoteId !== remoteId || held.bucket !== bucket) continue
+        const own = NormalKey(prefixOf(source.target))
+        const inside = prefix.startsWith(own)
+        if (!inside && !(source.target._tag === "Search" && own.startsWith(prefix))) continue
+        source.change++
+        source.stale = true
+        source.dirty = true
+        source.changedAt = now
+        if (force) source.forced = true
+        affected.push(source)
+      }
+      // A reload in the middle of our change may have kept what it saw.
+      yield* note(remoteId, { bucket, ...rest }, 0)
+      for (const source of affected) source.wake.openUnsafe()
+    })
 
   return ListingUsecase.of({
     open: Effect.fn("Listing.open")(function* ({ arrangement, target }) {
@@ -1030,9 +1115,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
       })
       const row: Row[] = []
       for (const item of entry) {
-        // Formatting a date costs far more than the rest of a row.
         if (row.length > 0 && row.length % 50 === 0) yield* Effect.yieldNow
-        row.push(yield* toRow(item))
+        row.push(toRow(item))
       }
       return { listingId, revision, offset, row }
     }),
@@ -1168,24 +1252,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
       )
     },
 
-    invalidate: ({ bucket, remoteId, ...location }) =>
-      Effect.suspend(() => {
-        // A listing may be open under another spelling of the folder. Reading one again for nothing does no harm.
-        const prefix = NormalKey(location.prefix)
-        for (const source of held.values()) {
-          const { location: held } = source.target
-          if (held.remoteId !== remoteId || held.bucket !== bucket) continue
-          const own = NormalKey(prefixOf(source.target))
-          const inside = prefix.startsWith(own)
-          if (!inside && !(source.target._tag === "Search" && own.startsWith(prefix))) continue
-          source.change++
-          source.stale = true
-          source.dirty = true
-          source.wake.openUnsafe()
-        }
-        // A reload in the middle of our change may have kept what it saw.
-        return note(remoteId, { bucket, ...location }, 0)
-      })
+    invalidate: (location) => markLocation(location, false),
+    invalidateNow: (location) => markLocation(location, true)
   })
 })
 

@@ -24,7 +24,7 @@ import { Expectation, ObjectRepository, type Attempt } from "../repository/objec
 import { RemoteRepository } from "../repository/remote.repository"
 import { ListingUsecase } from "./listing.usecase"
 import { JobRegistry, JobRegistryLayer } from "./registry.usecase"
-import { OnRecord, Steady } from "./step.usecase"
+import { OnRecord, RetryWrite } from "./step.usecase"
 
 export interface ObjectUsecaseInterface {
   readonly stat: Call<"ObjectStat">
@@ -137,12 +137,11 @@ const make = Effect.gen(function* () {
         const marker = { byte: new Uint8Array(), header: { metadata: {} }, expect: Expectation.Absent() }
         const request = object.write(connection, { bucket, key, ...marker, attempt }).pipe(
           Effect.catchTag("ObjectChanged", () => new ObjectConflict({ key })),
-          Steady,
+          RetryWrite,
           Effect.catch((error) =>
             // After a lost answer the marker is ours, and an empty one is the same whoever wrote it.
-            Effect.flatMap(
-              item.attempted ? Steady(object.head(connection, { bucket, key })) : Effect.succeedNone,
-              (found) => (Option.isSome(found) && found.value.size === 0 ? Effect.void : Effect.fail(error))
+            Effect.flatMap(item.attempted ? object.head(connection, { bucket, key }) : Effect.succeedNone, (found) =>
+              Option.isSome(found) && found.value.size === 0 ? Effect.void : Effect.fail(error)
             )
           )
         )

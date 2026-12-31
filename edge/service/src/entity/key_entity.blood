@@ -33,8 +33,16 @@ pub fn key_byte(wire: str) -> Vec<u8> {
 }
 fn hex_of(byte: u8) -> u8 { if byte >= 'a' { byte - 'a' + 10u8 } else { hex_value(byte) } }
 
+/// Whether a wire key is already canonical and only uses plain wire bytes, without decoding it.
+fn is_plain_wire(wire: str) -> bool {
+    if wire.len() > KEY_BYTE { return false }
+    for i in 0..wire.len() { if !stays_plain(wire.byte(i)) { return false } }
+    true
+}
+
 /// The start of a key, for a search. It need not end at a folder.
 pub fn is_key_prefix(wire: str) -> bool {
+    if is_plain_wire(wire) { return true }
     let byte = key_byte(wire)
     byte.len() <= KEY_BYTE && key_wire(byte) == wire
 }
@@ -46,11 +54,17 @@ pub fn is_entry_name(name: str) -> bool {
 }
 
 /// Readable text, such as a typed name, as part of a key.
-pub fn encode_key(text: str) -> str { key_wire(std.bytes.of_str(text)) }
+pub fn encode_key(text: str) -> str {
+    if is_plain_wire(text) { return text.clone() }
+    key_wire(std.bytes.of_str(text))
+}
 
 /// A key of an answer that was asked for with `encoding-type=url`. Providers differ in the case of the digits and in what
 /// they encode, and Amazon writes a space as `+`.
-pub fn canonical_key(wire: str) -> str { key_wire(key_byte(wire.replace("+", "%20"))) }
+pub fn canonical_key(wire: str) -> str {
+    if is_plain_wire(wire) { return wire.clone() }
+    key_wire(key_byte(wire.replace("+", "%20")))
+}
 
 /// The key with its text composed (NFC), so that two spellings of one name become equal. Only some servers take them for
 /// one object: see `key_identity`. A key that is not UTF-8 stays as it is.
@@ -61,7 +75,10 @@ pub fn normal_key(wire: str) -> str needs { Text } {
 }
 
 /// Readable text. Bytes that are not UTF-8 show as U+FFFD, so this is never identity.
-pub fn display_key(wire: str) -> str { std.text.from_utf8_lossy(key_byte(wire)) }
+pub fn display_key(wire: str) -> str {
+    if !wire.contains("%") { return wire.clone() }
+    std.text.from_utf8_lossy(key_byte(wire))
+}
 
 fn without_end(wire: str) -> str { if wire.ends_with("/") { wire[0..wire.len() - 1].clone() } else { wire.clone() } }
 fn last_slash(wire: str) -> u64 {

@@ -4,6 +4,7 @@ import { HttpBody, HttpClient, HttpClientRequest, type HttpClientResponse } from
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { Addressing } from "@/shared/config/remote.config"
+import { IsRefusalReason, IsTransientReason, RetryConfig } from "@/shared/config/retry.config"
 import { TransferLimit } from "@/shared/config/transfer.config"
 import type { ValueOf } from "@/shared/config/value.config"
 import { IsAddressable, type BucketName, type KeyPrefix, type ObjectKey } from "@/shared/dto/key.dto"
@@ -32,7 +33,7 @@ import {
 import {
   DecodeBucketList,
   DecodeFailure,
-  DecodeObjectList,
+  DecodeListingDocument,
   DecodePartList,
   DecodeText,
   EncodeComplete,
@@ -195,11 +196,31 @@ const Repeat = {
 } as const
 type Repeat = ValueOf<typeof Repeat>
 
+/** The one place that says how each protocol method may be repeated. */
+const RepeatOf = {
+  listBucket: Repeat.ALWAYS,
+  headBucket: Repeat.ALWAYS,
+  listObject: Repeat.ALWAYS,
+  headObject: Repeat.ALWAYS,
+  getObject: Repeat.ALWAYS,
+  putObject: Repeat.NEVER,
+  copyObject: Repeat.NEVER,
+  deleteObject: Repeat.NEVER,
+  createUpload: Repeat.NEVER,
+  uploadPart: Repeat.REFUSED,
+  copyPart: Repeat.REFUSED,
+  listPart: Repeat.ALWAYS,
+  completeUpload: Repeat.NEVER,
+  abortUpload: Repeat.REFUSED
+} as const satisfies Record<keyof S3Interface, Repeat>
+
 const S3Limit = {
-  RETRY: 3,
-  BACKOFF: "200 millis",
-  READ_DEADLINE: "30 seconds",
+  BACKOFF: `${RetryConfig.BACKOFF_MILLIS} millis`,
+  READ_DEADLINE: RetryConfig.READ_DEADLINE,
+  READ_BUDGET: RetryConfig.READ_BUDGET,
   WRITE_DEADLINE: TransferLimit.WRITE_MILLIS,
+  /** One write, retries included, never waits longer than one write deadline. */
+  WRITE_BUDGET: TransferLimit.WRITE_MILLIS,
   BODY_IDLE: "1 minute",
   /** Characters in a control response. A full page of 1,024-byte keys needs a third of this. */
   DOCUMENT: 16 * 1024 * 1024,
@@ -223,7 +244,6 @@ const takeByte =
 interface Call {
   readonly operation: keyof S3Interface
   readonly method: "GET" | "HEAD" | "PUT" | "POST" | "DELETE"
-  readonly repeat: Repeat
   readonly missing: ProviderReason
   readonly bucket?: BucketName
   readonly key?: ObjectKey
@@ -245,6 +265,7 @@ const countedAs: Partial<Record<keyof S3Interface, TrafficRequest>> = {
 }
 
 const regionPattern = /^[a-z0-9][a-z0-9-]{0,62}$/
+const bodyDecoder = new TextDecoder()
 
 /** AWS serves a bucket only from its own region's host. Every other provider keeps the configured one. */
 const hostOf = (host: string, region: string) =>
@@ -328,6 +349,45 @@ const copySource = ({ bucket, key }: ObjectAddress, ifMatch: string | undefined)
   ...(ifMatch === undefined ? {} : { "x-amz-copy-source-if-match": ifMatch })
 })
 
+const IsRefusal = ({ reason, status }: S3Error) => IsRefusalReason(reason, status)
+const IsTransient = ({ reason, status }: S3Error) => IsTransientReason(reason, status)
+
+const timeoutOf = (operation: keyof S3Interface) =>
+  new S3Error({ operation, reason: ProviderReason.TIMEOUT, detail: `${operation} failed: no answer in time` })
+
+/** Bounds one operation in time and attempts, including the one shared with its test transport. */
+export const Bound = <A, R>(
+  operation: keyof S3Interface,
+  effect: Effect.Effect<A, S3Error, R>
+): Effect.Effect<A, S3Error, R> => {
+  const repeat = RepeatOf[operation]
+  if (repeat === Repeat.NEVER) {
+    return effect.pipe(
+      Effect.timeoutOrElse({
+        duration: S3Limit.WRITE_DEADLINE,
+        orElse: () => Effect.fail(timeoutOf(operation))
+      }),
+      Effect.withSpan(`S3.${operation}`)
+    )
+  }
+  return effect.pipe(
+    Effect.timeoutOrElse({
+      duration: repeat === Repeat.ALWAYS ? S3Limit.READ_DEADLINE : S3Limit.WRITE_DEADLINE,
+      orElse: () => Effect.fail(timeoutOf(operation))
+    }),
+    Effect.retry({
+      schedule: Schedule.exponential(S3Limit.BACKOFF).pipe(Schedule.jittered),
+      times: RetryConfig.ATTEMPTS - 1,
+      while: repeat === Repeat.ALWAYS ? IsTransient : IsRefusal
+    }),
+    Effect.timeoutOrElse({
+      duration: repeat === Repeat.ALWAYS ? S3Limit.READ_BUDGET : S3Limit.WRITE_BUDGET,
+      orElse: () => Effect.fail(timeoutOf(operation))
+    }),
+    Effect.withSpan(`S3.${operation}`)
+  )
+}
+
 const makeS3 = Effect.gen(function* () {
   const client = HttpClient.withScope(yield* HttpClient.HttpClient)
   const crypto = yield* Effect.context<Digest.Digest | Mac.Mac>()
@@ -341,7 +401,7 @@ const makeS3 = Effect.gen(function* () {
     new S3Error({ operation: call.operation, reason, detail: `${call.operation} failed: ${note}`, ...answer })
 
   const lost = (call: Call, note: string) =>
-    fault(call, call.repeat === Repeat.ALWAYS ? ProviderReason.UNREACHABLE : ProviderReason.TIMEOUT, note)
+    fault(call, RepeatOf[call.operation] === Repeat.ALWAYS ? ProviderReason.UNREACHABLE : ProviderReason.TIMEOUT, note)
 
   const readText = (call: Call, response: HttpClientResponse.HttpClientResponse) =>
     call.method === "HEAD"
@@ -352,16 +412,36 @@ const makeS3 = Effect.gen(function* () {
             () => Stream.empty
           ),
           Stream.mapError(() => lost(call, "the answer was cut off")),
-          Stream.decodeText,
           Stream.runFoldEffect(
-            () => "",
-            (text, chunk) =>
-              text.length + chunk.length > S3Limit.DOCUMENT
-                ? Effect.fail(
-                    fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status })
-                  )
-                : Effect.succeed(text + chunk)
-          )
+            (): { chunk: Uint8Array[]; size: number } => ({ chunk: [], size: 0 }),
+            (text, chunk) => {
+              if (text.size + chunk.length > S3Limit.DOCUMENT * 4) {
+                return Effect.fail(
+                  fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status })
+                )
+              }
+              text.chunk.push(chunk)
+              text.size += chunk.length
+              return Effect.succeed(text)
+            }
+          ),
+          Effect.flatMap(({ chunk, size }) => {
+            let text: string
+            if (size === 0) text = ""
+            else if (chunk.length === 1 && chunk[0] !== undefined) text = bodyDecoder.decode(chunk[0])
+            else {
+              const all = new Uint8Array(size)
+              let offset = 0
+              for (const part of chunk) {
+                all.set(part, offset)
+                offset += part.length
+              }
+              text = bodyDecoder.decode(all)
+            }
+            return text.length > S3Limit.DOCUMENT
+              ? Effect.fail(fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status }))
+              : Effect.succeed(text)
+          })
         )
 
   const send = Effect.fnUntraced(function* (connection: Connection, call: Call, region: string) {
@@ -416,7 +496,7 @@ const makeS3 = Effect.gen(function* () {
       ...safe,
       ...(message === undefined ? {} : { message }),
       missing: call.missing,
-      write: call.repeat !== Repeat.ALWAYS,
+      write: RepeatOf[call.operation] !== Repeat.ALWAYS,
       conditional: call.conditional ?? false
     })
     return fault(call, reason, safe.code ?? `HTTP ${status}`, { status, ...safe })
@@ -471,26 +551,7 @@ const makeS3 = Effect.gen(function* () {
     return yield* (yield* explain(connection, call, second)).error
   })
 
-  const isRefusal = ({ reason, status }: S3Error) =>
-    reason === ProviderReason.THROTTLED ||
-    (reason === ProviderReason.INTERNAL && (status === 200 || (status ?? 0) >= 500))
-  const isTransient = (error: S3Error) =>
-    isRefusal(error) || error.reason === ProviderReason.UNREACHABLE || error.reason === ProviderReason.TIMEOUT
-
-  /** Bounds one operation in time and attempts. */
-  const run = <A, R>(call: Call, effect: Effect.Effect<A, S3Error, R>) =>
-    effect.pipe(
-      Effect.timeoutOrElse({
-        duration: call.repeat === Repeat.ALWAYS ? S3Limit.READ_DEADLINE : S3Limit.WRITE_DEADLINE,
-        orElse: () => Effect.fail(fault(call, ProviderReason.TIMEOUT, "no answer in time"))
-      }),
-      Effect.retry({
-        schedule: Schedule.exponential(S3Limit.BACKOFF).pipe(Schedule.jittered),
-        times: call.repeat === Repeat.NEVER ? 0 : S3Limit.RETRY,
-        while: call.repeat === Repeat.ALWAYS ? isTransient : isRefusal
-      }),
-      Effect.withSpan(`S3.${call.operation}`)
-    )
+  const run = <A, R>(call: Call, effect: Effect.Effect<A, S3Error, R>) => Bound(call.operation, effect)
 
   const check = (call: Call, ...address: ReadonlyArray<ObjectAddress>) =>
     address.every(({ key }) => IsAddressable(key))
@@ -531,6 +592,26 @@ const makeS3 = Effect.gen(function* () {
       )
     )
 
+  /** A listing answers with a page or, on 200, an error document; one scanner pass handles both. */
+  const listingDocument = (connection: Connection, call: Call, cursor: string | undefined) =>
+    run(
+      call,
+      Effect.scoped(
+        Effect.gen(function* () {
+          const response = yield* exchange(connection, call)
+          const { status } = response
+          const protocol = ({ detail }: XmlFault) => fault(call, ProviderReason.PROTOCOL, detail, { status })
+          const result = yield* Effect.mapError(DecodeListingDocument(yield* readText(call, response)), protocol)
+          if (result._tag === "Error") return yield* failureOf(call, connection, status, result.failure)
+          const page = result.page
+          if (cursor !== undefined && Option.getOrUndefined(page.cursor) === cursor) {
+            return yield* protocol(new XmlFault({ detail: "a listing that repeats its cursor" }))
+          }
+          return page
+        })
+      )
+    )
+
   const etagIn = (name: string) => (root: XmlNode) =>
     Effect.map(DecodeText(root, name, "ETag"), (etag) => ({ etag: QuoteEtag(etag) }))
 
@@ -542,11 +623,10 @@ const makeS3 = Effect.gen(function* () {
       : Effect.fail(fault(call, ProviderReason.PROTOCOL, "no ETag in the answer", { status }))
   }
 
-  const uploadCall = (operation: keyof S3Interface, method: Call["method"], repeat: Repeat, upload: UploadAddress) =>
+  const uploadCall = (operation: keyof S3Interface, method: Call["method"], upload: UploadAddress) =>
     ({
       operation,
       method,
-      repeat,
       missing: ProviderReason.NO_SUCH_UPLOAD,
       bucket: upload.bucket,
       key: upload.key,
@@ -557,12 +637,12 @@ const makeS3 = Effect.gen(function* () {
     listBucket: (connection) =>
       document(
         connection,
-        { operation: "listBucket", method: "GET", repeat: Repeat.ALWAYS, missing: ProviderReason.NO_SUCH_BUCKET },
+        { operation: "listBucket", method: "GET", missing: ProviderReason.NO_SUCH_BUCKET },
         DecodeBucketList
       ),
     headBucket: (connection, bucket) => {
       const missing = ProviderReason.NO_SUCH_BUCKET
-      const call = { operation: "headBucket", method: "HEAD", repeat: Repeat.ALWAYS, missing, bucket } as const
+      const call = { operation: "headBucket", method: "HEAD", missing, bucket } as const
       return Effect.map(header(connection, call), ({ headers }) => ({
         region: headers["x-amz-bucket-region"] ?? learned.get(slotOf(connection, bucket)) ?? connection.region
       }))
@@ -571,7 +651,6 @@ const makeS3 = Effect.gen(function* () {
       const call: Call = {
         operation: "listObject",
         method: "GET",
-        repeat: Repeat.ALWAYS,
         missing: ProviderReason.NO_SUCH_BUCKET,
         bucket,
         query: [
@@ -583,17 +662,11 @@ const makeS3 = Effect.gen(function* () {
           ...(cursor === undefined ? [] : [["continuation-token", EncodeQueryText(cursor)] as const])
         ]
       }
-      return document(connection, call, (root) =>
-        Effect.filterOrFail(
-          DecodeObjectList(root),
-          (page) => cursor === undefined || Option.getOrUndefined(page.cursor) !== cursor,
-          () => new XmlFault({ detail: "a listing that repeats its cursor" })
-        )
-      )
+      return listingDocument(connection, call, cursor)
     },
     headObject: (connection, address) => {
       const missing = ProviderReason.NO_SUCH_KEY
-      const call = { operation: "headObject", method: "HEAD", repeat: Repeat.ALWAYS, missing, ...address } as const
+      const call = { operation: "headObject", method: "HEAD", missing, ...address } as const
       return Effect.gen(function* () {
         yield* check(call, address)
         const { headers, status } = yield* header(connection, call)
@@ -607,7 +680,6 @@ const makeS3 = Effect.gen(function* () {
       const call: Call = {
         operation: "getObject",
         method: "GET",
-        repeat: Repeat.ALWAYS,
         missing: ProviderReason.NO_SUCH_KEY,
         bucket,
         key,
@@ -666,7 +738,6 @@ const makeS3 = Effect.gen(function* () {
       const call: Call = {
         operation: "putObject",
         method: "PUT",
-        repeat: Repeat.NEVER,
         missing: ProviderReason.NO_SUCH_BUCKET,
         bucket,
         key,
@@ -683,7 +754,6 @@ const makeS3 = Effect.gen(function* () {
       const call: Call = {
         operation: "copyObject",
         method: "PUT",
-        repeat: Repeat.NEVER,
         missing: ProviderReason.NO_SUCH_KEY,
         ...target,
         header: { ...copySource(source, sourceIfMatch), ...absent(ifNoneMatch) },
@@ -695,7 +765,6 @@ const makeS3 = Effect.gen(function* () {
       const call: Call = {
         operation: "deleteObject",
         method: "DELETE",
-        repeat: Repeat.NEVER,
         missing: ProviderReason.NO_SUCH_KEY,
         bucket,
         key,
@@ -713,7 +782,6 @@ const makeS3 = Effect.gen(function* () {
       const call: Call = {
         operation: "createUpload",
         method: "POST",
-        repeat: Repeat.NEVER,
         missing: ProviderReason.NO_SUCH_BUCKET,
         bucket,
         key,
@@ -727,7 +795,7 @@ const makeS3 = Effect.gen(function* () {
       )
     },
     uploadPart: (connection, { byte, number, ...upload }) => {
-      const base = uploadCall("uploadPart", "PUT", Repeat.REFUSED, upload)
+      const base = uploadCall("uploadPart", "PUT", upload)
       const call: Call = { ...base, query: [["partNumber", `${number}`], ...base.query], body: byte }
       return Effect.andThen(
         check(call, upload),
@@ -735,7 +803,7 @@ const makeS3 = Effect.gen(function* () {
       ).pipe(Effect.map(({ etag }) => ({ number, etag, size: byte.length })))
     },
     copyPart: (connection, { number, range, source, sourceIfMatch, target, whole }) => {
-      const base = uploadCall("copyPart", "PUT", Repeat.REFUSED, target)
+      const base = uploadCall("copyPart", "PUT", target)
       const call: Call = {
         ...base,
         query: [["partNumber", `${number}`], ...base.query],
@@ -750,7 +818,7 @@ const makeS3 = Effect.gen(function* () {
       )
     },
     listPart: (connection, upload) => {
-      const base = uploadCall("listPart", "GET", Repeat.ALWAYS, upload)
+      const base = uploadCall("listPart", "GET", upload)
       return Effect.andThen(
         check(base, upload),
         Stream.paginate(0, (marker) => {
@@ -767,7 +835,7 @@ const makeS3 = Effect.gen(function* () {
       )
     },
     completeUpload: (connection, { ifNoneMatch, part, ...upload }) => {
-      const base = uploadCall("completeUpload", "POST", Repeat.NEVER, upload)
+      const base = uploadCall("completeUpload", "POST", upload)
       return Effect.gen(function* () {
         yield* check(base, upload)
         const text = yield* Effect.mapError(EncodeComplete(part), ({ detail }) =>
@@ -783,7 +851,7 @@ const makeS3 = Effect.gen(function* () {
       })
     },
     abortUpload: (connection, upload) => {
-      const call = uploadCall("abortUpload", "DELETE", Repeat.REFUSED, upload)
+      const call = uploadCall("abortUpload", "DELETE", upload)
       return Effect.andThen(check(call, upload), Effect.asVoid(header(connection, call))).pipe(
         Effect.catchIf(
           ({ reason }) => reason === ProviderReason.NO_SUCH_UPLOAD,

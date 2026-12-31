@@ -1,14 +1,16 @@
 import { expect, it } from "@effect/vitest"
-import { DateTime, Effect, Layer, Option, Redacted, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Queue, Redacted, Stream } from "effect"
 import { Digest, SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { ItemOutcome, JobPhase, JobState } from "@/shared/config/job.config"
+import { GroupField, ListingPhase, SortField, SortOrder } from "@/shared/config/listing.config"
 import { Addressing, Provider } from "@/shared/config/remote.config"
 import { ConflictChoice, ConflictPolicy, TransferLimit } from "@/shared/config/transfer.config"
 import { JobId, JobRequest, PathRequest, type Job, type JobPlan } from "@/shared/dto/job.dto"
 import { BucketName, FolderPrefix, ObjectKey } from "@/shared/dto/key.dto"
+import { ListingTarget, type Listing } from "@/shared/dto/listing.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { DiskMemory, DiskMemoryLayer } from "../adapter/disk.memory.adapter"
@@ -24,7 +26,7 @@ import { PathLayer } from "../repository/path.repository"
 import { RemoteMemoryFrom } from "../repository/remote.memory.repository"
 import { RemoteRepository } from "../repository/remote.repository"
 import { JobUsecase, JobUsecaseLayer } from "./job.usecase"
-import { ListingUsecaseLayer } from "./listing.usecase"
+import { ListingUsecase, ListingUsecaseLayer } from "./listing.usecase"
 
 const one = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d11")
 const two = RemoteId.make("0b9f2c5e-6d0a-4c57-9a53-0f3c3c1a7d22")
@@ -1560,3 +1562,257 @@ it.effect("counts each file whose copy has arrived, by the way it went, and once
     })
   })
 })
+
+const listingBy = { field: SortField.NAME, order: SortOrder.ASCENDING, filter: "", group: GroupField.NONE }
+const folderView = (prefix: string) =>
+  ListingTarget.cases.Folder.make({ location: { remoteId: one, bucket, prefix: FolderPrefix.make(prefix) } })
+const viewing = Effect.fnUntraced(function* (prefix: string) {
+  const listing = yield* ListingUsecase
+  const opened = yield* listing.open({ target: folderView(prefix), arrangement: listingBy })
+  const state = yield* Queue.unbounded<Listing>()
+  const fiber = yield* Effect.forkChild(
+    Stream.runForEach(listing.watch({ listingId: opened.listingId }), (value) => Queue.offer(state, value))
+  )
+  const until = (test: (value: Listing) => boolean) =>
+    Effect.gen(function* () {
+      for (;;) {
+        const value = yield* Queue.take(state)
+        if (test(value)) return value
+      }
+    })
+  const ready = yield* until((value) => value.phase === ListingPhase.COMPLETE)
+  return { listingId: opened.listingId, fiber, until, ready }
+})
+const listCalls = Effect.flatMap(S3Memory, (memory) =>
+  Effect.map(memory.call, (call) => call.filter(({ operation }) => operation === "listObject").length)
+)
+const pair = JobRequest.cases.Copy.make({
+  source: {
+    remoteId: one,
+    bucket,
+    selection: { _tag: "Pick", key: [ObjectKey.make("src/1.txt"), ObjectKey.make("src/2.txt")] }
+  },
+  target: { remoteId: one, bucket, prefix: FolderPrefix.make("to/") }
+})
+const pairMove = JobRequest.cases.Move.make({
+  source: {
+    remoteId: one,
+    bucket,
+    selection: { _tag: "Pick", key: [ObjectKey.make("src/1.txt"), ObjectKey.make("src/2.txt")] }
+  },
+  target: { remoteId: one, bucket, prefix: FolderPrefix.make("to/") }
+})
+const waitFor = <A, E, R>(check: Effect.Effect<A, E, R>, done: (value: A) => boolean): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    for (let turn = 0; turn < 200; turn++) {
+      const value = yield* check
+      if (done(value)) return value
+      yield* Effect.yieldNow
+    }
+    return yield* Effect.die("The condition never became true.")
+  })
+
+it.effect(
+  "a running job coalesces listing refreshes and forces the final one",
+  () =>
+    Effect.gen(function* () {
+      const store = new Map<JobId, Journal>()
+      yield* Effect.gen(function* () {
+        const cache = yield* CacheRepository
+        yield* seed(one, { "src/1.txt": "one", "src/2.txt": "two" })
+        yield* seed(two, {})
+        const view = yield* viewing("to/")
+        const [held, release] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+        yield* interfere("copyObject", 1, Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(release)))
+        yield* start(yield* plan(pair))
+        yield* Deferred.await(held)
+        yield* waitFor(content(one), (all) => Object.keys(all).filter((key) => key.startsWith("to/")).length === 1)
+        const before = yield* listCalls
+        yield* TestClock.adjust(14_000)
+        for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow
+        expect(yield* listCalls).toBe(before)
+        yield* TestClock.adjust(2_000)
+        const mid = yield* view.until((value) => value.phase === ListingPhase.COMPLETE && value.rowCount === 1)
+        expect(mid.rowCount).toBe(1)
+        expect(yield* listCalls).toBe(before + 1)
+        yield* Deferred.succeed(release, undefined)
+        expect(yield* settle).toMatchObject({ state: JobState.SUCCEEDED })
+        const done = yield* view.until((value) => value.phase === ListingPhase.COMPLETE && value.rowCount === 2)
+        expect(done.rowCount).toBe(2)
+        expect(yield* listCalls).toBe(before + 2)
+        const owner = yield* Effect.flatMap(RemoteRepository, (remote) => remote.connect(one))
+        const copy = yield* cache.listing.read(owner, [bucket, "to/"])
+        expect(Option.isSome(copy)).toBe(true)
+        if (Option.isSome(copy)) expect(copy.value.row.length).toBe(2)
+        yield* Fiber.interrupt(view.fiber)
+        yield* Effect.flatMap(ListingUsecase, ({ close }) => close({ listingId: view.listingId }))
+      }).pipe(Effect.provide(whole(store)))
+    }),
+  30_000
+)
+
+it.effect(
+  "a manual listing refresh is immediate while a running job has changes waiting",
+  () =>
+    Effect.gen(function* () {
+      const store = new Map<JobId, Journal>()
+      yield* Effect.gen(function* () {
+        const listing = yield* ListingUsecase
+        yield* seed(one, { "src/1.txt": "one", "src/2.txt": "two" })
+        yield* seed(two, {})
+        const view = yield* viewing("to/")
+        const [held, release] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+        yield* interfere("copyObject", 1, Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(release)))
+        yield* start(yield* plan(pair))
+        yield* Deferred.await(held)
+        yield* waitFor(content(one), (all) => Object.keys(all).filter((key) => key.startsWith("to/")).length === 1)
+        for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow
+        const before = yield* listCalls
+        // No TestClock adjustment: a manual refresh does not wait for the job's quiet window.
+        yield* listing.refresh({ listingId: view.listingId })
+        expect(yield* listCalls).toBe(before + 1)
+        const refreshed = yield* view.until((value) => value.phase === ListingPhase.COMPLETE && value.rowCount === 1)
+        expect(refreshed.rowCount).toBe(1)
+        yield* Deferred.succeed(release, undefined)
+        expect(yield* settle).toMatchObject({ state: JobState.SUCCEEDED })
+        yield* Fiber.interrupt(view.fiber)
+      }).pipe(Effect.provide(whole(store)))
+    }),
+  30_000
+)
+
+it.effect(
+  "cancel and resume refresh every watched folder at the end",
+  () =>
+    Effect.gen(function* () {
+      const store = new Map<JobId, Journal>()
+      yield* Effect.gen(function* () {
+        const listing = yield* ListingUsecase
+        const job = yield* JobUsecase
+        yield* seed(one, { "src/1.txt": "one", "src/2.txt": "two" })
+        yield* seed(two, {})
+        const source = yield* viewing("src/")
+        const target = yield* viewing("to/")
+        expect(source.ready.rowCount).toBe(2)
+        expect(target.ready.rowCount).toBe(0)
+        const [held, release] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+        yield* interfere("copyObject", 1, Effect.andThen(Deferred.succeed(held, undefined), Deferred.await(release)))
+        yield* start(yield* plan(pairMove))
+        yield* Deferred.await(held)
+        yield* waitFor(content(one), (all) => Object.keys(all).filter((key) => key.startsWith("to/")).length === 1)
+        const cancelling = yield* Effect.forkChild(job.cancel({ jobId }), { startImmediately: true })
+        yield* Effect.yieldNow
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(cancelling)
+        expect((yield* job.list())[0]).toMatchObject({ state: JobState.CANCELED })
+        // The final refresh after the interruption shows the provider now, without waiting for any quiet window.
+        const midTarget = yield* target.until((value) => value.phase === ListingPhase.COMPLETE && value.rowCount >= 1)
+        const moved = Object.keys(yield* content(one)).filter((key) => key.startsWith("to/"))
+        expect(midTarget.rowCount).toBe(moved.length)
+        yield* job.resume({ jobId })
+        for (let round = 0; round < 4; round++) {
+          const current = yield* settle
+          if (current.state === JobState.SUCCEEDED) break
+          if (current.state === JobState.WAITING && current.conflict) {
+            yield* job.resolve(reply(current.conflict, ConflictChoice.REPLACE, true))
+          }
+        }
+        expect((yield* settle).state).toBe(JobState.SUCCEEDED)
+        const doneTarget = yield* target.until((value) => value.phase === ListingPhase.COMPLETE && value.rowCount === 2)
+        expect(doneTarget.rowCount).toBe(2)
+        const doneSource = yield* source.until((value) => value.phase === ListingPhase.COMPLETE && value.rowCount === 0)
+        expect(doneSource.rowCount).toBe(0)
+        expect(Object.keys(yield* content(one)).filter((key) => key.startsWith("src/"))).toEqual([])
+        yield* Fiber.interruptAll([source.fiber, target.fiber])
+        yield* listing.close({ listingId: source.listingId })
+        yield* listing.close({ listingId: target.listingId })
+      }).pipe(Effect.provide(whole(store)))
+    }),
+  30_000
+)
+
+it.effect(
+  "concurrent jobs coalesce their listing refreshes without losing the final one",
+  () =>
+    Effect.gen(function* () {
+      const store = new Map<JobId, Journal>()
+      yield* Effect.gen(function* () {
+        const job = yield* JobUsecase
+        const otherJob = JobId.make("22222222-2222-4222-8222-222222222222")
+        const plans = (id: JobId, request: JobRequest) =>
+          Effect.gen(function* () {
+            const event = yield* Stream.runCollect(job.plan({ jobId: id, request }))
+            const last = event.at(-1)
+            if (last?._tag !== "Ready") return yield* Effect.die("The plan never became ready.")
+            return last.plan
+          })
+        const first = JobRequest.cases.Copy.make({
+          source: { remoteId: one, bucket, selection: { _tag: "Pick", key: [ObjectKey.make("a/1.txt")] } },
+          target: { remoteId: one, bucket, prefix: FolderPrefix.make("to-a/") }
+        })
+        const second = JobRequest.cases.Copy.make({
+          source: { remoteId: one, bucket, selection: { _tag: "Pick", key: [ObjectKey.make("b/1.txt")] } },
+          target: { remoteId: one, bucket, prefix: FolderPrefix.make("to-b/") }
+        })
+        yield* seed(one, { "a/1.txt": "one", "b/1.txt": "two" })
+        yield* seed(two, {})
+        const [left, right] = [yield* viewing("to-a/"), yield* viewing("to-b/")]
+        const [firstPlan, secondPlan] = [yield* plans(jobId, first), yield* plans(otherJob, second)]
+        yield* job.start({ jobId, count: firstPlan.count, conflict: ConflictPolicy.ASK })
+        yield* job.start({ jobId: otherJob, count: secondPlan.count, conflict: ConflictPolicy.ASK })
+        const done = new Set<JobId>()
+        for (let turn = 0; turn < 200 && done.size < 2; turn++) {
+          for (const found of yield* job.list()) {
+            if (found.state === JobState.SUCCEEDED) done.add(found.jobId)
+            else expect(found.state).not.toBe(JobState.FAILED)
+          }
+          yield* Effect.yieldNow
+          yield* TestClock.adjust(200)
+        }
+        expect(done.size).toBe(2)
+        const [a, b] = [
+          yield* left.until((value) => value.phase === ListingPhase.COMPLETE && value.rowCount === 1),
+          yield* right.until((value) => value.phase === ListingPhase.COMPLETE && value.rowCount === 1)
+        ]
+        expect([a.rowCount, b.rowCount]).toEqual([1, 1])
+        yield* Fiber.interruptAll([left.fiber, right.fiber])
+      }).pipe(Effect.provide(whole(store)))
+    }),
+  30_000
+)
+
+check("a throttled write is checked and sent once more with an intent for each send", (store) =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed(one, { "a.txt": "first" })
+    yield* TestClock.adjust(60_000)
+    const ready = yield* plan(single)
+    yield* memory.fail({ after: 0, count: 1, operation: ["copyObject"], reason: ProviderReason.THROTTLED })
+    const before = (yield* memory.call).length
+    yield* start(ready)
+    expect(yield* settle).toMatchObject({ state: JobState.SUCCEEDED })
+    expect((yield* memory.call).slice(before).filter(({ operation }) => operation === "copyObject")).toHaveLength(2)
+    const lines = entryOf(store)
+    // Two intents for the two copy sends, and one for the delete that follows the verified copy.
+    expect(lines.filter(({ _tag }) => _tag === "Intent")).toHaveLength(3)
+    // A 503 does not prove the write did not happen, so it is answered with doubt, not refused.
+    expect(lines.filter(({ _tag }) => _tag === "Answered")).toHaveLength(1)
+    expect(lines.filter(({ _tag }) => _tag === "Refused")).toHaveLength(0)
+    expect(lines.filter(({ _tag }) => _tag === "Done")).toHaveLength(2)
+  })
+)
+
+check("a denied write is sent once and leaves one intent", (store) =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* seed(one, { "a.txt": "first" })
+    yield* TestClock.adjust(60_000)
+    const ready = yield* plan(single)
+    yield* memory.fail({ after: 0, operation: ["copyObject"], reason: ProviderReason.ACCESS_DENIED })
+    const before = (yield* memory.call).length
+    yield* start(ready)
+    expect(yield* settle).toMatchObject({ state: JobState.FAILED })
+    expect((yield* memory.call).slice(before).filter(({ operation }) => operation === "copyObject")).toHaveLength(1)
+    expect(entryOf(store).filter(({ _tag }) => _tag === "Intent")).toHaveLength(1)
+  })
+)

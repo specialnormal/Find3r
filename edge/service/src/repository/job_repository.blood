@@ -2,7 +2,7 @@
 /// never interprets them. The registry lets one writer at a time in.
 namespace service
 
-const JOB_BATCH: u64 = 1000
+const JOB_BATCH: u64 = 10000
 
 fn job_file(id: str) -> str { "$DATA_JOB/$id.ndjson" }
 

@@ -4,8 +4,8 @@
 /// provider did not answer properly even after several tries. `DiskError` is one of the user's own disk.
 namespace service
 
-/// Tries after the first one.
-const STEP_RETRY: u64 = 3
+/// Tries after the first one in the write reconciliation loops; the S3 adapter owns transport retries.
+const STEP_RETRY: u64 = 1
 const STEP_PAUSE: u64 = 500000000
 const STEP_FAILED: str = "StepFailed"
 const STEP_DISK: str = "DiskError"
@@ -54,20 +54,12 @@ fn is_certain(it: Refusal) -> bool {
 /// The pause before try number `attempt + 1`. False when the call was given up.
 fn pause_step(attempt: u64) -> bool needs { std.sys.Clock } { pause(STEP_PAUSE * (1u64 << attempt)) }
 
-/// Repeats something that is safe to repeat: a read, one part of an upload, or an abort.
+/// Runs one call. The S3 adapter owns retries and their shared budget, so this never multiplies attempts.
 fn steady<T>(work: () -> Result<T, Refusal>) -> T needs { std.sys.Clock } fails { Refusal } {
-    let attempt = 0u64
-    while true {
-        match work() {
-            .Ok(value) => return value,
-            .Err(error) => {
-                if !is_transient(error) || attempt >= STEP_RETRY { fail error }
-                if !pause_step(attempt) { fail refuse_quit() }
-            },
-        }
-        attempt += 1
+    match work() {
+        .Ok(value) => value,
+        .Err(error) => fail error,
     }
-    fail refuse_quit()
 }
 
 /// What the report of a job says about a failure. What ends the whole job stays as it is.

@@ -15,8 +15,10 @@ const WORK_OUTAGE: u64 = 8
 const WORK_ROUND: u64 = 10
 /// Names tried for Keep Both.
 const WORK_ALTERNATE: u64 = 1000
-/// Shortest time between two refreshes of the listings a job changes, in milliseconds.
-const WORK_REFRESH: i64 = 1000
+/// A changed listing waits this long without another change before a background refresh, in milliseconds.
+const WORK_REFRESH_QUIET: i64 = 15000
+/// Changed listings refresh at least this often while a job runs, in milliseconds.
+const WORK_REFRESH: i64 = 30000
 /// How long a cancel waits until the parts of an upload are gone.
 const WORK_GRACE: u64 = 2000000000
 const HALTED: str = "Halted"
@@ -56,9 +58,13 @@ struct RunState {
     claimed: std.BTreeMap<str, bool>,
     /// What the user has agreed to replace while the job ran, by destination.
     agreed: std.BTreeMap<str, Found>,
-    /// Listings to refresh, by location.
+    /// Listings changed since the last background refresh, by location.
     dirty: std.BTreeMap<str, Location>,
-    refreshed: i64,
+    /// Every location this run changed, so that its end forces a final refresh.
+    changed: std.BTreeMap<str, Location>,
+    /// When the first and latest changes of the current batch were noted.
+    dirty_since: i64,
+    last_dirty: i64,
     outage: u64,
     /// The items of this sweep that nobody has taken yet, and what ended it.
     queue: Vec<u64>,
@@ -75,7 +81,7 @@ fn make_run(id: str, link: Vec<Linked>) -> Run needs { Registry, Text } fails { 
         for one in some { if one.target is .Some(spot) { let _ = claimed.insert(free_claim(spot), true) } }
         from += some.len()
     }
-    Run { id: id.clone(), kind, link: link.clone(), state: std.sync.Mutex.new(RunState { claimed, agreed: std.BTreeMap.new(), dirty: std.BTreeMap.new(), refreshed: 0i64, outage: 0, queue: [], ended: .None }) }
+    Run { id: id.clone(), kind, link: link.clone(), state: std.sync.Mutex.new(RunState { claimed, agreed: std.BTreeMap.new(), dirty: std.BTreeMap.new(), changed: std.BTreeMap.new(), dirty_since: 0i64, last_dirty: 0i64, outage: 0, queue: [], ended: .None }) }
 }
 fn end_run(move run: Run) {
     let Run { id: _, kind: _, link: _, state } = move run
@@ -151,18 +157,36 @@ fn turn_names(all: [ObjectRef]) -> Vec<str> needs { Text } {
     out
 }
 
-fn touch_location(run: Run, at: ObjectRef) {
+fn touch_location(run: Run, at: ObjectRef) needs { std.sys.Clock } {
     let prefix = parent_prefix(at.key)
     let name = "${at.remote_id}/${at.bucket}/$prefix"
     let place = Location { remote_id: at.remote_id.clone(), bucket: at.bucket.clone(), prefix }
-    run.state.with { mut held => let _ = held.dirty.insert(name, place) }
+    let now = now_epoch()
+    run.state.with { mut held =>
+        let _ = held.dirty.insert(name.clone(), place.clone())
+        let _ = held.changed.insert(name, place)
+        if held.dirty_since == 0i64 { held.dirty_since = now }
+        held.last_dirty = now
+    }
 }
 fn take_dirty(mut held: RunState, now: i64, force: bool) -> Vec<Location> {
     let out: Vec<Location> = []
-    if !force && now - held.refreshed < WORK_REFRESH { return out }
-    held.refreshed = now
+    if force {
+        for one in held.changed.entries_cloned() { out.push(one.1.clone()) }
+        held.changed = std.BTreeMap.new()
+        held.dirty = std.BTreeMap.new()
+        held.dirty_since = 0i64
+        held.last_dirty = 0i64
+        return out
+    }
+    if held.dirty.is_empty() { return out }
+    let quiet = held.last_dirty + WORK_REFRESH_QUIET <= now
+    let most = held.dirty_since + WORK_REFRESH <= now
+    if !quiet && !most { return out }
     for one in held.dirty.entries_cloned() { out.push(one.1.clone()) }
     held.dirty = std.BTreeMap.new()
+    held.dirty_since = 0i64
+    held.last_dirty = 0i64
     out
 }
 fn refresh_location(run: Run, force: bool) needs { Listings, std.sys.Clock } {
@@ -355,7 +379,7 @@ needs { Registry, S3, OsNative, Crypto, std.sys.Clock } fails { Refusal } {
 
 /// However it ended, the provider may have changed something that a listing has to show. When the job was given up after the
 /// answer had come, nobody else is left to say so, and after a restart it would look as if none had.
-fn settle_request(run: Run, item: u64, at: ObjectRef, quit: bool) needs { Registry } {
+fn settle_request(run: Run, item: u64, at: ObjectRef, quit: bool) needs { Registry, std.sys.Clock } {
     touch_location(run, at)
     if quit && Registry.pends(run.id, item, at) { try { write_answered(run, item, at)? } catch { Refusal { .. } => {} } }
 }
@@ -533,7 +557,7 @@ fn finish_item(run: Run, item: u64, step: str, outcome: str, version: Option<Ver
     Registry.note(run.id, JobNote.Still { item })
     write_run(run, [JournalEntry.Done { item, step: step.clone(), outcome: outcome.clone(), version: version.clone(), detail: detail.clone() }])?
 }
-fn land_item(run: Run, item: u64, spot: Spot, copy: Option<Version>) needs { Registry } fails { Refusal } {
+fn land_item(run: Run, item: u64, spot: Spot, copy: Option<Version>) needs { Registry, std.sys.Clock } fails { Refusal } {
     if spot is .Remote { at } { touch_location(run, at) }
     finish_item(run, item, STEP_TRANSFER, OUTCOME_DONE, copy, "")?
 }
