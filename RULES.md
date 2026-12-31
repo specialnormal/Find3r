@@ -259,6 +259,14 @@ The server owns order, filter and selection because S3's byte order is not Finde
 250,000 rows. Clients ask for windows of one revision and act on keys. `ListingWatch` is what keeps a listing
 loading, so a closed view costs nothing. Folder jobs never read a listing, whose caps would leave objects behind.
 
+Listing RPC frames are the hot path: a 500-row `ListingWindow` crosses the wire on every scroll, and `ListingCheck` and
+`Selection` carry up to 1,000 keys. Their schemas use [`FastJson`](shared/dto/codec.dto.ts), a declaration whose JSON form
+is already its canonical object shape: the fast path checks field order, types, ranges and canonical keys in plain
+JavaScript, while any unusual or invalid value falls back to the original schema's JSON codec. The fallback keeps field
+stripping, transformations and schema errors exactly as before, and `Schema.make` preserves tagged-union helpers. Wire
+bytes stay identical; [`listing.dto.test.ts`](shared/dto/listing.dto.test.ts) and the golden frames enforce it. The JSON
+transport itself is the floor, so this removes the schema walk rather than the parse or stringify.
+
 A reload is read and sorted beside the old rows and replaces them in one step, so a window never mixes two states.
 Sorting yields to the event loop. In a run without network latency, 249,999 rows loaded and sorted in 0.5 s with no
 stall above 5 ms.
