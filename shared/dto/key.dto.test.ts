@@ -12,6 +12,7 @@ import {
   EncodedObjectKey,
   CanonicalObjectKey,
   IsAddressable,
+  IsObjectKey,
   ObjectKey,
   ParentPrefix,
   ParseObjectKey
@@ -38,6 +39,13 @@ describe("ObjectKey", () => {
     expect(accepts("a".repeat(1_024))).toBe(true)
     expect(accepts("a".repeat(1_025))).toBe(false)
     expect(accepts("%FF".repeat(1_024))).toBe(true)
+  })
+
+  it("checks a canonical key without constructing a brand", () => {
+    expect(IsObjectKey("a%20b/%FF")).toBe(true)
+    expect(IsObjectKey("")).toBe(false)
+    expect(IsObjectKey("a b")).toBe(false)
+    expect(IsObjectKey(1)).toBe(false)
   })
 })
 

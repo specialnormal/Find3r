@@ -111,12 +111,16 @@ export type ObjectKey = typeof ObjectKey.Type
 
 const ObjectKeyOf = Brand.nominal<ObjectKey>()
 
+/** True when a wire string is already a valid canonical key. */
+export const IsObjectKey = (wire: unknown): wire is ObjectKey =>
+  typeof wire === "string" && wire !== "" && keyError(wire) === undefined
+
 /**
  * Validates a wire key with the same check as `ObjectKey` without the Schema construction cost per
  * listing row. Undefined when the key is empty, not canonical or longer than 1,024 bytes.
  */
 export const ParseObjectKey = (wire: string): ObjectKey | undefined =>
-  wire !== "" && keyError(wire) === undefined ? ObjectKeyOf(wire) : undefined
+  IsObjectKey(wire) ? ObjectKeyOf(wire) : undefined
 
 /** Canonicalizes a provider spelling and validates it in one plain-ASCII pass. */
 export const CanonicalObjectKey = (wire: string): ObjectKey | undefined => {
