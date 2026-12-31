@@ -29,6 +29,10 @@ that are not UTF-8, and providers spell the same key differently, so a display n
 Keys with a `.` or `..` segment are listed but refused by every operation, because HTTP clients rewrite them into
 other keys. An ETag identifies a version within one remote only and is not a checksum.
 
+A listing validates keys with the same single predicate as the `ObjectKey` schema, without constructing each branded
+value through Schema (`ParseObjectKey`, `CanonicalObjectKey`, `EncodedObjectKey`). Plain ASCII keys skip decoding and
+re-encoding; unusual spellings still take the byte path, so equality and the 1,024-byte limit stay one rule.
+
 A version is ETag, size and time together, compared by [`IsVersion`](server/entity/object.entity.ts) and nothing else.
 The ETag of a small object covers its bytes only, so the same bytes written again with other metadata keep it. Times
 count by the second, because HEAD has no milliseconds and a listing does.
@@ -71,6 +75,10 @@ The look before a request may fail like the request itself. A caller that must k
 machine fails as `timeout`, never as `unreachable`, so that callers check before trying again. Only reads are repeated
 freely; a part is repeated only after a clear refusal. Garage answers 503 under load, which callers must expect.
 
+- Control XML is read by an iterative scanner. It refuses `DOCTYPE` and every `<!` declaration other than comments
+  and CDATA, normalizes line endings, and turns any malformed document into `XmlFault`. `listObject` uses the
+  one-pass listing reader: a fast path for S3's compact listing, with the general scanner for comments, CDATA,
+  attributes and prefixes. Both share the same field decoder and error order.
 - Errors carry the provider's code and never its message, which may quote a key id or the signed request. Effect's own
   HTTP span is off, because it would record the session token.
 - Garage says `AccessDenied` for a wrong secret too. [`fault.adapter.ts`](server/adapter/fault.adapter.ts) reads its
