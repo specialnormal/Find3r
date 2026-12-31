@@ -395,6 +395,16 @@ and each provider would need its own app registration.
 
 A login attempt is counted before the password is compared, because parallel guesses would all pass a later count.
 
+**The configured web password is compared through a SHA-256 digest, not Argon2id.** The digest of the NFC-normalized
+password is built in memory at startup, and each login digests its candidate and compares the 32 bytes with
+`Mac.timingSafeEqual`. Both sides normalize to NFC because keyboards compose accents differently. A memory-hard KDF
+only makes sense for a stored hash: the operator password is already in memory as plaintext and the digest is never
+written to disk, so Argon2id only added about 450 ms to every web server start and login, much worse on slow devices.
+Online guessing stays bounded by the per-client attempt limit counted before the comparison, and parallel guesses are
+bounded too. If a persisted password hash is ever added, it must use a password KDF, never this digest.
+[`session.usecase.test.ts`](server/usecase/session.usecase.test.ts) provides a KDF that fails if called and checks NFC
+and Unicode matching.
+
 **No key goes into the system's password store any more.** macOS ties a Keychain item to the signature of the app that
 made it, so every new build asked again, and people found that worse than what it guarded against: any program of the
 same user can read the data itself. The key is `master.key` beside the database, 32 random bytes as hex, on every system.

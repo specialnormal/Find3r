@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest"
 import { Effect, Fiber, Layer, Option, Redacted } from "effect"
-import { Digest, Kdf, SecureRandom } from "effect/crypto"
+import { Digest, Kdf } from "effect/crypto"
 import { TestClock } from "effect/testing"
 
 import { AppHost } from "@/shared/config/app.config"
@@ -10,21 +10,19 @@ import { RuntimeConfig } from "../config/runtime.config"
 import { SessionMemoryLayer } from "../repository/session.memory.repository"
 import { SessionUsecase, SessionUsecaseLayer } from "./session.usecase"
 
-/** WebCrypto has no Argon2id, so this derives with one round of PBKDF2 whatever is asked. */
-const cheap = Layer.effect(
+/** Fails if the session layer tries to derive a password with a KDF. */
+const forbidKdf = Layer.succeed(
   Kdf.Kdf,
-  Effect.map(Kdf.Kdf, (kdf) =>
-    Kdf.Kdf.of({
-      derive: (_, secret, option) => kdf.derive(Kdf.pbkdf2({ hash: Digest.sha256, iterations: 1 }), secret, option)
-    })
-  )
-).pipe(Layer.provide(Kdf.layerWebCrypto))
+  Kdf.Kdf.of({
+    derive: () => Effect.die("Kdf.derive must not be called")
+  })
+)
 const layerWith = (password: Option.Option<string>) =>
   SessionUsecaseLayer.pipe(
     Layer.provide([
       SessionMemoryLayer,
-      cheap,
-      SecureRandom.layerWebCrypto,
+      Digest.layerWebCrypto,
+      forbidKdf,
       Layer.succeed(RuntimeConfig, { host: AppHost.WEB, password: Option.map(password, (text) => Redacted.make(text)) })
     ])
   )
@@ -53,6 +51,23 @@ it.effect("opens a session for the right password and ends it by logout", () =>
 
 it.effect("accepts the password as another keyboard composes it", () =>
   Effect.asVoid(attempt("cafe\u0301")).pipe(Effect.provide(secured))
+)
+
+it.effect("matches NFC-normalized Unicode passwords and rejects distinct ones", () =>
+  Effect.gen(function* () {
+    yield* attempt("ma\u00f1ana🔒")
+    yield* attempt("man\u0303ana🔒")
+    expect((yield* Effect.flip(attempt("manana🔒")))._tag).toBe("LoginRefused")
+    expect((yield* Effect.flip(attempt("ma\u00f1ana")))._tag).toBe("LoginRefused")
+  }).pipe(Effect.provide(layerWith(Option.some("man\u0303ana🔒"))))
+)
+
+it.effect("builds without calling any KDF", () =>
+  Effect.gen(function* () {
+    const session = yield* SessionUsecase
+    expect(yield* session.state(undefined)).toEqual({ passwordRequired: true, authenticated: false })
+    yield* attempt("caf\u00e9")
+  }).pipe(Effect.provide(layerWith(Option.some("caf\u00e9"))))
 )
 
 it.effect("ends a session by age", () =>
