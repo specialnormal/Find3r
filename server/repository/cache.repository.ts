@@ -116,11 +116,13 @@ export const CacheRepositoryLayer = Layer.effect(
       if (running && test(running.name, running.task)) running.task.gone = true
     }
 
-    const makeRoom = Effect.gen(function* () {
-      for (const { kind, size } of Object.values(CacheRoom)) {
-        while (yield* cache.trim(kind, size)) yield* Effect.yieldNow
-      }
-    })
+    /** Only the room that the written entry belongs to can have grown. */
+    const makeRoom = (kind: CacheKind) =>
+      Effect.gen(function* () {
+        for (const room of Object.values(CacheRoom)) {
+          if (room.kind.some((own) => own === kind)) yield* cache.trim(room.kind, room.size)
+        }
+      })
 
     const writeNext = Effect.gen(function* () {
       const [next] = waiting
@@ -135,7 +137,7 @@ export const CacheRepositoryLayer = Layer.effect(
       // From here on nothing yields before the write, so what is dropped now cannot come back.
       if (Option.isSome(row) && !task.gone) {
         yield* cache.write(row.value)
-        yield* makeRoom
+        yield* makeRoom(row.value.kind)
       }
       running = undefined
       yield* Effect.yieldNow
