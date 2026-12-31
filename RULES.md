@@ -472,6 +472,10 @@ folder out of a repository of somebody's settings.
   [`adapter.bun.test.ts`](cmd/adapter.bun.test.ts).
 - **The scope in a remote's document** changes when the remote is made, moved or gets another credential, so that nothing kept for
   the old one can ever show up for the new one.
+- **A new store makes its tables with its first write, in the same transaction**, so a start does not pay a separate schema
+  sync before saving `master.key`'s record. An existing database is left untouched, an empty new file is made directly under
+  its final name, and `cache.db` is opened only when something first asks for it. Enforced by
+  [`adapter.bun.test.ts`](cmd/adapter.bun.test.ts).
 
 **What only saves time is in `cache.db`, and it may vanish at any moment.** It holds the rows of whole folders, the bucket lists and small previews. Damaged, of another version or
 unwritable means empty, never an error, and nothing waits for a write. Everything in it is sealed and compressed, and the
@@ -914,6 +918,10 @@ only call them and the scripts in `deploy/`.
   `--force-with-lease` and look up this repository's pull request via the REST endpoint
   `pulls?state=open&base=main&head=owner:release/version` (never matching a fork), closing obsolete open version pull
   requests when no changesets remain (`OpenVersion` and `CloseObsolete` in [`release.ts`](cmd/release.ts)).
+- **The Docker image runs the compiled server, not Bun on a script.** [`deploy/Dockerfile`](deploy/Dockerfile) builds
+  `app/api/main.bun.ts` in the Alpine Bun stage with `--compile --aot --minify --keep-names` and no runtime autoload of
+  `.env` or `bunfig.toml`, copies the musl binary with `web/` beside it and only the C++ runtime libraries into an Alpine
+  runtime with the `bun` user and `/data` volume, and starts the binary directly. `bun run smoke` exercises the image.
 - **One exact definition of a pure version commit.** A commit introducing a new version is pure if and only if running
   `changeset version` on its first parent — inside an isolated scratch worktree outside the checkout with that parent's
   own frozen dependencies and CLI — produces the exact Git tree hash of that commit. Any `package.json` version edit in
