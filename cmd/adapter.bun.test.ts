@@ -159,6 +159,25 @@ it.effect("shares nothing private, also in folders that are there already", () =
   }).pipe(Effect.scoped, Effect.provide(DiskBunLayer))
 )
 
+it.effect("leaves a new store empty until the first write, which makes the tables with its row", () =>
+  Effect.gen(function* () {
+    yield* usual
+    const directory = yield* Folder
+    const path = join(directory, DataPath.STORE)
+    const size = () => Effect.promise(() => fs.stat(path).then((found) => found.size))
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* Store
+        expect(yield* size()).toBe(0)
+        expect(yield* store.record).toEqual(Option.none())
+        yield* store.begin("record", [])
+        expect(yield* store.record).toEqual(Option.some("record"))
+        expect(yield* size()).toBeGreaterThan(0)
+      }).pipe(Effect.provide(storeIn(directory)))
+    )
+  }).pipe(Effect.scoped)
+)
+
 it.effect("keeps the database private and across starts, and nothing of what was removed", () =>
   Effect.gen(function* () {
     yield* usual
@@ -238,6 +257,28 @@ const cacheTotal = (database: Database) =>
   Schema.decodeUnknownSync(Schema.Struct({ size: Schema.Finite }))(
     database.query("SELECT total(size) AS size FROM entry").get()
   ).size
+
+it.effect("opens the cache only when something asks for it", () =>
+  Effect.gen(function* () {
+    const directory = yield* Folder
+    const path = join(directory, DataPath.CACHE)
+    const exists = () =>
+      Effect.promise(() =>
+        fs.stat(path).then(
+          () => true,
+          () => false
+        )
+      )
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const cache = yield* Cache
+        expect(yield* exists()).toBe(false)
+        expect(yield* cache.size).toEqual(Option.some(0))
+        expect(yield* exists()).toBe(true)
+      }).pipe(Effect.provide(cacheIn(directory)))
+    )
+  }).pipe(Effect.scoped)
+)
 
 it.effect("keeps the cache private and across starts, and wipes a remote that goes", () =>
   Effect.gen(function* () {

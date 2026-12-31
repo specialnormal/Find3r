@@ -6,12 +6,12 @@ import { BucketName, ObjectKey } from "@/shared/dto/key.dto"
 import { RemoteId } from "@/shared/dto/remote.dto"
 
 import { CacheMemory, CacheMemoryLayer } from "../adapter/cache.memory.adapter"
-import { Compress } from "../adapter/compress.adapter"
+import { Compress, CompressError } from "../adapter/compress.adapter"
 import { CompressMemoryLayer } from "../adapter/compress.memory.adapter"
 import { Vault } from "../adapter/vault.adapter"
 import { VaultMemoryLayer } from "../adapter/vault.memory.adapter"
 import { CacheLimit } from "../config/cache.config"
-import type { ListingCopy } from "./cache.mapper"
+import type { ListingCopy, PreviewCopy } from "./cache.mapper"
 import { CacheRepository, CacheRepositoryLayer, type CacheOwner } from "./cache.repository"
 
 const unlocked = Layer.effectDiscard(
@@ -212,4 +212,212 @@ it.effect("throws everything away, also what waits and what was read before but 
     yield* memory.refuse
     expect([yield* renew, yield* size]).toEqual([false, Option.none()])
   }).pipe(Effect.provide(layer))
+)
+
+const rowsCopy = (rows: number, seen = 5): ListingCopy => copyOf(rows - 1, seen)
+
+/** Bytes of the weight budget, counted as whole listing rows. */
+const budgetRows = CacheLimit.WAITING_BYTE / CacheLimit.LISTING_ROW_BYTE
+
+/** A compress that holds its first pack until `release`, so that one task runs and the others wait. */
+const heldPack = <A>(
+  body: (
+    entered: Deferred.Deferred<void>,
+    release: Deferred.Deferred<void>
+  ) => Effect.Effect<A, never, CacheRepository | CacheMemory>
+) =>
+  Effect.gen(function* () {
+    const [entered, release] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+    const compress = Layer.effect(
+      Compress,
+      Effect.map(Compress, (own) => ({
+        ...own,
+        pack: (plain: Uint8Array) =>
+          Effect.tap(own.pack(plain), () =>
+            Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(release))
+          )
+      }))
+    ).pipe(Layer.provide(CompressMemoryLayer))
+    const layer = CacheRepositoryLayer.pipe(Layer.provideMerge(CacheMemoryLayer), Layer.provide([compress, unlocked]))
+    return yield* body(entered, release).pipe(Effect.provide(layer))
+  })
+
+it.effect("drops the oldest waiting copies when their weight is over the budget, but never the running one", () =>
+  heldPack((entered, release) =>
+    Effect.gen(function* () {
+      const { listing } = yield* CacheRepository
+      const memory = yield* CacheMemory
+      const rows = Math.floor(budgetRows / 2) + 1
+      yield* listing.save(owner, ["a"], rowsCopy(rows, 1))
+      yield* Deferred.await(entered)
+      for (const name of ["b", "c", "d"]) yield* listing.save(owner, [name], rowsCopy(rows, 2))
+      yield* Deferred.succeed(release, undefined)
+      yield* rest
+      yield* rest
+      const kept = yield* Effect.forEach(["a", "b", "c", "d"], (name) =>
+        Effect.map(listing.read(owner, [name]), Option.isSome)
+      )
+      expect(kept).toEqual([true, false, false, true])
+      expect((yield* memory.content).length).toBe(2)
+    })
+  )
+)
+
+it.effect("releases the weight of a replaced copy, keeping the newest of an address and the older others", () =>
+  heldPack((entered, release) =>
+    Effect.gen(function* () {
+      const { listing } = yield* CacheRepository
+      yield* listing.save(owner, ["run"], copyOf(0, 1))
+      yield* Deferred.await(entered)
+      const big = Math.floor(budgetRows * 0.6)
+      const small = Math.floor(budgetRows * 0.2)
+      yield* listing.save(owner, ["a"], rowsCopy(big, 2))
+      yield* listing.save(owner, ["b"], rowsCopy(big, 2))
+      for (let seen = 3; seen <= 4; seen++) yield* listing.save(owner, ["b"], rowsCopy(big, seen))
+      yield* listing.save(owner, ["c"], rowsCopy(small, 2))
+      yield* Deferred.succeed(release, undefined)
+      yield* rest
+      yield* rest
+      expect(Option.isNone(yield* listing.read(owner, ["a"]))).toBe(true)
+      expect(Option.map(yield* listing.read(owner, ["b"]), ({ seen }) => seen)).toEqual(Option.some(4))
+      expect(Option.isSome(yield* listing.read(owner, ["c"]))).toBe(true)
+    })
+  )
+)
+
+it.effect("releases the weight of a dropped copy", () =>
+  heldPack((entered, release) =>
+    Effect.gen(function* () {
+      const { listing } = yield* CacheRepository
+      yield* listing.save(owner, ["run"], copyOf(0, 1))
+      yield* Deferred.await(entered)
+      const big = Math.floor(budgetRows * 0.75)
+      const small = Math.floor(budgetRows / 3)
+      yield* listing.save(owner, ["a"], rowsCopy(big, 2))
+      yield* listing.drop(owner, ["a"])
+      yield* listing.save(owner, ["b"], rowsCopy(small, 2))
+      yield* listing.save(owner, ["c"], rowsCopy(small, 2))
+      yield* Deferred.succeed(release, undefined)
+      yield* rest
+      yield* rest
+      expect(Option.isNone(yield* listing.read(owner, ["a"]))).toBe(true)
+      expect(Option.isSome(yield* listing.read(owner, ["b"]))).toBe(true)
+      expect(Option.isSome(yield* listing.read(owner, ["c"]))).toBe(true)
+    })
+  )
+)
+
+it.effect("releases the weight of the copies of a cleared remote", () =>
+  heldPack((entered, release) =>
+    Effect.gen(function* () {
+      const { clear, listing } = yield* CacheRepository
+      yield* listing.save(owner, ["run"], copyOf(0, 1))
+      yield* Deferred.await(entered)
+      const big = Math.floor(budgetRows * 0.75)
+      const small = Math.floor(budgetRows / 3)
+      yield* listing.save(owner, ["a"], rowsCopy(big, 2))
+      yield* clear(one)
+      yield* listing.save(owner, ["b"], rowsCopy(small, 2))
+      yield* listing.save(owner, ["c"], rowsCopy(small, 2))
+      yield* Deferred.succeed(release, undefined)
+      yield* rest
+      yield* rest
+      expect(Option.isNone(yield* listing.read(owner, ["run"]))).toBe(true)
+      expect(Option.isNone(yield* listing.read(owner, ["a"]))).toBe(true)
+      expect(Option.isSome(yield* listing.read(owner, ["b"]))).toBe(true)
+      expect(Option.isSome(yield* listing.read(owner, ["c"]))).toBe(true)
+    })
+  )
+)
+
+it.effect("resets all waiting weight on renew", () =>
+  heldPack((entered, release) =>
+    Effect.gen(function* () {
+      const { listing, renew } = yield* CacheRepository
+      yield* listing.save(owner, ["run"], copyOf(0, 1))
+      yield* Deferred.await(entered)
+      const big = Math.floor(budgetRows * 0.75)
+      const small = Math.floor(budgetRows / 3)
+      yield* listing.save(owner, ["a"], rowsCopy(big, 2))
+      yield* TestClock.adjust(10)
+      expect(yield* renew).toBe(true)
+      yield* listing.save(owner, ["b"], rowsCopy(small, 11))
+      yield* listing.save(owner, ["c"], rowsCopy(small, 11))
+      yield* Deferred.succeed(release, undefined)
+      yield* rest
+      yield* rest
+      expect(Option.isNone(yield* listing.read(owner, ["run"]))).toBe(true)
+      expect(Option.isNone(yield* listing.read(owner, ["a"]))).toBe(true)
+      expect(Option.isSome(yield* listing.read(owner, ["b"]))).toBe(true)
+      expect(Option.isSome(yield* listing.read(owner, ["c"]))).toBe(true)
+    })
+  )
+)
+
+it.effect("writes a huge copy alone even when its weight is over the budget", () =>
+  Effect.gen(function* () {
+    const { listing } = yield* CacheRepository
+    const rows = Math.floor(budgetRows) + 1
+    yield* listing.save(owner, ["huge"], rowsCopy(rows))
+    yield* rest
+    yield* rest
+    const got = yield* listing.read(owner, ["huge"])
+    expect(Option.map(got, ({ row }) => row.length)).toEqual(Option.some(rows))
+  }).pipe(Effect.provide(layer))
+)
+
+it.effect("bounds waiting previews by their byte weight", () =>
+  heldPack((entered, release) =>
+    Effect.gen(function* () {
+      const { preview } = yield* CacheRepository
+      const size = Math.ceil(CacheLimit.WAITING_BYTE / 3)
+      const previewOf = (tag: number): PreviewCopy => ({
+        version: `"${tag}"`,
+        byte: new Uint8Array(size).fill(tag)
+      })
+      yield* preview.save(owner, ["b", "p1", `${size}`], previewOf(1))
+      yield* Deferred.await(entered)
+      for (const tag of [2, 3, 4]) {
+        yield* preview.save(owner, ["b", `p${tag}`, `${size}`], previewOf(tag))
+      }
+      yield* Deferred.succeed(release, undefined)
+      yield* rest
+      yield* rest
+      const kept = yield* Effect.forEach([1, 2, 3, 4], (tag) =>
+        Effect.map(preview.read(owner, ["b", `p${tag}`, `${size}`]), (got) => Option.map(got, ({ version }) => version))
+      )
+      expect(kept).toEqual([Option.some('"1"'), Option.none(), Option.some('"3"'), Option.some('"4"')])
+    })
+  )
+)
+
+it.effect("keeps draining after a failed write and holds no weight for it", () =>
+  Effect.gen(function* () {
+    let calls = 0
+    const failing = Layer.effect(
+      Compress,
+      Effect.map(Compress, (own) => ({
+        ...own,
+        pack: (plain: Uint8Array) =>
+          Effect.suspend(() => {
+            calls++
+            return calls === 1 ? Effect.fail(new CompressError()) : own.pack(plain)
+          })
+      }))
+    ).pipe(Layer.provide(CompressMemoryLayer))
+    yield* Effect.gen(function* () {
+      const { listing } = yield* CacheRepository
+      const rows = Math.floor(budgetRows * 0.75)
+      const small = Math.floor(budgetRows / 3)
+      yield* listing.save(owner, ["bad"], rowsCopy(rows, 2))
+      yield* rest
+      yield* listing.save(owner, ["b"], rowsCopy(small, 2))
+      yield* listing.save(owner, ["c"], rowsCopy(small, 2))
+      yield* rest
+      yield* rest
+      expect(Option.isNone(yield* listing.read(owner, ["bad"]))).toBe(true)
+      expect(Option.isSome(yield* listing.read(owner, ["b"]))).toBe(true)
+      expect(Option.isSome(yield* listing.read(owner, ["c"]))).toBe(true)
+    }).pipe(Effect.provide(CacheRepositoryLayer.pipe(Layer.provide([CacheMemoryLayer, failing, unlocked]))))
+  })
 )

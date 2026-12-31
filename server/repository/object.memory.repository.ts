@@ -1,8 +1,9 @@
-import { Effect, Layer, Option, Stream } from "effect"
+import { Effect, Layer, Option, Schedule, Stream } from "effect"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { ListingLimit } from "@/shared/config/listing.config"
 import { GuardState } from "@/shared/config/remote.config"
+import { IsRefusalReason, IsTransientReason, RetryConfig } from "@/shared/config/retry.config"
 import { ObjectChanged, ObjectConflict, ObjectNotFound, ProviderError } from "@/shared/dto/error.dto"
 import { KeyPrefix, type BucketName, type ObjectKey } from "@/shared/dto/key.dto"
 import type { Guard } from "@/shared/dto/remote.dto"
@@ -10,7 +11,7 @@ import type { Guard } from "@/shared/dto/remote.dto"
 import { S3, type S3Error } from "../adapter/s3.adapter"
 import { ConditionMode, S3Memory, S3MemoryLayer } from "../adapter/s3.memory.adapter"
 import { KeyIdentity, type Connection } from "../entity/connection.entity"
-import { IsVersion, ReadCondition, type ObjectAddress, type Version } from "../entity/object.entity"
+import { IsVersion, ReadCondition, type ObjectAddress, type ObjectHead, type Version } from "../entity/object.entity"
 import { ObjectRepository, type Attempt, type Expectation } from "./object.repository"
 
 const toProviderError = ({ detail, reason, status }: S3Error) =>
@@ -28,8 +29,24 @@ const unknown: Guard = {
  * The repository's contract over the in-memory S3, so usecase tests can steer providers through `S3Memory`.
  * `probe` reads the switches instead of sending the real probe requests.
  */
+const retryRead = <A, R>(effect: Effect.Effect<A, S3Error, R>): Effect.Effect<A, S3Error, R> =>
+  effect.pipe(
+    Effect.retry({
+      schedule: Schedule.recurs(RetryConfig.ATTEMPTS - 1),
+      while: ({ reason, status }) => IsTransientReason(reason, status)
+    })
+  )
+
+const retryRefused = <A, R>(effect: Effect.Effect<A, S3Error, R>): Effect.Effect<A, S3Error, R> =>
+  effect.pipe(
+    Effect.retry({
+      schedule: Schedule.recurs(RetryConfig.ATTEMPTS - 1),
+      while: ({ reason, status }) => IsRefusalReason(reason, status)
+    })
+  )
+
 const make = Effect.gen(function* () {
-  const s3 = yield* S3
+  const raw = yield* S3
   const memory = yield* S3Memory
   const known = new Map<string, Guard>()
 
@@ -40,13 +57,16 @@ const make = Effect.gen(function* () {
       known.set(slot(connection, bucket), { ...guardOf(connection, bucket), [name]: state })
     })
 
-  const head = (connection: Connection, address: ObjectAddress) =>
-    s3.headObject(connection, address).pipe(
+  const mappedHead = (effect: Effect.Effect<ObjectHead, S3Error>) =>
+    effect.pipe(
       Effect.asSome,
       Effect.catch((error) =>
         error.reason === ProviderReason.NO_SUCH_KEY ? Effect.succeedNone : Effect.fail(toProviderError(error))
       )
     )
+  const head = (connection: Connection, address: ObjectAddress) =>
+    mappedHead(retryRead(raw.headObject(connection, address)))
+  const plainHead = (connection: Connection, address: ObjectAddress) => mappedHead(raw.headObject(connection, address))
 
   /**
    * Checks with HEAD, then sends the request with its condition. A refused header is remembered, checked by HEAD
@@ -95,13 +115,13 @@ const make = Effect.gen(function* () {
     const changed = new ObjectChanged({ key: address.key })
     if (expect._tag === "Present") {
       return Effect.gen(function* () {
-        const found = Option.getOrUndefined(yield* head(connection, address))
+        const found = Option.getOrUndefined(yield* plainHead(connection, address))
         if (!found || !IsVersion(expect.version, found)) return yield* changed
         const result = yield* attempt(Effect.mapError(send({}), toProviderError))
         return { ...result, guarded: false }
       })
     }
-    const check = Effect.flatMap(head(connection, address), (found) =>
+    const check = Effect.flatMap(plainHead(connection, address), (found) =>
       Option.isSome(found) ? Effect.fail(conflict) : Effect.void
     )
     return guarded(connection, address.bucket, "putIfNoneMatch", check, conflict, attempt, (conditional) =>
@@ -110,7 +130,7 @@ const make = Effect.gen(function* () {
   }
 
   const sourceCheck = Effect.fnUntraced(function* (connection: Connection, source: ObjectAddress, version: Version) {
-    const found = yield* head(connection, source)
+    const found = yield* plainHead(connection, source)
     if (Option.isNone(found)) return yield* new ObjectNotFound({ key: source.key })
     if (!IsVersion(version, found.value)) return yield* new ObjectChanged({ key: source.key })
   })
@@ -118,7 +138,7 @@ const make = Effect.gen(function* () {
   const page = (
     connection: Connection,
     input: { bucket: BucketName; prefix: KeyPrefix; delimiter: boolean; cursor?: string }
-  ) => Effect.mapError(s3.listObject(connection, { ...input, limit: ListingLimit.PAGE }), toProviderError)
+  ) => Effect.mapError(retryRead(raw.listObject(connection, { ...input, limit: ListingLimit.PAGE })), toProviderError)
 
   const readable = (key: ObjectKey) => (error: S3Error) => {
     if (error.reason === ProviderReason.NO_SUCH_KEY) return new ObjectNotFound({ key })
@@ -127,11 +147,12 @@ const make = Effect.gen(function* () {
   }
 
   return ObjectRepository.of({
-    bucket: (connection) => Effect.mapError(s3.listBucket(connection), toProviderError),
+    bucket: (connection) => Effect.mapError(retryRead(raw.listBucket(connection)), toProviderError),
     browse: (connection, bucket) =>
-      s3
-        .listObject(connection, { bucket, prefix: KeyPrefix.make(""), delimiter: true, limit: 1 })
-        .pipe(Effect.mapError(toProviderError), Effect.asVoid),
+      retryRead(raw.listObject(connection, { bucket, prefix: KeyPrefix.make(""), delimiter: true, limit: 1 })).pipe(
+        Effect.mapError(toProviderError),
+        Effect.asVoid
+      ),
     page,
     enumerate: (connection, input) =>
       Stream.paginate(Option.none<string>(), (cursor) =>
@@ -143,7 +164,7 @@ const make = Effect.gen(function* () {
       ),
     head,
     read: (connection, { show = false, version, ...input }) =>
-      s3.getObject(connection, { ...input, ...(version ? ReadCondition(version, show) : {}) }).pipe(
+      retryRead(raw.getObject(connection, { ...input, ...(version ? ReadCondition(version, show) : {}) })).pipe(
         Effect.mapBoth({
           onFailure: readable(input.key),
           onSuccess: (found) => ({ ...found, body: Stream.mapError(found.body, toProviderError) })
@@ -155,7 +176,7 @@ const make = Effect.gen(function* () {
       ),
     write: (connection, { attempt, byte, expect, header, ...address }) =>
       written(connection, address, expect, attempt ?? plainly, (condition) =>
-        s3.putObject(connection, { ...address, byte, header, ...condition })
+        raw.putObject(connection, { ...address, byte, header, ...condition })
       ),
     copy: (connection, { attempt, expect, source, target, version }) =>
       guarded(
@@ -166,11 +187,11 @@ const make = Effect.gen(function* () {
         new ObjectChanged({ key: source.key }),
         attempt ?? plainly,
         (conditional) =>
-          s3.copyObject(connection, { source, target, ...(conditional ? { sourceIfMatch: version.etag ?? "" } : {}) })
+          raw.copyObject(connection, { source, target, ...(conditional ? { sourceIfMatch: version.etag ?? "" } : {}) })
       ).pipe((send) =>
         Effect.gen(function* () {
           // One 412 cannot say which of two conditions failed, so the destination relies on its HEAD here.
-          const found = Option.getOrUndefined(yield* head(connection, target))
+          const found = Option.getOrUndefined(yield* plainHead(connection, target))
           if (expect._tag === "Absent" && found) return yield* new ObjectConflict({ key: target.key })
           if (expect._tag === "Present" && !(found && IsVersion(expect.version, found))) {
             return yield* new ObjectChanged({ key: target.key })
@@ -180,10 +201,10 @@ const make = Effect.gen(function* () {
       ),
     remove: (connection, { accept, attempt, version, ...address }) =>
       Effect.gen(function* () {
-        if (Option.isNone(yield* head(connection, address))) return { guarded: true }
+        if (Option.isNone(yield* plainHead(connection, address))) return { guarded: true }
         const changed = new ObjectChanged({ key: address.key })
         const check = Effect.gen(function* () {
-          const found = Option.getOrUndefined(yield* head(connection, address))
+          const found = Option.getOrUndefined(yield* plainHead(connection, address))
           if (found && !IsVersion(version, found)) return yield* changed
           if (found && accept) yield* accept(found)
         })
@@ -196,13 +217,14 @@ const make = Effect.gen(function* () {
           attempt ?? plainly,
           (conditional) =>
             Effect.as(
-              s3.deleteObject(connection, { ...address, ...(conditional ? { ifMatch: version.etag ?? "" } : {}) }),
+              raw.deleteObject(connection, { ...address, ...(conditional ? { ifMatch: version.etag ?? "" } : {}) }),
               {}
             )
         )
       }),
-    createUpload: (connection, input) => Effect.mapError(s3.createUpload(connection, input), toProviderError),
-    uploadPart: (connection, input) => Effect.mapError(s3.uploadPart(connection, input), toProviderError),
+    createUpload: (connection, input) => Effect.mapError(raw.createUpload(connection, input), toProviderError),
+    uploadPart: (connection, input) =>
+      Effect.mapError(retryRefused(raw.uploadPart(connection, input)), toProviderError),
     copyPart: (connection, { version, ...input }) =>
       guarded(
         connection,
@@ -212,18 +234,21 @@ const make = Effect.gen(function* () {
         new ObjectChanged({ key: input.source.key }),
         plainly,
         (conditional) =>
-          s3.copyPart(connection, { ...input, ...(conditional ? { sourceIfMatch: version.etag ?? "" } : {}) })
+          retryRefused(
+            raw.copyPart(connection, { ...input, ...(conditional ? { sourceIfMatch: version.etag ?? "" } : {}) })
+          )
       ).pipe(Effect.map(({ etag, number, size }) => ({ etag, number, size }))),
-    listPart: (connection, upload) => Effect.mapError(s3.listPart(connection, upload), toProviderError),
+    listPart: (connection, upload) => Effect.mapError(retryRead(raw.listPart(connection, upload)), toProviderError),
     completeUpload: (connection, { attempt, expect, part, ...upload }) =>
       written(connection, upload, expect, attempt ?? plainly, (condition) =>
-        s3.completeUpload(connection, { ...upload, part, ...condition })
+        raw.completeUpload(connection, { ...upload, part, ...condition })
       ),
-    abortUpload: (connection, upload) => Effect.mapError(s3.abortUpload(connection, upload), toProviderError),
+    abortUpload: (connection, upload) =>
+      Effect.mapError(retryRefused(raw.abortUpload(connection, upload)), toProviderError),
     guard: (connection, bucket) => Effect.sync(() => guardOf(connection, bucket)),
     probe: (connection, bucket) =>
       Effect.gen(function* () {
-        yield* Effect.mapError(s3.headBucket(connection, bucket), toProviderError)
+        yield* Effect.mapError(retryRead(raw.headBucket(connection, bucket)), toProviderError)
         const { ifMatch, ifNoneMatch, sourceIfMatch } = yield* memory.setting(connection.endpoint)
         const state = (mode: ConditionMode) =>
           mode === ConditionMode.ENFORCED ? GuardState.PROVEN : GuardState.UNSUPPORTED

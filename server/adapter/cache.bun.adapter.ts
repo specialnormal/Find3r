@@ -81,13 +81,21 @@ export const CacheBunFrom = (directory: string) =>
       /** Exact bytes per kind, kept in step with every successful write. Loaded from the table on every open. */
       let totals = new Map<CacheKind, number>()
       let stale = false
+      /** Whether the first look at the file happened, so that a failure is not tried again on every call. */
+      let started = false
       /** Two at once would each open a file, and one of them would be removed below the other. */
       const gate = yield* Semaphore.make(1)
       yield* Effect.addFinalizer(() => Effect.sync(() => held?.close()))
 
       const open = Effect.gen(function* () {
-        // SQLite would make it as open as the umask says.
-        yield* file.create(DataPath.CACHE, "").pipe(
+        // SQLite would make it as open as the umask says. An existing file is left alone; only one that is missing is made.
+        yield* file.modified(DataPath.CACHE).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => file.create(DataPath.CACHE, ""),
+              onSome: () => Effect.void
+            })
+          ),
           Effect.catchIf(
             ({ reason }) => reason === FileReason.EXISTS,
             () => Effect.void
@@ -111,41 +119,66 @@ export const CacheBunFrom = (directory: string) =>
       })
 
       /** Without a cache everything still works, so a failure only leaves it out until the next start. */
-      const renew = gate.withPermit(
-        Effect.sync(() => {
-          held?.close()
-          held = undefined
-          totals = new Map()
-          stale = false
-        }).pipe(
-          Effect.andThen(Effect.forEach([`${DataPath.CACHE}-journal`, DataPath.CACHE], file.remove, { discard: true })),
-          Effect.andThen(open),
-          Effect.as(true),
-          Effect.catch(() => Effect.as(Effect.logWarning("Find3r runs without a cache."), false))
-        )
+      const renewLocked = Effect.sync(() => {
+        held?.close()
+        held = undefined
+        totals = new Map()
+        stale = false
+      }).pipe(
+        Effect.andThen(Effect.forEach([`${DataPath.CACHE}-journal`, DataPath.CACHE], file.remove, { discard: true })),
+        Effect.andThen(open),
+        Effect.as(true),
+        Effect.catch(() => Effect.as(Effect.logWarning("Find3r runs without a cache."), false))
       )
-      const rebuild = (reason: string | FileError) =>
+      const renew = gate.withPermit(
+        Effect.suspend(() => {
+          started = true
+          return renewLocked
+        })
+      )
+      const rebuildWith = (again: Effect.Effect<boolean>) => (reason: string | FileError) =>
         Effect.andThen(
           Effect.logWarning(`The cache is made anew: ${typeof reason === "string" ? reason : reason.detail}`),
-          renew
+          again
         )
+      const rebuild = rebuildWith(renew)
+      const rebuildLocked = rebuildWith(renewLocked)
 
-      yield* Effect.catch(open, rebuild)
+      /** The cache is opened when something first asks for it, so a start that needs none does not touch the disk. */
+      const ready = Effect.suspend(() => {
+        if (started) return Effect.void
+        return Effect.uninterruptible(
+          gate.withPermit(
+            Effect.suspend(() => {
+              if (started) return Effect.void
+              started = true
+              return Effect.catch(open, rebuildLocked)
+            })
+          )
+        )
+      })
 
       const step = <A>(missing: A, work: (database: Database) => A) =>
-        Effect.suspend(() => {
-          if (!held) return Effect.succeed(missing)
-          try {
-            return Effect.succeed(work(held))
-          } catch (error) {
-            // Totals may be off whenever the database did not answer as expected. The next use reloads them.
-            stale = true
-            const code = CodeOf(error)
-            // A full disk or a write that failed says nothing about what is there.
-            const isWhole = /^SQLITE_(?:FULL|IOERR|READONLY|BUSY|NOMEM|CONSTRAINT|TOOBIG)/.test(code)
-            return Effect.as(isWhole ? Effect.logWarning(`The cache was not changed: ${code}`) : rebuild(code), missing)
-          }
-        })
+        ready.pipe(
+          Effect.flatMap(() =>
+            Effect.suspend(() => {
+              if (!held) return Effect.succeed(missing)
+              try {
+                return Effect.succeed(work(held))
+              } catch (error) {
+                // Totals may be off whenever the database did not answer as expected. The next use reloads them.
+                stale = true
+                const code = CodeOf(error)
+                // A full disk or a write that failed says nothing about what is there.
+                const isWhole = /^SQLITE_(?:FULL|IOERR|READONLY|BUSY|NOMEM|CONSTRAINT|TOOBIG)/.test(code)
+                return Effect.as(
+                  isWhole ? Effect.logWarning(`The cache was not changed: ${code}`) : rebuild(code),
+                  missing
+                )
+              }
+            })
+          )
+        )
       const fresh = (database: Database) => {
         if (!stale) return
         totals = readTotals(database)

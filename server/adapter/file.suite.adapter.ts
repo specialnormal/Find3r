@@ -37,6 +37,9 @@ export const FileSuite = <E>(name: string, layer: Layer.Layer<File, E>) =>
         yield* file.create("master.key", "first")
         expect((yield* RefusalOf(file.create("master.key", "second"))).reason).toBe(FileReason.EXISTS)
         expect(yield* file.read("master.key")).toEqual(Option.some("first"))
+        yield* file.create("empty", "")
+        expect(yield* file.read("empty")).toEqual(Option.some(""))
+        expect((yield* RefusalOf(file.create("empty", ""))).reason).toBe(FileReason.EXISTS)
       }).pipe(Effect.provide(layer))
     )
 

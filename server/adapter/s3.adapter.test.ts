@@ -1,5 +1,18 @@
 import { expect, it } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Layer, Logger, Option, Redacted, Ref, Stream, Tracer, type Scope } from "effect"
+import {
+  Clock,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Redacted,
+  Ref,
+  Stream,
+  Tracer,
+  type Scope
+} from "effect"
 import { Digest, Mac, SecureRandom } from "effect/crypto"
 import { HttpClient, HttpClientError, HttpClientResponse, type HttpClientRequest } from "effect/http"
 import { TestClock } from "effect/testing"
@@ -248,10 +261,10 @@ it.effect("fails a 200 that carries an error or lacks its success element", () =
     )
     const part = [{ number: 1, etag: '"e"', size: 1 }]
     const complete = Effect.flatMap(S3, (s3) => s3.completeUpload(connection, { ...upload, part }))
-    // Only a part may be repeated after an error, because it stays invisible until completion.
+    // Only a part may be repeated after an error, because it stays invisible until completion, and at most once.
     const attempt = [
       [Effect.asVoid(copy), 1],
-      [Effect.asVoid(copyPart), 4],
+      [Effect.asVoid(copyPart), 2],
       [Effect.asVoid(complete), 1]
     ] as const
     for (const [effect, count] of attempt) {
@@ -295,17 +308,26 @@ it.effect("reports Garage's bad secret and unknown key as a bad credential, with
   })
 )
 
-it.effect("retries reads a bounded number of times", () => {
-  const { layer, sent } = scripted(failed("SlowDown", 503), () => new Error("reset"), page())
+it.effect("retries reads at most once, and shares one total budget", () => {
+  const { layer, sent } = scripted(failed("SlowDown", 503), page())
   const down = scripted(() => new Error("reset"))
   const silent = scripted(() => "hang")
+  const denied = scripted(failed("AccessDenied", 403))
   return Effect.gen(function* () {
     const read = Effect.flatMap(S3, (s3) => s3.listObject(connection, listing))
     yield* patient(Effect.provide(read, layer))
-    expect(sent).toHaveLength(3)
+    expect(sent).toHaveLength(2)
     expect((yield* patient(failure(Effect.provide(read, down.layer)))).reason).toBe(ProviderReason.UNREACHABLE)
-    expect(down.sent).toHaveLength(4)
+    expect(down.sent).toHaveLength(2)
+    const deniedError = yield* patient(failure(Effect.provide(read, denied.layer)))
+    expect(deniedError.reason).toBe(ProviderReason.ACCESS_DENIED)
+    expect(denied.sent).toHaveLength(1)
+    const started = yield* Clock.currentTimeMillis
     expect((yield* patient(failure(Effect.provide(read, silent.layer)))).reason).toBe(ProviderReason.TIMEOUT)
+    const elapsed = (yield* Clock.currentTimeMillis) - started
+    // One 30 s attempt plus the remaining part of the one 45 s read budget, never 16 x 30 s.
+    expect(silent.sent).toHaveLength(2)
+    expect(elapsed).toBe(45_000)
   })
 })
 
@@ -338,9 +360,16 @@ it.effect("repeats a part only when the provider said it was refused", () =>
     )
     const busy = scripted(failed("SlowDown", 503), empty(200, { etag: '"p"' }))
     expect(yield* patient(Effect.provide(part, busy.layer))).toEqual({ number: 2, etag: '"p"', size: 4 })
+    expect(busy.sent).toHaveLength(2)
+    const busyAll = scripted(failed("SlowDown", 503))
+    expect((yield* patient(failure(Effect.provide(part, busyAll.layer)))).reason).toBe(ProviderReason.THROTTLED)
+    expect(busyAll.sent).toHaveLength(2)
     const lost = scripted(() => new Error("reset"), empty(200, { etag: '"p"' }))
     expect((yield* patient(failure(Effect.provide(part, lost.layer)))).reason).toBe(ProviderReason.TIMEOUT)
     expect(lost.sent).toHaveLength(1)
+    const denied = scripted(failed("AccessDenied", 403))
+    expect((yield* patient(failure(Effect.provide(part, denied.layer)))).reason).toBe(ProviderReason.ACCESS_DENIED)
+    expect(denied.sent).toHaveLength(1)
   })
 )
 

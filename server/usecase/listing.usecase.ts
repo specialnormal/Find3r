@@ -29,7 +29,7 @@ import type { RemoteId } from "@/shared/dto/remote.dto"
 import type { Moment } from "@/shared/dto/time.dto"
 
 import type { Call } from "../entity/call.entity"
-import { ToMoment } from "../entity/moment.entity"
+import { FormatMoment, ToMoment } from "../entity/moment.entity"
 import { Elapsed, FaultSource, Time, TimeName, Watched } from "../entity/report.entity"
 import { CacheRepository, type CacheOwner } from "../repository/cache.repository"
 import { ObjectRepository, type ObjectPage } from "../repository/object.repository"
@@ -883,22 +883,21 @@ const make = Effect.fnUntraced(function* (cache: number) {
   const readExact = <A>(listingId: ListingId, revision: Revision, read: (view: View) => A) =>
     Effect.flatMap(find(listingId), (view) => Effect.map(isExact(view, revision), () => read(view)))
 
-  const toRow = (entry: Entry) =>
-    Effect.gen(function* () {
-      const { key, name } = entry
-      const addressable = IsAddressable(key)
-      if (entry.folder) return { kind: RowKind.FOLDER, key, name, addressable } satisfies Row
-      const modified = yield* ToMoment(entry.epoch)
-      return {
-        kind: RowKind.OBJECT,
-        key,
-        name,
-        addressable,
-        size: entry.size,
-        modified,
-        label: KindLabel(name)
-      } satisfies Row
-    }).pipe(Effect.provideService(DateTime.CurrentTimeZone, zone))
+  const toRow = (entry: Entry): Row => {
+    const { key, name } = entry
+    const addressable = IsAddressable(key)
+    if (entry.folder) return { kind: RowKind.FOLDER, key, name, addressable }
+    const modified = FormatMoment(zone, entry.epoch)
+    return {
+      kind: RowKind.OBJECT,
+      key,
+      name,
+      addressable,
+      size: entry.size,
+      modified,
+      label: KindLabel(name)
+    }
+  }
 
   /** The rows of a location, as they are held, from their copy or from the provider. */
   const sourceOf: (target: ListingTarget, trip: Trip) => Effect.Effect<Source, Effect.Error<ReturnType<typeof fetch>>> =
@@ -1030,9 +1029,8 @@ const make = Effect.fnUntraced(function* (cache: number) {
       })
       const row: Row[] = []
       for (const item of entry) {
-        // Formatting a date costs far more than the rest of a row.
         if (row.length > 0 && row.length % 50 === 0) yield* Effect.yieldNow
-        row.push(yield* toRow(item))
+        row.push(toRow(item))
       }
       return { listingId, revision, offset, row }
     }),

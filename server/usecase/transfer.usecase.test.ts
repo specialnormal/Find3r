@@ -1202,3 +1202,28 @@ check("counts a whole download once it has ended, and nothing that is only looke
     expect(yield* files(Effect.scoped(cut), store)).toEqual([])
   })
 )
+
+within("a transient refusal of a part or finish is retried once", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* start({ size: part + 10 })
+    yield* fail("uploadPart", { reason: ProviderReason.THROTTLED })
+    yield* send(1, part)
+    expect((yield* memory.call).filter(({ operation }) => operation === "uploadPart")).toHaveLength(2)
+    yield* send(2, 10)
+    yield* fail("completeUpload", { reason: ProviderReason.THROTTLED, count: 1 })
+    expect(yield* patient(finish())).toMatchObject({ name: "a.bin" })
+    expect((yield* memory.call).filter(({ operation }) => operation === "completeUpload")).toHaveLength(2)
+    expect((yield* objectOf("to/a.bin")).size).toBe(part + 10)
+  })
+)
+
+within("a lost answer to a part is not sent again by the transport", () =>
+  Effect.gen(function* () {
+    const memory = yield* S3Memory
+    yield* start({ size: part + 10 })
+    yield* fail("uploadPart", { reason: ProviderReason.TIMEOUT, applied: true })
+    expect(yield* Effect.flip(send(1, part))).toMatchObject({ _tag: "ProviderError", reason: ProviderReason.TIMEOUT })
+    expect((yield* memory.call).filter(({ operation }) => operation === "uploadPart")).toHaveLength(1)
+  })
+)

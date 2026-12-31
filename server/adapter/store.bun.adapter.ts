@@ -90,7 +90,7 @@ const prepare = (database: Database) => {
     throw new StoreError({ reason: StoreReason.NEWER, detail })
   }
   for (const text of setting) database.run(`PRAGMA ${text}`)
-  if (isNew) database.transaction(() => database.run(table)).immediate()
+  return isNew
 }
 
 /** Needs the data directory held by `File`. Never deletes or replaces a database that it cannot read. */
@@ -99,8 +99,14 @@ export const StoreBunFrom = (directory: string) =>
     Store,
     Effect.gen(function* () {
       const file = yield* File
-      // SQLite would make it as open as the umask says.
-      yield* file.create(DataPath.STORE, "").pipe(
+      // SQLite would make it as open as the umask says. An existing file is left alone; only one that is missing is made.
+      yield* file.modified(DataPath.STORE).pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () => file.create(DataPath.STORE, ""),
+            onSome: () => Effect.void
+          })
+        ),
         Effect.catchIf(
           ({ reason }) => reason === FileReason.EXISTS,
           () => Effect.void
@@ -113,34 +119,69 @@ export const StoreBunFrom = (directory: string) =>
         step(StoreReason.READ, () => new Database(path, { strict: true })),
         (held) => Effect.sync(() => held.close())
       )
-      yield* step(StoreReason.WRITE, () => prepare(database))
+      let fresh = yield* step(StoreReason.WRITE, () => prepare(database))
 
       const recordOf = () =>
         Schema.decodeUnknownSync(RecordRow)(database.query("SELECT record FROM vault").all())[0]?.record
-      const put = database.query(
-        "INSERT INTO remote (id, sealed) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET sealed = excluded.sealed"
-      )
+      let putStatement: ReturnType<Database["query"]> | undefined
+      const put = () =>
+        (putStatement ??= database.query(
+          "INSERT INTO remote (id, sealed) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET sealed = excluded.sealed"
+        ))
       const begin = database.transaction((record: string, row: Parameters<Store["Service"]["begin"]>[1]) => {
+        if (fresh) database.run(table)
         if (recordOf() !== undefined) {
           throw new StoreError({ reason: StoreReason.EXISTS, detail: "A vault record exists." })
         }
         database.query("INSERT INTO vault (id, record) VALUES (1, ?1)").run(record)
-        for (const { id, sealed } of row) put.run(id, sealed)
+        for (const { id, sealed } of row) put().run(id, sealed)
       })
-
+      const empty: ReadonlyArray<string> = []
       return Store.of({
-        record: step(StoreReason.READ, () => Option.fromUndefinedOr(recordOf())),
-        list: step(StoreReason.READ, () =>
-          Schema.decodeUnknownSync(IdRow)(database.query("SELECT id FROM remote ORDER BY id").all()).map(({ id }) => id)
+        record: Effect.suspend(() =>
+          fresh ? Effect.succeedNone : step(StoreReason.READ, () => Option.fromUndefinedOr(recordOf()))
+        ),
+        list: Effect.suspend(() =>
+          fresh
+            ? Effect.succeed(empty)
+            : step(StoreReason.READ, () =>
+                Schema.decodeUnknownSync(IdRow)(database.query("SELECT id FROM remote ORDER BY id").all()).map(
+                  ({ id }) => id
+                )
+              )
         ),
         read: (id) =>
-          step(StoreReason.READ, () => {
-            const found = database.query("SELECT id, sealed FROM remote WHERE id = ?1").all(id)
-            return Option.fromUndefinedOr(Schema.decodeUnknownSync(RemoteRow)(found)[0]?.sealed)
+          Effect.suspend(() =>
+            fresh
+              ? Effect.succeedNone
+              : step(StoreReason.READ, () => {
+                  const found = database.query("SELECT id, sealed FROM remote WHERE id = ?1").all(id)
+                  return Option.fromUndefinedOr(Schema.decodeUnknownSync(RemoteRow)(found)[0]?.sealed)
+                })
+          ),
+        write: ({ id, sealed }) =>
+          step(StoreReason.WRITE, () => {
+            if (!fresh) return void put().run(id, sealed)
+            database
+              .transaction(() => {
+                database.run(table)
+                put().run(id, sealed)
+              })
+              .immediate()
+            fresh = false
           }),
-        write: ({ id, sealed }) => step(StoreReason.WRITE, () => void put.run(id, sealed)),
-        remove: (id) => step(StoreReason.WRITE, () => void database.query("DELETE FROM remote WHERE id = ?1").run(id)),
-        begin: (record, row) => step(StoreReason.WRITE, () => begin.immediate(record, row))
+        remove: (id) =>
+          Effect.suspend(() =>
+            fresh
+              ? Effect.void
+              : step(StoreReason.WRITE, () => void database.query("DELETE FROM remote WHERE id = ?1").run(id))
+          ),
+        begin: (record, row) =>
+          step(StoreReason.WRITE, () => {
+            const made = fresh
+            begin.immediate(record, row)
+            if (made) fresh = false
+          })
       })
     })
   )

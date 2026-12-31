@@ -4,7 +4,8 @@ import { ListingLimit, RowKind } from "@/shared/config/listing.config"
 import { PreviewBound } from "@/shared/config/preview.config"
 import { ContentMode } from "@/shared/config/transfer.config"
 
-import { BucketName, FolderPrefix, ObjectKey } from "./key.dto"
+import { FastJson, IsPlainObject, IsUuid } from "./codec.dto"
+import { BucketName, FolderPrefix, IsObjectKey, ObjectKey } from "./key.dto"
 import { Count } from "./number.dto"
 import { RemoteId } from "./remote.dto"
 import { Moment } from "./time.dto"
@@ -25,8 +26,7 @@ export const ObjectVersion = Schema.Struct({
 })
 export interface ObjectVersion extends Schema.Schema.Type<typeof ObjectVersion> {}
 
-/** One line of a folder view. `key` identifies it; offsets never do. */
-export const Row = Schema.Union([
+const RowShape = Schema.Union([
   Schema.Struct({
     kind: Schema.tag(RowKind.FOLDER),
     /** Ends in `/`. */
@@ -45,10 +45,64 @@ export const Row = Schema.Union([
     label: Schema.String
   })
 ]).pipe(Schema.toTaggedUnion("kind"))
+
+const HasFolderRowKeys = (value: Record<string, unknown>) => {
+  const key = Object.keys(value)
+  return key.length === 4 && key[0] === "kind" && key[1] === "key" && key[2] === "name" && key[3] === "addressable"
+}
+
+const HasObjectRowKeys = (value: Record<string, unknown>) => {
+  const key = Object.keys(value)
+  return (
+    key.length === 7 &&
+    key[0] === "kind" &&
+    key[1] === "key" &&
+    key[2] === "name" &&
+    key[3] === "addressable" &&
+    key[4] === "size" &&
+    key[5] === "modified" &&
+    key[6] === "label"
+  )
+}
+
+const HasMomentKeys = (value: Record<string, unknown>) => {
+  const key = Object.keys(value)
+  return key.length === 2 && key[0] === "epoch" && key[1] === "label"
+}
+
+const IsString = (value: unknown): value is string => typeof value === "string"
+const IsBoolean = (value: unknown): value is boolean => typeof value === "boolean"
+const IsInt = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value)
+const IsCount = (value: unknown): value is number => IsInt(value) && value >= 0
+
+const IsMoment = (value: unknown): value is Moment =>
+  IsPlainObject(value) && HasMomentKeys(value) && IsInt(value.epoch) && IsString(value.label)
+
+/** Fast row predicate for the RPC window codec, sharing the same rules as `Row`. */
+export const IsRow = (value: unknown): value is typeof RowShape.Type => {
+  if (!IsPlainObject(value)) return false
+  if (value.kind === RowKind.FOLDER) {
+    return HasFolderRowKeys(value) && IsObjectKey(value.key) && IsString(value.name) && IsBoolean(value.addressable)
+  }
+  if (value.kind === RowKind.OBJECT) {
+    return (
+      HasObjectRowKeys(value) &&
+      IsObjectKey(value.key) &&
+      IsString(value.name) &&
+      IsBoolean(value.addressable) &&
+      IsCount(value.size) &&
+      IsMoment(value.modified) &&
+      IsString(value.label)
+    )
+  }
+  return false
+}
+
+/** One line of a folder view. `key` identifies it; offsets never do. */
+export const Row = FastJson(RowShape, IsRow)
 export type Row = typeof Row.Type
 
-/** Items chosen by the user, all in one bucket. */
-export const Selection = Schema.TaggedUnion({
+const SelectionShape = Schema.TaggedUnion({
   /** Rows picked one by one. A key ending in `/` means the folder and everything in it. */
   Pick: { key: Schema.Array(ObjectKey).check(Schema.isBetweenLength(1, ListingLimit.SELECTION)) },
   /** A frozen selection from `SelectionFreeze`, minus rows deselected afterwards. */
@@ -57,6 +111,46 @@ export const Selection = Schema.TaggedUnion({
     except: Schema.Array(ObjectKey).check(Schema.isMaxLength(ListingLimit.SELECTION))
   }
 })
+
+const HasPickKeys = (value: Record<string, unknown>) => {
+  const key = Object.keys(value)
+  return key.length === 2 && key[0] === "_tag" && key[1] === "key"
+}
+
+const HasManifestKeys = (value: Record<string, unknown>) => {
+  const key = Object.keys(value)
+  return key.length === 3 && key[0] === "_tag" && key[1] === "manifestId" && key[2] === "except"
+}
+
+const IsPickKeys = (value: unknown): value is ReadonlyArray<ObjectKey> => {
+  if (!Array.isArray(value) || value.length < 1 || value.length > ListingLimit.SELECTION) return false
+  for (let index = 0; index < value.length; index++) {
+    if (!IsObjectKey(value[index])) return false
+  }
+  return true
+}
+
+const IsManifestKeys = (value: unknown): value is ReadonlyArray<ObjectKey> => {
+  if (!Array.isArray(value) || value.length > ListingLimit.SELECTION) return false
+  for (let index = 0; index < value.length; index++) {
+    if (!IsObjectKey(value[index])) return false
+  }
+  return true
+}
+
+const IsSelection = (value: unknown): value is typeof SelectionShape.Type => {
+  if (!IsPlainObject(value)) return false
+  if (value._tag === "Pick") {
+    return HasPickKeys(value) && IsPickKeys(value.key)
+  }
+  if (value._tag === "Manifest") {
+    return HasManifestKeys(value) && IsUuid(value.manifestId) && IsManifestKeys(value.except)
+  }
+  return false
+}
+
+/** Items chosen by the user, all in one bucket. */
+export const Selection = FastJson(SelectionShape, IsSelection)
 export type Selection = typeof Selection.Type
 
 /** Get Info. */
