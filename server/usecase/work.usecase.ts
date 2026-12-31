@@ -1,4 +1,4 @@
-import { Clock, DateTime, Deferred, Effect, Fiber, Option, Result, Schema, Semaphore, Stream } from "effect"
+import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Option, Result, Schema, Semaphore, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
@@ -70,8 +70,10 @@ const WorkConfig = {
   ROUND: 10,
   /** Names tried for Keep Both. */
   ALTERNATE: 1_000,
-  /** Shortest time between two refreshes of the listings a job changes. */
-  REFRESH_MILLIS: 1_000,
+  /** A changed listing refreshes after this long without another change. */
+  REFRESH_QUIET_MILLIS: 15_000,
+  /** Listings changed continuously refresh at least this often. */
+  REFRESH_MILLIS: 30_000,
   /** How long a cancel or a stop waits for the answer to a request in flight. Docker allows ten seconds in all. */
   GRACE_MILLIS: 2_000
 } as const
@@ -115,9 +117,16 @@ interface Run {
   /** What the user has agreed to replace while the job ran, by destination. */
   readonly agreed: Map<string, Found>
   readonly asking: Semaphore.Semaphore
-  /** Listings to refresh, by location. */
+  /** Listings changed since the last refresh, by location. */
   readonly dirty: Map<string, Location>
-  refreshed: number
+  /** Every location this run changed, so that the end forces their final refresh. */
+  readonly changed: Map<string, Location>
+  /** Wakes the refresh loop when a change is noted. */
+  readonly pulse: Latch.Latch
+  /** When the first change of the current batch was noted. */
+  dirtySince: number
+  /** When the latest change was noted. */
+  lastDirty: number
   outage: number
 }
 
@@ -244,7 +253,7 @@ export const MakeWorker = Effect.gen(function* () {
             Effect.andThen(late),
             // The listing was refreshed when the job ended, which was before this.
             Effect.andThen(
-              change ? listing.invalidate({ ...change.ref, prefix: ParentPrefix(change.ref.key) }) : Effect.void
+              change ? listing.invalidateNow({ ...change.ref, prefix: ParentPrefix(change.ref.key) }) : Effect.void
             )
           )
           yield* Effect.forkDetach(Watched(FaultSource.JOB)(settle))
@@ -252,7 +261,7 @@ export const MakeWorker = Effect.gen(function* () {
         return yield* restore(Fiber.join(fiber)).pipe(
           Effect.onInterrupt(() => leave),
           // However it ended, the provider may have changed something that a listing has to show.
-          Effect.ensuring(Effect.sync(() => change && touched(run, change.ref)))
+          Effect.ensuring(change ? touched(run, change.ref) : Effect.void)
         )
       })
     )
@@ -279,18 +288,52 @@ export const MakeWorker = Effect.gen(function* () {
     return found ? Effect.fromResult(found) : failed("The remote does not belong to this job.")
   }
 
-  const touched = ({ dirty }: Run, { bucket, key, remoteId }: ObjectRef) => {
-    const prefix = ParentPrefix(key)
-    dirty.set(`${remoteId}/${bucket}/${prefix}`, { remoteId, bucket, prefix })
-  }
+  const touched = (run: Run, { bucket, key, remoteId }: ObjectRef) =>
+    Effect.gen(function* () {
+      const prefix = ParentPrefix(key)
+      const location = { remoteId, bucket, prefix }
+      const now = yield* Clock.currentTimeMillis
+      run.dirty.set(`${remoteId}/${bucket}/${prefix}`, location)
+      run.changed.set(`${remoteId}/${bucket}/${prefix}`, location)
+      if (run.dirtySince === 0) run.dirtySince = now
+      run.lastDirty = now
+      run.pulse.openUnsafe()
+    })
+  /**
+   * Sends the pending changes to the listings. The end of a run forces every location it changed, while a periodic
+   * refresh only sends what changed since the last one.
+   */
   const refresh = Effect.fnUntraced(function* (run: Run, force: boolean) {
-    const now = yield* Clock.currentTimeMillis
-    if (!force && now - run.refreshed < WorkConfig.REFRESH_MILLIS) return
-    run.refreshed = now
-    const location = Array.from(run.dirty.values())
+    const location = Array.from((force ? run.changed : run.dirty).values())
+    if (force) run.changed.clear()
     run.dirty.clear()
-    yield* Effect.forEach(location, listing.invalidate, { discard: true })
+    run.dirtySince = 0
+    run.lastDirty = 0
+    if (location.length === 0) return
+    const notify = force ? listing.invalidateNow : listing.invalidate
+    yield* Effect.forEach(location, notify, { discard: true })
   })
+  /** Refreshes a changed batch after it rests, and at least every `REFRESH_MILLIS` while changes continue. */
+  const refreshLoop = (run: Run) =>
+    Effect.gen(function* () {
+      for (;;) {
+        run.pulse.closeUnsafe()
+        if (run.dirty.size === 0) {
+          yield* run.pulse.await
+          continue
+        }
+        const now = yield* Clock.currentTimeMillis
+        const due = Math.min(
+          run.lastDirty + WorkConfig.REFRESH_QUIET_MILLIS,
+          run.dirtySince + WorkConfig.REFRESH_MILLIS
+        )
+        if (now >= due) {
+          yield* refresh(run, false)
+          continue
+        }
+        yield* Effect.timeoutOption(run.pulse.await, due - now)
+      }
+    })
 
   const moved = ({ record }: Run, { entry }: ItemState, size: number) => {
     record.moving.set(entry.item, size)
@@ -812,10 +855,12 @@ export const MakeWorker = Effect.gen(function* () {
       if (target._tag === "Remote") yield* claim(run, target.ref)
       const seen = Option.getOrUndefined(yield* look(run, target))
       const land = (copy: Version | null) =>
-        Effect.suspend(() => {
-          if (target._tag === "Remote") touched(run, target.ref)
-          return finish(run, item, JournalStep.TRANSFER, fine(copy))
-        })
+        Effect.suspend(() =>
+          Effect.andThen(
+            target._tag === "Remote" ? touched(run, target.ref) : Effect.void,
+            finish(run, item, JournalStep.TRANSFER, fine(copy))
+          )
+        )
 
       if (seen) {
         // The provider may have finished what an earlier attempt could not confirm. Once the name was free for others,
@@ -922,10 +967,9 @@ export const MakeWorker = Effect.gen(function* () {
     const { ref } = source
     const connection = yield* connect(run, ref.remoteId)
     // A missing object is no answer to an earlier delete, which may still remove what comes there next.
-    const gone = Effect.suspend(() => {
-      touched(run, ref)
-      return finish(run, item, JournalStep.DELETE, fine(null))
-    })
+    const gone = Effect.suspend(() =>
+      Effect.andThen(touched(run, ref), finish(run, item, JournalStep.DELETE, fine(null)))
+    )
     const { target } = entry
     // Nobody here can replace either end between the checks and the delete. Both are checked again for every try,
     // because minutes may have passed since the last one.
@@ -980,7 +1024,6 @@ export const MakeWorker = Effect.gen(function* () {
         const outcome = kept ? ItemOutcome.SOURCE_KEPT : ItemOutcome.FAILED
         yield* finish(run, item, step, { outcome, version: null, detail: error.detail })
       } else run.outage = 0
-      yield* refresh(run, false)
     })
 
   const sweep = (run: Run, item: ReadonlyArray<ItemState>, step: JournalStep) =>
@@ -1030,16 +1073,22 @@ export const MakeWorker = Effect.gen(function* () {
   }
 
   const makeRun = (record: JobRecord, connection: Binding): Effect.Effect<Run> =>
-    Effect.map(Semaphore.make(1), (asking) => ({
-      record,
-      connection,
-      claimed: new Set(record.fold.item.flatMap(({ entry }) => (entry.target ? [freeOf(entry.target)] : []))),
-      agreed: new Map(),
-      asking,
-      dirty: new Map(),
-      refreshed: 0,
-      outage: 0
-    }))
+    Effect.gen(function* () {
+      const [asking, pulse] = yield* Effect.all([Semaphore.make(1), Latch.make()])
+      return {
+        record,
+        connection,
+        claimed: new Set(record.fold.item.flatMap(({ entry }) => (entry.target ? [freeOf(entry.target)] : []))),
+        agreed: new Map(),
+        asking,
+        dirty: new Map(),
+        changed: new Map(),
+        pulse,
+        dirtySince: 0,
+        lastDirty: 0,
+        outage: 0
+      }
+    })
 
   return {
     /** `moved` when a remote leads to another server than the job was planned for. */
@@ -1051,7 +1100,7 @@ export const MakeWorker = Effect.gen(function* () {
         registry.enter(record, JobState.RUNNING),
         ({ detail }) => new Halted({ detail: `The job's record cannot be written. ${detail}` })
       )
-      const result = yield* Effect.result(Effect.andThen(begin, work(run))).pipe(
+      const result = yield* Effect.result(Effect.andThen(begin, Effect.raceFirst(work(run), refreshLoop(run)))).pipe(
         Effect.ensuring(
           Effect.suspend(() => {
             record.current = null

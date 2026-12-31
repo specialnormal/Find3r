@@ -306,6 +306,14 @@ headers, so ranges, freezes and jobs do not know that groups exist. Groups trave
 remember groups by revision alone. [`media.usecase.ts`](server/usecase/media.usecase.ts) alone knows kinds and their
 groups.
 
+Background refreshes are coalesced, because a running job changes folders far faster than anyone can read them. The
+worker marks locations dirty and flushes them after fifteen seconds without another change, or after thirty seconds
+of continuous changes, and always forces every changed location at the end, including after a cancel or a late request.
+A manual `ListingRefresh` never waits for this. The listing coalesces again: a background reload may run at once for
+the first change, then waits three seconds of quiet or twenty seconds at most before the next. `ListingCheck`,
+freeze and the cache keep reading stale and dirty throughout, so no pre-change copy is shown as current. A reload
+whose rows are identical to the shown ones skips the cache encode and save; only a real change writes a new copy.
+
 ## Views
 
 Settled in [view.md](plan/spec/finder/view.md); the desktop window's own reasons are in its [RULES.md](app/desktop/gpui/RULES.md).
