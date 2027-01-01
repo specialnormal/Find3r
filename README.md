@@ -147,6 +147,9 @@ bun run test --coverage   # at least 90%; the report goes to .eval/coverage
 Every pull request needs a changeset, or its check fails: `bun changeset add`, `minor` for a feature and `patch` for a
 fix. A change that no user can notice takes an empty one, `bun changeset add --empty`. Its text becomes the release notes.
 
+The [shared build](.github/workflows/build.yml) uses Boat for Linux test shards, coverage and Docker smoke tests.
+CI starts on pull requests and merge groups. Run `boat ci --repo specialnormal/Find3r` to check runner access and jobs.
+
 ### Check a real provider
 
 ```sh

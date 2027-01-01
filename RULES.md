@@ -978,6 +978,10 @@ only call them and the scripts in `deploy/`.
   totals. `Gate` validates every plan output and allows a skipped `build` only when zero slow jobs were requested. Only
   `publish` and `version` in `release.yml` hold write permissions, and neither builds anything. Enforced by
   [`ci.test.ts`](cmd/ci.test.ts).
+- **The Boat trial covers Linux tests.** The three Vitest shards and their coverage merge use the same runner label
+  so the reports share a workspace layout. The smoke job needs Docker Compose and Buildx. Desktop tests stay on
+  their native platforms. Both CI and releases call this workflow. Keep the trial on its own branch while Boat
+  blocks jobs for this public repository. A push to that branch alone starts neither workflow.
 - **Shallow clones never run `changeset version`.** It deepens a shallow clone until it finds the commit that added a
   changeset. When the base branch moves, GitHub makes a new merge commit for the pull request, and no ref leads to the
   old one: a job that runs on it then fetches for ever, and holds the Mac. So a job in `build.yml` that calls it checks
