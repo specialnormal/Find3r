@@ -127,7 +127,7 @@ const make = (host: HostName) => {
         return Effect.succeed([...file, ...other].sort((left, right) => (left.name < right.name ? -1 : 1)))
       })
     }),
-    read: (file, { end, start }) => {
+    read: (file, { end, start }, into) => {
       const check = Effect.suspend(() => {
         const now = get(file.path)
         if (!now?.byte) return Effect.fail(failure(DiskReason.NOT_FOUND, file.path))
@@ -140,9 +140,16 @@ const make = (host: HostName) => {
           node.set(fold(file.path), { ...now, modifiedEpoch: now.modifiedEpoch + 1 })
         }
       })
-      return Stream.fromEffect(Effect.map(check, (byte) => byte.slice(start, end + 1))).pipe(
-        Stream.concat(Stream.fromEffectDrain(Effect.andThen(interfere, check)))
-      )
+      return Stream.fromEffect(
+        Effect.map(check, (byte) => {
+          const slice = byte.subarray(start, Math.min(end + 1, byte.length))
+          if (into !== undefined && into.length >= slice.length) {
+            into.set(slice, 0)
+            return into.subarray(0, slice.length)
+          }
+          return slice.slice()
+        })
+      ).pipe(Stream.concat(Stream.fromEffectDrain(Effect.andThen(interfere, check))))
     },
     exist: (directory, name) =>
       Effect.sync(() =>
@@ -160,6 +167,44 @@ const make = (host: HostName) => {
       if (byte.length !== input.size) return yield* failure(DiskReason.BYTE_COUNT, path)
       const found = get(path)
       const { replace } = input
+      const agreed = found?.byte?.length === replace?.size && found?.modifiedEpoch === replace?.modifiedEpoch
+      if (found && !(found.byte && replace && agreed)) return yield* failure(DiskReason.EXISTS, path)
+      const now = yield* Clock.currentTimeMillis
+      addFile(path, byte, now)
+      return { path: written(path), name: input.name, folder: false, size: byte.length, modifiedEpoch: now }
+    }),
+    saveRange: Effect.fnUntraced(function* (input, range, concurrency) {
+      const path = yield* resolve(input.directory, input.name)
+      const foundBefore = get(path)
+      const { replace } = input
+      const agreedBefore =
+        foundBefore?.byte?.length === replace?.size && foundBefore?.modifiedEpoch === replace?.modifiedEpoch
+      if (foundBefore && !(foundBefore.byte && replace && agreedBefore)) return yield* failure(DiskReason.EXISTS, path)
+      const byte = new Uint8Array(input.size)
+      let total = 0
+      yield* Effect.forEach(
+        range,
+        (part) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const expected = part.end - part.start + 1
+              const stream = yield* part.body
+              let writtenPart = 0
+              yield* Stream.runForEach(stream, (chunk) => {
+                if (chunk.length === 0) return Effect.void
+                if (writtenPart + chunk.length > expected) return Effect.fail(failure(DiskReason.BYTE_COUNT, path))
+                byte.set(chunk, part.start + writtenPart)
+                writtenPart += chunk.length
+                return Effect.void
+              })
+              if (writtenPart !== expected) return yield* failure(DiskReason.BYTE_COUNT, path)
+              total += writtenPart
+            })
+          ),
+        { concurrency, discard: true }
+      )
+      if (total !== input.size) return yield* failure(DiskReason.BYTE_COUNT, path)
+      const found = get(path)
       const agreed = found?.byte?.length === replace?.size && found?.modifiedEpoch === replace?.modifiedEpoch
       if (found && !(found.byte && replace && agreed)) return yield* failure(DiskReason.EXISTS, path)
       const now = yield* Clock.currentTimeMillis

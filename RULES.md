@@ -107,6 +107,21 @@ freely; a part is repeated only after a clear refusal. Garage answers 503 under 
 - Whether bytes are UTF-8 is decided by a decoder that fails, never by looking for U+FFFD, which is a legal character.
 - A HEAD refused for its region has no body to name the right one, so the client asks for the bucket's location.
 - [`s3.bun.adapter.ts`](server/adapter/s3.bun.adapter.ts) turns off redirects and decompression. Its tests are live.
+- [`sigv4.adapter.ts`](server/adapter/sigv4.adapter.ts) caches derived AWS4 signing keys per `Mac` service instance, UTC
+  day, region and secret (bounded to 64 entries), avoiding four redundant HMAC derivations per request while keeping
+  test layer swaps isolated via `WeakMap`.
+- [`s3.adapter.ts`](server/adapter/s3.adapter.ts) reads fetch-backed `getObject` bodies through a single
+  `ReadableStream` reader loop (`HttpClientResponse.toWeb`) rather than stacked `Stream` combinators, while keeping
+  chunk-by-chunk streaming, `BODY_IDLE` timeout, `excess` truncation, and exact byte-count checks intact.
+- [`work.usecase.ts`](server/usecase/work.usecase.ts) transfers multipart uploads (outside server-side `copyPart`) and
+  large downloads (`> 16 MiB`) with up to 4 parts in flight (`WorkConfig.PART_CONCURRENCY`), bounded by `ByteBudget` on
+  upload and guarded by `ifMatch` per range plus atomic `Disk.saveRange` temp-file placement on download.
+  [`step.usecase.ts`](server/usecase/step.usecase.ts) pools fixed-size part buffers within each transfer scope
+  (`MakePartPool`), reading disk parts directly into the pooled slice (`Disk.read` with `into`) and returning a buffer
+  only on `Exit.isSuccess` so a timed-out or canceled transport never overlaps with reuse.
+  [`disk.bun.adapter.ts`](server/adapter/disk.bun.adapter.ts) reads in 16 MiB chunks (matching `TransferLimit.PART` for
+  zero-copy `Gather`), digests files with a single 2 MiB buffer, and coalesces writes in pooled 2 MiB scratch buffers
+  before `SyncHandle`.
 
 **Each HTTP client is a layer of its own.** Effect builds a layer once for each app, so two clients made from
 `FetchHttpClient.layer` are one client with the options of whichever came first. The look for updates once took the place

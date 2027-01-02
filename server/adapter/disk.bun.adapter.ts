@@ -4,7 +4,7 @@ import fs, { constants, type FileHandle } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 
-import { Effect, Layer, Option, Stream } from "effect"
+import { Effect, Exit, Layer, Option, Stream } from "effect"
 
 import { HostName } from "@/shared/config/host.config"
 import { IsBelow, IsRooted, NameBelow } from "@/shared/dto/path.dto"
@@ -14,6 +14,7 @@ import {
   DiskReason,
   type DiskFile,
   type DiskMoveInput,
+  type DiskRangePart,
   type DiskSaveInput,
   type DiskShare
 } from "../entity/disk.entity"
@@ -36,7 +37,8 @@ import { HostBun } from "./host.bun.adapter"
 import { Privacy, PrivacyKind, type PrivacyError, type PrivacyInterface } from "./privacy.adapter"
 import { PrivacyBunLayer } from "./privacy.bun.adapter"
 
-const ChunkSize = 256 * 1024
+const ReadChunkSize = 16 * 1024 * 1024
+const WriteBufferSize = 2 * 1024 * 1024
 
 const reasonOf = {
   ENOENT: DiskReason.NOT_FOUND,
@@ -139,44 +141,71 @@ const walk = (path: string) =>
 const isSame = (left: BigIntStats, right: BigIntStats) =>
   left.ino === right.ino && left.size === right.size && left.mtimeNs === right.mtimeNs
 
-const read = (file: DiskFile, range: { readonly start: number; readonly end: number }) =>
+const openVerified = (file: DiskFile) =>
+  Effect.gen(function* () {
+    const { path } = file
+    // Without following a link, and without waiting for a writer should the name now be a pipe. Windows has neither
+    // flag, so there the look before and the comparison after opening tell a link.
+    const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    const named = yield* attempt(path, () => stat(path))
+    if (named.isSymbolicLink()) return yield* unsafe(path)
+    const handle = yield* Effect.acquireRelease(
+      attempt(path, () => fs.open(path, flag)),
+      (opened) => Effect.promise(() => opened.close())
+    )
+    const before = yield* attempt(path, () => handle.stat({ bigint: true }))
+    if (
+      !before.isFile() ||
+      !isSame(before, named) ||
+      Number(before.size) !== file.size ||
+      epochOf(before) !== file.modifiedEpoch
+    ) {
+      return yield* changed(path)
+    }
+    return { handle, before }
+  })
+
+/** The open file and the name must both still be what was planned. */
+const verifyOpen = (path: string, handle: FileHandle, before: BigIntStats) =>
+  attempt(path, async () => {
+    const [open, named] = [await handle.stat({ bigint: true }), await orAbsent(stat(path))]
+    if (!named || !isSame(before, open) || !isSame(before, named)) throw changed(path)
+  })
+
+const readIntoBuffer = async (path: string, handle: FileHandle, buffer: Uint8Array, length: number, offset: number) => {
+  let filled = 0
+  while (filled < length) {
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled)
+    if (bytesRead === 0) throw changed(path)
+    filled += bytesRead
+  }
+}
+
+const read = (file: DiskFile, range: { readonly start: number; readonly end: number }, into?: Uint8Array) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const { path } = file
-      // Without following a link, and without waiting for a writer should the name now be a pipe. Windows has neither
-      // flag, so there the look before and the comparison after opening tell a link.
-      const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-      const named = yield* attempt(path, () => stat(path))
-      if (named.isSymbolicLink()) return yield* unsafe(path)
-      const handle = yield* Effect.acquireRelease(
-        attempt(path, () => fs.open(path, flag)),
-        (opened) => Effect.promise(() => opened.close())
-      )
-      const before = yield* attempt(path, () => handle.stat({ bigint: true }))
-      if (
-        !before.isFile() ||
-        !isSame(before, named) ||
-        Number(before.size) !== file.size ||
-        epochOf(before) !== file.modifiedEpoch
-      ) {
-        return yield* changed(path)
-      }
+      const { before, handle } = yield* openVerified(file)
       const end = Math.min(range.end + 1, file.size)
-      const body = Stream.paginate(range.start, (offset) =>
-        attempt(path, async () => {
-          if (offset >= end) return [[], Option.none<number>()] as const
-          const buffer = new Uint8Array(Math.min(ChunkSize, end - offset))
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
-          if (bytesRead === 0) throw changed(path)
-          return [[buffer.subarray(0, bytesRead)], Option.some(offset + bytesRead)] as const
-        })
-      )
-      // The open file and the name must both still be what was planned.
-      const check = attempt(path, async () => {
-        const [open, named] = [await handle.stat({ bigint: true }), await orAbsent(stat(path))]
-        if (!named || !isSame(before, open) || !isSame(before, named)) throw changed(path)
-      })
-      return Stream.concat(body, Stream.fromEffectDrain(check))
+      const total = Math.max(0, end - range.start)
+      const body =
+        into !== undefined && total > 0 && into.length >= total
+          ? Stream.fromEffect(
+              attempt(path, async () => {
+                await readIntoBuffer(path, handle, into, total, range.start)
+                return into.subarray(0, total)
+              })
+            )
+          : Stream.paginate(range.start, (offset) =>
+              attempt(path, async () => {
+                if (offset >= end) return [[], Option.none<number>()] as const
+                const wanted = Math.min(ReadChunkSize, end - offset)
+                const buffer = new Uint8Array(wanted)
+                await readIntoBuffer(path, handle, buffer, wanted, offset)
+                return [[buffer], Option.some(offset + wanted)] as const
+              })
+            )
+      return Stream.concat(body, Stream.fromEffectDrain(verifyOpen(path, handle, before)))
     })
   )
 
@@ -193,12 +222,25 @@ const markForeign = async (path: string) => {
 }
 
 const digest = (file: DiskFile) =>
-  Effect.suspend(() => {
-    const hash = createHash("sha256")
-    return Stream.runForEach(read(file, { start: 0, end: file.size - 1 }), (chunk) =>
-      Effect.sync(() => void hash.update(chunk))
-    ).pipe(Effect.map(() => hash.digest("hex")))
-  })
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { before, handle } = yield* openVerified(file)
+      const hash = createHash("sha256")
+      if (file.size > 0) {
+        const buffer = new Uint8Array(Math.min(WriteBufferSize, file.size))
+        yield* attempt(file.path, async () => {
+          for (let offset = 0; offset < file.size;) {
+            const wanted = Math.min(buffer.length, file.size - offset)
+            await readIntoBuffer(file.path, handle, buffer, wanted, offset)
+            hash.update(wanted === buffer.length ? buffer : buffer.subarray(0, wanted))
+            offset += wanted
+          }
+        })
+      }
+      yield* verifyOpen(file.path, handle, before)
+      return hash.digest("hex")
+    })
+  )
 
 const remove = (file: DiskFile) =>
   attempt(file.path, async () => {
@@ -284,7 +326,10 @@ const make = (privacy: PrivacyInterface) => {
     return file
   })
 
-  const save = <E, R>(input: DiskSaveInput, body: Stream.Stream<Uint8Array, E, R>) => {
+  const saveWith = <E, R>(
+    input: DiskSaveInput,
+    fill: (handle: FileHandle, count: (size: number) => DiskError) => Effect.Effect<void, DiskError | E, R>
+  ) => {
     const target = join(input.directory, input.name)
     const exists = () => failure(DiskReason.EXISTS, target, "Something with this name exists.")
     const count = (size: number) =>
@@ -319,15 +364,6 @@ const make = (privacy: PrivacyInterface) => {
       )
       return { folder, path, temporary, handle }
     })
-    const fill = Effect.fnUntraced(function* (handle: FileHandle) {
-      let size = 0
-      yield* Stream.runForEach(body, (chunk) => {
-        size += chunk.length
-        return size > input.size ? Effect.fail(count(size)) : attempt(target, () => WriteWhole(handle, chunk))
-      })
-      if (size !== input.size) return yield* count(size)
-      yield* attempt(target, () => SyncHandle(handle))
-    })
 
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -342,11 +378,155 @@ const make = (privacy: PrivacyInterface) => {
           await SyncFolder(folder)
           return describe(target, input.name, await stat(path))
         })
-        return yield* restore(fill(handle)).pipe(
+        return yield* restore(fill(handle, count)).pipe(
           Effect.ensuring(Effect.promise(() => handle.close())),
           Effect.andThen(place),
           Effect.onError(() => discard(temporary))
         )
+      })
+    )
+  }
+
+  const save = <E, R>(input: DiskSaveInput, body: Stream.Stream<Uint8Array, E, R>) => {
+    const target = join(input.directory, input.name)
+    return saveWith(
+      input,
+      Effect.fnUntraced(function* (handle: FileHandle, count: (size: number) => DiskError) {
+        let size = 0
+        let buffered = 0
+        let scratch: Uint8Array | undefined
+        const flush = () => {
+          if (buffered === 0 || scratch === undefined) return Effect.void
+          const view = scratch.subarray(0, buffered)
+          buffered = 0
+          return attempt(target, () => WriteWhole(handle, view))
+        }
+        yield* Stream.runForEach(body, (chunk) => {
+          if (chunk.length === 0) return Effect.void
+          size += chunk.length
+          if (size > input.size) return Effect.fail(count(size))
+          if (buffered === 0 && chunk.length >= WriteBufferSize) {
+            return attempt(target, () => WriteWhole(handle, chunk))
+          }
+          if (scratch === undefined) scratch = new Uint8Array(Math.min(WriteBufferSize, input.size))
+          if (buffered + chunk.length <= scratch.length) {
+            scratch.set(chunk, buffered)
+            buffered += chunk.length
+            return Effect.void
+          }
+          const pending = scratch.subarray(0, buffered)
+          buffered = 0
+          if (chunk.length >= scratch.length) {
+            return attempt(target, async () => {
+              await WriteWhole(handle, pending)
+              await WriteWhole(handle, chunk)
+            })
+          }
+          const targetScratch = scratch
+          return attempt(target, async () => {
+            await WriteWhole(handle, pending)
+            targetScratch.set(chunk, 0)
+            buffered = chunk.length
+          })
+        })
+        if (size !== input.size) return yield* count(size)
+        yield* flush()
+        yield* attempt(target, () => SyncHandle(handle))
+      })
+    )
+  }
+
+  const saveRange = <E, R>(input: DiskSaveInput, range: ReadonlyArray<DiskRangePart<E, R>>, concurrency: number) => {
+    const target = join(input.directory, input.name)
+    return saveWith(
+      input,
+      Effect.fnUntraced(function* (handle: FileHandle, count: (size: number) => DiskError) {
+        let total = 0
+        const pool: Uint8Array[] = []
+        yield* Effect.forEach(
+          range,
+          (part) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const expected = part.end - part.start + 1
+                const stream = yield* part.body
+                let written = 0
+                let pos = part.start
+                let buffered = 0
+                let scratch: Uint8Array | undefined
+                yield* Effect.gen(function* () {
+                  yield* Stream.runForEach(stream, (chunk) => {
+                    if (chunk.length === 0) return Effect.void
+                    written += chunk.length
+                    if (written > expected) return Effect.fail(count(total + written))
+                    if (buffered === 0 && chunk.length >= WriteBufferSize) {
+                      const writeAt = pos
+                      pos += chunk.length
+                      return attempt(target, () => WriteWhole(handle, chunk, writeAt))
+                    }
+                    if (scratch === undefined) {
+                      const wanted = Math.min(WriteBufferSize, expected)
+                      scratch =
+                        wanted === WriteBufferSize ? (pool.pop() ?? new Uint8Array(wanted)) : new Uint8Array(wanted)
+                    }
+                    if (buffered + chunk.length <= scratch.length) {
+                      scratch.set(chunk, buffered)
+                      buffered += chunk.length
+                      return Effect.void
+                    }
+                    const writeAt = pos
+                    const pending = scratch.subarray(0, buffered)
+                    pos += buffered
+                    buffered = 0
+                    if (chunk.length >= scratch.length) {
+                      const chunkAt = pos
+                      pos += chunk.length
+                      return attempt(target, async () => {
+                        await WriteWhole(handle, pending, writeAt)
+                        await WriteWhole(handle, chunk, chunkAt)
+                      })
+                    }
+                    const targetScratch = scratch
+                    return attempt(target, async () => {
+                      await WriteWhole(handle, pending, writeAt)
+                      targetScratch.set(chunk, 0)
+                      buffered = chunk.length
+                    })
+                  })
+                  if (written !== expected) return yield* count(total + written)
+                  if (buffered > 0 && scratch !== undefined) {
+                    const writeAt = pos
+                    const pending = scratch.subarray(0, buffered)
+                    yield* attempt(target, () => WriteWhole(handle, pending, writeAt))
+                  }
+                  total += written
+                }).pipe(
+                  Effect.onExit((exit) =>
+                    Effect.sync(() => {
+                      if (
+                        Exit.isSuccess(exit) &&
+                        scratch !== undefined &&
+                        scratch.length === WriteBufferSize &&
+                        pool.length < concurrency
+                      ) {
+                        pool.push(scratch)
+                      }
+                      scratch = undefined
+                    })
+                  )
+                )
+              })
+            ),
+          { concurrency, discard: true }
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              pool.length = 0
+            })
+          )
+        )
+        if (total !== input.size) return yield* count(total)
+        yield* attempt(target, () => SyncHandle(handle))
       })
     )
   }
@@ -399,6 +579,7 @@ const make = (privacy: PrivacyInterface) => {
     fit: (name) => FitName(name, HostBun),
     collide: (name) => CollideName(name, HostBun),
     save,
+    saveRange,
     makeFolder,
     digest,
     move,

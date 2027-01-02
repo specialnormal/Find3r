@@ -204,3 +204,49 @@ it("knows who writes encoded words by the official host first, and then by the s
   expect(of("https://amazonaws.com.evil.test", Provider.CUSTOM)).toBe(WordForm.NONE)
   expect(of("https://garage.test", Provider.GARAGE)).toBe(WordForm.NONE)
 })
+
+it.effect("caches the derived signing key per UTC day, region and secret", () =>
+  Effect.gen(function* () {
+    const realMac = yield* Mac.Mac
+    let signCall = 0
+    const countingMac = Layer.succeed(Mac.Mac, {
+      ...realMac,
+      sign: (key, data) => {
+        signCall += 1
+        return realMac.sign(key, data)
+      }
+    })
+    const run = (override: Partial<Parameters<typeof Sign>[0]> = {}) =>
+      Sign({
+        ...example,
+        method: "GET",
+        path: "/test.txt",
+        query: [],
+        header: {},
+        payload: UnsignedPayload,
+        ...override
+      }).pipe(Effect.provide(countingMac))
+
+    const first = yield* run()
+    expect(signCall).toBe(5)
+    // Same day, region, secret -> reuses derived key (only 1 HMAC for the request signature).
+    const second = yield* run({ epoch: example.epoch + 5_000 })
+    expect(signCall).toBe(6)
+    expect(signatureOf(second)).not.toBe(signatureOf(first))
+    // Different day -> derives a new key (5 HMACs).
+    yield* run({ epoch: example.epoch + 86_400_000 })
+    expect(signCall).toBe(11)
+    // Different region -> derives a new key (5 HMACs).
+    yield* run({ region: "eu-west-1" })
+    expect(signCall).toBe(16)
+    // Different secret -> derives a new key (5 HMACs).
+    yield* run({
+      credential: { ...example.credential, secretAccessKey: Redacted.make("other-secret") }
+    })
+    expect(signCall).toBe(21)
+    // Original day/region/secret is still cached (1 HMAC) and matches the first signature byte-for-byte.
+    const again = yield* run()
+    expect(signCall).toBe(22)
+    expect(signatureOf(again)).toBe(signatureOf(first))
+  }).pipe(Effect.provide(layer))
+)

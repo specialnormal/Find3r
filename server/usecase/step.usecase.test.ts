@@ -23,6 +23,7 @@ import {
   IsRefusal,
   IsSilent,
   IsTransient,
+  MakePartPool,
   PartSize,
   RangeSize,
   RetryWrite,
@@ -82,6 +83,71 @@ it.effect("gathers exactly the announced bytes", () =>
     expect(yield* gather(3)).toEqual(Uint8Array.of(1, 2, 3))
     expect(yield* Effect.flip(gather(2))).toBe("wrong")
     expect(yield* Effect.flip(gather(4))).toBe("wrong")
+
+    const into = Uint8Array.of(9, 9, 9, 9, 9)
+    const filled = yield* Gather(body, 3, () => "wrong" as const, into)
+    expect(filled).toEqual(Uint8Array.of(1, 2, 3))
+    expect(filled.buffer).toBe(into.buffer)
+    expect(into.subarray(3)).toEqual(Uint8Array.of(9, 9))
+
+    const direct = yield* Gather(Stream.make(into.subarray(0, 3)), 3, () => "wrong" as const, into)
+    expect(direct.buffer).toBe(into.buffer)
+
+    const small = new Uint8Array(2)
+    const fallback = yield* Gather(body, 3, () => "wrong" as const, small)
+    expect(fallback).toEqual(Uint8Array.of(1, 2, 3))
+    expect(fallback.buffer).not.toBe(small.buffer)
+  })
+)
+
+it.effect("reuses pooled part buffers on success, discards on failure, and clears with its scope", () =>
+  Effect.gen(function* () {
+    const seen: ArrayBufferLike[] = []
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const pool = yield* MakePartPool(8, 2)
+        const first = yield* pool.use(5, (buffer) => {
+          expect(buffer.length).toBe(8)
+          seen.push(buffer.buffer)
+          return Effect.succeed(buffer.buffer)
+        })
+        const second = yield* pool.use(8, (buffer) => Effect.succeed(buffer.buffer))
+        expect(second).toBe(first)
+
+        // A failure must never return the buffer to the pool, so abandoned I/O cannot overlap with reuse.
+        let failedBuffer: ArrayBufferLike | undefined
+        yield* Effect.flip(
+          pool.use(8, (buffer) => {
+            failedBuffer = buffer.buffer
+            return Effect.fail("boom" as const)
+          })
+        )
+        expect(failedBuffer).toBe(first)
+        const afterFailure = yield* pool.use(8, (buffer) => Effect.succeed(buffer.buffer))
+        expect(afterFailure).not.toBe(first)
+
+        // An interrupted call must also discard its buffer rather than recycle it.
+        let interruptedBuffer: ArrayBufferLike | undefined
+        const fiber = yield* Effect.forkChild(
+          pool.use(8, (buffer) => {
+            interruptedBuffer = buffer.buffer
+            return Effect.never
+          })
+        )
+        yield* Effect.yieldNow
+        yield* Fiber.interrupt(fiber)
+        expect(interruptedBuffer).toBe(afterFailure)
+        const afterInterrupt = yield* pool.use(8, (buffer) => Effect.succeed(buffer.buffer))
+        expect(afterInterrupt).not.toBe(afterFailure)
+
+        // Oversized or empty requests bypass the pool.
+        const empty = yield* pool.use(0, (buffer) => Effect.succeed(buffer))
+        expect(empty.length).toBe(0)
+        const huge = yield* pool.use(12, (buffer) => Effect.succeed(buffer))
+        expect(huge.length).toBe(12)
+      })
+    )
+    expect(seen).toHaveLength(1)
   })
 )
 

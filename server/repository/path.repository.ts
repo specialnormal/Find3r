@@ -23,6 +23,7 @@ export const PathAbsentLayer = Layer.succeed(PathRepository, {
   fit: (name) => name,
   collide: () => [],
   save: ({ directory }) => Effect.fail(absent(directory)),
+  saveRange: ({ directory }) => Effect.fail(absent(directory)),
   makeFolder: (directory) => Effect.fail(absent(directory)),
   digest: ({ path }) => Effect.fail(absent(path)),
   move: ({ path }) => Effect.fail(absent(path)),
