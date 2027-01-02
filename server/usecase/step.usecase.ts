@@ -1,4 +1,4 @@
-import { Clock, Data, Effect, Schedule, Schema, Stream } from "effect"
+import { Clock, Data, Effect, Exit, Schedule, Schema, Stream } from "effect"
 import { Digest } from "effect/crypto"
 
 import { ProviderReason } from "@/shared/config/error.config"
@@ -216,11 +216,15 @@ export const PartSize = (size: number, minimum: number): number => {
 
 export const RangeSize = ({ end, start }: ByteRange) => end - start + 1
 
-/** Joins a stream into one buffer of exactly `size` bytes. `wrong` is raised for more or fewer. */
+/**
+ * Joins a stream into one buffer of exactly `size` bytes. `wrong` is raised for more or fewer.
+ * When `into` can hold `size` bytes, multi-chunk streams assemble directly into `into.subarray(0, size)`.
+ */
 export const Gather = Effect.fnUntraced(function* <E, E2>(
   body: Stream.Stream<Uint8Array, E>,
   size: number,
-  wrong: () => E2
+  wrong: () => E2,
+  into?: Uint8Array
 ) {
   let single: Uint8Array | undefined
   let byte: Uint8Array | undefined
@@ -234,7 +238,7 @@ export const Gather = Effect.fnUntraced(function* <E, E2>(
       return Effect.void
     }
     if (byte === undefined) {
-      byte = new Uint8Array(size)
+      byte = into !== undefined && into.length >= size ? into.subarray(0, size) : new Uint8Array(size)
       if (single !== undefined) {
         byte.set(single, 0)
         single = undefined
@@ -248,6 +252,46 @@ export const Gather = Effect.fnUntraced(function* <E, E2>(
   return single ?? byte ?? new Uint8Array(0)
 })
 
+export interface PartPool {
+  readonly use: <A, E, R>(size: number, work: (buffer: Uint8Array) => Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+}
+
+/**
+ * Reuses fixed-size part buffers within one transfer scope, capping peak memory across parallel parts.
+ * Buffers return to the pool only when `work` succeeds, so a timed-out or canceled request whose transport
+ * may still read the slice never overlaps with a later part.
+ */
+export const MakePartPool = (partSize: number, capacity: number) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const free: Uint8Array[] = []
+      let closed = false
+      const pool: PartPool = {
+        use: (size, work) => {
+          if (size <= 0 || size > partSize || capacity <= 0) {
+            return Effect.suspend(() => work(new Uint8Array(size)))
+          }
+          return Effect.acquireUseRelease(
+            Effect.sync(() => free.pop() ?? new Uint8Array(partSize)),
+            work,
+            (buffer, exit) =>
+              Effect.sync(() => {
+                if (!closed && Exit.isSuccess(exit) && free.length < capacity) free.push(buffer)
+              })
+          )
+        }
+      }
+      return {
+        pool,
+        close: () => {
+          closed = true
+          free.length = 0
+        }
+      }
+    }),
+    ({ close }) => Effect.sync(close)
+  ).pipe(Effect.map(({ pool }) => pool))
+
 export const MakeReader = Effect.gen(function* () {
   const object = yield* ObjectRepository
   const path = yield* PathRepository
@@ -257,21 +301,18 @@ export const MakeReader = Effect.gen(function* () {
   const wrong = () => new StepFailed({ detail: "The source sent the wrong number of bytes.", outage: false })
 
   /** Buffers one range. The caller already holds its bytes in the budget. */
-  const take = (end: End, range: ByteRange): Effect.Effect<Uint8Array, StepFailed> =>
+  const take = (end: End, range: ByteRange, into?: Uint8Array): Effect.Effect<Uint8Array, StepFailed> =>
     End.$match(end, {
       Remote: ({ address, connection, version }) =>
         Effect.scoped(
           Effect.flatMap(object.read(connection, { ...address, version, range }), ({ body }) =>
-            Gather(body, RangeSize(range), wrong)
+            Gather(body, RangeSize(range), wrong, into)
           )
         ),
-      Disk: ({ file }) => Gather(path.read(file, range), RangeSize(range), wrong)
+      Disk: ({ file }) => Gather(path.read(file, range, into), RangeSize(range), wrong, into)
     }).pipe(Effect.mapError(ToStepFailed))
 
   const digestOf = (byte: Uint8Array) => digest.digestHex(Digest.sha256, byte)
-
-  const hash = (end: End, range: ByteRange) =>
-    budget.within(RangeSize(range), Effect.flatMap(take(end, range), digestOf))
 
   return {
     take,
@@ -287,12 +328,22 @@ export const MakeReader = Effect.gen(function* () {
       partSize: number,
       known?: ReadonlyMap<number, string>
     ) {
-      for (const range of Cut(size, partSize)) {
-        // One buffer at a time: the budget must never be asked for a second one while the first is held.
-        const first = known?.get(range.start) ?? (yield* hash(left, range))
-        if (first !== (yield* hash(right, range))) return false
-      }
-      return true
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const pool = yield* MakePartPool(partSize, 1)
+          const hash = (end: End, range: ByteRange) =>
+            budget.within(
+              RangeSize(range),
+              pool.use(RangeSize(range), (buffer) => Effect.flatMap(take(end, range, buffer), digestOf))
+            )
+          for (const range of Cut(size, partSize)) {
+            // One buffer at a time: the budget must never be asked for a second one while the first is held.
+            const first = known?.get(range.start) ?? (yield* hash(left, range))
+            if (first !== (yield* hash(right, range))) return false
+          }
+          return true
+        })
+      )
     })
   }
 })

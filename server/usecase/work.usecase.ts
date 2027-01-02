@@ -50,6 +50,7 @@ import {
   IsRefusal,
   IsSameHeader,
   IsTransient,
+  MakePartPool,
   MakeReader,
   OnRecord,
   PartSize,
@@ -663,47 +664,54 @@ export const MakeWorker = Effect.gen(function* () {
     }
     const { address, part, partSize } = yield* openUpload(run, item, connection, ref, header, wanted)
     let done = 0
-    yield* Effect.forEach(
-      Cut(size, partSize),
-      (range, index) =>
-        Effect.gen(function* () {
-          const number = index + 1
-          const length = RangeSize(range)
-          if (part.get(number)?.size !== length) {
-            const send = inside
-              ? sendPart(
-                  run,
-                  item,
-                  object.copyPart(connection, {
-                    source: source.address,
-                    version: source.version,
-                    target: address,
-                    number,
-                    range
-                  }),
-                  length
-                )
-              : budget.within(
-                  length,
-                  Effect.gen(function* () {
-                    const byte = yield* reader.take(source, range)
-                    yield* remember(range.start, byte)
-                    return yield* sendPart(
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const pool = yield* MakePartPool(inside ? 0 : partSize, WorkConfig.PART_CONCURRENCY)
+        yield* Effect.forEach(
+          Cut(size, partSize),
+          (range, index) =>
+            Effect.gen(function* () {
+              const number = index + 1
+              const length = RangeSize(range)
+              if (part.get(number)?.size !== length) {
+                const send = inside
+                  ? sendPart(
                       run,
                       item,
-                      object.uploadPart(connection, { ...address, number, byte }),
+                      object.copyPart(connection, {
+                        source: source.address,
+                        version: source.version,
+                        target: address,
+                        number,
+                        range
+                      }),
                       length
                     )
-                  })
-                )
-            // A part that arrives after its upload was aborted would stay there and cost money.
-            const late = Effect.ignore(object.abortUpload(connection, address))
-            part.set(number, yield* patient(run, () => send, { late }))
-          }
-          done += length
-          yield* moved(run, item, done)
-        }),
-      { concurrency: inside ? 1 : WorkConfig.PART_CONCURRENCY, discard: true }
+                  : budget.within(
+                      length,
+                      pool.use(length, (buffer) =>
+                        Effect.gen(function* () {
+                          const byte = yield* reader.take(source, range, buffer)
+                          yield* remember(range.start, byte)
+                          return yield* sendPart(
+                            run,
+                            item,
+                            object.uploadPart(connection, { ...address, number, byte }),
+                            length
+                          )
+                        })
+                      )
+                    )
+                // A part that arrives after its upload was aborted would stay there and cost money.
+                const late = Effect.ignore(object.abortUpload(connection, address))
+                part.set(number, yield* patient(run, () => send, { late }))
+              }
+              done += length
+              yield* moved(run, item, done)
+            }),
+          { concurrency: inside ? 1 : WorkConfig.PART_CONCURRENCY, discard: true }
+        )
+      })
     )
     const ordered = Array.from(part.values()).sort((left, right) => left.number - right.number)
     const complete = (ticket: Ticket) =>

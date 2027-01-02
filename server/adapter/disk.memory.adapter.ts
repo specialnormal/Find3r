@@ -127,7 +127,7 @@ const make = (host: HostName) => {
         return Effect.succeed([...file, ...other].sort((left, right) => (left.name < right.name ? -1 : 1)))
       })
     }),
-    read: (file, { end, start }) => {
+    read: (file, { end, start }, into) => {
       const check = Effect.suspend(() => {
         const now = get(file.path)
         if (!now?.byte) return Effect.fail(failure(DiskReason.NOT_FOUND, file.path))
@@ -140,9 +140,16 @@ const make = (host: HostName) => {
           node.set(fold(file.path), { ...now, modifiedEpoch: now.modifiedEpoch + 1 })
         }
       })
-      return Stream.fromEffect(Effect.map(check, (byte) => byte.slice(start, end + 1))).pipe(
-        Stream.concat(Stream.fromEffectDrain(Effect.andThen(interfere, check)))
-      )
+      return Stream.fromEffect(
+        Effect.map(check, (byte) => {
+          const slice = byte.subarray(start, Math.min(end + 1, byte.length))
+          if (into !== undefined && into.length >= slice.length) {
+            into.set(slice, 0)
+            return into.subarray(0, slice.length)
+          }
+          return slice.slice()
+        })
+      ).pipe(Stream.concat(Stream.fromEffectDrain(Effect.andThen(interfere, check))))
     },
     exist: (directory, name) =>
       Effect.sync(() =>

@@ -4,7 +4,7 @@ import fs, { constants, type FileHandle } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 
-import { Effect, Layer, Option, Stream } from "effect"
+import { Effect, Exit, Layer, Option, Stream } from "effect"
 
 import { HostName } from "@/shared/config/host.config"
 import { IsBelow, IsRooted, NameBelow } from "@/shared/dto/path.dto"
@@ -141,49 +141,71 @@ const walk = (path: string) =>
 const isSame = (left: BigIntStats, right: BigIntStats) =>
   left.ino === right.ino && left.size === right.size && left.mtimeNs === right.mtimeNs
 
-const read = (file: DiskFile, range: { readonly start: number; readonly end: number }) =>
+const openVerified = (file: DiskFile) =>
+  Effect.gen(function* () {
+    const { path } = file
+    // Without following a link, and without waiting for a writer should the name now be a pipe. Windows has neither
+    // flag, so there the look before and the comparison after opening tell a link.
+    const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    const named = yield* attempt(path, () => stat(path))
+    if (named.isSymbolicLink()) return yield* unsafe(path)
+    const handle = yield* Effect.acquireRelease(
+      attempt(path, () => fs.open(path, flag)),
+      (opened) => Effect.promise(() => opened.close())
+    )
+    const before = yield* attempt(path, () => handle.stat({ bigint: true }))
+    if (
+      !before.isFile() ||
+      !isSame(before, named) ||
+      Number(before.size) !== file.size ||
+      epochOf(before) !== file.modifiedEpoch
+    ) {
+      return yield* changed(path)
+    }
+    return { handle, before }
+  })
+
+/** The open file and the name must both still be what was planned. */
+const verifyOpen = (path: string, handle: FileHandle, before: BigIntStats) =>
+  attempt(path, async () => {
+    const [open, named] = [await handle.stat({ bigint: true }), await orAbsent(stat(path))]
+    if (!named || !isSame(before, open) || !isSame(before, named)) throw changed(path)
+  })
+
+const readIntoBuffer = async (path: string, handle: FileHandle, buffer: Uint8Array, length: number, offset: number) => {
+  let filled = 0
+  while (filled < length) {
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled)
+    if (bytesRead === 0) throw changed(path)
+    filled += bytesRead
+  }
+}
+
+const read = (file: DiskFile, range: { readonly start: number; readonly end: number }, into?: Uint8Array) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const { path } = file
-      // Without following a link, and without waiting for a writer should the name now be a pipe. Windows has neither
-      // flag, so there the look before and the comparison after opening tell a link.
-      const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-      const named = yield* attempt(path, () => stat(path))
-      if (named.isSymbolicLink()) return yield* unsafe(path)
-      const handle = yield* Effect.acquireRelease(
-        attempt(path, () => fs.open(path, flag)),
-        (opened) => Effect.promise(() => opened.close())
-      )
-      const before = yield* attempt(path, () => handle.stat({ bigint: true }))
-      if (
-        !before.isFile() ||
-        !isSame(before, named) ||
-        Number(before.size) !== file.size ||
-        epochOf(before) !== file.modifiedEpoch
-      ) {
-        return yield* changed(path)
-      }
+      const { before, handle } = yield* openVerified(file)
       const end = Math.min(range.end + 1, file.size)
-      const body = Stream.paginate(range.start, (offset) =>
-        attempt(path, async () => {
-          if (offset >= end) return [[], Option.none<number>()] as const
-          const wanted = Math.min(ReadChunkSize, end - offset)
-          const buffer = new Uint8Array(wanted)
-          let filled = 0
-          while (filled < wanted) {
-            const { bytesRead } = await handle.read(buffer, filled, wanted - filled, offset + filled)
-            if (bytesRead === 0) throw changed(path)
-            filled += bytesRead
-          }
-          return [[buffer], Option.some(offset + filled)] as const
-        })
-      )
-      // The open file and the name must both still be what was planned.
-      const check = attempt(path, async () => {
-        const [open, named] = [await handle.stat({ bigint: true }), await orAbsent(stat(path))]
-        if (!named || !isSame(before, open) || !isSame(before, named)) throw changed(path)
-      })
-      return Stream.concat(body, Stream.fromEffectDrain(check))
+      const total = Math.max(0, end - range.start)
+      const body =
+        into !== undefined && total > 0 && into.length >= total
+          ? Stream.fromEffect(
+              attempt(path, async () => {
+                await readIntoBuffer(path, handle, into, total, range.start)
+                return into.subarray(0, total)
+              })
+            )
+          : Stream.paginate(range.start, (offset) =>
+              attempt(path, async () => {
+                if (offset >= end) return [[], Option.none<number>()] as const
+                const wanted = Math.min(ReadChunkSize, end - offset)
+                const buffer = new Uint8Array(wanted)
+                await readIntoBuffer(path, handle, buffer, wanted, offset)
+                return [[buffer], Option.some(offset + wanted)] as const
+              })
+            )
+      return Stream.concat(body, Stream.fromEffectDrain(verifyOpen(path, handle, before)))
     })
   )
 
@@ -200,12 +222,25 @@ const markForeign = async (path: string) => {
 }
 
 const digest = (file: DiskFile) =>
-  Effect.suspend(() => {
-    const hash = createHash("sha256")
-    return Stream.runForEach(read(file, { start: 0, end: file.size - 1 }), (chunk) =>
-      Effect.sync(() => void hash.update(chunk))
-    ).pipe(Effect.map(() => hash.digest("hex")))
-  })
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { before, handle } = yield* openVerified(file)
+      const hash = createHash("sha256")
+      if (file.size > 0) {
+        const buffer = new Uint8Array(Math.min(WriteBufferSize, file.size))
+        yield* attempt(file.path, async () => {
+          for (let offset = 0; offset < file.size;) {
+            const wanted = Math.min(buffer.length, file.size - offset)
+            await readIntoBuffer(file.path, handle, buffer, wanted, offset)
+            hash.update(wanted === buffer.length ? buffer : buffer.subarray(0, wanted))
+            offset += wanted
+          }
+        })
+      }
+      yield* verifyOpen(file.path, handle, before)
+      return hash.digest("hex")
+    })
+  )
 
 const remove = (file: DiskFile) =>
   attempt(file.path, async () => {
@@ -407,6 +442,7 @@ const make = (privacy: PrivacyInterface) => {
       input,
       Effect.fnUntraced(function* (handle: FileHandle, count: (size: number) => DiskError) {
         let total = 0
+        const pool: Uint8Array[] = []
         yield* Effect.forEach(
           range,
           (part) =>
@@ -418,50 +454,76 @@ const make = (privacy: PrivacyInterface) => {
                 let pos = part.start
                 let buffered = 0
                 let scratch: Uint8Array | undefined
-                yield* Stream.runForEach(stream, (chunk) => {
-                  if (chunk.length === 0) return Effect.void
-                  written += chunk.length
-                  if (written > expected) return Effect.fail(count(total + written))
-                  if (buffered === 0 && chunk.length >= WriteBufferSize) {
+                yield* Effect.gen(function* () {
+                  yield* Stream.runForEach(stream, (chunk) => {
+                    if (chunk.length === 0) return Effect.void
+                    written += chunk.length
+                    if (written > expected) return Effect.fail(count(total + written))
+                    if (buffered === 0 && chunk.length >= WriteBufferSize) {
+                      const writeAt = pos
+                      pos += chunk.length
+                      return attempt(target, () => WriteWhole(handle, chunk, writeAt))
+                    }
+                    if (scratch === undefined) {
+                      const wanted = Math.min(WriteBufferSize, expected)
+                      scratch =
+                        wanted === WriteBufferSize ? (pool.pop() ?? new Uint8Array(wanted)) : new Uint8Array(wanted)
+                    }
+                    if (buffered + chunk.length <= scratch.length) {
+                      scratch.set(chunk, buffered)
+                      buffered += chunk.length
+                      return Effect.void
+                    }
                     const writeAt = pos
-                    pos += chunk.length
-                    return attempt(target, () => WriteWhole(handle, chunk, writeAt))
-                  }
-                  if (scratch === undefined) scratch = new Uint8Array(Math.min(WriteBufferSize, expected))
-                  if (buffered + chunk.length <= scratch.length) {
-                    scratch.set(chunk, buffered)
-                    buffered += chunk.length
-                    return Effect.void
-                  }
-                  const writeAt = pos
-                  const pending = scratch.subarray(0, buffered)
-                  pos += buffered
-                  buffered = 0
-                  if (chunk.length >= scratch.length) {
-                    const chunkAt = pos
-                    pos += chunk.length
+                    const pending = scratch.subarray(0, buffered)
+                    pos += buffered
+                    buffered = 0
+                    if (chunk.length >= scratch.length) {
+                      const chunkAt = pos
+                      pos += chunk.length
+                      return attempt(target, async () => {
+                        await WriteWhole(handle, pending, writeAt)
+                        await WriteWhole(handle, chunk, chunkAt)
+                      })
+                    }
+                    const targetScratch = scratch
                     return attempt(target, async () => {
                       await WriteWhole(handle, pending, writeAt)
-                      await WriteWhole(handle, chunk, chunkAt)
+                      targetScratch.set(chunk, 0)
+                      buffered = chunk.length
                     })
-                  }
-                  const targetScratch = scratch
-                  return attempt(target, async () => {
-                    await WriteWhole(handle, pending, writeAt)
-                    targetScratch.set(chunk, 0)
-                    buffered = chunk.length
                   })
-                })
-                if (written !== expected) return yield* count(total + written)
-                if (buffered > 0 && scratch !== undefined) {
-                  const writeAt = pos
-                  const pending = scratch.subarray(0, buffered)
-                  yield* attempt(target, () => WriteWhole(handle, pending, writeAt))
-                }
-                total += written
+                  if (written !== expected) return yield* count(total + written)
+                  if (buffered > 0 && scratch !== undefined) {
+                    const writeAt = pos
+                    const pending = scratch.subarray(0, buffered)
+                    yield* attempt(target, () => WriteWhole(handle, pending, writeAt))
+                  }
+                  total += written
+                }).pipe(
+                  Effect.onExit((exit) =>
+                    Effect.sync(() => {
+                      if (
+                        Exit.isSuccess(exit) &&
+                        scratch !== undefined &&
+                        scratch.length === WriteBufferSize &&
+                        pool.length < concurrency
+                      ) {
+                        pool.push(scratch)
+                      }
+                      scratch = undefined
+                    })
+                  )
+                )
               })
             ),
           { concurrency, discard: true }
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              pool.length = 0
+            })
+          )
         )
         if (total !== input.size) return yield* count(total)
         yield* attempt(target, () => SyncHandle(handle))

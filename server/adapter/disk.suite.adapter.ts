@@ -56,6 +56,14 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
         expect(file.map((item) => item.name)).toEqual(["photo", "photo/a.txt", "photo/empty"])
         const part = disk.read(saved, { start: 2, end: 4 })
         expect(yield* Stream.mkString(Stream.decodeText(part))).toBe("234")
+        const into = new Uint8Array(6).fill(0x7a)
+        const direct = yield* Stream.runCollect(disk.read(saved, { start: 2, end: 4 }, into))
+        expect(direct).toHaveLength(1)
+        expect(direct[0]?.buffer).toBe(into.buffer)
+        expect(new TextDecoder().decode(direct[0])).toBe("234")
+        expect(into.subarray(3)).toEqual(Uint8Array.of(0x7a, 0x7a, 0x7a))
+        const tiny = new Uint8Array(2)
+        expect(yield* Stream.mkString(Stream.decodeText(disk.read(saved, { start: 2, end: 4 }, tiny)))).toBe("234")
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
 
@@ -114,6 +122,16 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
           2
         )
         expect(yield* Stream.mkString(Stream.decodeText(disk.read(saved, { start: 0, end: 9 })))).toBe("0123456789")
+        const many = yield* disk.saveRange(
+          { directory, name: "many.txt", size: 12, replace: null },
+          [
+            { start: 8, end: 11, body: Effect.succeed(Stream.make(byte("89"), byte("ab"))) },
+            { start: 0, end: 3, body: Effect.succeed(Stream.make(byte("01"), byte("23"))) },
+            { start: 4, end: 7, body: Effect.succeed(Stream.make(byte("4567"))) }
+          ],
+          2
+        )
+        expect(yield* Stream.mkString(Stream.decodeText(disk.read(many, { start: 0, end: 11 })))).toBe("0123456789ab")
         expect(
           (yield* RefusalOf(
             disk.saveRange(

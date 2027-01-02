@@ -82,10 +82,14 @@ export interface DiskAccess {
    * as what it leads to, and a folder must not be one.
    */
   readonly child: (path: string) => Effect.Effect<ReadonlyArray<DiskFile>, DiskError>
-  /** None of the bytes are trustworthy until the stream ends: it then fails with `changed` if the file moved. */
+  /**
+   * None of the bytes are trustworthy until the stream ends: it then fails with `changed` if the file moved.
+   * When `into` can hold the entire range, the bytes may be read directly into it and yielded as a view.
+   */
   readonly read: (
     file: DiskFile,
-    range: { readonly start: number; readonly end: number }
+    range: { readonly start: number; readonly end: number },
+    into?: Uint8Array
   ) => Stream.Stream<Uint8Array, DiskError>
   /** Which of these names below `directory` exist, compared as this disk compares them. */
   readonly exist: (directory: string, name: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<DiskFile>, DiskError>

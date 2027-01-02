@@ -116,8 +116,12 @@ freely; a part is repeated only after a clear refusal. Garage answers 503 under 
 - [`work.usecase.ts`](server/usecase/work.usecase.ts) transfers multipart uploads (outside server-side `copyPart`) and
   large downloads (`> 16 MiB`) with up to 4 parts in flight (`WorkConfig.PART_CONCURRENCY`), bounded by `ByteBudget` on
   upload and guarded by `ifMatch` per range plus atomic `Disk.saveRange` temp-file placement on download.
+  [`step.usecase.ts`](server/usecase/step.usecase.ts) pools fixed-size part buffers within each transfer scope
+  (`MakePartPool`), reading disk parts directly into the pooled slice (`Disk.read` with `into`) and returning a buffer
+  only on `Exit.isSuccess` so a timed-out or canceled transport never overlaps with reuse.
   [`disk.bun.adapter.ts`](server/adapter/disk.bun.adapter.ts) reads in 16 MiB chunks (matching `TransferLimit.PART` for
-  zero-copy `Gather`) and coalesces writes in a 2 MiB reusable buffer before `SyncHandle`.
+  zero-copy `Gather`), digests files with a single 2 MiB buffer, and coalesces writes in pooled 2 MiB scratch buffers
+  before `SyncHandle`.
 
 **Each HTTP client is a layer of its own.** Effect builds a layer once for each app, so two clients made from
 `FetchHttpClient.layer` are one client with the options of whichever came first. The look for updates once took the place
