@@ -222,19 +222,30 @@ export const Gather = Effect.fnUntraced(function* <E, E2>(
   size: number,
   wrong: () => E2
 ) {
-  const byte = new Uint8Array(size)
+  let single: Uint8Array | undefined
+  let byte: Uint8Array | undefined
   let offset = 0
-  yield* Stream.runForEach(body, (chunk) =>
-    Effect.suspend((): Effect.Effect<void, E2> => {
-      // Checked before copying, so a sender that lies about its length cannot use more memory than it declared.
-      if (offset + chunk.length > size) return Effect.fail(wrong())
-      byte.set(chunk, offset)
-      offset += chunk.length
+  yield* Stream.runForEach(body, (chunk) => {
+    if (chunk.length === 0) return Effect.void
+    if (offset + chunk.length > size) return Effect.fail(wrong())
+    if (offset === 0 && chunk.length === size) {
+      single = chunk
+      offset = size
       return Effect.void
-    })
-  )
+    }
+    if (byte === undefined) {
+      byte = new Uint8Array(size)
+      if (single !== undefined) {
+        byte.set(single, 0)
+        single = undefined
+      }
+    }
+    byte.set(chunk, offset)
+    offset += chunk.length
+    return Effect.void
+  })
   if (offset !== size) return yield* Effect.fail(wrong())
-  return byte
+  return single ?? byte ?? new Uint8Array(0)
 })
 
 export const MakeReader = Effect.gen(function* () {

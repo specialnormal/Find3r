@@ -66,6 +66,13 @@ export interface DiskShare {
 /** Begins the name of every file that is not whole yet. */
 export const PartialPrefix = ".find3r-tmp-"
 
+/** One disjoint byte range to write into a file via `saveRange`. */
+export interface DiskRangePart<E, R> {
+  readonly start: number
+  readonly end: number
+  readonly body: Effect.Effect<Stream.Stream<Uint8Array, E, R>, E, R | Scope.Scope>
+}
+
 /** The user's own files, for the desktop app only. */
 export interface DiskAccess {
   /** The file, or the folder and everything below it, parents first. Symlinks are not followed or returned. */
@@ -93,6 +100,15 @@ export interface DiskAccess {
   readonly save: <E, R>(
     input: DiskSaveInput,
     body: Stream.Stream<Uint8Array, E, R>
+  ) => Effect.Effect<DiskFile, DiskError | E, R>
+  /**
+   * Writes disjoint byte ranges to a sibling temporary file in parallel, checks every range's count, fsyncs, then
+   * renames. A failure leaves no partial file.
+   */
+  readonly saveRange: <E, R>(
+    input: DiskSaveInput,
+    range: ReadonlyArray<DiskRangePart<E, R>>,
+    concurrency: number
   ) => Effect.Effect<DiskFile, DiskError | E, R>
   /** With `private`, folders on the way that exist already are closed to others too. */
   readonly makeFolder: (directory: string, name: string, share?: DiskShare) => Effect.Effect<void, DiskError>

@@ -101,6 +101,46 @@ export const DiskSuite = <E>(name: string, layer: Layer.Layer<Disk, E>, host: Ho
       }).pipe(Effect.scoped, Effect.provide(layer))
     )
 
+    it.effect("saves disjoint byte ranges in parallel and leaves nothing on short range", () =>
+      Effect.gen(function* () {
+        const disk = yield* Disk
+        const directory = yield* disk.temporary
+        const saved = yield* disk.saveRange(
+          { directory, name: "parallel.txt", size: 10, replace: null },
+          [
+            { start: 5, end: 9, body: Effect.succeed(Stream.make(byte("56"), byte("789"))) },
+            { start: 0, end: 4, body: Effect.succeed(Stream.make(byte("01234"))) }
+          ],
+          2
+        )
+        expect(yield* Stream.mkString(Stream.decodeText(disk.read(saved, { start: 0, end: 9 })))).toBe("0123456789")
+        expect(
+          (yield* RefusalOf(
+            disk.saveRange(
+              { directory, name: "parallel.txt", size: 4, replace: null },
+              [{ start: 0, end: 3, body: Effect.succeed(Stream.make(byte("abcd"))) }],
+              1
+            )
+          )).reason
+        ).toBe(DiskReason.EXISTS)
+        expect(
+          (yield* RefusalOf(
+            disk.saveRange(
+              { directory, name: "broken.txt", size: 6, replace: null },
+              [
+                { start: 0, end: 2, body: Effect.succeed(Stream.make(byte("012"))) },
+                { start: 3, end: 5, body: Effect.succeed(Stream.make(byte("34"))) }
+              ],
+              2
+            )
+          )).reason
+        ).toBe(DiskReason.BYTE_COUNT)
+        expect((yield* disk.exist(directory, ["parallel.txt", "broken.txt"])).map((file) => file.name)).toEqual([
+          "parallel.txt"
+        ])
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    )
+
     it.effect("keeps a file that someone changes, adds or removes while its replacement arrives", () =>
       Effect.gen(function* () {
         const disk = yield* Disk

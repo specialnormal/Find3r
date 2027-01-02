@@ -14,6 +14,7 @@ import {
   DiskReason,
   type DiskFile,
   type DiskMoveInput,
+  type DiskRangePart,
   type DiskSaveInput,
   type DiskShare
 } from "../entity/disk.entity"
@@ -36,7 +37,8 @@ import { HostBun } from "./host.bun.adapter"
 import { Privacy, PrivacyKind, type PrivacyError, type PrivacyInterface } from "./privacy.adapter"
 import { PrivacyBunLayer } from "./privacy.bun.adapter"
 
-const ChunkSize = 256 * 1024
+const ReadChunkSize = 16 * 1024 * 1024
+const WriteBufferSize = 2 * 1024 * 1024
 
 const reasonOf = {
   ENOENT: DiskReason.NOT_FOUND,
@@ -165,10 +167,15 @@ const read = (file: DiskFile, range: { readonly start: number; readonly end: num
       const body = Stream.paginate(range.start, (offset) =>
         attempt(path, async () => {
           if (offset >= end) return [[], Option.none<number>()] as const
-          const buffer = new Uint8Array(Math.min(ChunkSize, end - offset))
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
-          if (bytesRead === 0) throw changed(path)
-          return [[buffer.subarray(0, bytesRead)], Option.some(offset + bytesRead)] as const
+          const wanted = Math.min(ReadChunkSize, end - offset)
+          const buffer = new Uint8Array(wanted)
+          let filled = 0
+          while (filled < wanted) {
+            const { bytesRead } = await handle.read(buffer, filled, wanted - filled, offset + filled)
+            if (bytesRead === 0) throw changed(path)
+            filled += bytesRead
+          }
+          return [[buffer], Option.some(offset + filled)] as const
         })
       )
       // The open file and the name must both still be what was planned.
@@ -284,7 +291,10 @@ const make = (privacy: PrivacyInterface) => {
     return file
   })
 
-  const save = <E, R>(input: DiskSaveInput, body: Stream.Stream<Uint8Array, E, R>) => {
+  const saveWith = <E, R>(
+    input: DiskSaveInput,
+    fill: (handle: FileHandle, count: (size: number) => DiskError) => Effect.Effect<void, DiskError | E, R>
+  ) => {
     const target = join(input.directory, input.name)
     const exists = () => failure(DiskReason.EXISTS, target, "Something with this name exists.")
     const count = (size: number) =>
@@ -319,15 +329,6 @@ const make = (privacy: PrivacyInterface) => {
       )
       return { folder, path, temporary, handle }
     })
-    const fill = Effect.fnUntraced(function* (handle: FileHandle) {
-      let size = 0
-      yield* Stream.runForEach(body, (chunk) => {
-        size += chunk.length
-        return size > input.size ? Effect.fail(count(size)) : attempt(target, () => WriteWhole(handle, chunk))
-      })
-      if (size !== input.size) return yield* count(size)
-      yield* attempt(target, () => SyncHandle(handle))
-    })
 
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -342,11 +343,128 @@ const make = (privacy: PrivacyInterface) => {
           await SyncFolder(folder)
           return describe(target, input.name, await stat(path))
         })
-        return yield* restore(fill(handle)).pipe(
+        return yield* restore(fill(handle, count)).pipe(
           Effect.ensuring(Effect.promise(() => handle.close())),
           Effect.andThen(place),
           Effect.onError(() => discard(temporary))
         )
+      })
+    )
+  }
+
+  const save = <E, R>(input: DiskSaveInput, body: Stream.Stream<Uint8Array, E, R>) => {
+    const target = join(input.directory, input.name)
+    return saveWith(
+      input,
+      Effect.fnUntraced(function* (handle: FileHandle, count: (size: number) => DiskError) {
+        let size = 0
+        let buffered = 0
+        let scratch: Uint8Array | undefined
+        const flush = () => {
+          if (buffered === 0 || scratch === undefined) return Effect.void
+          const view = scratch.subarray(0, buffered)
+          buffered = 0
+          return attempt(target, () => WriteWhole(handle, view))
+        }
+        yield* Stream.runForEach(body, (chunk) => {
+          if (chunk.length === 0) return Effect.void
+          size += chunk.length
+          if (size > input.size) return Effect.fail(count(size))
+          if (buffered === 0 && chunk.length >= WriteBufferSize) {
+            return attempt(target, () => WriteWhole(handle, chunk))
+          }
+          if (scratch === undefined) scratch = new Uint8Array(Math.min(WriteBufferSize, input.size))
+          if (buffered + chunk.length <= scratch.length) {
+            scratch.set(chunk, buffered)
+            buffered += chunk.length
+            return Effect.void
+          }
+          const pending = scratch.subarray(0, buffered)
+          buffered = 0
+          if (chunk.length >= scratch.length) {
+            return attempt(target, async () => {
+              await WriteWhole(handle, pending)
+              await WriteWhole(handle, chunk)
+            })
+          }
+          const targetScratch = scratch
+          return attempt(target, async () => {
+            await WriteWhole(handle, pending)
+            targetScratch.set(chunk, 0)
+            buffered = chunk.length
+          })
+        })
+        if (size !== input.size) return yield* count(size)
+        yield* flush()
+        yield* attempt(target, () => SyncHandle(handle))
+      })
+    )
+  }
+
+  const saveRange = <E, R>(input: DiskSaveInput, range: ReadonlyArray<DiskRangePart<E, R>>, concurrency: number) => {
+    const target = join(input.directory, input.name)
+    return saveWith(
+      input,
+      Effect.fnUntraced(function* (handle: FileHandle, count: (size: number) => DiskError) {
+        let total = 0
+        yield* Effect.forEach(
+          range,
+          (part) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const expected = part.end - part.start + 1
+                const stream = yield* part.body
+                let written = 0
+                let pos = part.start
+                let buffered = 0
+                let scratch: Uint8Array | undefined
+                yield* Stream.runForEach(stream, (chunk) => {
+                  if (chunk.length === 0) return Effect.void
+                  written += chunk.length
+                  if (written > expected) return Effect.fail(count(total + written))
+                  if (buffered === 0 && chunk.length >= WriteBufferSize) {
+                    const writeAt = pos
+                    pos += chunk.length
+                    return attempt(target, () => WriteWhole(handle, chunk, writeAt))
+                  }
+                  if (scratch === undefined) scratch = new Uint8Array(Math.min(WriteBufferSize, expected))
+                  if (buffered + chunk.length <= scratch.length) {
+                    scratch.set(chunk, buffered)
+                    buffered += chunk.length
+                    return Effect.void
+                  }
+                  const writeAt = pos
+                  const pending = scratch.subarray(0, buffered)
+                  pos += buffered
+                  buffered = 0
+                  if (chunk.length >= scratch.length) {
+                    const chunkAt = pos
+                    pos += chunk.length
+                    return attempt(target, async () => {
+                      await WriteWhole(handle, pending, writeAt)
+                      await WriteWhole(handle, chunk, chunkAt)
+                    })
+                  }
+                  const targetScratch = scratch
+                  return attempt(target, async () => {
+                    await WriteWhole(handle, pending, writeAt)
+                    targetScratch.set(chunk, 0)
+                    buffered = chunk.length
+                  })
+                })
+                if (written !== expected) return yield* count(total + written)
+                if (buffered > 0 && scratch !== undefined) {
+                  const writeAt = pos
+                  const pending = scratch.subarray(0, buffered)
+                  yield* attempt(target, () => WriteWhole(handle, pending, writeAt))
+                }
+                total += written
+              })
+            ),
+          { concurrency, discard: true }
+        )
+        if (total !== input.size) return yield* count(total)
+        yield* attempt(target, () => SyncHandle(handle))
       })
     )
   }
@@ -399,6 +517,7 @@ const make = (privacy: PrivacyInterface) => {
     fit: (name) => FitName(name, HostBun),
     collide: (name) => CollideName(name, HostBun),
     save,
+    saveRange,
     makeFolder,
     digest,
     move,

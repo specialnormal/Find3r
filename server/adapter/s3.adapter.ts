@@ -1,6 +1,6 @@
 import { Clock, Context, Effect, Layer, Option, Redacted, Schedule, Schema, Stream, identity, type Scope } from "effect"
 import type { Digest, Mac } from "effect/crypto"
-import { HttpBody, HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 
 import { ProviderReason } from "@/shared/config/error.config"
 import { Addressing } from "@/shared/config/remote.config"
@@ -276,13 +276,41 @@ const hostOf = (host: string, region: string) =>
 /** Names cannot be put in front of an address, so a bucket in the host would never be found. */
 const isAddress = (host: string) => host.startsWith("[") || /^\d+(?:\.\d+){3}$/.test(host)
 
-const addressOf = ({ addressing, endpoint, region }: Connection, learned: string, { bucket, key }: Call) => {
+interface ParsedEndpoint {
+  readonly scheme: string
+  readonly host: string
+  readonly basePath: string
+  readonly ip: boolean
+}
+const EndpointCacheLimit = 64
+const endpointCache = new Map<string, ParsedEndpoint>()
+
+const parseEndpoint = (endpoint: string): ParsedEndpoint => {
+  const existing = endpointCache.get(endpoint)
+  if (existing !== undefined) return existing
   const url = new URL(endpoint)
-  const origin = learned === region ? url.host : hostOf(url.host, learned)
-  const virtual = bucket !== undefined && addressing === Addressing.VIRTUAL_HOST && !isAddress(url.hostname)
-  const segment = virtual || bucket === undefined ? [] : [bucket]
-  const path = `${url.pathname.replace(/\/+$/, "")}/${[...segment, ...(key === undefined ? [] : [key])].join("/")}`
-  return { scheme: url.protocol, host: virtual ? `${bucket}.${origin}` : origin, path }
+  const parsed: ParsedEndpoint = {
+    scheme: url.protocol,
+    host: url.host,
+    basePath: url.pathname.replace(/\/+$/, ""),
+    ip: isAddress(url.hostname)
+  }
+  if (endpointCache.size >= EndpointCacheLimit) {
+    const oldest = endpointCache.keys().next().value
+    if (oldest !== undefined) endpointCache.delete(oldest)
+  }
+  endpointCache.set(endpoint, parsed)
+  return parsed
+}
+
+const addressOf = ({ addressing, endpoint, region }: Connection, learned: string, { bucket, key }: Call) => {
+  const parsed = parseEndpoint(endpoint)
+  const origin = learned === region ? parsed.host : hostOf(parsed.host, learned)
+  const virtual = bucket !== undefined && addressing === Addressing.VIRTUAL_HOST && !parsed.ip
+  let path = `${parsed.basePath}/`
+  if (!virtual && bucket !== undefined) path = key === undefined ? `${path}${bucket}` : `${path}${bucket}/${key}`
+  else if (key !== undefined) path = `${path}${key}`
+  return { scheme: parsed.scheme, host: virtual ? `${bucket}.${origin}` : origin, path }
 }
 
 const headerPair = [
@@ -294,20 +322,29 @@ const headerPair = [
 ] as const
 const metadataPrefix = "x-amz-meta-"
 
-const headerOf = (header: ObjectHeader): Readonly<Record<string, string>> =>
-  Object.fromEntries([
-    ...headerPair.flatMap(([name, field]) => {
-      const value = header[field]
-      return value === undefined ? [] : [[name, HeaderWire(value)]]
-    }),
-    ...Object.entries(header.metadata).map(([name, value]) => [
-      `${metadataPrefix}${name.toLowerCase()}`,
-      HeaderWire(value)
-    ])
-  ])
+const headerOf = (header: ObjectHeader): Readonly<Record<string, string>> => {
+  const out: Record<string, string> = {}
+  for (const [name, field] of headerPair) {
+    const value = header[field]
+    if (value !== undefined) out[name] = HeaderWire(value)
+  }
+  for (const name in header.metadata) {
+    const value = header.metadata[name]
+    if (value !== undefined) out[`${metadataPrefix}${name.toLowerCase()}`] = HeaderWire(value)
+  }
+  return out
+}
 
-const isHeader = ([name, value]: readonly [string, string]) =>
-  /^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(name) && !/[\0\r\n]/.test(value)
+const headerNamePattern = /^[a-z0-9!#$%&'*+.^_`|~-]+$/
+const headerBadValuePattern = /[\0\r\n]/
+const isHeaderValid = (header: Readonly<Record<string, string>>): boolean => {
+  for (const name in header) {
+    const value = header[name]
+    if (value === undefined) continue
+    if (!headerNamePattern.test(name) || headerBadValuePattern.test(value)) return false
+  }
+  return true
+}
 
 type HeaderMap = Readonly<Record<string, string | undefined>>
 
@@ -324,22 +361,32 @@ const headOf = (
   const modifiedEpoch = Date.parse(header["last-modified"] ?? "")
   if (size === undefined || etag === undefined || Number.isNaN(modifiedEpoch)) return Option.none()
   const form = WordFormOf(connection)
-  const metadata = Object.entries(header).flatMap(([name, value]) =>
-    name.startsWith(metadataPrefix) && value !== undefined
-      ? [[name.slice(metadataPrefix.length), MetadataText(value, form)]]
-      : []
-  )
-  const named = headerPair.flatMap(([name, field]) => {
+  const metadata: Record<string, string> = {}
+  for (const name in header) {
+    if (!name.startsWith(metadataPrefix)) continue
     const value = header[name]
-    return value === undefined ? [] : [[field, HeaderText(value)]]
-  })
+    if (value !== undefined) metadata[name.slice(metadataPrefix.length)] = MetadataText(value, form)
+  }
+  const contentType = header["content-type"]
+  const contentEncoding = header["content-encoding"]
+  const contentDisposition = header["content-disposition"]
+  const contentLanguage = header["content-language"]
+  const cacheControl = header["cache-control"]
+  const objectHeader: ObjectHeader = {
+    ...(contentType === undefined ? {} : { contentType: HeaderText(contentType) }),
+    ...(contentEncoding === undefined ? {} : { contentEncoding: HeaderText(contentEncoding) }),
+    ...(contentDisposition === undefined ? {} : { contentDisposition: HeaderText(contentDisposition) }),
+    ...(contentLanguage === undefined ? {} : { contentLanguage: HeaderText(contentLanguage) }),
+    ...(cacheControl === undefined ? {} : { cacheControl: HeaderText(cacheControl) }),
+    metadata
+  }
   return Option.some({
     key,
     size,
     etag: QuoteEtag(etag),
     modifiedEpoch,
     storageClass: Option.fromUndefinedOr(header["x-amz-storage-class"]),
-    header: { ...Object.fromEntries(named), metadata: Object.fromEntries(metadata) }
+    header: objectHeader
   })
 }
 
@@ -403,58 +450,111 @@ const makeS3 = Effect.gen(function* () {
   const lost = (call: Call, note: string) =>
     fault(call, RepeatOf[call.operation] === Repeat.ALWAYS ? ProviderReason.UNREACHABLE : ProviderReason.TIMEOUT, note)
 
-  const readText = (call: Call, response: HttpClientResponse.HttpClientResponse) =>
-    call.method === "HEAD"
-      ? Effect.succeed("")
-      : response.stream.pipe(
-          Stream.catchIf(
-            (error) => error.reason._tag === "EmptyBodyError",
-            () => Stream.empty
-          ),
-          Stream.mapError(() => lost(call, "the answer was cut off")),
-          Stream.runFoldEffect(
-            (): { chunk: Uint8Array[]; size: number } => ({ chunk: [], size: 0 }),
-            (text, chunk) => {
-              if (text.size + chunk.length > S3Limit.DOCUMENT * 4) {
-                return Effect.fail(
-                  fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status })
-                )
+  const readText = (call: Call, response: HttpClientResponse.HttpClientResponse) => {
+    if (call.method === "HEAD") return Effect.succeed("")
+    const web = HttpClientResponse.toWeb(response)
+    if (Option.isSome(web)) {
+      const source = web.value
+      if (source.body === null) return Effect.succeed("")
+      const limit = S3Limit.DOCUMENT * 4
+      const tooLong = () => fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status })
+      const cutOff = () => lost(call, "the answer was cut off")
+      return Effect.acquireUseRelease(
+        Effect.sync(() => source.body?.getReader()),
+        (reader) => {
+          if (reader === undefined) return Effect.succeed("")
+          return Effect.tryPromise({
+            try: async () => {
+              const chunk: Uint8Array[] = []
+              let size = 0
+              for (;;) {
+                const next = await reader.read()
+                if (next.done) break
+                const part = next.value
+                size += part.length
+                if (size > limit) return { overflow: true as const, chunk, size }
+                if (part.length > 0) chunk.push(part)
               }
-              text.chunk.push(chunk)
-              text.size += chunk.length
-              return Effect.succeed(text)
-            }
-          ),
-          Effect.flatMap(({ chunk, size }) => {
-            let text: string
-            if (size === 0) text = ""
-            else if (chunk.length === 1 && chunk[0] !== undefined) text = bodyDecoder.decode(chunk[0])
-            else {
-              const all = new Uint8Array(size)
-              let offset = 0
-              for (const part of chunk) {
-                all.set(part, offset)
-                offset += part.length
+              return { overflow: false as const, chunk, size }
+            },
+            catch: cutOff
+          }).pipe(
+            Effect.flatMap(({ chunk, overflow, size }) => {
+              if (overflow) return Effect.fail(tooLong())
+              let text: string
+              if (size === 0) text = ""
+              else if (chunk.length === 1 && chunk[0] !== undefined) text = bodyDecoder.decode(chunk[0])
+              else {
+                const all = new Uint8Array(size)
+                let offset = 0
+                for (const part of chunk) {
+                  all.set(part, offset)
+                  offset += part.length
+                }
+                text = bodyDecoder.decode(all)
               }
-              text = bodyDecoder.decode(all)
-            }
-            return text.length > S3Limit.DOCUMENT
-              ? Effect.fail(fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status }))
-              : Effect.succeed(text)
-          })
-        )
+              return text.length > S3Limit.DOCUMENT ? Effect.fail(tooLong()) : Effect.succeed(text)
+            })
+          )
+        },
+        (reader) => (reader === undefined ? Effect.void : Effect.promise(() => reader.cancel().catch(() => undefined)))
+      )
+    }
+    return response.stream.pipe(
+      Stream.catchIf(
+        (error) => error.reason._tag === "EmptyBodyError",
+        () => Stream.empty
+      ),
+      Stream.mapError(() => lost(call, "the answer was cut off")),
+      Stream.runFoldEffect(
+        (): { chunk: Uint8Array[]; size: number } => ({ chunk: [], size: 0 }),
+        (text, chunk) => {
+          if (text.size + chunk.length > S3Limit.DOCUMENT * 4) {
+            return Effect.fail(
+              fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status })
+            )
+          }
+          text.chunk.push(chunk)
+          text.size += chunk.length
+          return Effect.succeed(text)
+        }
+      ),
+      Effect.flatMap(({ chunk, size }) => {
+        let text: string
+        if (size === 0) text = ""
+        else if (chunk.length === 1 && chunk[0] !== undefined) text = bodyDecoder.decode(chunk[0])
+        else {
+          const all = new Uint8Array(size)
+          let offset = 0
+          for (const part of chunk) {
+            all.set(part, offset)
+            offset += part.length
+          }
+          text = bodyDecoder.decode(all)
+        }
+        return text.length > S3Limit.DOCUMENT
+          ? Effect.fail(fault(call, ProviderReason.PROTOCOL, "the answer is too long", { status: response.status }))
+          : Effect.succeed(text)
+      })
+    )
+  }
+
+  const emptyHeader: Readonly<Record<string, string>> = {}
+  const emptyQuery: ReadonlyArray<readonly [name: string, value: string]> = []
 
   const send = Effect.fnUntraced(function* (connection: Connection, call: Call, region: string) {
     const { host, path, scheme } = addressOf(connection, region, call)
-    const query = call.query ?? []
-    const header = Object.entries(call.header ?? {})
-    if (!header.every(isHeader)) return yield* fault(call, ProviderReason.INTERNAL, "unusable header")
+    const query = call.query ?? emptyQuery
+    const rawHeader = call.header ?? emptyHeader
+    if (call.header !== undefined && !isHeaderValid(rawHeader)) {
+      return yield* fault(call, ProviderReason.INTERNAL, "unusable header")
+    }
     const signed = yield* Sign({
       method: call.method,
       host,
       path,
       query,
-      header: Object.fromEntries(header),
+      header: rawHeader,
       payload: UnsignedPayload,
       region,
       credential: connection.credential,
@@ -463,13 +563,16 @@ const makeS3 = Effect.gen(function* () {
       Effect.provide(crypto),
       Effect.mapError(() => fault(call, ProviderReason.INTERNAL, "could not sign"))
     )
-    const search = query.map(([name, value]) => `${name}=${value}`).join("&")
-    const url = `${scheme}//${host}${path}${search === "" ? "" : `?${search}`}`
+    let search = ""
+    if (query.length === 1 && query[0] !== undefined) search = `${query[0][0]}=${query[0][1]}`
+    else if (query.length > 1) search = query.map(([name, value]) => `${name}=${value}`).join("&")
+    const url = search === "" ? `${scheme}//${host}${path}` : `${scheme}//${host}${path}?${search}`
     const bare = HttpClientRequest.make(call.method)(url)
-    const request = (call.body === undefined ? bare : HttpClientRequest.setBody(bare, HttpBody.raw(call.body))).pipe(
-      HttpClientRequest.setHeaders(signed),
-      // Not signed, because proxies rewrite it. It keeps them from handing over a transcoded object.
-      HttpClientRequest.setHeader("accept-encoding", "identity")
+    // Not signed, because proxies rewrite it. It keeps them from handing over a transcoded object.
+    signed["accept-encoding"] = "identity"
+    const request = HttpClientRequest.setHeaders(
+      call.body === undefined ? bare : HttpClientRequest.setBody(bare, HttpBody.raw(call.body)),
+      signed
     )
     const kind = countedAs[call.operation]
     if (kind !== undefined && !call.aside) yield* CountRequest(kind)
@@ -713,25 +816,72 @@ const makeS3 = Effect.gen(function* () {
           return yield* protocol("not the requested range")
         }
         const miscount = fault(call, ProviderReason.BYTE_COUNT, `expected ${length} bytes`, { status })
-        const body = response.stream.pipe(
-          Stream.mapError(() => miscount),
-          excess ? takeByte(length) : identity,
-          Stream.timeoutOrElse({
-            duration: S3Limit.BODY_IDLE,
-            orElse: () => Stream.fail(fault(call, ProviderReason.TIMEOUT, "the body stalled", { status }))
-          }),
-          // The end of the body is an element of its own, so that a short one can fail.
-          Stream.concat(Stream.succeed(undefined)),
-          Stream.mapAccumEffect(
-            () => 0,
-            (count, chunk) => {
-              const next = count + (chunk?.length ?? 0)
-              const wrong = chunk === undefined ? next !== length : next > length
-              return wrong ? Effect.fail(miscount) : Effect.succeed([next, chunk === undefined ? [] : [chunk]] as const)
-            }
-          )
-        )
-        return { head: found.value, length, body: length === 0 ? Stream.empty : body }
+        if (length === 0) return { head: found.value, length, body: Stream.empty }
+        const stalled = fault(call, ProviderReason.TIMEOUT, "the body stalled", { status })
+        const web = HttpClientResponse.toWeb(response)
+        const webBody = Option.isSome(web) ? web.value.body : null
+        const body =
+          webBody !== null
+            ? Stream.unwrap(
+                Effect.map(
+                  Effect.acquireRelease(
+                    Effect.sync(() => webBody.getReader()),
+                    (reader) => Effect.promise(() => reader.cancel().catch(() => undefined))
+                  ),
+                  (reader) =>
+                    Stream.paginate(0, (count) =>
+                      Effect.tryPromise({
+                        try: () => reader.read(),
+                        catch: () => miscount
+                      }).pipe(
+                        Effect.timeoutOrElse({
+                          duration: S3Limit.BODY_IDLE,
+                          orElse: () => Effect.fail(stalled)
+                        }),
+                        Effect.flatMap(
+                          (
+                            step
+                          ): Effect.Effect<readonly [ReadonlyArray<Uint8Array>, Option.Option<number>], S3Error> => {
+                            if (step.done) {
+                              return count === length
+                                ? Effect.succeed([[], Option.none<number>()] as const)
+                                : Effect.fail(miscount)
+                            }
+                            const chunk = step.value
+                            const next = count + chunk.length
+                            if (excess && next >= length) {
+                              const slice = next === length ? chunk : chunk.subarray(0, length - count)
+                              return Effect.succeed([slice.length === 0 ? [] : [slice], Option.none<number>()] as const)
+                            }
+                            if (next > length) return Effect.fail(miscount)
+                            return Effect.succeed([chunk.length === 0 ? [] : [chunk], Option.some(next)] as const)
+                          }
+                        )
+                      )
+                    )
+                )
+              )
+            : response.stream.pipe(
+                Stream.mapError(() => miscount),
+                excess ? takeByte(length) : identity,
+                Stream.timeoutOrElse({
+                  duration: S3Limit.BODY_IDLE,
+                  orElse: () => Stream.fail(stalled)
+                }),
+                // The end of the body is an element of its own, so that a short one can fail.
+                Stream.concat(Stream.succeed(undefined)),
+                Stream.mapAccumEffect(
+                  () => 0,
+                  (count, chunk) => {
+                    const next = count + (chunk?.length ?? 0)
+                    const wrong = chunk === undefined ? next !== length : next > length
+                    return wrong
+                      ? Effect.fail(miscount)
+                      : Effect.succeed([next, chunk === undefined ? [] : [chunk]] as const)
+                  }
+                )
+              )
+        return { head: found.value, length, body }
       })
     },
     putObject: (connection, { bucket, byte, header: given, ifNoneMatch, key }) => {
